@@ -71,7 +71,7 @@ fn probe_basic_gpu_info() -> &'static str {
             }
             #[cfg(target_os = "windows")]
             {
-                if let Ok(output) = std::process::Command::new("wmic")
+                if let Ok(output) = crate::background_command("wmic")
                     .args(["path", "win32_VideoController", "get", "name"])
                     .output()
                 {

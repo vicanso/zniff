@@ -138,6 +138,25 @@ pub use ui::{
     apply_initial_window_options, apply_runtime_cli_flags_best_effort, maybe_run_cli_mode,
 };
 
+/// Windows `CreateProcessW` flag (`CREATE_NO_WINDOW`) that suppresses
+/// allocating a console window when a GUI app spawns console child processes.
+#[cfg(all(not(target_arch = "wasm32"), any(target_os = "windows", test)))]
+pub(crate) const WINDOWS_CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Creates a `std::process::Command` configured to run without flashing a
+/// console window on Windows (`CREATE_NO_WINDOW`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn background_command<S: AsRef<std::ffi::OsStr>>(program: S) -> std::process::Command {
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(WINDOWS_CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 #[cfg(all(not(target_arch = "wasm32"), not(test)))]
 static DESKTOP_CLEANED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

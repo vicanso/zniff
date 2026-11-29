@@ -1131,7 +1131,7 @@ fn is_installed_named(name: &str) -> bool {
 
 #[cfg(target_os = "windows")]
 fn windows_has_cert(name: &str) -> bool {
-    std::process::Command::new("certutil")
+    crate::background_command("certutil")
         .args(windows_certutil_verify_args(name))
         .output()
         .map(|output| output.status.success())
@@ -1140,7 +1140,7 @@ fn windows_has_cert(name: &str) -> bool {
 
 #[cfg(target_os = "windows")]
 fn windows_has_system_cert(name: &str) -> bool {
-    std::process::Command::new("certutil")
+    crate::background_command("certutil")
         .args(["-verifystore", "Root", name])
         .output()
         .map(|output| output.status.success())
@@ -1276,7 +1276,7 @@ fn delete_named_cert(name: &str) -> Result<bool> {
 
 #[cfg(target_os = "windows")]
 fn install_windows(ca: &Ca) -> Result<String> {
-    let status = std::process::Command::new("certutil")
+    let status = crate::background_command("certutil")
         .args([
             "-user",
             "-addstore",
@@ -1313,7 +1313,7 @@ fn delete_windows_cert(name: &str) -> Result<bool> {
     if !windows_has_cert(name) {
         return Ok(false);
     }
-    let output = std::process::Command::new("certutil")
+    let output = crate::background_command("certutil")
         .args(windows_certutil_del_args(name))
         .output()
         .with_context(|| format!("运行 certutil -delstore {name}"))?;

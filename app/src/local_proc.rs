@@ -257,16 +257,8 @@ fn scan_local_ports() -> Option<HashMap<u16, String>> {
     Some(map)
 }
 
-#[cfg(all(not(test), target_os = "windows"))]
-fn scan_local_ports() -> Option<HashMap<u16, String>> {
-    let out = std::process::Command::new("netstat")
-        .args(["-ano", "-p", "TCP"])
-        .output()
-        .ok()?;
-    if !out.status.success() && out.stdout.is_empty() {
-        return None;
-    }
-    let stdout = String::from_utf8_lossy(&out.stdout);
+#[cfg(any(test, target_os = "windows"))]
+pub(crate) fn parse_windows_netstat_tcp(stdout: &str) -> HashMap<u16, u32> {
     let mut port_pid: HashMap<u16, u32> = HashMap::new();
     for line in stdout.lines() {
         let mut cols = line.split_whitespace();
@@ -295,13 +287,13 @@ fn scan_local_ports() -> Option<HashMap<u16, String>> {
             port_pid.entry(port).or_insert(pid);
         }
     }
-    let tlist = std::process::Command::new("tasklist")
-        .args(["/FO", "CSV", "/NH"])
-        .output()
-        .ok()?;
-    let t_out = String::from_utf8_lossy(&tlist.stdout);
+    port_pid
+}
+
+#[cfg(any(test, target_os = "windows"))]
+pub(crate) fn parse_windows_tasklist_csv(stdout: &str) -> HashMap<u32, String> {
     let mut pid_name: HashMap<u32, String> = HashMap::new();
-    for line in t_out.lines() {
+    for line in stdout.lines() {
         let mut cols = line.split(',');
         let Some(name) = cols.next() else {
             continue;
@@ -320,6 +312,29 @@ fn scan_local_ports() -> Option<HashMap<u16, String>> {
                 .or_insert_with(|| clean_process_name(name));
         }
     }
+    pid_name
+}
+
+#[cfg(all(not(test), target_os = "windows"))]
+fn scan_local_ports() -> Option<HashMap<u16, String>> {
+    let out = crate::background_command("netstat")
+        .args(["-ano", "-p", "TCP"])
+        .output()
+        .ok()?;
+    if !out.status.success() && out.stdout.is_empty() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let port_pid = parse_windows_netstat_tcp(&stdout);
+    if port_pid.is_empty() {
+        return Some(HashMap::new());
+    }
+    let tlist = crate::background_command("tasklist")
+        .args(["/FO", "CSV", "/NH"])
+        .output()
+        .ok()?;
+    let t_out = String::from_utf8_lossy(&tlist.stdout);
+    let pid_name = parse_windows_tasklist_csv(&t_out);
     let mut map = HashMap::new();
     for (port, pid) in port_pid {
         if let Some(name) = pid_name.get(&pid)
@@ -436,5 +451,36 @@ mod tests {
         assert_eq!(local_endpoint_port("127.0.0.1:54321"), Some(54321));
         assert_eq!(local_endpoint_port("*:8878"), Some(8878));
         assert_eq!(local_endpoint_port("invalid"), None);
+    }
+
+    #[test]
+    fn background_command_uses_windows_no_window_flag_and_preserves_program() {
+        assert_eq!(crate::WINDOWS_CREATE_NO_WINDOW, 0x0800_0000);
+        let cmd = crate::background_command("tasklist");
+        assert_eq!(cmd.get_program(), "tasklist");
+    }
+
+    #[test]
+    fn parse_windows_netstat_and_tasklist_maps_established_ports_to_clean_names() {
+        let netstat = "\
+Active Connections\n\
+  Proto  Local Address          Foreign Address        State           PID\n\
+  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       904\n\
+  TCP    127.0.0.1:54321        127.0.0.1:8877         ESTABLISHED     4242\n\
+  TCP    [::1]:61234            [::1]:8877             ESTABLISHED     4243\n\
+  TCP    127.0.0.1:54322        127.0.0.1:8877         TIME_WAIT       0\n";
+        let port_pid = parse_windows_netstat_tcp(netstat);
+        assert_eq!(port_pid.len(), 2);
+        assert_eq!(port_pid.get(&54321), Some(&4242));
+        assert_eq!(port_pid.get(&61234), Some(&4243));
+
+        let tasklist = "\
+\"System Idle Process\",\"0\",\"Services\",\"0\",\"8 K\"\n\
+\"curl.exe\",\"4242\",\"Console\",\"1\",\"12,400 K\"\n\
+\"Code Helper.exe\",\"4243\",\"Console\",\"1\",\"64,000 K\"\n";
+        let pid_name = parse_windows_tasklist_csv(tasklist);
+        assert_eq!(pid_name.get(&0), None);
+        assert_eq!(pid_name.get(&4242).map(String::as_str), Some("curl"));
+        assert_eq!(pid_name.get(&4243).map(String::as_str), Some("Code Helper"));
     }
 }

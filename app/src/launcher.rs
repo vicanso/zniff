@@ -325,7 +325,7 @@ fn launch_terminal_platform(port: u16, cert_path: &Path, proxy_auth: &str) -> Re
             return Ok("Windows Terminal".to_string());
         }
     }
-    let mut cmd = Command::new("cmd.exe");
+    let mut cmd = crate::background_command("cmd.exe");
     cmd.args([
         "/c",
         "start",
@@ -719,7 +719,7 @@ fn cached_or_resolve_adb_bin() -> Option<PathBuf> {
 }
 
 fn run_adb(adb: &Path, args: &[String], action: &str) -> Result<()> {
-    let output = Command::new(adb)
+    let output = crate::background_command(adb)
         .args(args)
         .output()
         .with_context(|| format!("{action}: 执行 {} 失败", adb.display()))?;
@@ -765,7 +765,7 @@ pub fn configure_android_adb(ca: &Ca, port: u16) -> Result<AdbOutcome> {
         )
     })?;
     *LAST_ADB_BIN.lock().unwrap_or_else(|err| err.into_inner()) = Some(adb.clone());
-    let out = Command::new(&adb)
+    let out = crate::background_command(&adb)
         .arg("devices")
         .output()
         .with_context(|| format!("执行 {} devices 失败", adb.display()))?;
@@ -809,7 +809,7 @@ pub fn configure_android_adb(ca: &Ca, port: u16) -> Result<AdbOutcome> {
             return Err(err);
         }
         if cert_path.is_file()
-            && Command::new(&adb)
+            && crate::background_command(&adb)
                 .args([
                     "-s",
                     serial.as_str(),
@@ -855,10 +855,10 @@ pub fn clear_android_adb_proxies() -> usize {
         return count;
     };
     for (serial, port) in items {
-        let _ = Command::new(&adb)
+        let _ = crate::background_command(&adb)
             .args(adb_clear_proxy_args(&serial))
             .output();
-        let _ = Command::new(&adb)
+        let _ = crate::background_command(&adb)
             .args(adb_reverse_remove_args(&serial, port))
             .output();
     }

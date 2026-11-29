@@ -3446,7 +3446,7 @@ fn local_offset_secs() -> i64 {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Ok(output) = std::process::Command::new("date").arg("+%z").output() else {
+            let Ok(output) = crate::background_command("date").arg("+%z").output() else {
                 return 0;
             };
             let text = String::from_utf8_lossy(&output.stdout);

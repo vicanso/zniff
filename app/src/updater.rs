@@ -24,7 +24,9 @@ use std::env;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command};
+use std::process;
+#[cfg(not(target_os = "windows"))]
+use std::process::Command;
 #[cfg(target_os = "macos")]
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1079,7 +1081,7 @@ pub fn install(archive: &Path) -> Result<Delivery, String> {
     let _ = fs::remove_dir_all(&unpack);
     fs::create_dir_all(&unpack)
         .map_err(|e| format!("could not create {}: {e}", unpack.display()))?;
-    let tar_ok = Command::new("tar")
+    let tar_ok = crate::background_command("tar")
         .arg("-xf")
         .arg(archive.as_os_str())
         .arg("-C")
@@ -1092,7 +1094,7 @@ pub fn install(archive: &Path) -> Result<Delivery, String> {
         let ps_cmd = format!(
             "Expand-Archive -LiteralPath '{escaped_archive}' -DestinationPath '{escaped_unpack}' -Force"
         );
-        let out = Command::new("powershell")
+        let out = crate::background_command("powershell")
             .args(["-NoProfile", "-Command", &ps_cmd])
             .output()
             .map_err(|e| format!("Expand-Archive: {e}"))?;
@@ -1137,7 +1139,7 @@ pub fn relaunch() {
         "ping 127.0.0.1 -n 2 > nul & start \"\" \"{}\"",
         exe.display()
     );
-    let _ = Command::new("cmd").args(["/C", &cmd]).spawn();
+    let _ = crate::background_command("cmd").args(["/C", &cmd]).spawn();
 }
 
 #[cfg(target_os = "windows")]
