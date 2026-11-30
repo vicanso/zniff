@@ -1,3 +1,96 @@
+## [0.6.0] - 2026-11-30
+
+### 🚀 Features
+
+- *(desktop)* Add show_tray setting to disable system tray icon
+- *(ui)* Surface unsaved preset status and quick save bar in filter and rules popovers
+- *(ui)* Move Split-mode sidebar toggle into title bar beside window controls
+- *(ui)* Persist detail card folding, add body size badges, format thousands, and hover-reveal row copy
+- *(ui)* Unify rules popover entry, add examples, polish facet bar and docs
+- *(macos)* Add NETransparentProxyProvider system extension and per-process capture UI
+- *(linux)* Add eBPF per-process transparent proxy backend and setcap installer support
+- *(ui)* Add undo guardrails, persistent onboarding strip, and toast polish
+- *(ui)* Improve web parity, detail/diagram UX, and neutral tunnel notices
+- *(ui)* Converge design tokens, terminology, a11y, and UI zoom
+- *(ui)* Refine UX guardrails, unified motion system, and responsive views
+- *(ui)* Upgrade to nsh 0.7.0 and polish UI state transitions, presets, and rules
+- *(ui)* Support font sets and custom UI/monospace font stacks
+- *(ui)* Destroy main window on close-to-tray and restore live session on reopen
+- *(ui)* Support modular workspace views and custom TSX layout scripts
+- *(hook)* Support TSX packet hooks, flows/codec/crypto SDK, and preview cards
+- *(hook)* Expand zniff.codec and zniff.crypto SDK with zero new dependencies
+- *(hook)* Add param mutation helpers, pure-insert stage views, and inspector UI
+- *(hook)* Add $ shorthand alias for zniff SDK and record hook UI backlog
+- *(proxy)* Observe non-HTTP TCP/TLS tunnels with default-hidden visibility toggle
+
+### 🐛 Bug Fixes
+
+- *(ui)* Keep sidebar quick-filter chips on one row and set default width to 230px
+- *(proxy)* Defer bare loopback client_ip until async process lookup resolves
+- *(config)* Key load errors by config path to prevent parallel test race
+- *(desktop)* Use tightly cropped 64x64 tray-icon.png for full-size tray icon
+- *(ui)* Open saved-profile and history dropdowns downward
+- *(ui)* Group preset and filter pills together and anchor network preset trailing
+- *(ui)* Render flow rule badges as centered vector icon strips with proper spacing
+- *(macos)* Fix sysext team ID extraction, remove unused NEMachServiceName, and align provider class name
+- *(macos)* Resolve localized app names and wrapped bundles for transparent proxy targets
+- *(i18n)* Construct TransparentProxyNeedsApplications on Linux with localized cgroup v2 message
+- *(ui)* Dismiss open popovers when focus moves into outside inputs
+- *(ui)* Improve onboarding, settings validation, web LAN/mock, and detail inspector
+- *(ui)* Improve filter autocomplete, sidebar facets, table sort, and watch alerts
+- *(ui)* Fix rules editing, presets layout, breakpoints context, and network presets
+- *(ebpf)* Remove invalid trait method reference in linux main
+- *(ui)* Keep sidebar quick-filter chips on one row in Zh and En
+- *(ui)* Set default sidebar width to 218px for snug quick-filter alignment
+- *(ui)* Apply full-height hover background on flow table header cells
+- *(ui)* Resolve macOS AppKit popover escape, placeholder, and overlay collisions
+- *(linux-ebpf)* Drop ctrl lock temporary before ctrl on shutdown
+- *(ui,har,web)* Resolve round-1 QA functional, escape, a11y, and layout bugs
+- *(ui)* Raise pane splitter z-index, wrap llm metrics badges, and add config_broken_bar test
+- *(linux-ebpf)* Respect CARGO_TARGET_DIR in build-linux-ebpf.sh
+- *(linux-ebpf)* Collapse nested if into match guard in ebpf_loader
+- *(ui)* Synchronously restore flow list and view state on tray reopen
+- *(transparent-proxy)* Fix Linux eBPF verifier/caps and prompt when no target app is selected
+- *(windows)* Suppress console window flash for background commands (#32)
+- *(tsx)* Strip generic type args on calls and as/satisfies assertions
+- *(proxy,ui)* Report non-zero response size for map-local and synthetic responses
+- *(ui)* Refresh detail on preview completion, fix non-HTTP onboarding and empty-state reactivity
+- *(tray)* Embed PNG tray menu icons instead of unsupported SVG data URIs
+
+### 📚 Documentation
+
+- *(media)* Update capture scripts and regenerate v0.5 screenshots
+- Update readme
+- Update document
+
+### ⚡ Performance
+
+- *(script)* Isolate QuickJS in lazy worker, preserve layout tree on resize, and add perf rules
+
+### 🚜 Refactor
+
+- *(build)* Align desktop build, packaging, updater, and CI with standard nsh workflow
+- *(ui)* Establish NSH design system tokens, theme sync, and kit primitives
+- *(ui)* Declutter top toolbar with NSH ghost controls and unified popups
+- *(ui)* Standardize footer status bar and de-nest Connect Hub popovers
+- *(ui)* Unify remaining popovers/menus onto NSH kit and split profile_dock
+- *(ui)* Standardize workspace sidebar, flow list, tabs, banners, and onboarding
+- *(ui)* Standardize detail inspector, timing, JSON/LLM views, and sequence panels
+- *(ui)* Standardize modals, settings, semantic switches, and split compose state
+- *(ui)* Finish NSH audit cleanup across remaining rules, menus, filters, and toasts
+- *(ui)* Move Clear Session button from toolbar into flow list bar
+- *(ui)* Clarify host vs mobile certificate setup in onboarding checklist
+- *(ui)* Use info icon and tooltip for certificate step in onboarding checklist
+- *(ui)* Reuse native nsh-base 0.7 controls and codify NSH-first rules
+- *(ui)* Migrate modals, chips and buttons to native nsh-base dialog/toggle/button
+
+### 🧪 Testing
+
+- *(web)* Compare inline mock rule against quoted path token
+
+### ⚙️ Miscellaneous Tasks
+
+- Remove cli-macos and cli-windows release jobs
 ## [0.5.1] - 2026-11-22
 
 ### 🚀 Features
