@@ -6,6 +6,13 @@
 
 use crate::layout_jsx::parse_jsx_element;
 
+#[path = "layout_tsx_generics.rs"]
+mod generics;
+
+use generics::{
+    TypeStop, scan_ident_end, scan_number_end, skip_quoted_checked, skip_template_bytes,
+};
+
 /// Maximum accepted layout script size (128 KiB).
 pub const MAX_LAYOUT_SCRIPT_BYTES: usize = 128 * 1024;
 
@@ -127,6 +134,7 @@ pub(crate) struct TsxCompiler<'a> {
     after_dot: bool,
     after_decl_keyword: bool,
     decl_saw_binding: bool,
+    can_call_generic: bool,
 }
 
 impl<'a> TsxCompiler<'a> {
@@ -141,7 +149,16 @@ impl<'a> TsxCompiler<'a> {
             after_dot: false,
             after_decl_keyword: false,
             decl_saw_binding: false,
+            can_call_generic: false,
         }
+    }
+
+    fn finish_atom(&mut self, can_call_generic: bool) {
+        self.expect_expr = false;
+        self.stmt_boundary = false;
+        self.after_dot = false;
+        self.after_decl_keyword = false;
+        self.can_call_generic = can_call_generic;
     }
 
     pub(crate) fn is_eof(&self) -> bool {
@@ -223,30 +240,26 @@ impl<'a> TsxCompiler<'a> {
             if b == b'<' && self.expect_expr && self.looks_like_jsx_start() {
                 let jsx = parse_jsx_element(self)?;
                 out.push_str(&jsx);
-                self.expect_expr = false;
+                self.finish_atom(false);
+            } else if b == b'<'
+                && !self.expect_expr
+                && self.can_call_generic
+                && self.try_skip_call_generics()
+            {
                 self.stmt_boundary = false;
                 self.after_dot = false;
-                self.after_decl_keyword = false;
+                self.can_call_generic = false;
             } else if is_ident_start(b) {
                 self.handle_identifier(out)?;
             } else if b == b'\'' || b == b'"' {
                 self.copy_string(out)?;
-                self.expect_expr = false;
-                self.stmt_boundary = false;
-                self.after_dot = false;
-                self.after_decl_keyword = false;
+                self.finish_atom(false);
             } else if b == b'`' {
                 self.copy_template(out)?;
-                self.expect_expr = false;
-                self.stmt_boundary = false;
-                self.after_dot = false;
-                self.after_decl_keyword = false;
+                self.finish_atom(false);
             } else if b == b'/' && self.expect_expr {
                 self.copy_regex(out)?;
-                self.expect_expr = false;
-                self.stmt_boundary = false;
-                self.after_dot = false;
-                self.after_decl_keyword = false;
+                self.finish_atom(false);
             } else if b == b'(' {
                 self.handle_paren(out)?;
             } else if (b == b'{' || b == b'[') && self.after_decl_keyword && !self.decl_saw_binding
@@ -257,8 +270,9 @@ impl<'a> TsxCompiler<'a> {
                 self.expect_expr = false;
                 self.stmt_boundary = false;
                 self.after_dot = false;
+                self.can_call_generic = false;
             } else if b == b':' && self.after_decl_keyword {
-                self.skip_type_until(b"=,;\n", false)?;
+                self.skip_type_until(TypeStop::Until(b"=,;\n"))?;
                 if self.peek() == Some(b'=') {
                     out.push(' ');
                 }
@@ -266,12 +280,10 @@ impl<'a> TsxCompiler<'a> {
                 self.decl_saw_binding = false;
                 self.stmt_boundary = false;
                 self.after_dot = false;
+                self.can_call_generic = false;
             } else if b.is_ascii_digit() {
                 self.copy_number(out);
-                self.expect_expr = false;
-                self.stmt_boundary = false;
-                self.after_dot = false;
-                self.after_decl_keyword = false;
+                self.finish_atom(false);
             } else {
                 self.copy_operator_or_punct(out)?;
             }
@@ -283,7 +295,8 @@ impl<'a> TsxCompiler<'a> {
         let start = self.pos;
         let ident = self.read_ident();
         let expr_boundary = self.expect_expr;
-        let at_stmt_start = self.stmt_boundary && !self.after_dot;
+        let was_after_dot = self.after_dot;
+        let at_stmt_start = self.stmt_boundary && !was_after_dot;
         let next_same_line = self.next_same_line_byte();
 
         if at_stmt_start
@@ -303,23 +316,26 @@ impl<'a> TsxCompiler<'a> {
             self.expect_expr = true;
             self.stmt_boundary = true;
             self.after_dot = false;
+            self.can_call_generic = false;
             return Ok(());
         }
         if at_stmt_start && ident == "type" && self.same_line_word_like() {
-            self.skip_type_until(b";", false)?;
+            self.skip_type_until(TypeStop::Until(b";"))?;
             if self.peek() == Some(b';') {
                 self.pos += 1;
             }
             self.expect_expr = true;
             self.stmt_boundary = true;
             self.after_dot = false;
+            self.can_call_generic = false;
             return Ok(());
         }
-        if !expr_boundary && (ident == "as" || ident == "satisfies") {
-            self.skip_type_until(b",;)]}?:&|+-*/<>=\n", false)?;
+        if !expr_boundary && !was_after_dot && (ident == "as" || ident == "satisfies") {
+            self.skip_type_until(TypeStop::Assertion)?;
             self.expect_expr = false;
             self.stmt_boundary = false;
             self.after_dot = false;
+            self.can_call_generic = false;
             return Ok(());
         }
 
@@ -330,6 +346,7 @@ impl<'a> TsxCompiler<'a> {
             self.after_decl_keyword = true;
             self.decl_saw_binding = false;
             self.expect_expr = true;
+            self.can_call_generic = false;
             return Ok(());
         }
         if self.after_decl_keyword {
@@ -340,39 +357,30 @@ impl<'a> TsxCompiler<'a> {
                 self.decl_saw_binding = false;
             }
         }
-        if ident == "function" {
-            self.copy_ws_and_comments(out)?;
-            if self.peek().is_some_and(is_ident_start) {
-                let fn_name = self.read_ident().to_string();
-                out.push_str(&fn_name);
-            }
-            self.copy_ws_and_comments(out)?;
-            if self.peek() == Some(b'<') {
-                self.skip_angle_generics()?;
-                self.copy_ws_and_comments(out)?;
-            }
-            if self.peek() == Some(b'(') {
-                return self.copy_param_list_and_return_type(out, true);
-            }
+        if ident == "function" && self.handle_function_header(out)? {
+            return Ok(());
         }
-        self.expect_expr = matches!(
-            ident,
-            "return"
-                | "throw"
-                | "typeof"
-                | "void"
-                | "delete"
-                | "in"
-                | "instanceof"
-                | "else"
-                | "case"
-                | "default"
-                | "do"
-                | "await"
-                | "yield"
-                | "new"
-        );
+        self.expect_expr = !was_after_dot && is_expr_keyword(ident);
+        self.can_call_generic = !self.expect_expr;
         Ok(())
+    }
+
+    fn handle_function_header(&mut self, out: &mut String) -> Result<bool, String> {
+        self.copy_ws_and_comments(out)?;
+        if self.peek().is_some_and(is_ident_start) {
+            let fn_name = self.read_ident().to_string();
+            out.push_str(&fn_name);
+        }
+        self.copy_ws_and_comments(out)?;
+        if self.peek() == Some(b'<') {
+            self.skip_angle_generics()?;
+            self.copy_ws_and_comments(out)?;
+        }
+        if self.peek() == Some(b'(') {
+            self.copy_param_list_and_return_type(out, true)?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     fn handle_paren(&mut self, out: &mut String) -> Result<(), String> {
@@ -384,6 +392,7 @@ impl<'a> TsxCompiler<'a> {
         self.expect_expr = true;
         self.stmt_boundary = false;
         self.after_dot = false;
+        self.can_call_generic = false;
         self.compile_until(out, b")")?;
         if self.peek() == Some(b')') {
             self.pos += 1;
@@ -392,6 +401,7 @@ impl<'a> TsxCompiler<'a> {
         self.expect_expr = false;
         self.stmt_boundary = false;
         self.after_dot = false;
+        self.can_call_generic = true;
         Ok(())
     }
 
@@ -421,7 +431,7 @@ impl<'a> TsxCompiler<'a> {
                     self.expect_expr = true;
                 }
                 Some(b'?') => self.pos += 1,
-                Some(b':') => self.skip_type_until(b"=,)", false)?,
+                Some(b':') => self.skip_type_until(TypeStop::Until(b"=,)"))?,
                 Some(b'=') => {
                     self.pos += 1;
                     out.push('=');
@@ -451,9 +461,9 @@ impl<'a> TsxCompiler<'a> {
         self.copy_ws_and_comments(out)?;
         if self.peek() == Some(b':') {
             if allow_brace_body {
-                self.skip_type_until(b"{=", false)?;
+                self.skip_type_until(TypeStop::Until(b"{="))?;
             } else {
-                self.skip_type_until(&[], true)?;
+                self.skip_type_until(TypeStop::Arrow)?;
             }
         }
         self.copy_ws_and_comments(out)?;
@@ -463,10 +473,12 @@ impl<'a> TsxCompiler<'a> {
             self.expect_expr = true;
             self.stmt_boundary = false;
             self.after_dot = false;
+            self.can_call_generic = false;
         } else {
             self.expect_expr = false;
             self.stmt_boundary = false;
             self.after_dot = false;
+            self.can_call_generic = false;
         }
         Ok(())
     }
@@ -552,6 +564,7 @@ impl<'a> TsxCompiler<'a> {
         self.expect_expr = true;
         self.stmt_boundary = true;
         self.after_dot = false;
+        self.can_call_generic = false;
         Ok(())
     }
 
@@ -572,7 +585,7 @@ impl<'a> TsxCompiler<'a> {
             }
             Some("type") => {
                 let _ = self.read_ident();
-                self.skip_type_until(b";", false)?;
+                self.skip_type_until(TypeStop::Until(b";"))?;
                 if self.peek() == Some(b';') {
                     self.pos += 1;
                 }
@@ -619,6 +632,7 @@ impl<'a> TsxCompiler<'a> {
             }
         }
         self.expect_expr = true;
+        self.can_call_generic = false;
         Ok(())
     }
 
@@ -631,54 +645,48 @@ impl<'a> TsxCompiler<'a> {
             self.after_dot = false;
             self.after_decl_keyword = false;
             self.decl_saw_binding = false;
+            self.can_call_generic = false;
             return Ok(());
         }
-        for op in ["===", "!==", "..."] {
+        if self.starts_with("?.") && !self.peek_at(2).is_some_and(|b| b.is_ascii_digit()) {
+            out.push_str("?.");
+            self.pos += 2;
+            self.expect_expr = false;
+            self.stmt_boundary = false;
+            self.after_dot = true;
+            self.can_call_generic = true;
+            return Ok(());
+        }
+        for op in ["===", "!==", "...", ">>>"] {
             if self.starts_with(op) {
                 out.push_str(op);
                 self.pos += 3;
                 self.expect_expr = true;
                 self.stmt_boundary = false;
                 self.after_dot = false;
+                self.can_call_generic = false;
                 return Ok(());
             }
         }
-        for op in ["==", "!=", "<=", ">=", "&&", "||", "??", "++", "--"] {
+        for op in [
+            "==", "!=", "<=", ">=", "<<", ">>", "&&", "||", "??", "++", "--",
+        ] {
             if self.starts_with(op) {
                 out.push_str(op);
                 self.pos += 2;
                 self.expect_expr = !matches!(op, "++" | "--");
                 self.stmt_boundary = false;
                 self.after_dot = false;
+                self.can_call_generic = false;
                 return Ok(());
             }
         }
         let ch = self.next_char();
         out.push(ch);
-        self.expect_expr = matches!(
-            ch,
-            '(' | '['
-                | '{'
-                | ','
-                | ';'
-                | ':'
-                | '?'
-                | '='
-                | '!'
-                | '&'
-                | '|'
-                | '^'
-                | '~'
-                | '+'
-                | '-'
-                | '*'
-                | '/'
-                | '%'
-                | '<'
-                | '>'
-        );
+        self.expect_expr = ch.is_ascii() && b"([{,;:?=!&|^~+-*/%<>".contains(&(ch as u8));
         self.stmt_boundary = matches!(ch, ';' | '{' | '}');
         self.after_dot = ch == '.';
+        self.can_call_generic = matches!(ch, ']' | ')');
         if matches!(ch, ';' | ',' | '=' | '?' | '(' | ')') {
             self.after_decl_keyword = false;
             self.decl_saw_binding = false;
@@ -696,7 +704,7 @@ impl<'a> TsxCompiler<'a> {
         while idx < self.bytes.len() && depth > 0 {
             match self.bytes[idx] {
                 b'\'' | b'"' | b'`' => {
-                    idx = skip_quoted_bytes(self.bytes, idx);
+                    idx = skip_quoted_bytes(self.src, idx);
                     continue;
                 }
                 b'(' => depth += 1,
@@ -737,7 +745,7 @@ impl<'a> TsxCompiler<'a> {
                 b'[' => bracket += 1,
                 b']' => bracket = bracket.saturating_sub(1),
                 b'\'' | b'"' => {
-                    scan = skip_quoted_bytes(self.bytes, scan);
+                    scan = skip_quoted_bytes(self.src, scan);
                     continue;
                 }
                 _ => {}
@@ -758,70 +766,6 @@ impl<'a> TsxCompiler<'a> {
         Err("unterminated interface declaration".to_string())
     }
 
-    fn skip_type_until(&mut self, terminators: &[u8], stop_at_arrow: bool) -> Result<(), String> {
-        if self.peek() == Some(b':') {
-            self.pos += 1;
-        }
-        let (mut angle, mut brace, mut paren, mut bracket) = (0usize, 0usize, 0usize, 0usize);
-        while !self.is_eof() {
-            let b = self.bytes[self.pos];
-            if matches!(b, b'\'' | b'"') {
-                self.skip_string()?;
-                continue;
-            }
-            if angle == 0 && brace == 0 && paren == 0 && bracket == 0 {
-                if stop_at_arrow && self.starts_with("=>") {
-                    return Ok(());
-                }
-                if terminators.contains(&b) {
-                    if b == b'=' && self.starts_with("=>") {
-                        self.pos += 2;
-                        continue;
-                    }
-                    return Ok(());
-                }
-            }
-            match b {
-                b'<' => angle += 1,
-                b'>' if self.pos > 0 && self.bytes[self.pos - 1] != b'=' => {
-                    angle = angle.saturating_sub(1);
-                }
-                b'{' => brace += 1,
-                b'}' => brace = brace.saturating_sub(1),
-                b'(' => paren += 1,
-                b')' => paren = paren.saturating_sub(1),
-                b'[' => bracket += 1,
-                b']' => bracket = bracket.saturating_sub(1),
-                _ => {}
-            }
-            self.next_char();
-        }
-        if stop_at_arrow {
-            Err("expected `=>` after arrow return type".to_string())
-        } else {
-            Ok(())
-        }
-    }
-
-    fn skip_angle_generics(&mut self) -> Result<(), String> {
-        let mut depth = 0usize;
-        while !self.is_eof() {
-            let b = self.bytes[self.pos];
-            if b == b'<' {
-                depth += 1;
-            } else if b == b'>' {
-                depth -= 1;
-                self.pos += 1;
-                if depth == 0 {
-                    return Ok(());
-                }
-                continue;
-            }
-            self.next_char();
-        }
-        Err("unterminated generic parameter list".to_string())
-    }
-
     pub(crate) fn read_braced_inner(&mut self) -> Result<String, String> {
         if self.peek() != Some(b'{') {
             return Err("expected `{`".to_string());
@@ -831,27 +775,9 @@ impl<'a> TsxCompiler<'a> {
         let mut depth = 1usize;
         while !self.is_eof() {
             let b = self.bytes[self.pos];
-            if matches!(b, b'\'' | b'"') {
-                self.skip_string()?;
-                continue;
-            }
-            if b == b'`' {
-                let mut discard = String::new();
-                self.copy_template(&mut discard)?;
-                continue;
-            }
-            if self.starts_with("//") {
-                while !self.is_eof() && self.bytes[self.pos] != b'\n' {
-                    self.pos += 1;
-                }
-                continue;
-            }
-            if self.starts_with("/*") {
-                let end = self.src[self.pos + 2..]
-                    .find("*/")
-                    .map(|idx| self.pos + 2 + idx + 2)
-                    .ok_or_else(|| "unterminated block comment".to_string())?;
-                self.pos = end;
+            if matches!(b, b'\'' | b'"' | b'`') || self.starts_with("//") || self.starts_with("/*")
+            {
+                self.skip_type_trivia(b, false, false)?;
                 continue;
             }
             if b == b'{' {
@@ -890,27 +816,9 @@ impl<'a> TsxCompiler<'a> {
     }
 
     fn skip_string(&mut self) -> Result<(), String> {
-        let quote = self.bytes[self.pos];
-        self.pos += 1;
-        while !self.is_eof() {
-            let b = self.bytes[self.pos];
-            if b == b'\\' {
-                self.pos += 1;
-                if !self.is_eof() {
-                    self.next_char();
-                }
-                continue;
-            }
-            if b == quote {
-                self.pos += 1;
-                return Ok(());
-            }
-            if b == b'\n' {
-                return Err("unterminated string literal".to_string());
-            }
-            self.next_char();
-        }
-        Err("unterminated string literal".to_string())
+        self.pos = skip_quoted_checked(self.src, self.pos)
+            .ok_or_else(|| "unterminated string literal".to_string())?;
+        Ok(())
     }
 
     fn copy_string(&mut self, out: &mut String) -> Result<(), String> {
@@ -939,6 +847,7 @@ impl<'a> TsxCompiler<'a> {
                 self.pos += 2;
                 let mut inner = String::new();
                 self.expect_expr = true;
+                self.can_call_generic = false;
                 self.compile_until(&mut inner, b"}")?;
                 if self.peek() != Some(b'}') {
                     return Err("unterminated template expression".to_string());
@@ -993,35 +902,19 @@ impl<'a> TsxCompiler<'a> {
 
     fn copy_number(&mut self, out: &mut String) {
         let start = self.pos;
-        while !self.is_eof() {
-            let b = self.bytes[self.pos];
-            if b.is_ascii_alphanumeric() || b == b'_' || b == b'.' {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
+        self.pos = scan_number_end(self.bytes, start);
         out.push_str(&self.src[start..self.pos]);
     }
 
     fn read_ident(&mut self) -> &'a str {
         let start = self.pos;
-        while !self.is_eof() && is_ident_continue(self.bytes[self.pos]) {
-            self.pos += 1;
-        }
+        self.pos = scan_ident_end(self.bytes, start);
         &self.src[start..self.pos]
     }
 
     fn peek_ident(&self) -> Option<&'a str> {
-        let first = self.peek()?;
-        if !is_ident_start(first) {
-            return None;
-        }
-        let mut end = self.pos + 1;
-        while end < self.bytes.len() && is_ident_continue(self.bytes[end]) {
-            end += 1;
-        }
-        Some(&self.src[self.pos..end])
+        self.peek().filter(|&b| is_ident_start(b))?;
+        Some(&self.src[self.pos..scan_ident_end(self.bytes, self.pos)])
     }
 
     fn next_same_line_byte(&self) -> Option<u8> {
@@ -1042,20 +935,12 @@ impl<'a> TsxCompiler<'a> {
     }
 }
 
-fn skip_quoted_bytes(bytes: &[u8], mut idx: usize) -> usize {
-    let q = bytes[idx];
-    idx += 1;
-    while idx < bytes.len() {
-        if bytes[idx] == b'\\' {
-            idx += 2;
-            continue;
-        }
-        if bytes[idx] == q {
-            return idx + 1;
-        }
-        idx += 1;
+fn skip_quoted_bytes(src: &str, idx: usize) -> usize {
+    if src.as_bytes()[idx] == b'`' {
+        skip_template_bytes(src, idx).unwrap_or(src.len())
+    } else {
+        skip_quoted_checked(src, idx).unwrap_or(src.len())
     }
-    bytes.len()
 }
 
 fn unescape_single_quoted(s: &str) -> String {
@@ -1095,6 +980,27 @@ pub(crate) const fn is_ident_start(b: u8) -> bool {
 
 pub(crate) const fn is_ident_continue(b: u8) -> bool {
     is_ident_start(b) || b.is_ascii_digit()
+}
+
+const EXPR_KEYWORDS: &[&str] = &[
+    "return",
+    "throw",
+    "typeof",
+    "void",
+    "delete",
+    "in",
+    "instanceof",
+    "else",
+    "case",
+    "default",
+    "do",
+    "await",
+    "yield",
+    "new",
+];
+
+fn is_expr_keyword(ident: &str) -> bool {
+    EXPR_KEYWORDS.contains(&ident)
 }
 
 #[cfg(test)]
@@ -1185,5 +1091,292 @@ export default () => ({ root: { type: "row", children: [{ type: "pane", name: "f
 "#;
         let err = transpile_layout_tsx(bad_import).expect_err("reject external import");
         assert!(err.contains("unsupported import"));
+    }
+
+    #[test]
+    fn strips_generic_type_args_on_as_and_satisfies_while_keeping_comparisons() {
+        let src = r#"
+const obj = val as Record<string, unknown>;
+const nested = val as Map<string, Array<number>>;
+const deep = val as Array<Map<string, number>>;
+const unionVal = ctx.json() as Record<string, unknown> | null;
+const fallback = ctx.json() as Record<string, unknown> || {};
+const parenFallback = (ctx.json() as Record<string, unknown>) || {};
+const cfg = { ok: true } satisfies Record<string, unknown>;
+const nestedCfg = raw satisfies Map<string, Array<number>>;
+const noSemi = val as Record<string, unknown>
+const afterNoSemi = 1;
+const propAccess = obj.as + obj.satisfies;
+const literalObj = { as: 1, satisfies: 2 };
+if (x as number < 10 && a as number > 0) {}
+if (x as number <= 10 || a as number >= 0) {}
+if (x as MyNum < 10 && y > 0) {}
+if (x as Box<number> < 10 && y as Box<number> > 0) {}
+if (x as number !== 0 && x as unknown instanceof Error) {}
+const arr = [a as MyType < b, c > d];
+const minusCmp = x as number - 1;
+const negLit = x as -1 | 0;
+const tplAs = x as `id-${string}`;
+const tripleAs = x as Foo<Bar<Baz>>;
+"#;
+        let js = compile_tsx_program(src, TsxScriptKind::Hook).expect("transpile assertions");
+        assert!(js.contains("const obj = val ;"));
+        assert!(js.contains("const nested = val ;"));
+        assert!(js.contains("const deep = val ;"));
+        assert!(js.contains("const unionVal = ctx.json() ;"));
+        assert!(js.contains("const fallback = ctx.json() || {};"));
+        assert!(js.contains("const parenFallback = (ctx.json() ) || {};"));
+        assert!(js.contains("const cfg = { ok: true } ;"));
+        assert!(js.contains("const nestedCfg = raw ;"));
+        assert!(js.contains("const noSemi = val \nconst afterNoSemi = 1;"));
+        assert!(js.contains("const propAccess = obj.as + obj.satisfies;"));
+        assert!(js.contains("const literalObj = { as: 1, satisfies: 2 };"));
+        assert!(js.contains("if (x < 10 && a > 0) {}"));
+        assert!(js.contains("if (x <= 10 || a >= 0) {}"));
+        assert!(js.contains("if (x < 10 && y > 0) {}"));
+        assert!(js.contains("if (x < 10 && y > 0) {}"));
+        assert!(js.contains("if (x !== 0 && x instanceof Error) {}"));
+        assert!(js.contains("const arr = [a < b, c > d];"));
+        assert!(js.contains("const minusCmp = x - 1;"));
+        assert!(js.contains("const negLit = x ;"));
+        assert!(js.contains("const tplAs = x ;"));
+        assert!(js.contains("const tripleAs = x ;"));
+        assert!(!js.contains("Record<"));
+        assert!(!js.contains("Map<"));
+        assert!(!js.contains("Box<"));
+        assert!(!js.contains("Foo<"));
+        assert!(!js.contains("satisfies "));
+    }
+
+    #[test]
+    fn strips_call_site_generics_without_breaking_jsx_or_comparisons() {
+        let src = r#"
+import type { PreviewHookContext } from "zniff/hook";
+import { Section, Badge, KeyValue } from "zniff/hook";
+
+export function onPreview(ctx: PreviewHookContext) {
+  const parsed = ctx.json<Record<string, unknown>>() || {};
+  const anyVal = ctx.json<any>() || {};
+  const map = new Map<string, number>();
+  const nestedMap = new Map<string, Array<number>>();
+  const picked = pick<User, "id">(u);
+  const multi = foo<A, B>(x);
+  const inlineObj = ctx.json<{ id: number; tags?: string[] }>();
+  const fnArg = make<(x: number) => boolean>((n: number) => n > 0);
+  const optCall = fn?.<string>("hi");
+  const delCall = client.delete<Record<string, unknown>>("/items/1");
+  const idxCall = fns[0]<number>(1);
+  const chainCall = getFn()<string>() as Record<string, unknown>;
+  const multiline = ctx.json<
+    Record<string, unknown>
+  >();
+  const cmp1 = a < b && c > d;
+  const cmp2 = x < y();
+  const cmp3 = count < items.length;
+  const cmp4 = a < b && c > (d + 1);
+  const cmp5 = a < b || c > (d);
+  const cmp6 = a < b ? c > (d) : false;
+  const cmp7 = foo<number>(1) < bar<number>(2);
+  const cmp8 = a < (b > c);
+  const cmp9 = a < b<number>(1);
+  const cmp10 = a < b
+  const cmp11 = d > (1);
+  const shift = a << 2;
+  const adv1 = fn<`id-${string}`>("x");
+  const adv2 = fn<readonly [string, number]>(p);
+  const adv3 = fn<keyof User>("id");
+  const adv4 = fn<typeof obj>(obj);
+  const adv5 = fn<string | null>(null);
+  const adv6 = fn<A & B>(ab);
+  const adv7 = fn<-1 | 0 | 1>(0);
+  const adv8 = fn<T extends string ? number : boolean>(v);
+  const adv9 = fn<Record<string, /* comment */ unknown>>();
+  return {
+    parsed,
+    anyVal,
+    map,
+    nestedMap,
+    picked,
+    multi,
+    inlineObj,
+    fnArg,
+    optCall,
+    delCall,
+    idxCall,
+    chainCall,
+    multiline,
+    cmp1,
+    cmp2,
+    cmp3,
+    cmp4,
+    cmp5,
+    cmp6,
+    cmp7,
+    cmp8,
+    cmp9,
+    cmp10,
+    cmp11,
+    shift,
+    adv1,
+    adv2,
+    adv3,
+    adv4,
+    adv5,
+    adv6,
+    adv7,
+    adv8,
+    adv9,
+    cards: (
+      <Section title="Summary">
+        <Badge />
+        <KeyValue label="Host" value={ctx.json<Record<string, unknown>>()?.host as string} />
+      </Section>
+    ),
+  };
+}
+"#;
+        let js = compile_tsx_program(src, TsxScriptKind::Hook).expect("transpile call generics");
+        assert!(js.contains("const parsed = ctx.json() || {};"));
+        assert!(js.contains("const anyVal = ctx.json() || {};"));
+        assert!(js.contains("const map = new Map();"));
+        assert!(js.contains("const nestedMap = new Map();"));
+        assert!(js.contains("const picked = pick(u);"));
+        assert!(js.contains("const multi = foo(x);"));
+        assert!(js.contains("const inlineObj = ctx.json();"));
+        assert!(js.contains("const fnArg = make((n) => n > 0);"));
+        assert!(js.contains("const optCall = fn?.(\"hi\");"));
+        assert!(js.contains("const delCall = client.delete(\"/items/1\");"));
+        assert!(js.contains("const idxCall = fns[0](1);"));
+        assert!(js.contains("const chainCall = getFn()() ;"));
+        assert!(js.contains("const multiline = ctx.json();"));
+        assert!(js.contains("const cmp1 = a < b && c > d;"));
+        assert!(js.contains("const cmp2 = x < y();"));
+        assert!(js.contains("const cmp3 = count < items.length;"));
+        assert!(js.contains("const cmp4 = a < b && c > (d + 1);"));
+        assert!(js.contains("const cmp5 = a < b || c > (d);"));
+        assert!(js.contains("const cmp6 = a < b ? c > (d) : false;"));
+        assert!(js.contains("const cmp7 = foo(1) < bar(2);"));
+        assert!(js.contains("const cmp8 = a < (b > c);"));
+        assert!(js.contains("const cmp9 = a < b(1);"));
+        assert!(js.contains("const cmp10 = a < b\n  const cmp11 = d > (1);"));
+        assert!(js.contains("const shift = a << 2;"));
+        assert!(js.contains("const adv1 = fn(\"x\");"));
+        assert!(js.contains("const adv2 = fn(p);"));
+        assert!(js.contains("const adv3 = fn(\"id\");"));
+        assert!(js.contains("const adv4 = fn(obj);"));
+        assert!(js.contains("const adv5 = fn(null);"));
+        assert!(js.contains("const adv6 = fn(ab);"));
+        assert!(js.contains("const adv7 = fn(0);"));
+        assert!(js.contains("const adv8 = fn(v);"));
+        assert!(js.contains("const adv9 = fn();"));
+        assert!(js.contains("__zniff_h(Section, { title: \"Summary\" }"));
+        assert!(js.contains("__zniff_h(Badge, null)"));
+        assert!(js.contains("value: (ctx.json()?.host )"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn evaluates_generic_calls_and_assertions_end_to_end_in_quickjs() {
+        let hook_src = r#"
+import type { RequestHookContext } from "zniff/hook";
+import { Section, Badge } from "zniff/hook";
+
+function pick<T, K extends keyof T>(obj: T, key: K): T[K] {
+  return obj[key];
+}
+
+export function onRequest(ctx: RequestHookContext) {
+  const parsed = ctx.json<Record<string, unknown>>() || {};
+  const anyVal = ctx.json<any>() || {};
+  const obj = parsed as Record<string, unknown>;
+  const nested = new Map<string, Array<number>>();
+  nested.set("nums", [1, 2, 3]);
+  const asNested = nested as Map<string, Array<number>>;
+  const cfg = { ok: true, count: obj.count } satisfies Record<string, unknown>;
+  const id = pick<{ id: string; count: number }, "id">(
+    anyVal as { id: string; count: number },
+    "id",
+  );
+  const y = () => 10;
+  const cmpOk = (obj.count as number < 10) && (obj.count as number > 0) && (3 < 5 && 9 > 2) && (4 < y());
+  const card = (
+    <Section title={id}>
+      <Badge />
+    </Section>
+  );
+  return {
+    id,
+    ok: cfg.ok,
+    cmpOk,
+    numsLen: asNested.get("nums")?.length ?? 0,
+    cardTag: card.tag,
+    cardTitle: card.props.title,
+  };
+}
+"#;
+        let js = compile_tsx_program(hook_src, TsxScriptKind::Hook).expect("transpile hook");
+        let rt = rquickjs::Runtime::new().expect("quickjs runtime");
+        let ctx = rquickjs::Context::full(&rt).expect("quickjs context");
+        let out: String = ctx.with(|cx| {
+            let runner = format!(
+                r#"(() => {{
+                  const Section = "Section";
+                  const Badge = "Badge";
+                  const __zniff_h = (tag, props, ...children) => ({{ tag, props, children }});
+                  {js}
+                  const res = onRequest({{ json: () => ({{ id: "u-42", count: 7 }}) }});
+                  return JSON.stringify(res);
+                }})()"#
+            );
+            cx.eval::<String, _>(runner)
+                .expect("evaluate transpiled hook JS")
+        });
+        let val: serde_json::Value = serde_json::from_str(&out).expect("parse result JSON");
+        assert_eq!(val["id"], "u-42");
+        assert_eq!(val["ok"], true);
+        assert_eq!(val["cmpOk"], true);
+        assert_eq!(val["numsLen"], 3);
+        assert_eq!(val["cardTag"], "Section");
+        assert_eq!(val["cardTitle"], "u-42");
+
+        let layout_src = r#"
+import type { LayoutContext, LayoutSpec } from "zniff/layout";
+import { Layout, Row, Col, Pane } from "zniff/layout";
+
+function identity<T>(v: T): T { return v; }
+
+export default (ctx: LayoutContext): LayoutSpec => {
+  const widths = new Map<string, number>();
+  widths.set("side", 220);
+  const w = identity<number>(ctx.width) as number;
+  const spec = (
+    <Layout name="GenericTest" footer={"bottom" as "bottom" | "top"}>
+      {w < 900 ? (
+        <Col>
+          <Pane name="flow_list" size="50%" />
+          <Pane name="detail" size="1fr" />
+        </Col>
+      ) : (
+        <Row>
+          <Pane name="sidebar" size={widths.get("side") as number} />
+          <Pane name="flow_list" size="1fr" />
+          <Pane name="detail" size="48%" />
+        </Row>
+      )}
+    </Layout>
+  ) satisfies LayoutSpec;
+  return spec;
+};
+"#;
+        let spec = crate::layout_runtime::eval_layout_tsx(
+            layout_src,
+            crate::layout_spec::LayoutContext {
+                width: 1200.0,
+                height: 800.0,
+                target: crate::layout_spec::LayoutTarget::Desktop,
+            },
+        )
+        .expect("eval layout with generics");
+        assert_eq!(spec.name, "GenericTest");
     }
 }
