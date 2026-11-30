@@ -225,19 +225,20 @@ pub(crate) struct WorkspaceInitialSnapshot {
     pub(crate) allow_denied: allow_hosts::AllowDeniedSummary,
 }
 
-pub(crate) type DetailStamp = (
-    bool,
-    u64,
-    Option<u64>,
-    Option<u64>,
-    Option<(u64, u64)>,
-    Option<u64>,
-    bool,
-    Lang,
-    (bool, bool),
-    (bool, bool),
-    u8,
-);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DetailStamp {
+    pub(crate) active_tab: u64,
+    pub(crate) selected: Option<u64>,
+    pub(crate) selected_rev: Option<u64>,
+    pub(crate) baseline_key: Option<(u64, u64)>,
+    pub(crate) baseline_rev: Option<u64>,
+    pub(crate) pretty: bool,
+    pub(crate) lang: Lang,
+    pub(crate) selected_flags: (bool, bool),
+    pub(crate) baseline_flags: (bool, bool),
+    pub(crate) diff_scope: u8,
+    pub(crate) preview_rev: u64,
+}
 
 /// Computes the change-detection stamp for the detail pane and whether `selected_now` is finished.
 pub(crate) fn compute_detail_stamp(
@@ -281,19 +282,19 @@ pub(crate) fn compute_detail_stamp(
         None => (None, (false, false)),
     };
     (
-        (
-            false,
-            active_tab_now,
-            selected_now,
+        DetailStamp {
+            active_tab: active_tab_now,
+            selected: selected_now,
             selected_rev,
-            baseline_key_now,
+            baseline_key: baseline_key_now,
             baseline_rev,
-            pretty_now,
-            lang_now,
+            pretty: pretty_now,
+            lang: lang_now,
             selected_flags,
             baseline_flags,
-            diff_scope_now,
-        ),
+            diff_scope: diff_scope_now,
+            preview_rev: controls.hub.preview_rev(),
+        },
         selected_done,
     )
 }

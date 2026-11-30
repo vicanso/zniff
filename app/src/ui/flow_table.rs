@@ -137,8 +137,8 @@ pub(crate) fn list_empty(state: EmptyFilterState) -> impl IntoElement {
             },
             move || {
                 let on_clear_primary = on_clear_primary.clone();
+                let non_http_cond = non_http_act.clone();
                 let non_http_btn = non_http_act.clone();
-                let has_hidden = non_http_btn.as_ref().is_some_and(|h| h.hidden.get() > 0);
                 view()
                     .flex_row()
                     .flex_wrap()
@@ -147,7 +147,7 @@ pub(crate) fn list_empty(state: EmptyFilterState) -> impl IntoElement {
                     .gap_2()
                     .mt_2()
                     .child(when(
-                        move || has_hidden,
+                        move || non_http_cond.as_ref().is_some_and(|h| h.hidden.get() > 0),
                         move || {
                             let hint = non_http_btn.clone().expect("non_http hint present");
                             empty_show_non_http_button(hint)

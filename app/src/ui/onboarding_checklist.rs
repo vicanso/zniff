@@ -42,11 +42,20 @@ fn is_decrypted_https_flow(flow: &session::Flow) -> bool {
 }
 
 fn is_tls_failure_flow(flow: &session::Flow) -> bool {
+    if !flow.is_failed() {
+        return false;
+    }
     let Some(err) = flow.error.as_deref() else {
         return false;
     };
-    flow.protocol == session::Protocol::Tunnel
-        || classify_error(flow.status, err) == Some(ErrorCategory::TlsTrust)
+    if is_non_actionable_notice(&err.to_ascii_lowercase()) {
+        return false;
+    }
+    match classify_error(flow.status, err) {
+        Some(ErrorCategory::TlsTrust) => true,
+        Some(ErrorCategory::NetworkUpstream | ErrorCategory::ProxyAuth) => false,
+        None => flow.protocol == session::Protocol::Tunnel && !flow.is_non_http_tunnel(),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -889,5 +898,128 @@ mod tests {
         assert_eq!(t3.total_flows, 3);
         assert!(t3.has_decrypted_https);
         assert!(t3.has_tls_error);
+    }
+
+    fn add_tunnel_flow(
+        session: &mut Session,
+        method: &str,
+        host: &str,
+        port: u16,
+        notice: Option<&str>,
+        error: Option<&str>,
+    ) -> u64 {
+        let id = session.open(FlowDraft {
+            protocol: Protocol::Tunnel,
+            method: method.into(),
+            host: host.into(),
+            path: format!(":{port}"),
+            url: format!("{host}:{port}"),
+            request_headers: vec![],
+        });
+        if let Some(n) = notice {
+            session.set_tunnel_notice(id, n);
+        }
+        if let Some(e) = error {
+            session.set_error(id, e);
+        }
+        id
+    }
+
+    #[test]
+    fn onboarding_traffic_excludes_non_http_and_bypass_passthrough_tunnels() {
+        let mut session = Session::default();
+        session.open(FlowDraft {
+            protocol: Protocol::Http11,
+            method: "GET".into(),
+            host: "api.vicanso.dev".into(),
+            path: "/health".into(),
+            url: "http://api.vicanso.dev/health".into(),
+            request_headers: vec![],
+        });
+        add_tunnel_flow(
+            &mut session,
+            "TCP",
+            "tcp.vicanso.dev",
+            9000,
+            Some(session::TUNNEL_NOTICE_NOT_TLS),
+            None,
+        );
+        add_tunnel_flow(
+            &mut session,
+            "TCP",
+            "smtp.vicanso.dev",
+            2525,
+            Some(session::TUNNEL_NOTICE_SERVER_FIRST),
+            None,
+        );
+        add_tunnel_flow(
+            &mut session,
+            "TLS",
+            "tls.vicanso.dev",
+            8443,
+            Some(session::TUNNEL_NOTICE_NON_HTTP_TLS),
+            None,
+        );
+        add_tunnel_flow(
+            &mut session,
+            "CONNECT",
+            "bypass.vicanso.dev",
+            443,
+            Some(session::TUNNEL_NOTICE_BYPASS),
+            None,
+        );
+        add_tunnel_flow(
+            &mut session,
+            "TCP",
+            "down.vicanso.dev",
+            9001,
+            None,
+            Some("隧道连接源站失败: connection refused"),
+        );
+
+        let traffic = OnboardingTraffic::from_flows(session.iter());
+        assert_eq!(traffic.total_flows, 6);
+        assert!(!traffic.has_decrypted_https);
+        assert!(!traffic.has_tls_error);
+
+        let mut input = base_input();
+        input.running = true;
+        input.traffic = traffic;
+        for lang in [Lang::Zh, Lang::En] {
+            let steps = compute_onboarding_checklist(&input, lang);
+            assert_eq!(steps[3].status, StepStatus::Waiting);
+            assert!(!steps[3].hint.contains("TLS 握手失败"));
+            assert!(!steps[3].hint.contains("TLS handshake error"));
+        }
+
+        // Genuine CONNECT TLS handshake failure still triggers has_tls_error.
+        add_tunnel_flow(
+            &mut session,
+            "CONNECT",
+            "pinned.vicanso.dev",
+            443,
+            None,
+            Some("client TLS handshake failed: unknown ca"),
+        );
+        let after_real_fail = OnboardingTraffic::from_flows(session.iter());
+        assert!(after_real_fail.has_tls_error);
+        input.traffic = after_real_fail;
+        assert_eq!(
+            compute_onboarding_checklist(&input, Lang::Zh)[3].status,
+            StepStatus::ActionRequired
+        );
+
+        // Genuine client TLS error on Http11 note also triggers has_tls_error.
+        let mut s2 = Session::default();
+        let h1_tls_err = s2.open(FlowDraft {
+            protocol: Protocol::Http11,
+            method: "CONNECT".into(),
+            host: "mtls.vicanso.dev".into(),
+            path: "/".into(),
+            url: "https://mtls.vicanso.dev:443".into(),
+            request_headers: vec![],
+        });
+        s2.set_error(h1_tls_err, "客户端 TLS 超时");
+        assert!(OnboardingTraffic::from_flows(s2.iter()).has_tls_error);
     }
 }

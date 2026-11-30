@@ -87,6 +87,7 @@ pub(crate) struct WebPreviewOverrides {
 pub struct Hub {
     session: Mutex<Session>,
     generation: AtomicU64,
+    preview_rev: AtomicU64,
     pub ca: Arc<Ca>,
     bypass_text: Mutex<String>,
     rules_text: Mutex<String>,
@@ -116,6 +117,7 @@ impl Hub {
         Ok(Self {
             session: Mutex::new(Session::default()),
             generation: AtomicU64::new(1),
+            preview_rev: AtomicU64::new(0),
             ca,
             bypass_text: Mutex::new(String::new()),
             rules_text: Mutex::new(String::new()),
@@ -236,6 +238,7 @@ impl Hub {
             if *guard != next {
                 *guard = next;
                 self.rules_rev.fetch_add(1, Ordering::Relaxed);
+                self.preview_rev.fetch_add(1, Ordering::AcqRel);
                 changed = true;
             }
         }
@@ -317,11 +320,15 @@ impl Hub {
         if let Some(id) = value.get("id").and_then(Value::as_u64)
             && let Some(hook) = value.get("hook")
         {
+            let mut preview_changed = false;
             if let Some(views_val) = hook.get("views")
                 && let Ok(views) = serde_json::from_value::<crate::hook_view_store::FlowHookViews>(
                     views_val.clone(),
                 )
             {
+                if self.hook_views.get(id) != views {
+                    preview_changed = true;
+                }
                 self.hook_views.set_all(id, views);
             }
             if let Some(preview_val) = hook.get("preview")
@@ -332,10 +339,16 @@ impl Hub {
                     .preview_overrides
                     .lock()
                     .unwrap_or_else(|err| err.into_inner());
+                if guard.get(&id) != Some(&parsed) {
+                    preview_changed = true;
+                }
                 if guard.len() >= 256 && !guard.contains_key(&id) {
                     guard.clear();
                 }
                 guard.insert(id, parsed);
+            }
+            if preview_changed {
+                self.preview_rev.fetch_add(1, Ordering::AcqRel);
             }
         }
         self.bump();
@@ -360,10 +373,15 @@ impl Hub {
         let dropped = self.with_session(|session| session.drop_cached_flow(id));
         if dropped {
             self.hook_views.drop_flow(id);
-            self.preview_overrides
+            let removed_preview = self
+                .preview_overrides
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
-                .remove(&id);
+                .remove(&id)
+                .is_some();
+            if removed_preview {
+                self.preview_rev.fetch_add(1, Ordering::AcqRel);
+            }
             self.bump();
         }
         dropped
@@ -430,6 +448,7 @@ impl Hub {
             .lock()
             .unwrap_or_else(|err| err.into_inner()) = text.to_string();
         self.rules_rev.fetch_add(1, Ordering::Relaxed);
+        self.preview_rev.fetch_add(1, Ordering::AcqRel);
         post_op(json!({"op": "set_rules", "text": text}));
     }
 
@@ -440,6 +459,7 @@ impl Hub {
             .lock()
             .unwrap_or_else(|err| err.into_inner()) = next.clone();
         self.rules_rev.fetch_add(1, Ordering::Relaxed);
+        self.preview_rev.fetch_add(1, Ordering::AcqRel);
         post_op(json!({"op": "set_rule_groups", "groups": next}));
     }
 
@@ -457,6 +477,7 @@ impl Hub {
             .unwrap_or_else(|err| err.into_inner()) =
             crate::hook_spec::sanitize_script_hooks(hooks.to_vec());
         self.rules_rev.fetch_add(1, Ordering::Relaxed);
+        self.preview_rev.fetch_add(1, Ordering::AcqRel);
     }
 
     pub fn script_hooks(&self) -> Vec<crate::hook_spec::ScriptHookConfig> {
@@ -487,10 +508,16 @@ impl Hub {
     #[allow(dead_code)]
     pub fn clear_hook_views(&self) {
         self.hook_views.clear();
-        self.preview_overrides
+        let mut guard = self
+            .preview_overrides
             .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clear();
+            .unwrap_or_else(|err| err.into_inner());
+        let had = !guard.is_empty();
+        guard.clear();
+        drop(guard);
+        if had {
+            self.preview_rev.fetch_add(1, Ordering::AcqRel);
+        }
     }
 
     pub(crate) fn preview_overrides(&self, id: u64) -> Option<WebPreviewOverrides> {
@@ -511,6 +538,10 @@ impl Hub {
         self.rules_rev.load(Ordering::Relaxed)
     }
 
+    pub fn preview_rev(&self) -> u64 {
+        self.preview_rev.load(Ordering::Acquire)
+    }
+
     pub fn rules_text(&self) -> String {
         self.rules_text
             .lock()
@@ -519,7 +550,9 @@ impl Hub {
     }
 
     pub fn set_rules_enabled(&self, enabled: bool) {
-        self.rules_on.store(enabled, Ordering::Relaxed);
+        if self.rules_on.swap(enabled, Ordering::Relaxed) != enabled {
+            self.preview_rev.fetch_add(1, Ordering::AcqRel);
+        }
         post_op(json!({"op": "set_rules_enabled", "on": enabled}));
     }
 
@@ -739,10 +772,18 @@ impl Hub {
     pub fn clear_session(&self) {
         self.with_session(|session| session.clear());
         self.hook_views.clear();
-        self.preview_overrides
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clear();
+        let had_preview = {
+            let mut guard = self
+                .preview_overrides
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            let had = !guard.is_empty();
+            guard.clear();
+            had
+        };
+        if had_preview {
+            self.preview_rev.fetch_add(1, Ordering::AcqRel);
+        }
         self.in_flight_details
             .lock()
             .unwrap_or_else(|err| err.into_inner())
@@ -755,10 +796,18 @@ impl Hub {
         let cleared = self.with_session(|session| session.clear_with_undo());
         if cleared > 0 {
             self.hook_views.clear();
-            self.preview_overrides
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .clear();
+            let had_preview = {
+                let mut guard = self
+                    .preview_overrides
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                let had = !guard.is_empty();
+                guard.clear();
+                had
+            };
+            if had_preview {
+                self.preview_rev.fetch_add(1, Ordering::AcqRel);
+            }
             self.in_flight_details
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
@@ -805,10 +854,18 @@ impl Hub {
         });
         if let Some(keep) = keep {
             self.hook_views.retain_ids(&keep);
-            self.preview_overrides
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .retain(|id, _| keep.contains(id));
+            let preview_changed = {
+                let mut guard = self
+                    .preview_overrides
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                let before = guard.len();
+                guard.retain(|id, _| keep.contains(id));
+                guard.len() != before
+            };
+            if preview_changed {
+                self.preview_rev.fetch_add(1, Ordering::AcqRel);
+            }
             self.bump();
             post_op(json!({"op": "clear_unpinned"}));
         }
@@ -952,6 +1009,7 @@ impl Hub {
             .unwrap_or_else(|err| err.into_inner()) = next_rules.to_string();
         self.rules_on.store(true, Ordering::Relaxed);
         self.rules_rev.fetch_add(1, Ordering::Relaxed);
+        self.preview_rev.fetch_add(1, Ordering::AcqRel);
         self.bump();
     }
 

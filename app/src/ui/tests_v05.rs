@@ -7712,3 +7712,491 @@ async fn non_http_visibility_toggle_hides_by_default_and_toggles_cleanly_zh_en()
         assert!(saved_config().show_non_http);
     }
 }
+
+#[test]
+fn non_http_visibility_empty_state_button_reacts_with_active_filter_zh_en() {
+    #[component]
+    fn EmptyStateFilterReactiveHarness() -> impl IntoElement {
+        let lang = TEST_LANG.with(Cell::get);
+        provide_base_contexts(lang);
+        let eff_filter = signal("host:tcp.vicanso.dev".to_string());
+        let main_filter = signal("host:tcp.vicanso.dev".to_string());
+        let filter_enabled = signal(true);
+        let list_filter = signal(String::new());
+        let diagnosis = signal(EmptyFilterDiagnosis::default());
+        let hidden = signal(0_usize);
+        let show_clicks = signal(0_usize);
+
+        view()
+            .w(px(640.0))
+            .h(px(420.0))
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(
+                        button()
+                            .on_press(move |_: &()| hidden.set(2))
+                            .child(text("SET_HIDDEN_2")),
+                    )
+                    .child(
+                        button()
+                            .on_press(move |_: &()| hidden.set(0))
+                            .child(text("SET_HIDDEN_0")),
+                    )
+                    .child(text(move || {
+                        format!(
+                            "EMPTY|filter={}|hidden={}|clicks={}",
+                            eff_filter.get(),
+                            hidden.get(),
+                            show_clicks.get()
+                        )
+                    })),
+            )
+            .child(list_empty(EmptyFilterState {
+                effective_filter: eff_filter,
+                main_filter,
+                filter_enabled,
+                list_filter,
+                diagnosis,
+                running: signal(true),
+                non_http: Some(NonHttpEmptyHint {
+                    hidden,
+                    on_show: Rc::new(move || show_clicks.update(|n| *n += 1)),
+                }),
+                on_clear_primary: None,
+            }))
+    }
+
+    for lang in [Lang::Zh, Lang::En] {
+        TEST_LANG.set(lang);
+        let (mut core, mut tree) =
+            mount::<EmptyStateFilterReactiveHarness>(Size::new(px(640.0), px(420.0)));
+        let clear_lbl = t(lang, "清空过滤", "Clear filter");
+        let show_btn_2 = match lang {
+            Lang::Zh => "显示非 HTTP（2）",
+            Lang::En => "Show Non-HTTP (2)",
+        };
+        let show_prefix = t(lang, "显示非 HTTP", "Show Non-HTTP");
+
+        // Dirty initial state: non-empty filter is ALREADY active while hidden == 0.
+        assert!(tree.has_text("EMPTY|filter=host:tcp.vicanso.dev|hidden=0|clicks=0"));
+        assert!(tree.has_text(clear_lbl));
+        assert!(!tree.has_text_containing(show_prefix));
+
+        // 0 -> 2 while filter stays active: button dynamically appears and handles clicks.
+        assert!(tree.press_text(&mut core, "SET_HIDDEN_2"));
+        assert!(tree.has_text("EMPTY|filter=host:tcp.vicanso.dev|hidden=2|clicks=0"));
+        assert!(
+            tree.has_text(show_btn_2),
+            "expected '{show_btn_2}' in {lang:?}; texts={:?}",
+            tree.all_live_texts()
+        );
+        assert!(tree.press_text(&mut core, show_btn_2));
+        assert!(tree.has_text("EMPTY|filter=host:tcp.vicanso.dev|hidden=2|clicks=1"));
+
+        // 2 -> 0 while filter stays active: button hides cleanly while Clear filter remains.
+        assert!(tree.press_text(&mut core, "SET_HIDDEN_0"));
+        assert!(tree.has_text("EMPTY|filter=host:tcp.vicanso.dev|hidden=0|clicks=1"));
+        assert!(!tree.has_text_containing(show_prefix));
+        assert!(tree.has_text(clear_lbl));
+    }
+}
+
+fn seed_onboarding_passthrough_tunnels(controls: &Controls) {
+    controls.hub.with_session(|s| {
+        for (method, host, port, notice) in [
+            (
+                "TCP",
+                "tcp.vicanso.dev",
+                9000,
+                session::TUNNEL_NOTICE_NOT_TLS,
+            ),
+            (
+                "TLS",
+                "tls.vicanso.dev",
+                8443,
+                session::TUNNEL_NOTICE_NON_HTTP_TLS,
+            ),
+            (
+                "CONNECT",
+                "bypass.vicanso.dev",
+                443,
+                session::TUNNEL_NOTICE_BYPASS,
+            ),
+        ] {
+            let id = s.open(session::FlowDraft {
+                protocol: session::Protocol::Tunnel,
+                method: method.into(),
+                host: host.into(),
+                path: format!(":{port}"),
+                url: format!("{host}:{port}"),
+                request_headers: vec![],
+            });
+            s.set_tunnel_notice(id, notice);
+        }
+    });
+}
+
+#[test]
+fn onboarding_checklist_ignores_non_http_passthrough_tunnels_until_tls_error_zh_en() {
+    #[component]
+    fn OnboardingTunnelHarness() -> impl IntoElement {
+        let lang = TEST_LANG.with(Cell::get);
+        provide_base_contexts(lang);
+        let controls = make_controls("onboarding-tunnel-ui");
+        let profiles = make_profiles();
+        let traffic = signal(OnboardingTraffic::default());
+        let c_http = controls.clone();
+        let c_pass = controls.clone();
+        let c_fail = controls.clone();
+        let sync_traffic = move |c: &Controls| {
+            traffic.set(
+                c.hub
+                    .with_session(|s| OnboardingTraffic::from_flows(s.iter())),
+            );
+        };
+
+        view()
+            .w(px(640.0))
+            .h(px(560.0))
+            .flex_col()
+            .gap_2()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(
+                        button()
+                            .on_press(move |_: &()| {
+                                c_http.hub.with_session(|s| {
+                                    s.open(session::FlowDraft {
+                                        protocol: session::Protocol::Http11,
+                                        method: "GET".into(),
+                                        host: "api.vicanso.dev".into(),
+                                        path: "/ok".into(),
+                                        url: "http://api.vicanso.dev/ok".into(),
+                                        request_headers: vec![],
+                                    });
+                                });
+                                sync_traffic(&c_http);
+                            })
+                            .child(text("ADD_HTTP")),
+                    )
+                    .child(
+                        button()
+                            .on_press(move |_: &()| {
+                                seed_onboarding_passthrough_tunnels(&c_pass);
+                                sync_traffic(&c_pass);
+                            })
+                            .child(text("ADD_PASSTHROUGH")),
+                    )
+                    .child(
+                        button()
+                            .on_press(move |_: &()| {
+                                c_fail.hub.with_session(|s| {
+                                    let id = s.open(session::FlowDraft {
+                                        protocol: session::Protocol::Tunnel,
+                                        method: "CONNECT".into(),
+                                        host: "pinned.vicanso.dev".into(),
+                                        path: ":443".into(),
+                                        url: "https://pinned.vicanso.dev:443".into(),
+                                        request_headers: vec![],
+                                    });
+                                    s.set_error(id, "client TLS handshake failed: unknown ca");
+                                });
+                                sync_traffic(&c_fail);
+                            })
+                            .child(text("ADD_TLS_FAIL")),
+                    ),
+            )
+            .child(onboarding_checklist(&OnboardingProps {
+                controls,
+                running: signal(true),
+                listen: signal("127.0.0.1:8877".into()),
+                ca_ui: make_ca_signals(false),
+                use_system_proxy: signal(false),
+                adb_count: signal(0),
+                flow_total: signal(1),
+                onboarding_traffic: traffic,
+                compose: make_compose(),
+                selected: signal(None),
+                profiles,
+                install_ca: Rc::new(|| {}),
+                toggle_system_proxy: Rc::new(|| {}),
+                qr_open: signal(false),
+                pending_qr: signal(false),
+            }))
+    }
+
+    for lang in [Lang::Zh, Lang::En] {
+        TEST_LANG.set(lang);
+        let (mut core, mut tree) =
+            mount::<OnboardingTunnelHarness>(Size::new(px(640.0), px(560.0)));
+        let tls_warn = t(lang, "检测到 TLS 握手失败", "TLS handshake error");
+        assert!(tree.press_text(&mut core, "ADD_HTTP"));
+        assert!(!tree.has_text_containing(tls_warn));
+        assert!(tree.press_text(&mut core, "ADD_PASSTHROUGH"));
+        assert!(!tree.has_text_containing(tls_warn));
+        assert!(tree.press_text(&mut core, "ADD_TLS_FAIL"));
+        assert!(tree.has_text_containing(tls_warn));
+    }
+}
+
+#[derive(Clone)]
+struct PreviewStampTestState {
+    controls: Arc<Controls>,
+    id_a: u64,
+    id_b: u64,
+}
+
+thread_local! {
+    static PREVIEW_STAMP_ST: RefCell<Option<PreviewStampTestState>> = const { RefCell::new(None) };
+}
+
+#[component]
+fn PreviewStampRefreshHarness() -> impl IntoElement {
+    let lang = TEST_LANG.with(Cell::get);
+    provide_base_contexts(lang);
+    let st = PREVIEW_STAMP_ST.with(|slot| slot.borrow().as_ref().unwrap().clone());
+    let selected = signal(None::<u64>);
+    let shown = make_shown("", None, "");
+    let publish_count = signal(0_usize);
+    let (init_stamp, _) = compute_detail_stamp(
+        &st.controls,
+        LIVE_TAB_ID,
+        None,
+        None,
+        shown.pretty.get_untracked(),
+        lang,
+        shown.diff_scope.get_untracked(),
+    );
+    let seen_stamp = stored(init_stamp);
+    let run_tick: Rc<dyn Fn()> = Rc::new({
+        let controls = st.controls.clone();
+        move || {
+            let sel_now = selected.get_untracked();
+            let (stamp, _) = compute_detail_stamp(
+                &controls,
+                LIVE_TAB_ID,
+                sel_now,
+                None,
+                shown.pretty.get_untracked(),
+                lang,
+                shown.diff_scope.get_untracked(),
+            );
+            if stamp != seen_stamp.get() {
+                seen_stamp.replace(stamp);
+                publish_count.update(|n| *n += 1);
+                publish_detail_for_controls(&shown, &controls, sel_now, lang, None);
+            }
+        }
+    });
+    let (tick_a, tick_b, tick_only, tick_noise) = (
+        Rc::clone(&run_tick),
+        Rc::clone(&run_tick),
+        Rc::clone(&run_tick),
+        Rc::clone(&run_tick),
+    );
+    let noise_controls = st.controls.clone();
+    let (id_a, id_b) = (st.id_a, st.id_b);
+
+    view()
+        .w(px(900.0))
+        .h(px(640.0))
+        .flex_col()
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .child(
+                    button()
+                        .on_press(move |_: &()| {
+                            selected.set(Some(id_a));
+                            tick_a();
+                        })
+                        .child(text("SELECT_A")),
+                )
+                .child(
+                    button()
+                        .on_press(move |_: &()| tick_only())
+                        .child(text("TICK")),
+                )
+                .child(
+                    button()
+                        .on_press(move |_: &()| {
+                            seed_http_flow(
+                                &noise_controls,
+                                "noise.vicanso.dev",
+                                "/health",
+                                200,
+                                br#"{"noise":true}"#,
+                            );
+                            tick_noise();
+                        })
+                        .child(text("NOISE_TICK")),
+                )
+                .child(
+                    button()
+                        .on_press(move |_: &()| {
+                            selected.set(Some(id_b));
+                            tick_b();
+                        })
+                        .child(text("SELECT_B")),
+                ),
+        )
+        .child(hook_preview_cards(shown.hook_cards))
+        .child(text(move || {
+            format!(
+                "HUD|sel={:?}|pubs={}|note={}|body={}",
+                selected.get(),
+                publish_count.get(),
+                shown.response_note.get(),
+                shown.response_body.get().contains("vicanso_decoded_ok"),
+            )
+        }))
+}
+
+async fn spawn_preview_stub_server() -> (u16, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0_u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let payload = r#"{"body":{"marker":"vicanso_decoded_ok"},"note":"StampRefreshOk"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (port, handle)
+}
+
+fn setup_preview_stamp_fixture(idx: usize, port: u16) -> (Arc<Controls>, u64, u64) {
+    let tag = if idx == 0 {
+        "preview-stamp-zh"
+    } else {
+        "preview-stamp-en"
+    };
+    let controls = make_controls(tag);
+    // Distinct rules_rev per iteration avoids sharing process-wide preview_cache entries.
+    for _ in 0..(20 + idx) {
+        controls.hub.set_rules("");
+    }
+    controls.hub.set_rules(&format!(
+        "hook api.vicanso.dev/api/hook-demo http://127.0.0.1:{port}/dec res mode=preview timeout=1500ms"
+    ));
+    controls.hub.set_rules_enabled(true);
+    let body_a = if idx == 0 {
+        br#"{"encrypted_payload":"vicanso_stamp_refresh_case_zh_01"}"#.as_slice()
+    } else {
+        br#"{"encrypted_payload":"vicanso_stamp_refresh_case_en_002"}"#.as_slice()
+    };
+    let id_a = seed_http_flow(&controls, "api.vicanso.dev", "/api/hook-demo", 200, body_a);
+    let id_b = seed_http_flow(
+        &controls,
+        "plain.vicanso.dev",
+        "/plain",
+        200,
+        br#"{"ok":true}"#,
+    );
+    (controls, id_a, id_b)
+}
+
+async fn wait_preview_rev_gt(controls: &Controls, rev_before: u64) {
+    for _ in 0..100 {
+        if controls.hub.preview_rev() > rev_before {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("preview_rev did not increment after preview hook resolved");
+}
+
+#[tokio::test]
+async fn preview_completion_bumps_detail_stamp_and_republishes_without_reselecting_zh_en() {
+    let (port, server) = spawn_preview_stub_server().await;
+
+    for (idx, lang) in [Lang::Zh, Lang::En].into_iter().enumerate() {
+        TEST_LANG.set(lang);
+        let (controls, id_a, id_b) = setup_preview_stamp_fixture(idx, port);
+        PREVIEW_STAMP_ST.with(|slot| {
+            *slot.borrow_mut() = Some(PreviewStampTestState {
+                controls: controls.clone(),
+                id_a,
+                id_b,
+            });
+        });
+
+        let (mut core, mut tree) =
+            mount::<PreviewStampRefreshHarness>(Size::new(px(900.0), px(640.0)));
+        let rev_before = controls.hub.preview_rev();
+        let (stamp_before, _) =
+            compute_detail_stamp(&controls, LIVE_TAB_ID, Some(id_a), None, true, lang, 0);
+
+        assert!(tree.press_text(&mut core, "SELECT_A"));
+        let pending_note = t(
+            lang,
+            "正在执行 hook 预览解码…",
+            "Running hook preview decode…",
+        );
+        assert!(
+            tree.has_text(&format!(
+                "HUD|sel=Some({id_a})|pubs=1|note={pending_note}|body=false"
+            )),
+            "initial select in {lang:?} should show pending preview note; texts={:?}",
+            tree.all_live_texts()
+        );
+
+        // Wait purely on Hub::preview_rev() without touching selection or calling preview_hook_body.
+        wait_preview_rev_gt(&controls, rev_before).await;
+        let (stamp_after, _) =
+            compute_detail_stamp(&controls, LIVE_TAB_ID, Some(id_a), None, true, lang, 0);
+        assert_ne!(stamp_before, stamp_after);
+
+        // Next tick re-publishes detail automatically without changing selection.
+        // If a parallel test cleared global preview_cache right before TICK, one extra wait+tick settles it.
+        let ready_prefix = t(lang, "hook 预览解码", "Decoded by hook preview");
+        let mut expected_pubs = 2_usize;
+        assert!(tree.press_text(&mut core, "TICK"));
+        if tree.has_text_containing(pending_note) {
+            let rev_retry = controls.hub.preview_rev();
+            wait_preview_rev_gt(&controls, rev_retry).await;
+            expected_pubs += 1;
+            assert!(tree.press_text(&mut core, "TICK"));
+        }
+        let expected_ready = format!(
+            "HUD|sel=Some({id_a})|pubs={expected_pubs}|note={ready_prefix} · StampRefreshOk|body=true"
+        );
+        assert!(
+            tree.has_text(&expected_ready),
+            "detail in {lang:?} must auto-refresh to decoded preview; expected={expected_ready} texts={:?}",
+            tree.all_live_texts()
+        );
+        assert!(!tree.has_text_containing(pending_note));
+
+        // Unrelated steady-state traffic bumps generation, NOT preview_rev -> zero extra re-publishes.
+        let gen_before = controls.hub.generation();
+        let preview_rev_before = controls.hub.preview_rev();
+        assert!(tree.press_text(&mut core, "NOISE_TICK"));
+        assert!(controls.hub.generation() > gen_before);
+        assert_eq!(controls.hub.preview_rev(), preview_rev_before);
+        assert!(tree.has_text(&expected_ready));
+
+        // A -> B transition clears preview note & decoded body cleanly.
+        assert!(tree.press_text(&mut core, "SELECT_B"));
+        assert!(tree.has_text(&format!(
+            "HUD|sel=Some({id_b})|pubs={}|note=|body=false",
+            expected_pubs + 1
+        )));
+    }
+    server.abort();
+}

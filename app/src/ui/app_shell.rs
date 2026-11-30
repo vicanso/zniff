@@ -592,15 +592,6 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
     let tls_burst_tick = tls_failure_burst;
     let tls_dismissed_tick = tls_banner_dismissed;
     let shown_tick = shown;
-    if initial_snapshot.selected.is_some() {
-        publish_detail_for_controls(
-            &shown_tick,
-            &controls_tick,
-            initial_snapshot.selected,
-            initial_lang,
-            initial_snapshot.baseline,
-        );
-    }
     let (initial_detail_stamp, _) = compute_detail_stamp(
         &controls_tick,
         initial_snapshot.active_tab,
@@ -610,6 +601,15 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
         initial_lang,
         shown_tick.diff_scope.get_untracked(),
     );
+    if initial_snapshot.selected.is_some() {
+        publish_detail_for_controls(
+            &shown_tick,
+            &controls_tick,
+            initial_snapshot.selected,
+            initial_lang,
+            initial_snapshot.baseline,
+        );
+    }
     let seen_gen = stored(initial_snapshot.generation);
     let seen_filter = stored(initial_effective_filter);
     let seen_setup_filter = stored(initial_filter);
@@ -1362,22 +1362,26 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
             lang_now,
             shown_tick.diff_scope.get(),
         );
-        let baseline_key_now = detail_stamp.4;
         if detail_stamp != seen_detail_stamp.get() || spill_expired {
             let prev = seen_detail_stamp.get();
-            let view_changed = prev.1 != active_tab_now
-                || prev.2 != selected_now
-                || prev.4 != baseline_key_now
-                || prev.6 != pretty_now
-                || prev.7 != lang_now
-                || prev.8 != detail_stamp.8
-                || prev.9 != detail_stamp.9;
+            let view_changed = prev.active_tab != detail_stamp.active_tab
+                || prev.selected != detail_stamp.selected
+                || prev.baseline_key != detail_stamp.baseline_key
+                || prev.pretty != detail_stamp.pretty
+                || prev.lang != detail_stamp.lang
+                || prev.selected_flags != detail_stamp.selected_flags
+                || prev.baseline_flags != detail_stamp.baseline_flags
+                || prev.diff_scope != detail_stamp.diff_scope
+                || prev.preview_rev != detail_stamp.preview_rev;
             let streaming = selected_now.is_some() && !selected_done;
             let due = clock::elapsed(detail_hold.get()) >= Duration::from_millis(200);
             if !streaming || view_changed || spill_expired || due {
                 seen_detail_stamp.replace(detail_stamp);
                 detail_hold.replace(clock::now());
-                if prev.1 != active_tab_now || prev.2 != selected_now || prev.6 != pretty_now {
+                if prev.active_tab != detail_stamp.active_tab
+                    || prev.selected != detail_stamp.selected
+                    || prev.pretty != detail_stamp.pretty
+                {
                     reset_body_offsets(shown_tick);
                 }
                 publish_detail_for_controls(

@@ -14,6 +14,7 @@ pub(super) type PlainPoolMap = HashMap<(String, u16), Vec<(u64, TcpStream)>>;
 pub struct Hub {
     pub(super) session: Arc<Mutex<Session>>,
     pub(super) generation: Arc<AtomicU64>,
+    pub(super) preview_rev: Arc<AtomicU64>,
     pub(super) state_tx: watch::Sender<u64>,
     /// Milliseconds since [`body_clock`] of the last streaming UI bump.
     pub(super) body_touch_ms: AtomicU64,
@@ -175,6 +176,7 @@ impl Hub {
         Ok(Self {
             session: Arc::new(Mutex::new(Session::default())),
             generation: Arc::new(AtomicU64::new(1)),
+            preview_rev: Arc::new(AtomicU64::new(0)),
             state_tx,
             body_touch_ms: AtomicU64::new(0),
             ca,
@@ -631,6 +633,7 @@ impl Hub {
             .lock()
             .unwrap_or_else(|err| err.into_inner()) = attributed;
         self.rules_rev.fetch_add(1, Ordering::Relaxed);
+        self.preview_rev.fetch_add(1, Ordering::AcqRel);
         if origin_rules_changed {
             self.invalidate_origin_pools();
         }
@@ -710,6 +713,11 @@ impl Hub {
         self.rules_rev.load(Ordering::Relaxed)
     }
 
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    pub fn preview_rev(&self) -> u64 {
+        self.preview_rev.load(Ordering::Acquire)
+    }
+
     pub fn rules_text(&self) -> String {
         self.rules_text
             .lock()
@@ -720,6 +728,7 @@ impl Hub {
     pub fn set_rules_enabled(&self, enabled: bool) {
         let prev = self.apply_rules.swap(enabled, Ordering::Relaxed);
         if prev != enabled {
+            self.preview_rev.fetch_add(1, Ordering::AcqRel);
             let has_origin_dial_rules = self
                 .rules
                 .lock()

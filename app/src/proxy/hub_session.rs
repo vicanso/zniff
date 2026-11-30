@@ -507,8 +507,10 @@ impl Hub {
     ) -> Option<crate::webhook::PreviewLookup> {
         let input = self.preview_spawn_input(flow, is_response)?;
         let gen_arc = Arc::clone(&self.generation);
+        let preview_rev_arc = Arc::clone(&self.preview_rev);
         let tx = self.state_tx.clone();
         Some(crate::webhook::lookup_or_spawn_preview(input, move || {
+            preview_rev_arc.fetch_add(1, Ordering::AcqRel);
             gen_arc.fetch_add(1, Ordering::Relaxed);
             tx.send_modify(|v| *v = v.wrapping_add(1));
         }))
