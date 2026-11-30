@@ -80,6 +80,7 @@ pub(super) async fn hold_hyper_response(
                 .headers
                 .unwrap_or_else(|| header_pairs(&parts.headers));
             let replaced_body = decision.body.is_some();
+            let had_original_body = !bytes.is_empty();
             let body = decision.body.unwrap_or_else(|| bytes.to_vec());
             if replaced_body {
                 headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-encoding"));
@@ -91,6 +92,9 @@ pub(super) async fn hold_hyper_response(
             headers.push(("Content-Length".into(), body.len().to_string()));
             if replaced_body {
                 hub.replace_response(id, status, headers.clone(), body.clone());
+                if !had_original_body && !body.is_empty() {
+                    hub.add_transfer(id, Direction::Response, body.len() as u64);
+                }
             } else {
                 hub.replace_response_head(id, status, headers.clone());
             }
@@ -485,7 +489,9 @@ pub(super) fn synthetic_headers(
     body: Vec<u8>,
 ) -> Result<Response<RecordingBody<Incoming>>> {
     hub.set_response(id, status.as_u16(), headers.clone(), None);
-    hub.append_body(id, Direction::Response, &body);
+    if !body.is_empty() {
+        hub.record_chunk(id, Direction::Response, body.len() as u64, &body, None);
+    }
     hub.mark_finished(id);
     response_from_headers(status.as_u16(), &headers, &body)
 }

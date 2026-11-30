@@ -159,7 +159,7 @@ pub(crate) fn project_rows(
         } else if flow.protocol == session::Protocol::Tunnel {
             flow.transfer_bytes() as u64
         } else {
-            flow.response_bytes
+            flow.res_bytes() as u64
         };
         let gap_nanos = previous
             .and_then(|prev| flow.started.duration_since(prev).ok())
@@ -312,5 +312,107 @@ pub(crate) fn status_sort_rank(row: &RowLine) -> (u8, u16) {
         (None, true, _) => (1, u16::MAX),
         (None, false, true) => (2, u16::MAX),
         (None, false, false) => (3, u16::MAX),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open_http(session: &mut session::Session, host: &str, path: &str) -> u64 {
+        session.open(session::FlowDraft {
+            protocol: session::Protocol::Http11,
+            method: "GET".into(),
+            host: host.into(),
+            path: path.into(),
+            url: format!("http://{host}{path}"),
+            request_headers: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn row_projection_uses_res_bytes_fallback_for_inline_spilled_wire_and_tunnel() {
+        let mut session = session::Session::with_spill_limits(
+            64,
+            1024 * 1024,
+            2,
+            std::time::Duration::from_secs(60),
+        );
+
+        // 1. Inline synthetic/imported response without wire response_bytes still reports body size.
+        let inline_id = open_http(&mut session, "api.vicanso.dev", "/api/map-target");
+        let inline_payload = br#"{"mock":true,"source":"map-local","n":42}"#;
+        assert_eq!(inline_payload.len(), 41);
+        session.set_response(inline_id, 202, Vec::new(), None);
+        session.append_body(inline_id, session::Direction::Response, inline_payload);
+        session.mark_finished(inline_id);
+        assert_eq!(session.get(inline_id).unwrap().response_bytes, 0);
+
+        // 2. Spilled response without wire response_bytes still reports spilled payload size.
+        let spilled_id = open_http(&mut session, "static.vicanso.dev", "/assets/app.js");
+        let spilled_payload = vec![b'x'; 2048];
+        session.set_response(spilled_id, 200, Vec::new(), None);
+        session.append_body(spilled_id, session::Direction::Response, &spilled_payload);
+        session.mark_finished(spilled_id);
+        let spilled_flow = session.get(spilled_id).unwrap();
+        assert_eq!(spilled_flow.response_bytes, 0);
+        assert!(spilled_flow.response_body.is_empty());
+        assert!(spilled_flow.response_spill.is_some());
+
+        // 3. Compressed HTTP response with wire response_bytes preserves wire size over decoded len.
+        let wire_id = open_http(&mut session, "api.vicanso.dev", "/api/gzip");
+        session.set_response(wire_id, 200, Vec::new(), None);
+        session.add_transfer(wire_id, session::Direction::Response, 200);
+        session.append_body(wire_id, session::Direction::Response, &vec![b'a'; 1000]);
+        session.mark_finished(wire_id);
+
+        // 4. Tunnel uses bidirectional transfer_bytes().
+        let tunnel_id = session.open(session::FlowDraft {
+            protocol: session::Protocol::Tunnel,
+            method: "TCP".into(),
+            host: "tcp.vicanso.dev".into(),
+            path: "tcp.vicanso.dev:9000".into(),
+            url: "tcp://tcp.vicanso.dev:9000".into(),
+            request_headers: Vec::new(),
+        });
+        session.add_transfer(tunnel_id, session::Direction::Request, 5200);
+        session.add_transfer(tunnel_id, session::Direction::Response, 5400);
+        session.mark_finished(tunnel_id);
+
+        // 5. Marker always reports 0 size and empty text.
+        let marker_id = session.add_marker("checkpoint");
+
+        let matched = vec![
+            (inline_id, None),
+            (spilled_id, None),
+            (wire_id, None),
+            (tunnel_id, None),
+            (marker_id, None),
+        ];
+        let mut cache = RowCache::new(Lang::Zh);
+        let rows = project_rows(
+            &session,
+            &matched,
+            Lang::Zh,
+            None,
+            EffectivePathDisplay::PathOnly,
+            &mut cache,
+        );
+        assert_eq!(rows.len(), 5);
+
+        assert_eq!(rows[0].size_bytes, 41);
+        assert_eq!(rows[0].size, "41 B");
+
+        assert_eq!(rows[1].size_bytes, 2048);
+        assert_eq!(rows[1].size, "2.0 KB");
+
+        assert_eq!(rows[2].size_bytes, 200);
+        assert_eq!(rows[2].size, "200 B");
+
+        assert_eq!(rows[3].size_bytes, 10_600);
+        assert_eq!(rows[3].size, "10.4 KB");
+
+        assert_eq!(rows[4].size_bytes, 0);
+        assert!(rows[4].size.is_empty());
     }
 }

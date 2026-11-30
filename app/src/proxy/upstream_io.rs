@@ -504,7 +504,7 @@ where
     }
     hub.set_response(id, status, recorded, None);
     if !omit_body && !body.is_empty() {
-        hub.append_body(id, Direction::Response, body);
+        hub.record_chunk(id, Direction::Response, body.len() as u64, body, None);
     }
     hub.mark_finished(id);
     Ok(())
@@ -562,6 +562,9 @@ where
     ));
     origin.write_all(outbound.as_bytes()).await?;
     write_all_throttled(&mut origin, body, throttle_up_bps).await?;
+    if !body.is_empty() && hub.with_session(|s| s.get(id).is_some_and(|f| f.request_bytes == 0)) {
+        hub.add_transfer(id, Direction::Request, body.len() as u64);
+    }
     let (mut resp_bytes, mut resp_rest) = read_header_block(&mut origin).await?;
     let mut resp = parse_head(&resp_bytes)?;
     let (mut status, mut reason) = status_and_reason(&resp.start);
@@ -680,6 +683,9 @@ where
                 });
                 resp_headers.push(("Content-Length".into(), next.len().to_string()));
                 hub.replace_response(id, status, resp_headers.clone(), next.clone());
+                if !next.is_empty() {
+                    hub.add_transfer(id, Direction::Response, next.len() as u64);
+                }
                 write_bytes(
                     client,
                     status,
@@ -767,6 +773,7 @@ where
                 }
                 let mut next_headers = decision.headers.unwrap_or(resp_headers);
                 let replaced_body = decision.body.is_some();
+                let had_original_body = !resp_body.is_empty();
                 let next_body = decision.body.unwrap_or(resp_body);
                 if replaced_body {
                     next_headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-encoding"));
@@ -777,6 +784,9 @@ where
                 let reason = reason_phrase(status);
                 if replaced_body {
                     hub.replace_response(id, status, next_headers.clone(), next_body.clone());
+                    if !had_original_body && !next_body.is_empty() {
+                        hub.add_transfer(id, Direction::Response, next_body.len() as u64);
+                    }
                 } else {
                     hub.replace_response_head(id, status, next_headers.clone());
                 }

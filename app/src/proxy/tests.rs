@@ -7864,3 +7864,291 @@ async fn fragmented_http1_over_tls_stays_http11_not_tunnel() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+async fn send_proxy_http_raw(proxy_addr: SocketAddr, req: &[u8]) -> String {
+    let mut client = TcpStream::connect(proxy_addr).await.unwrap();
+    client.write_all(req).await.unwrap();
+    let mut resp = Vec::new();
+    timeout(Duration::from_secs(5), client.read_to_end(&mut resp))
+        .await
+        .unwrap()
+        .unwrap();
+    String::from_utf8_lossy(&resp).into_owned()
+}
+
+async fn send_proxy_https_h1(proxy_addr: SocketAddr, ca: &Ca, host: &str, req: &[u8]) -> String {
+    let mut sock = TcpStream::connect(proxy_addr).await.unwrap();
+    let connect = format!("CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n");
+    sock.write_all(connect.as_bytes()).await.unwrap();
+    read_http_head(&mut sock).await;
+    let mut roots = RootCertStore::empty();
+    roots.add(ca.cert_der()).unwrap();
+    let mut client_cfg = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    client_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let connector = TlsConnector::from(Arc::new(client_cfg));
+    let mut tls = connector
+        .connect(ServerName::try_from(host.to_string()).unwrap(), sock)
+        .await
+        .unwrap();
+    tls.write_all(req).await.unwrap();
+    tls.flush().await.unwrap();
+    let resp = read_h1_message(&mut tls).await;
+    String::from_utf8_lossy(&resp).into_owned()
+}
+
+fn hydrated_flows(hub: &Hub) -> Vec<crate::session::Flow> {
+    hub.with_session(|s| {
+        s.flows()
+            .into_iter()
+            .filter_map(|f| s.hydrated(f.id))
+            .collect()
+    })
+}
+
+#[tokio::test]
+async fn map_local_http_file_and_static_dir_record_response_bytes() {
+    let dir =
+        std::env::temp_dir().join(format!("zniff-map-local-http-size-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let dist = dir.join("dist");
+    std::fs::create_dir_all(dist.join("js")).unwrap();
+    let json_payload = br#"{"mock":true,"source":"map-local","n":42}"#;
+    assert_eq!(json_payload.len(), 41);
+    let js_payload = b"export const version = 42;\n";
+    let html_payload = b"<h1>static.vicanso.dev</h1>";
+    let json_file = dir.join("map-target.json");
+    std::fs::write(&json_file, json_payload).unwrap();
+    std::fs::write(dist.join("js/app.js"), js_payload).unwrap();
+    std::fs::write(dist.join("index.html"), html_payload).unwrap();
+
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(Hub::new(ca).unwrap());
+    hub.set_rules(&format!(
+        "map-local api.vicanso.dev/api/map-target \"{}\" status=202\n\
+         map-local api.vicanso.dev/api/empty status=204\n\
+         map-local static.vicanso.dev/assets \"{}\"\n\
+         cors api.vicanso.dev\n\
+         block api.vicanso.dev/api/blocked 403\n",
+        json_file.display(),
+        dist.display(),
+    ));
+    let proxy = listen().await.unwrap();
+    let proxy_addr = proxy.local_addr().unwrap();
+    serve_proxy(proxy, Arc::clone(&hub));
+
+    let requests: &[(&[u8], &str)] = &[
+        (
+            b"GET http://api.vicanso.dev/api/map-target HTTP/1.1\r\nHost: api.vicanso.dev\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 202",
+        ),
+        (
+            b"GET http://static.vicanso.dev/assets/js/app.js HTTP/1.1\r\nHost: static.vicanso.dev\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200",
+        ),
+        (
+            b"GET http://static.vicanso.dev/assets/ HTTP/1.1\r\nHost: static.vicanso.dev\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200",
+        ),
+        (
+            b"GET http://api.vicanso.dev/api/empty HTTP/1.1\r\nHost: api.vicanso.dev\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 204",
+        ),
+        (
+            b"OPTIONS http://api.vicanso.dev/api/cors HTTP/1.1\r\nHost: api.vicanso.dev\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 204",
+        ),
+        (
+            b"GET http://api.vicanso.dev/api/blocked HTTP/1.1\r\nHost: api.vicanso.dev\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 403",
+        ),
+        (
+            b"GET http://static.vicanso.dev/assets/missing.js HTTP/1.1\r\nHost: static.vicanso.dev\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 502",
+        ),
+        (
+            b"HEAD /zniff HTTP/1.1\r\nHost: api.vicanso.dev\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200",
+        ),
+        (
+            b"GET /zniff HTTP/1.1\r\nHost: api.vicanso.dev\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200",
+        ),
+    ];
+    for (req, prefix) in requests {
+        let resp = send_proxy_http_raw(proxy_addr, req).await;
+        assert!(resp.starts_with(prefix), "{resp}");
+    }
+
+    let flows = hydrated_flows(&hub);
+    assert_eq!(flows.len(), 9);
+    assert_eq!(
+        (
+            flows[0].status,
+            flows[0].response_bytes,
+            flows[0].res_bytes(),
+            flows[0].response_body.as_slice()
+        ),
+        (Some(202), 41, 41, json_payload.as_slice())
+    );
+    assert_eq!(
+        (
+            flows[1].status,
+            flows[1].response_bytes,
+            flows[1].res_bytes(),
+            flows[1].response_body.as_slice()
+        ),
+        (
+            Some(200),
+            js_payload.len() as u64,
+            js_payload.len(),
+            js_payload.as_slice()
+        )
+    );
+    assert_eq!(
+        (
+            flows[2].status,
+            flows[2].response_bytes,
+            flows[2].res_bytes(),
+            flows[2].response_body.as_slice()
+        ),
+        (
+            Some(200),
+            html_payload.len() as u64,
+            html_payload.len(),
+            html_payload.as_slice()
+        )
+    );
+    for (idx, expected_status) in [(3, 204), (4, 204), (5, 403)] {
+        assert_eq!(flows[idx].status, Some(expected_status));
+        assert_eq!(flows[idx].response_bytes, 0);
+        assert_eq!(flows[idx].res_bytes(), 0);
+    }
+    assert_eq!(flows[6].status, Some(502));
+    assert!(flows[6].response_bytes > 0);
+    assert_eq!(flows[6].response_bytes, flows[6].response_body.len() as u64);
+    assert_eq!(flows[7].method, "HEAD");
+    assert_eq!(flows[7].response_bytes, 0);
+    assert!(flows[7].response_body.is_empty());
+    assert_eq!(flows[8].method, "GET");
+    assert!(flows[8].response_bytes > 0);
+    assert_eq!(flows[8].response_bytes, flows[8].response_body.len() as u64);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn map_local_https_file_and_static_dir_record_response_bytes() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let dir =
+        std::env::temp_dir().join(format!("zniff-map-local-https-size-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let dist = dir.join("dist");
+    std::fs::create_dir_all(dist.join("js")).unwrap();
+    let json_payload = br#"{"mock":true,"source":"map-local","n":42}"#;
+    assert_eq!(json_payload.len(), 41);
+    let js_payload = b"export const version = 42;\n";
+    let json_file = dir.join("map-target.json");
+    std::fs::write(&json_file, json_payload).unwrap();
+    std::fs::write(dist.join("js/app.js"), js_payload).unwrap();
+
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let (origin_ca, origin_leaf, leaf_key) = test_origin_cert_for_hosts(&["api.vicanso.dev"]);
+    let mut server_config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![origin_leaf.der().clone(), origin_ca.der().clone()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+                leaf_key.serialize_der(),
+            )),
+        )
+        .unwrap();
+    server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((sock, _)) = origin.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                if let Ok(mut tls) = acceptor.accept(sock).await {
+                    let mut buf = [0_u8; 256];
+                    let _ = tls.read(&mut buf).await;
+                }
+            });
+        }
+    });
+
+    let mut hub = Hub::new(ca.clone()).unwrap();
+    hub.add_trust_anchor(origin_ca.der().clone());
+    hub.set_rules(&format!(
+        "resolve api.vicanso.dev {origin_addr}\n\
+         map-local api.vicanso.dev/api/map-target \"{}\" status=202\n\
+         map-local api.vicanso.dev/assets \"{}\"\n\
+         cors api.vicanso.dev\n",
+        json_file.display(),
+        dist.display(),
+    ));
+    let hub = Arc::new(hub);
+    let proxy = listen().await.unwrap();
+    let proxy_addr = proxy.local_addr().unwrap();
+    serve_proxy(proxy, Arc::clone(&hub));
+
+    let cases: &[(&[u8], &str)] = &[
+        (
+            b"GET /api/map-target HTTP/1.1\r\nHost: api.vicanso.dev\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 202",
+        ),
+        (
+            b"GET /assets/js/app.js HTTP/1.1\r\nHost: api.vicanso.dev\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200",
+        ),
+        (
+            b"GET /assets/missing.js HTTP/1.1\r\nHost: api.vicanso.dev\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 502",
+        ),
+        (
+            b"OPTIONS /api/cors HTTP/1.1\r\nHost: api.vicanso.dev\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 204",
+        ),
+    ];
+    for (req, prefix) in cases {
+        let resp = send_proxy_https_h1(proxy_addr, &ca, "api.vicanso.dev", req).await;
+        assert!(resp.starts_with(prefix), "{resp}");
+    }
+
+    let flows = hydrated_flows(&hub);
+    assert_eq!(flows.len(), 4);
+    assert_eq!(
+        (
+            flows[0].status,
+            flows[0].response_bytes,
+            flows[0].res_bytes(),
+            flows[0].response_body.as_slice()
+        ),
+        (Some(202), 41, 41, json_payload.as_slice())
+    );
+    assert_eq!(
+        (
+            flows[1].status,
+            flows[1].response_bytes,
+            flows[1].res_bytes(),
+            flows[1].response_body.as_slice()
+        ),
+        (
+            Some(200),
+            js_payload.len() as u64,
+            js_payload.len(),
+            js_payload.as_slice()
+        )
+    );
+    assert_eq!(flows[2].status, Some(502));
+    assert!(flows[2].response_bytes > 0);
+    assert_eq!(flows[2].response_bytes, flows[2].response_body.len() as u64);
+    assert_eq!(flows[3].status, Some(204));
+    assert_eq!(flows[3].response_bytes, 0);
+    assert_eq!(flows[3].res_bytes(), 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
