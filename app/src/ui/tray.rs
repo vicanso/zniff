@@ -56,35 +56,154 @@ pub(crate) fn tray_icon_uri() -> String {
         .clone()
 }
 
-/// Builds a monochrome 16×16 stroke SVG data URI for tray menu items.
-/// On macOS, SVG menu icons render as template images adapting to light/dark menu bars.
-pub(crate) fn tray_menu_svg_uri(paths: &str) -> String {
-    let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">{paths}</svg>"##
-    );
-    format!(
-        "data:image/svg+xml;base64,{}",
-        encode_base64(svg.as_bytes())
-    )
+/// Visual ink tone for raster tray menu icons.
+///
+/// `nsh` only treats SVG menu icons as platform template images (`Natural::Vector`), while zniff
+/// builds `nsh-platform-*` without the `svg`/`resvg` feature to keep binaries lean. Raster PNG
+/// icons keep their own RGB pixels, so we select light/dark monochrome assets reactively from
+/// `dark()` and fall back to balanced neutral ink on macOS when the app theme overrides system
+/// appearance (because `NSStatusItem` menus still follow macOS's system appearance).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrayIconTone {
+    LightMenu,
+    DarkMenu,
+    Neutral,
 }
 
-fn tray_menu_icons(running: bool) -> [String; 5] {
-    let show = tray_menu_svg_uri(
-        r#"<rect x="2" y="3" width="12" height="10" rx="2"/><path d="M2 6.2 H14"/>"#,
-    );
-    let capture = if running {
-        tray_menu_svg_uri(r#"<rect x="4" y="4" width="8" height="8" rx="1.5"/>"#)
-    } else {
-        tray_menu_svg_uri(r#"<path d="M5 3.5 L12.5 8 L5 12.5 Z"/>"#)
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrayMenuIconKind {
+    Show,
+    Start,
+    Stop,
+    Proxy,
+    Clear,
+    Quit,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct TrayMenuIconSet {
+    show: &'static [u8],
+    start: &'static [u8],
+    stop: &'static [u8],
+    proxy: &'static [u8],
+    clear: &'static [u8],
+    quit: &'static [u8],
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const TRAY_MENU_LIGHT: TrayMenuIconSet = TrayMenuIconSet {
+    show: include_bytes!("../../assets/tray/light/show.png"),
+    start: include_bytes!("../../assets/tray/light/start.png"),
+    stop: include_bytes!("../../assets/tray/light/stop.png"),
+    proxy: include_bytes!("../../assets/tray/light/proxy.png"),
+    clear: include_bytes!("../../assets/tray/light/clear.png"),
+    quit: include_bytes!("../../assets/tray/light/quit.png"),
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+const TRAY_MENU_DARK: TrayMenuIconSet = TrayMenuIconSet {
+    show: include_bytes!("../../assets/tray/dark/show.png"),
+    start: include_bytes!("../../assets/tray/dark/start.png"),
+    stop: include_bytes!("../../assets/tray/dark/stop.png"),
+    proxy: include_bytes!("../../assets/tray/dark/proxy.png"),
+    clear: include_bytes!("../../assets/tray/dark/clear.png"),
+    quit: include_bytes!("../../assets/tray/dark/quit.png"),
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+const TRAY_MENU_NEUTRAL: TrayMenuIconSet = TrayMenuIconSet {
+    show: include_bytes!("../../assets/tray/neutral/show.png"),
+    start: include_bytes!("../../assets/tray/neutral/start.png"),
+    stop: include_bytes!("../../assets/tray/neutral/stop.png"),
+    proxy: include_bytes!("../../assets/tray/neutral/proxy.png"),
+    clear: include_bytes!("../../assets/tray/neutral/clear.png"),
+    quit: include_bytes!("../../assets/tray/neutral/quit.png"),
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+fn tray_menu_png_bytes(tone: TrayIconTone, kind: TrayMenuIconKind) -> &'static [u8] {
+    let set = match tone {
+        TrayIconTone::LightMenu => &TRAY_MENU_LIGHT,
+        TrayIconTone::DarkMenu => &TRAY_MENU_DARK,
+        TrayIconTone::Neutral => &TRAY_MENU_NEUTRAL,
     };
-    let proxy = tray_menu_svg_uri(
-        r#"<circle cx="8" cy="8" r="5.5"/><path d="M2.6 8 H13.4"/><ellipse cx="8" cy="8" rx="2.6" ry="5.5"/>"#,
-    );
-    let clear = tray_menu_svg_uri(
-        r#"<path d="M3 4.5 H13 M6 4.5 V3 H10 V4.5 M4.5 4.5 L5.2 13 H10.8 L11.5 4.5 M6.8 7.2 V10.8 M9.2 7.2 V10.8"/>"#,
-    );
-    let quit = tray_menu_svg_uri(r#"<path d="M8 2.5 V7.8 M4.8 4.4 A5 5 0 1 0 11.2 4.4"/>"#);
-    [show, capture, proxy, clear, quit]
+    match kind {
+        TrayMenuIconKind::Show => set.show,
+        TrayMenuIconKind::Start => set.start,
+        TrayMenuIconKind::Stop => set.stop,
+        TrayMenuIconKind::Proxy => set.proxy,
+        TrayMenuIconKind::Clear => set.clear,
+        TrayMenuIconKind::Quit => set.quit,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn tray_menu_png_uri(tone: TrayIconTone, kind: TrayMenuIconKind) -> String {
+    static CACHE: [std::sync::OnceLock<String>; 18] = [const { std::sync::OnceLock::new() }; 18];
+    let tone_idx = match tone {
+        TrayIconTone::LightMenu => 0,
+        TrayIconTone::DarkMenu => 1,
+        TrayIconTone::Neutral => 2,
+    };
+    let kind_idx = match kind {
+        TrayMenuIconKind::Show => 0,
+        TrayMenuIconKind::Start => 1,
+        TrayMenuIconKind::Stop => 2,
+        TrayMenuIconKind::Proxy => 3,
+        TrayMenuIconKind::Clear => 4,
+        TrayMenuIconKind::Quit => 5,
+    };
+    CACHE[tone_idx * 6 + kind_idx]
+        .get_or_init(|| {
+            format!(
+                "data:image/png;base64,{}",
+                encode_base64(tray_menu_png_bytes(tone, kind))
+            )
+        })
+        .clone()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_tray_icon_tone(
+    is_macos: bool,
+    theme_mode: config::ThemeMode,
+    is_dark: bool,
+) -> TrayIconTone {
+    if is_macos && theme_mode != config::ThemeMode::System {
+        TrayIconTone::Neutral
+    } else if is_dark {
+        TrayIconTone::DarkMenu
+    } else {
+        TrayIconTone::LightMenu
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn active_tray_icon_tone() -> TrayIconTone {
+    let theme_mode = appearance_prefs()
+        .map(|prefs| prefs.theme_mode.get())
+        .unwrap_or(config::ThemeMode::System);
+    resolve_tray_icon_tone(cfg!(target_os = "macos"), theme_mode, dark())
+}
+
+/// Returns crisp 32×32 (16pt @2x) embedded PNG data URIs for the 5 tray menu items:
+/// `[show, start/stop, proxy, clear, quit]`.
+#[cfg(not(target_arch = "wasm32"))]
+fn tray_menu_icons(running: bool, tone: TrayIconTone) -> [String; 5] {
+    let capture_kind = if running {
+        TrayMenuIconKind::Stop
+    } else {
+        TrayMenuIconKind::Start
+    };
+    [
+        tray_menu_png_uri(tone, TrayMenuIconKind::Show),
+        tray_menu_png_uri(tone, capture_kind),
+        tray_menu_png_uri(tone, TrayMenuIconKind::Proxy),
+        tray_menu_png_uri(tone, TrayMenuIconKind::Clear),
+        tray_menu_png_uri(tone, TrayMenuIconKind::Quit),
+    ]
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -128,7 +247,7 @@ pub(crate) fn install_system_tray(props: TrayProps) {
         let proxy_on = use_system_proxy.get();
         let labels = tray_menu_labels(lang, is_running, &listen_addr);
         let [show_icon, capture_icon, proxy_icon, clear_icon, quit_icon] =
-            tray_menu_icons(is_running);
+            tray_menu_icons(is_running, active_tray_icon_tone());
 
         let cap_controls = controls.clone();
         let proxy_controls = controls.clone();
@@ -213,12 +332,95 @@ mod tests {
         let uri = tray_icon_uri();
         assert!(uri.starts_with("data:image/png;base64,"));
         assert!(uri.len() > 64);
+    }
 
-        let icons_idle = tray_menu_icons(false);
-        let icons_running = tray_menu_icons(true);
-        for icon in icons_idle.iter().chain(icons_running.iter()) {
-            assert!(icon.starts_with("data:image/svg+xml;base64,"));
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn tray_menu_icons_are_valid_embedded_png_data_uris() {
+        let tones = [
+            TrayIconTone::LightMenu,
+            TrayIconTone::DarkMenu,
+            TrayIconTone::Neutral,
+        ];
+        for tone in tones {
+            let icons_idle = tray_menu_icons(false, tone);
+            let icons_running = tray_menu_icons(true, tone);
+            assert_eq!(icons_idle[0], icons_running[0]);
+            assert_ne!(icons_idle[1], icons_running[1]);
+            assert_eq!(icons_idle[2], icons_running[2]);
+            assert_eq!(icons_idle[3], icons_running[3]);
+            assert_eq!(icons_idle[4], icons_running[4]);
+
+            for uri in icons_idle.iter().chain(icons_running.iter()) {
+                assert!(
+                    uri.starts_with("data:image/png;base64,"),
+                    "expected PNG data URI, got prefix: {}",
+                    &uri[..uri.len().min(32)]
+                );
+                assert!(!uri.contains("image/svg+xml"));
+
+                let payload = uri
+                    .strip_prefix("data:image/png;base64,")
+                    .expect("PNG data URI prefix");
+                let decoded_session =
+                    crate::session::base64_decode(payload).expect("valid base64 payload");
+                let (mime, decoded_nsh) =
+                    nsh_core::image::decode_data_uri(uri).expect("nsh_core decodes data URI");
+                assert_eq!(mime, "image/png");
+                assert_eq!(decoded_nsh, decoded_session);
+                assert!(decoded_nsh.len() >= 33 && decoded_nsh.len() < 4_096);
+                assert!(decoded_nsh.starts_with(b"\x89PNG\r\n\x1a\n"));
+                assert_eq!(&decoded_nsh[12..16], b"IHDR");
+                assert_eq!(&decoded_nsh[16..20], &32u32.to_be_bytes());
+                assert_eq!(&decoded_nsh[20..24], &32u32.to_be_bytes());
+                assert_eq!(decoded_nsh[24], 8, "expected 8-bit PNG depth");
+                assert_eq!(decoded_nsh[25], 6, "expected RGBA PNG color type");
+                assert_eq!(
+                    nsh_core::image::Natural::of(&decoded_nsh),
+                    Some(nsh_core::image::Natural::Pixels(32, 32))
+                );
+                assert!(!nsh_core::svg::sniff(&decoded_nsh));
+            }
         }
-        assert_ne!(icons_idle[1], icons_running[1]);
+
+        let light = tray_menu_icons(false, TrayIconTone::LightMenu);
+        let dark = tray_menu_icons(false, TrayIconTone::DarkMenu);
+        let neutral = tray_menu_icons(false, TrayIconTone::Neutral);
+        assert_ne!(light, dark);
+        assert_ne!(light, neutral);
+        assert_ne!(dark, neutral);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn tray_icon_tone_matches_platform_and_theme_mode() {
+        // macOS status bar menus stay in the OS appearance: follow `dark()` in System mode,
+        // and use balanced neutral ink when app theme overrides the OS appearance.
+        assert_eq!(
+            resolve_tray_icon_tone(true, config::ThemeMode::System, false),
+            TrayIconTone::LightMenu
+        );
+        assert_eq!(
+            resolve_tray_icon_tone(true, config::ThemeMode::System, true),
+            TrayIconTone::DarkMenu
+        );
+        assert_eq!(
+            resolve_tray_icon_tone(true, config::ThemeMode::Light, false),
+            TrayIconTone::Neutral
+        );
+        assert_eq!(
+            resolve_tray_icon_tone(true, config::ThemeMode::Dark, true),
+            TrayIconTone::Neutral
+        );
+
+        // Non-macOS menus (Windows HMENU) follow the app's resolved `dark()` appearance.
+        assert_eq!(
+            resolve_tray_icon_tone(false, config::ThemeMode::Light, false),
+            TrayIconTone::LightMenu
+        );
+        assert_eq!(
+            resolve_tray_icon_tone(false, config::ThemeMode::Dark, true),
+            TrayIconTone::DarkMenu
+        );
     }
 }
