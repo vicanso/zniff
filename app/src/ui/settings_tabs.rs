@@ -282,8 +282,11 @@ pub(crate) fn settings_network_tab(props: SettingsWindowProps) -> impl IntoEleme
     let profiles = props.profiles;
     let bypass_text = profiles.bypass;
     let show_tunnels = profiles.show_tunnels;
+    let show_non_http = profiles.show_non_http;
+    let non_http_selected = props.selected;
     let bypass_controls = controls.clone();
     let tunnel_controls = controls.clone();
+    let non_http_controls = controls.clone();
 
     view()
         .w_full()
@@ -325,6 +328,20 @@ pub(crate) fn settings_network_tab(props: SettingsWindowProps) -> impl IntoEleme
                         save_config_or_notify(&tunnel_controls, PrefName::Tunnel, |cfg| {
                             cfg.show_tunnel_failures = next;
                         });
+                    },
+                ))
+                .child(settings_toggle_row(
+                    "显示非 HTTP 连接（TCP/TLS）",
+                    "Show non-HTTP connections (TCP/TLS)",
+                    move || show_non_http.get(),
+                    move || {
+                        let next = !show_non_http.get();
+                        set_show_non_http(
+                            show_non_http,
+                            non_http_selected,
+                            &non_http_controls,
+                            next,
+                        );
                     },
                 )),
         ))

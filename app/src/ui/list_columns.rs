@@ -30,6 +30,8 @@ pub(crate) struct RowLine {
     pub(crate) size: String,
     pub(crate) size_bytes: u64,
     pub(crate) failed: bool,
+    pub(crate) tunnel_passthrough: bool,
+    pub(crate) tunnel_open: bool,
     pub(crate) pinned: bool,
     pub(crate) is_marker: bool,
     /// Compact rule category icons (e.g. `✎`, `↪`, `⏸`, `⛔`, `⏱`) when rules matched.

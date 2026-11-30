@@ -187,6 +187,8 @@ pub(crate) fn method_fg(method: &str) -> AdaptiveColor {
         "PUT" | "PATCH" => AdaptiveColor::rgb(0x92400e, 0xfbbf24),
         "DELETE" => AdaptiveColor::rgb(0x9f1239, 0xfb7185),
         "CONNECT" => AdaptiveColor::rgb(0x6d28d9, 0xa78bfa),
+        "TCP" => AdaptiveColor::rgb(0x115e59, 0x2dd4bf),
+        "TLS" => AdaptiveColor::rgb(0x4338ca, 0xa5b4fc),
         _ => fg_secondary(),
     }
 }
@@ -198,6 +200,8 @@ pub(crate) fn method_bg(method: &str) -> AdaptiveColor {
         "PUT" | "PATCH" => AdaptiveColor::rgb(0xfef3c7, 0x33240b),
         "DELETE" => AdaptiveColor::rgb(0xffe4e6, 0x361320),
         "CONNECT" => AdaptiveColor::rgb(0xede9fe, 0x241842),
+        "TCP" => AdaptiveColor::rgb(0xccfbf1, 0x0b2c2a),
+        "TLS" => AdaptiveColor::rgb(0xe0e7ff, 0x1b2144),
         _ => bg_control(),
     }
 }

@@ -4,6 +4,8 @@ use super::*;
 pub(crate) fn column_menu(
     columns: Signal<ListColumns>,
     controls: Arc<Controls>,
+    profiles: ProfileSignals,
+    selected: Signal<Option<u64>>,
 ) -> impl IntoElement {
     let open = signal(false);
     bind_escape_while(
@@ -26,7 +28,7 @@ pub(crate) fn column_menu(
             }
         })
         .trigger(column_picker_trigger(open))
-        .child(column_picker_content(columns, controls))
+        .child(column_picker_content(columns, controls, profiles, selected))
 }
 
 pub(crate) fn column_picker_trigger(open: Signal<bool>) -> impl IntoElement {
@@ -85,6 +87,8 @@ pub(crate) fn column_picker_trigger(open: Signal<bool>) -> impl IntoElement {
 pub(crate) fn column_picker_panel(
     columns: Signal<ListColumns>,
     controls: Arc<Controls>,
+    profiles: ProfileSignals,
+    selected: Signal<Option<u64>>,
 ) -> impl IntoElement {
     view()
         .rounded(px(RADIUS_LG))
@@ -93,7 +97,7 @@ pub(crate) fn column_picker_panel(
         .bg(bg_card())
         .shadow_lg()
         .overflow_hidden()
-        .child(column_picker_content(columns, controls))
+        .child(column_picker_content(columns, controls, profiles, selected))
 }
 
 fn column_picker_section_header(title: impl IntoReactive<SharedString>) -> impl IntoElement {
@@ -107,10 +111,13 @@ fn column_picker_section_header(title: impl IntoReactive<SharedString>) -> impl 
 fn column_picker_content(
     columns: Signal<ListColumns>,
     controls: Arc<Controls>,
+    profiles: ProfileSignals,
+    selected: Signal<Option<u64>>,
 ) -> impl IntoElement {
     let fixed_controls = controls.clone();
     let scroll_controls = controls.clone();
     let reset_controls = controls.clone();
+    let non_http_controls = controls.clone();
     view()
         .w(px(268.0))
         .max_w(move || px((window().width.0 - 16.0).max(160.0)))
@@ -193,9 +200,125 @@ fn column_picker_content(
                             config::ListEllipsize::Tail,
                             "结尾省略",
                             "Ellipsize tail",
+                        ))
+                        .child(menu_rule())
+                        .child(column_picker_section_header(tr(
+                            "流量展示",
+                            "Traffic visibility",
+                        )))
+                        .child(column_non_http_row(
+                            profiles.show_non_http,
+                            profiles.hidden_non_http,
+                            selected,
+                            non_http_controls,
                         )),
                 ),
         )
+}
+
+fn column_non_http_row(
+    show_non_http: Signal<bool>,
+    hidden_non_http: Signal<usize>,
+    selected: Signal<Option<u64>>,
+    controls: Arc<Controls>,
+) -> impl IntoElement {
+    let langs = ui_langs();
+    let row_label = move || -> SharedString {
+        let on = show_non_http.get();
+        let hidden = hidden_non_http.get();
+        match ui_lang(langs) {
+            Lang::Zh => {
+                if on {
+                    "显示非 HTTP（TCP/TLS） (开启)".into()
+                } else if hidden > 0 {
+                    format!("显示非 HTTP（TCP/TLS） (已隐藏 {hidden})").into()
+                } else {
+                    "显示非 HTTP（TCP/TLS） (关闭)".into()
+                }
+            }
+            Lang::En => {
+                if on {
+                    "Show non-HTTP (TCP/TLS) (on)".into()
+                } else if hidden > 0 {
+                    format!("Show non-HTTP (TCP/TLS) ({hidden} hidden)").into()
+                } else {
+                    "Show non-HTTP (TCP/TLS) (off)".into()
+                }
+            }
+        }
+    };
+    toggle()
+        .pressed(move || show_non_http.get())
+        .accessibility_label(move || Some(row_label()))
+        .w_full()
+        .h(px(30.0))
+        .pl_2p5()
+        .pr_2()
+        .gap_2()
+        .rounded(px(RADIUS_MD))
+        .flex_row()
+        .items_center()
+        .hover(|style| style.bg(bg_control_hover()))
+        .active(|style| style.bg(bg_control_active()))
+        .transition_colors()
+        .duration(move || motion_ms(MOTION_INSTANT_MS))
+        .ease_out()
+        .focus_visible(apply_focus_ring)
+        .on_change(move |_: &bool| {
+            let next = !show_non_http.get_untracked();
+            set_show_non_http(show_non_http, selected, &controls, next);
+        })
+        .child(
+            view()
+                .w(px(10.0))
+                .h(px(10.0))
+                .flex_shrink_0()
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(move || {
+                    if show_non_http.get() {
+                        accent_blue()
+                    } else {
+                        fg_muted()
+                    }
+                })
+                .bg(move || {
+                    if show_non_http.get() {
+                        accent_blue()
+                    } else {
+                        bg_card()
+                    }
+                }),
+        )
+        .child(
+            control_text(tr("显示非 HTTP（TCP/TLS）", "Show non-HTTP (TCP/TLS)"))
+                .flex_1()
+                .min_w(px(0.0))
+                .number_of_lines(1)
+                .text_color(move || {
+                    if show_non_http.get() {
+                        accent_blue_text()
+                    } else {
+                        fg_secondary()
+                    }
+                }),
+        )
+        .child(when(
+            move || !show_non_http.get() && hidden_non_http.get() > 0,
+            move || {
+                view()
+                    .px_1()
+                    .rounded(px(RADIUS_SM))
+                    .bg(accent_blue_soft())
+                    .child(
+                        mono(move || hidden_non_http.get().to_string())
+                            .tabular_nums()
+                            .text_size(px(TEXT_XS))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(accent_blue_text()),
+                    )
+            },
+        ))
 }
 
 pub(crate) fn column_slot_row(
@@ -564,9 +687,11 @@ pub(crate) fn row_context_menu(
         let controls = &local_check;
         picked.get().is_some_and(|id| {
             with_active_session(controls, |session| {
-                session
-                    .get(id)
-                    .is_some_and(|flow| !flow.is_marker() && flow.relay_source.is_none())
+                session.get(id).is_some_and(|flow| {
+                    !flow.is_marker()
+                        && flow.protocol != session::Protocol::Tunnel
+                        && flow.relay_source.is_none()
+                })
             })
         })
     };

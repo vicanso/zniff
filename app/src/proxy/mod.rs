@@ -38,10 +38,13 @@ use tokio_rustls::TlsConnector;
 use crate::allow_hosts::AllowHostRules;
 use crate::bypass::BypassRules;
 use crate::ca::Ca;
-use crate::client_hello::{ReadHello, read_client_hello};
+use crate::client_hello::{ReadHello, read_client_hello_with_timeout};
 use crate::decompress::Decoder;
 use crate::rules::{self, Action, Rule};
-use crate::session::{Direction, FlowDraft, Message, Protocol, RelayDraft, Session};
+use crate::session::{
+    Direction, FlowDraft, Message, Protocol, RelayDraft, Session, TUNNEL_NOTICE_BYPASS,
+    TUNNEL_NOTICE_NOT_TLS, TUNNEL_NOTICE_SERVER_FIRST, TUNNEL_SAMPLE_CAP,
+};
 use crate::ws::{self, FrameFeed};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(20);
@@ -93,6 +96,7 @@ mod plain_http;
 mod replay;
 mod socks5;
 mod tls_mitm;
+mod tunnel;
 mod upstream_io;
 mod wire;
 

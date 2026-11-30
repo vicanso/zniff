@@ -1313,6 +1313,7 @@ struct WebLocalPrefs {
     system_mono_font: Option<bool>,
     default_pretty: Option<bool>,
     default_json_tree: Option<bool>,
+    show_non_http: Option<bool>,
     onboarding_strip_dismissed: Option<bool>,
     show_gap: Option<bool>,
     show_elapsed: Option<bool>,
@@ -1351,6 +1352,7 @@ impl WebLocalPrefs {
             system_mono_font: Some(cfg.system_mono_font),
             default_pretty: Some(cfg.default_pretty),
             default_json_tree: Some(cfg.default_json_tree),
+            show_non_http: Some(cfg.show_non_http),
             onboarding_strip_dismissed: Some(cfg.onboarding_strip_dismissed),
             show_gap: Some(cfg.show_gap),
             show_elapsed: Some(cfg.show_elapsed),
@@ -1417,6 +1419,9 @@ impl WebLocalPrefs {
         }
         if let Some(v) = self.default_json_tree {
             cfg.default_json_tree = v;
+        }
+        if let Some(v) = self.show_non_http {
+            cfg.show_non_http = v;
         }
         if let Some(v) = self.onboarding_strip_dismissed {
             cfg.onboarding_strip_dismissed = v;

@@ -77,15 +77,14 @@ pub(crate) fn classify_error(status: Option<u16>, error: &str) -> Option<ErrorCa
 }
 
 pub(crate) fn is_non_actionable_notice(lower: &str) -> bool {
+    if is_tunnel_notice(lower) {
+        return true;
+    }
     const IGNORED: &[&str] = &[
-        "直通名单，未解密",
-        "bypass list, not decrypted",
         "断点丢弃",
         "dropped at the break",
         "规则阻断",
         "blocked by rule",
-        "不是 tls",
-        "not tls",
         "响应断点跳过",
         "response break skipped",
     ];
@@ -93,14 +92,7 @@ pub(crate) fn is_non_actionable_notice(lower: &str) -> bool {
 }
 
 pub(crate) fn is_tunnel_notice(error: &str) -> bool {
-    let lower = error.trim().to_ascii_lowercase();
-    const TUNNEL_HINTS: &[&str] = &[
-        "直通名单，未解密",
-        "bypass list, not decrypted",
-        "不是 tls",
-        "not tls",
-    ];
-    TUNNEL_HINTS.iter().any(|needle| lower.contains(needle))
+    crate::session::is_tunnel_notice(error)
 }
 
 fn is_proxy_auth_error(lower: &str) -> bool {
@@ -192,10 +184,17 @@ pub(crate) fn actions_for_error_with_ca(
     is_desktop: bool,
     ca_trusted: bool,
 ) -> Vec<ErrorAction> {
+    let has_host = !normalize_flow_host(host).is_empty();
+    if status.is_none() && crate::session::is_decrypted_non_http_tls_notice(error) {
+        return if has_host {
+            vec![ErrorAction::BypassTls]
+        } else {
+            Vec::new()
+        };
+    }
     let Some(category) = classify_error(status, error) else {
         return Vec::new();
     };
-    let has_host = !normalize_flow_host(host).is_empty();
     match category {
         ErrorCategory::TlsTrust => {
             let mut actions = Vec::new();
@@ -668,10 +667,42 @@ mod tests {
         assert_eq!(classify_error(None, "断点丢弃"), None);
         assert_eq!(classify_error(None, "规则阻断 (连接已断开)"), None);
         assert_eq!(classify_error(None, "不是 TLS，已改为隧道"), None);
+        assert_eq!(
+            classify_error(None, crate::session::TUNNEL_NOTICE_SERVER_FIRST),
+            None
+        );
+        assert_eq!(
+            classify_error(None, crate::session::TUNNEL_NOTICE_NON_HTTP_TLS),
+            None
+        );
+        assert_eq!(
+            classify_error(None, "非 HTTP ALPN（mqtt），已改为隧道"),
+            None
+        );
     }
 
     #[test]
     fn generates_desktop_and_wasm_actions_per_category() {
+        assert_eq!(
+            actions_for_error_with_ca(
+                None,
+                crate::session::TUNNEL_NOTICE_NON_HTTP_TLS,
+                "tls.vicanso.dev",
+                true,
+                true,
+            ),
+            vec![ErrorAction::BypassTls]
+        );
+        assert_eq!(
+            actions_for_error_with_ca(
+                None,
+                crate::session::TUNNEL_NOTICE_NON_HTTP_TLS,
+                "tls.vicanso.dev",
+                false,
+                false,
+            ),
+            vec![ErrorAction::BypassTls]
+        );
         assert_eq!(
             actions_for_error(None, "证书被拒绝", "api.example.com", true),
             vec![

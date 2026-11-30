@@ -910,6 +910,8 @@ pub struct Config {
     pub folded_cards: Vec<String>,
     /// Origin TLS probe failures stay out of the list unless this is on.
     pub show_tunnel_failures: bool,
+    /// Non-HTTP custom TCP / TLS tunnels stay hidden in the list unless this is on.
+    pub show_non_http: bool,
     /// Restored into the filter box on the next launch.
     pub filter: String,
     /// The last window was capturing. The next launch presses Start itself.
@@ -1099,6 +1101,8 @@ struct RawConfig {
     folded_cards: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     show_tunnel_failures: Option<bool>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    show_non_http: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     filter: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1328,6 +1332,7 @@ impl From<RawConfig> for Config {
             default_json_tree: raw.default_json_tree,
             folded_cards: normalize_folded_cards(&raw.folded_cards),
             show_tunnel_failures,
+            show_non_http: raw.show_non_http,
             filter,
             capturing: raw.capturing,
             saved_filters,
@@ -1458,6 +1463,7 @@ impl From<Config> for RawConfig {
             default_json_tree: config.default_json_tree,
             folded_cards: normalize_folded_cards(&config.folded_cards),
             show_tunnel_failures,
+            show_non_http: config.show_non_http,
             filter,
             capturing: config.capturing,
             column_order: config.column_order,
@@ -1544,6 +1550,7 @@ impl Default for Config {
             default_json_tree: false,
             folded_cards: Vec::new(),
             show_tunnel_failures: false,
+            show_non_http: false,
             filter: String::new(),
             capturing: false,
             saved_filters: Vec::new(),
@@ -2553,6 +2560,20 @@ mod tests {
         update(dir.path(), |config| config.default_json_tree = false).unwrap();
         let text = fs::read_to_string(dir.path().join("config.toml")).unwrap();
         assert!(!text.contains("default_json_tree"), "{text}");
+    }
+
+    #[test]
+    fn show_non_http_defaults_off_and_persists() {
+        let dir = Scratch::new();
+        fs::write(dir.path().join("config.toml"), "listen_port = 8877\n").unwrap();
+        assert!(!load(dir.path()).show_non_http);
+        update(dir.path(), |config| config.show_non_http = true).unwrap();
+        let text = fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        assert!(text.contains("show_non_http = true"), "{text}");
+        assert!(load(dir.path()).show_non_http);
+        update(dir.path(), |config| config.show_non_http = false).unwrap();
+        let text = fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        assert!(!text.contains("show_non_http"), "{text}");
     }
 
     #[test]

@@ -12,6 +12,22 @@ fn prepend_body_note(note: &mut String, extra: &str) {
     }
 }
 
+fn tunnel_sample_note(truncated: bool, lang: Lang) -> &'static str {
+    if truncated {
+        t(
+            lang,
+            "仅采样前 4 KB 原始首包（未解析协议），完整转发仍继续。",
+            "Sampled only the first 4 KB raw payload (not parsed); full tunnel forwarding continued.",
+        )
+    } else {
+        t(
+            lang,
+            "原始透传首包采样（未解析协议）",
+            "Raw tunnel payload sample (not parsed)",
+        )
+    }
+}
+
 pub(crate) fn effective_body_bytes(raw_len: usize, flow_bytes: usize, truncated: bool) -> usize {
     if raw_len > 0 && !truncated {
         raw_len
@@ -283,9 +299,14 @@ fn publish_detail_with_flows(
     );
     let req_effective_type = req_preview_ct.as_deref().or(request_type);
     let res_effective_type = res_preview_ct.as_deref().or(response_type);
+    let is_tunnel = flow.protocol == session::Protocol::Tunnel;
     let mut request = display_body(
         req_body_bytes,
-        flow.request_truncated,
+        if is_tunnel {
+            false
+        } else {
+            flow.request_truncated
+        },
         flow.request_expired,
         flow.request_encoding_error.as_deref(),
         req_effective_type,
@@ -296,9 +317,19 @@ fn publish_detail_with_flows(
     if let Some(extra) = req_preview_note {
         prepend_body_note(&mut request.note, &extra);
     }
+    if is_tunnel && !req_body_bytes.is_empty() {
+        prepend_body_note(
+            &mut request.note,
+            tunnel_sample_note(flow.request_truncated, lang),
+        );
+    }
     let mut response = display_body(
         res_body_bytes,
-        flow.response_truncated,
+        if is_tunnel {
+            false
+        } else {
+            flow.response_truncated
+        },
         flow.response_expired,
         flow.response_encoding_error.as_deref(),
         res_effective_type,
@@ -308,6 +339,12 @@ fn publish_detail_with_flows(
     );
     if let Some(extra) = res_preview_note {
         prepend_body_note(&mut response.note, &extra);
+    }
+    if is_tunnel && !res_body_bytes.is_empty() {
+        prepend_body_note(
+            &mut response.note,
+            tunnel_sample_note(flow.response_truncated, lang),
+        );
     }
     let response_hex = response.hex;
     let request_window = request.window;

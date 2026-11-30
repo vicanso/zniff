@@ -422,6 +422,8 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
         rules_on: signal(saved.rules_enabled),
         breaks_on: signal(saved.breaks_enabled),
         show_tunnels: signal(saved.show_tunnel_failures),
+        show_non_http: rt.show_non_http,
+        hidden_non_http: signal(initial_snapshot.hidden_non_http),
         proxy_auth: proxy_auth_sig,
         allow_hosts: allow_hosts_sig,
         allow_hosts_strict: allow_hosts_strict_sig,
@@ -611,6 +613,9 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
     let seen_gen = stored(initial_snapshot.generation);
     let seen_filter = stored(initial_effective_filter);
     let seen_setup_filter = stored(initial_filter);
+    let show_non_http_tick = profile_signals.show_non_http;
+    let hidden_non_http_tick = profile_signals.hidden_non_http;
+    let seen_show_non_http = stored(rt.show_non_http.get_untracked());
     let seen_selected = stored(initial_snapshot.selected);
     // One follow-up after the selection frame. Layout can put the previous
     // offset back once; the same flow updating does not scroll.
@@ -1140,11 +1145,13 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
         let path_display_now = effective_path_display(cols_tick.get(), &effective_filter_now);
         let facets_open_now = facets_open_tick.get();
         let layout_mode_now = layout_mode_tick.get();
+        let show_non_http_now = show_non_http_tick.get();
         let facets_needed = true;
         let facets_opened = facets_open_now && !seen_facets_open.get();
         seen_facets_open.replace(facets_open_now);
         let interactive_changed = effective_filter_now != seen_filter.get()
             || filter_now != seen_setup_filter.get()
+            || show_non_http_now != seen_show_non_http.get()
             || lang_now != seen_lang.get()
             || sort_now != seen_sort.get()
             || path_display_now != seen_path_display.get()
@@ -1167,6 +1174,7 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
             seen_gen.replace(generation);
             seen_filter.replace(effective_filter_now.clone());
             seen_setup_filter.replace(filter_now.clone());
+            seen_show_non_http.replace(show_non_http_now);
             seen_lang.replace(lang_now);
             seen_sort.replace(sort_now);
             seen_path_display.replace(path_display_now);
@@ -1188,6 +1196,7 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
             let list_filter_now = list_filter_tick.get();
             let (
                 lines,
+                next_hidden_non_http,
                 stats,
                 next_facets,
                 next_catalog,
@@ -1198,9 +1207,13 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
             ) = {
                 let mut cache = row_cache_tick.borrow_mut();
                 with_active_session(&controls_tick, |session| {
+                    let (visible, next_hidden_non_http) =
+                        apply_non_http_visibility(session, matched, show_non_http_now);
+                    let visible_facet_ids = facet_ids
+                        .map(|ids| apply_non_http_visibility(session, ids, show_non_http_now).0);
                     let lines = project_rows(
                         session,
-                        &matched,
+                        &visible,
                         lang_now,
                         sort_now,
                         path_display_now,
@@ -1208,10 +1221,10 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
                     );
                     let stats = (want_stats && run_secondary).then(|| {
                         session::FilteredStats::from_flows(
-                            matched.iter().filter_map(|(id, _)| session.get(*id)),
+                            visible.iter().filter_map(|(id, _)| session.get(*id)),
                         )
                     });
-                    let ids = facet_ids.as_ref().unwrap_or(&matched);
+                    let ids = visible_facet_ids.as_ref().unwrap_or(&visible);
                     let next_facets = (facets_needed && run_secondary).then(|| {
                         session::SessionFacets::from_flows(
                             ids.iter().filter_map(|(id, _)| session.get(*id)),
@@ -1223,7 +1236,8 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
                             f,
                         )
                     });
-                    let diag_plan = (matched.is_empty()
+                    let diag_plan = (visible.is_empty()
+                        && next_hidden_non_http == 0
                         && session.len() > 0
                         && !effective_filter_now.trim().is_empty())
                     .then(|| {
@@ -1236,6 +1250,7 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
                     });
                     (
                         lines,
+                        next_hidden_non_http,
                         stats,
                         next_facets,
                         next_catalog,
@@ -1268,6 +1283,9 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
             }
             if total_tick.get_untracked() != next_total {
                 total_tick.set(next_total);
+            }
+            if hidden_non_http_tick.get_untracked() != next_hidden_non_http {
+                hidden_non_http_tick.set(next_hidden_non_http);
             }
             if onboarding_traffic_tick.get_untracked() != next_onboarding_traffic {
                 onboarding_traffic_tick.set(next_onboarding_traffic);
@@ -1306,8 +1324,9 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
         } else if stats_only {
             let matched = active_matching_ids(&controls_tick, &effective_filter_now);
             let stats = with_active_session(&controls_tick, |session| {
+                let (visible, _) = apply_non_http_visibility(session, matched, show_non_http_now);
                 session::FilteredStats::from_flows(
-                    matched.iter().filter_map(|(id, _)| session.get(*id)),
+                    visible.iter().filter_map(|(id, _)| session.get(*id)),
                 )
             });
             if stats_tick.with(|cur| cur != &stats) {
@@ -1778,6 +1797,7 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
                     }),
                     flow_list: Rc::new(move || {
                         let clear_controls = controls_list.clone();
+                        let non_http_controls = controls_list.clone();
                         let empty_state = EmptyFilterState {
                             effective_filter,
                             main_filter: filter,
@@ -1785,6 +1805,17 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
                             list_filter,
                             diagnosis: empty_diagnosis,
                             running,
+                            non_http: Some(NonHttpEmptyHint {
+                                hidden: profile_signals.hidden_non_http,
+                                on_show: Rc::new(move || {
+                                    set_show_non_http(
+                                        profile_signals.show_non_http,
+                                        selected,
+                                        &non_http_controls,
+                                        true,
+                                    );
+                                }),
+                            }),
                             on_clear_primary: Some(Rc::new(move || {
                                 save_config_or_notify(&clear_controls, PrefName::Filter, |cfg| {
                                     cfg.filter.clear();

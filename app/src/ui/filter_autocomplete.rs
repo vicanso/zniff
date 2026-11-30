@@ -251,7 +251,9 @@ const PREFIX_SPECS: &[PrefixMeta] = &[
 ];
 
 const STANDARD_STATUSES: &[&str] = &["2xx", "3xx", "4xx", "5xx", "err", "200", "404", "500"];
-const STANDARD_METHODS: &[&str] = &["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"];
+const STANDARD_METHODS: &[&str] = &[
+    "GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD", "TCP", "TLS",
+];
 const STANDARD_TYPES: &[&str] = &[
     "json", "html", "xml", "text", "js", "css", "image", "grpc", "protobuf", "ws", "sse",
 ];

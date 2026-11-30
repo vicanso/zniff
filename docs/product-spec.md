@@ -61,6 +61,7 @@
 
 - **传输、TLS 与会话存储**：
   - 不使用 `hudsucker`，直接使用 `hyper` + `rustls` + `tokio`；跟随 ClientHello ALPN；TLS 探测失败关闭原连接并新开 TCP 放行原始 ClientHello，ServerHello 前失败转 TCP 隧道（开启「隧道失败」开关后入列表），ServerHello 后仅报错。
+  - **非 HTTP 自定义 TCP / TLS 透传可观测性**：对直通白名单（`method = CONNECT`）、明文/服务端先发包 TCP（非 `443`/`8443` 端口 `1s` 空闲探测回退，`method = TCP`）、非 HTTP ALPN（直接加密透传、`method = TLS`、不采正文样本）以及已解密但首包非 HTTP/1.1 的 TLS 连接（`method = TLS`，可一键 `Bypass TLS` 加入直通）统一以 `Protocol::Tunnel` 透明转发并记录实时字节计数与耗时；其中纯 TCP 与已解密非 HTTP TLS 按双向各采样前 4 KB（不写入 `zniff-spill`），列表展示中性「隧道…」/「隧道」状态并支持 `method:TCP,TLS` 过滤。此类 `TCP`/`TLS` 连接照常记录在会话中但默认不在列表展示（`show_non_http = false`），开关收纳在列表「列」设置菜单底部、设置页「网络与上游」与命令面板中；仅当会话实际捕获到非 HTTP 连接或开关处于开启态时，列表过滤栏旁按需浮现紧凑的 `非 HTTP` / `Non-HTTP` 状态胶囊（带隐藏计数角标）。
   - 旁路反序解压记录：单条正文上限 1 MB（`BODY_CAP`），未星标 >16 KB（`INLINE_BODY_CAP`）顺序落盘至临时 `zniff-spill/` 环形分片（单分片 64 MB `SPILL_SEGMENT_CAP`，最多 8 片 `SPILL_MAX_SEGMENTS` 共 512 MB，闲置 30m `SPILL_SEGMENT_TTL` 回收，Unix 启动即 unlink 匿名化），点详情/导出/重放/`body:` 时 `pread` 读取。内存上限 256 MB（`SESSION_CAP`），星标最多 32 条（`PIN_CAP`）且不参与淘汰。
   - WebSocket 旁路解析（剥离 `Sec-WebSocket-Extensions`），WS/SSE 消息上限 200 条或 256 KB；清空会话不重置单调递增 `id`。
   - 默认监听 `127.0.0.1:8877`（`listen_port` 禁 `0`），`listen_all` 开启绑 `0.0.0.0`；底栏「扫码」弹框展示网卡选择（优先公网 IPv4，避开隧道与 `198.18.0.0/15`）、二维码与 iOS/Android 同步步骤。

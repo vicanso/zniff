@@ -1383,6 +1383,14 @@ pub fn localize_error(lang: Lang, text: &str) -> String {
             "Certificate rejected. Guess: confirm the system trusts the zniff CA. If it does, this client has its own store or pins certificates. Add the host to the bypass list.",
         ),
         ("不是 TLS，已改为隧道", "Not TLS, tunneled instead"),
+        (
+            "服务端先发包或空闲建连，已改为隧道",
+            "Server-speaks-first or idle TCP, tunneled instead",
+        ),
+        (
+            "非 HTTP TLS 载荷，已改为隧道",
+            "Non-HTTP TLS payload, tunneled instead",
+        ),
         ("读取 ClientHello 超时", "Timed out reading ClientHello"),
         (
             "连接源站超时，已改为隧道",
@@ -1489,6 +1497,7 @@ pub fn localize_error(lang: Lang, text: &str) -> String {
             "源站 TLS 失败，已改为隧道: ",
             "Origin TLS failed, tunneled instead: ",
         ),
+        ("隧道连接源站失败: ", "Tunnel failed connecting to origin: "),
         ("源站中止握手（", "Origin aborted the handshake ("),
         ("客户端 TLS 失败: ", "Client TLS failed: "),
         (
@@ -1504,6 +1513,12 @@ pub fn localize_error(lang: Lang, text: &str) -> String {
         if let Some(rest) = text.strip_prefix(zh) {
             return format!("{en}{rest}");
         }
+    }
+    if let Some(alpn) = text
+        .strip_prefix("非 HTTP ALPN（")
+        .and_then(|s| s.strip_suffix("），已改为隧道"))
+    {
+        return format!("Non-HTTP ALPN ({alpn}), tunneled instead");
     }
     text.to_string()
 }

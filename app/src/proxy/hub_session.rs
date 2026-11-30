@@ -639,6 +639,30 @@ impl Hub {
         self.touch();
     }
 
+    pub(super) fn set_tunnel_notice(&self, id: u64, notice: impl Into<String>) {
+        self.with_session(|session| session.set_tunnel_notice(id, notice));
+        self.touch();
+    }
+
+    pub(super) fn record_tunnel_chunk(
+        &self,
+        id: u64,
+        direction: Direction,
+        data: &[u8],
+        sample_cap: usize,
+    ) {
+        if data.is_empty() {
+            return;
+        }
+        self.with_session(|session| {
+            session.add_transfer(id, direction, data.len() as u64);
+            if sample_cap > 0 {
+                session.append_body_capped(id, direction, data, sample_cap);
+            }
+        });
+        self.touch_body();
+    }
+
     pub(super) fn append_body(&self, id: u64, direction: Direction, data: &[u8]) {
         if data.is_empty() {
             return;

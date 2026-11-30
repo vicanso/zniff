@@ -562,6 +562,35 @@ impl RuleHit {
     }
 }
 
+/// Maximum per-direction raw payload sample kept for plain TCP and decrypted TLS tunnels (4 KB).
+pub const TUNNEL_SAMPLE_CAP: usize = 4 * 1024;
+pub const TUNNEL_NOTICE_BYPASS: &str = "直通名单，未解密";
+pub const TUNNEL_NOTICE_NOT_TLS: &str = "不是 TLS，已改为隧道";
+pub const TUNNEL_NOTICE_SERVER_FIRST: &str = "服务端先发包或空闲建连，已改为隧道";
+pub const TUNNEL_NOTICE_NON_HTTP_TLS: &str = "非 HTTP TLS 载荷，已改为隧道";
+
+pub fn is_tunnel_notice(error: &str) -> bool {
+    let lower = error.trim().to_ascii_lowercase();
+    const TUNNEL_HINTS: &[&str] = &[
+        "直通名单，未解密",
+        "bypass list, not decrypted",
+        "不是 tls",
+        "not tls",
+        "服务端先发包或空闲建连",
+        "server-speaks-first or idle tcp",
+        "非 http alpn",
+        "non-http alpn",
+        "非 http tls 载荷",
+        "non-http tls payload",
+    ];
+    TUNNEL_HINTS.iter().any(|needle| lower.contains(needle))
+}
+
+pub fn is_decrypted_non_http_tls_notice(error: &str) -> bool {
+    let lower = error.trim().to_ascii_lowercase();
+    lower.contains("非 http tls 载荷") || lower.contains("non-http tls payload")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FilteredStats {
     pub total_count: usize,
@@ -601,9 +630,9 @@ impl FilteredStats {
                     }
                 }
                 None => {
-                    if flow.error.is_some() {
+                    if flow.is_failed() {
                         stats.failed += 1;
-                    } else {
+                    } else if flow.finished_at.is_none() {
                         stats.pending += 1;
                     }
                 }
@@ -667,7 +696,7 @@ impl SessionFacets {
             if flow.is_marker() {
                 continue;
             }
-            let is_err = flow.error.is_some() || flow.status.is_some_and(|code| code >= 400);
+            let is_err = flow.is_failed() || flow.status.is_some_and(|code| code >= 400);
             let host = flow.host.trim();
             if !host.is_empty() {
                 let entry = if host.bytes().all(|b| !b.is_ascii_uppercase())
@@ -940,6 +969,25 @@ pub fn extract_client_app_facet(client_ip: &str) -> Option<(String, String)> {
 impl Flow {
     pub fn is_marker(&self) -> bool {
         self.protocol == Protocol::Marker
+    }
+
+    pub fn is_tunnel_passthrough(&self) -> bool {
+        self.protocol == Protocol::Tunnel
+            && self.status.is_none()
+            && self.error.as_deref().is_some_and(is_tunnel_notice)
+    }
+
+    /// Returns whether this flow is a non-HTTP custom TCP or non-HTTP TLS passthrough tunnel.
+    pub fn is_non_http_tunnel(&self) -> bool {
+        self.protocol == Protocol::Tunnel
+            && (self.method.eq_ignore_ascii_case("TCP") || self.method.eq_ignore_ascii_case("TLS"))
+    }
+
+    pub fn is_failed(&self) -> bool {
+        !self.is_marker()
+            && self.status.is_none()
+            && self.error.is_some()
+            && !self.is_tunnel_passthrough()
     }
     pub fn req_bytes(&self) -> usize {
         if self.request_bytes > 0 {
@@ -1424,6 +1472,17 @@ impl Session {
             if flow.finished_at.is_none() {
                 flow.finished_at = Some(crate::clock::now());
             }
+            flow.rev = rev;
+        }
+    }
+
+    /// Attaches an informational notice (e.g. active TCP/TLS passthrough reason)
+    /// without marking the connection finished.
+    pub fn set_tunnel_notice(&mut self, id: u64, notice: impl Into<String>) {
+        self.next_rev += 1;
+        let rev = self.next_rev;
+        if let Some(flow) = self.flows.get_mut(&id) {
+            flow.error = Some(notice.into());
             flow.rev = rev;
         }
     }
@@ -2434,6 +2493,21 @@ impl Session {
 
     /// Appends decompressed bytes. Returns whether this direction is now truncated.
     pub fn append_body(&mut self, id: u64, direction: Direction, data: &[u8]) -> bool {
+        self.append_body_capped(id, direction, data, BODY_CAP)
+    }
+
+    /// Appends captured bytes up to `cap` bytes without marking `truncated` when `cap == 0`.
+    pub fn append_body_capped(
+        &mut self,
+        id: u64,
+        direction: Direction,
+        data: &[u8],
+        cap: usize,
+    ) -> bool {
+        let cap = cap.min(BODY_CAP);
+        if cap == 0 {
+            return false;
+        }
         if data.is_empty() {
             return self
                 .flows
@@ -2454,11 +2528,11 @@ impl Session {
             Direction::Request => (&mut flow.request_body, &mut flow.request_truncated),
             Direction::Response => (&mut flow.response_body, &mut flow.response_truncated),
         };
-        if *truncated || buf.len() >= BODY_CAP {
+        if *truncated || buf.len() >= cap {
             *truncated = true;
             return true;
         }
-        let room = BODY_CAP - buf.len();
+        let room = cap - buf.len();
         let take = room.min(data.len());
         buf.extend_from_slice(&data[..take]);
         let overflow = take < data.len();
@@ -3075,7 +3149,7 @@ fn header_contains(flow: &Flow, keyword: &str) -> bool {
 }
 
 const METHODS: &[&str] = &[
-    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONNECT",
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONNECT", "TCP", "TLS",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3109,7 +3183,7 @@ impl StatusMatch {
 
     fn matches(&self, flow: &Flow) -> bool {
         match self {
-            Self::Failed => flow.error.is_some() && flow.status.is_none(),
+            Self::Failed => flow.is_failed(),
             Self::Exact(code) => flow.status == Some(*code),
             Self::Class(digit) => flow.status.is_some_and(|code| code / 100 == *digit),
         }
@@ -5802,5 +5876,115 @@ mod tests {
         );
         assert_eq!(s.undo_clear_at(base + Duration::from_secs(20)), 0);
         assert_eq!(s.ids_matching(""), vec![p1, p2]);
+    }
+
+    #[test]
+    fn tunnel_passthrough_stats_facets_caps_and_method_filters() {
+        let mut s = Session::default();
+        let tcp = s.open(FlowDraft {
+            protocol: Protocol::Tunnel,
+            method: "TCP".into(),
+            host: "tcp.vicanso.dev".into(),
+            path: "tcp.vicanso.dev:9000".into(),
+            url: "tcp://tcp.vicanso.dev:9000".into(),
+            request_headers: vec![],
+        });
+        assert!(s.append_body_capped(
+            tcp,
+            Direction::Request,
+            &vec![b'a'; TUNNEL_SAMPLE_CAP + 512],
+            TUNNEL_SAMPLE_CAP,
+        ));
+        assert!(s.append_body_capped(
+            tcp,
+            Direction::Response,
+            &vec![b'b'; TUNNEL_SAMPLE_CAP + 128],
+            TUNNEL_SAMPLE_CAP,
+        ));
+        s.add_transfer(tcp, Direction::Request, (TUNNEL_SAMPLE_CAP + 512) as u64);
+        s.add_transfer(tcp, Direction::Response, (TUNNEL_SAMPLE_CAP + 128) as u64);
+        s.set_tunnel_notice(tcp, TUNNEL_NOTICE_SERVER_FIRST);
+        s.mark_finished(tcp);
+
+        let tls_decoded = s.open(FlowDraft {
+            protocol: Protocol::Tunnel,
+            method: "TLS".into(),
+            host: "tls.vicanso.dev".into(),
+            path: "tls.vicanso.dev:8443".into(),
+            url: "tls://tls.vicanso.dev:8443".into(),
+            request_headers: vec![],
+        });
+        assert!(!s.append_body_capped(tls_decoded, Direction::Request, b"ping", TUNNEL_SAMPLE_CAP));
+        s.set_tunnel_notice(tls_decoded, TUNNEL_NOTICE_NON_HTTP_TLS);
+        s.mark_finished(tls_decoded);
+
+        let bypass = s.open(FlowDraft {
+            protocol: Protocol::Tunnel,
+            method: "CONNECT".into(),
+            host: "mqtt.vicanso.dev".into(),
+            path: "mqtt.vicanso.dev:1883".into(),
+            url: "mqtt.vicanso.dev:1883".into(),
+            request_headers: vec![],
+        });
+        assert!(!s.append_body_capped(bypass, Direction::Request, b"ciphertext", 0));
+        s.set_tunnel_notice(bypass, "非 HTTP ALPN（mqtt），已改为隧道");
+        s.mark_finished(bypass);
+
+        let broken = s.open(FlowDraft {
+            protocol: Protocol::Tunnel,
+            method: "CONNECT".into(),
+            host: "err.vicanso.dev".into(),
+            path: "err.vicanso.dev:443".into(),
+            url: "err.vicanso.dev:443".into(),
+            request_headers: vec![],
+        });
+        s.set_error(broken, "connection refused");
+        s.mark_finished(broken);
+
+        let tcp_flow = s.get(tcp).unwrap();
+        assert_eq!(tcp_flow.request_body.len(), TUNNEL_SAMPLE_CAP);
+        assert_eq!(tcp_flow.response_body.len(), TUNNEL_SAMPLE_CAP);
+        assert!(tcp_flow.request_truncated);
+        assert!(tcp_flow.response_truncated);
+        assert_eq!(tcp_flow.transfer_bytes(), TUNNEL_SAMPLE_CAP * 2 + 512 + 128);
+        assert!(tcp_flow.is_tunnel_passthrough());
+        assert!(tcp_flow.is_non_http_tunnel());
+        assert!(!tcp_flow.is_failed());
+        assert!(s.get(tls_decoded).unwrap().is_non_http_tunnel());
+
+        let bypass_flow = s.get(bypass).unwrap();
+        assert!(bypass_flow.request_body.is_empty());
+        assert!(!bypass_flow.request_truncated);
+        assert!(bypass_flow.is_tunnel_passthrough());
+        assert!(!bypass_flow.is_non_http_tunnel());
+        assert!(!bypass_flow.is_failed());
+
+        assert!(is_decrypted_non_http_tls_notice(TUNNEL_NOTICE_NON_HTTP_TLS));
+        assert!(!is_decrypted_non_http_tls_notice(
+            TUNNEL_NOTICE_SERVER_FIRST
+        ));
+        assert!(is_tunnel_notice("非 HTTP ALPN（mqtt），已改为隧道"));
+
+        assert_eq!(s.ids_matching("method:TCP"), vec![tcp]);
+        assert_eq!(s.ids_matching("method:TLS"), vec![tls_decoded]);
+        assert_eq!(s.ids_matching("method:TCP,TLS"), vec![tcp, tls_decoded]);
+        assert_eq!(s.ids_matching("-method:TCP,TLS"), vec![bypass, broken]);
+        assert_eq!(s.ids_matching("status:fail"), vec![broken]);
+
+        let stats = s.filtered_stats("");
+        assert_eq!(stats.total_count, 4);
+        assert_eq!(stats.failed, 1);
+
+        let facets = s.facets();
+        let domain_errs: usize = facets.domains.iter().map(|entry| entry.error_count).sum();
+        assert_eq!(domain_errs, 1);
+        assert_eq!(
+            facets
+                .domains
+                .iter()
+                .find(|entry| entry.label == "tcp.vicanso.dev")
+                .map(|entry| (entry.count, entry.error_count)),
+            Some((1, 0))
+        );
     }
 }

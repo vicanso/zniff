@@ -412,6 +412,8 @@ fn list_columns_round_trip_and_the_pane_clamps() {
         size: "128 B".to_string(),
         size_bytes: 128,
         failed: false,
+        tunnel_passthrough: false,
+        tunnel_open: false,
         pinned: false,
         is_marker: false,
         rule_marker: String::new(),
@@ -466,6 +468,37 @@ fn list_columns_round_trip_and_the_pane_clamps() {
             Lang::Zh
         ),
         "api.example.com:443"
+    );
+    assert_eq!(
+        super::list_host_path("tcp.vicanso.dev", ":9000", None, false, Lang::Zh),
+        "tcp.vicanso.dev:9000"
+    );
+    let open_tunnel_row = super::RowLine {
+        method: "TCP".to_string(),
+        status: None,
+        tunnel_passthrough: true,
+        tunnel_open: true,
+        ..empty_url_row.clone()
+    };
+    assert_eq!(
+        super::list_status_for_row(&open_tunnel_row, Lang::Zh),
+        "隧道…"
+    );
+    assert_eq!(
+        super::list_status_for_row(&open_tunnel_row, Lang::En),
+        "TUNNEL…"
+    );
+    let closed_tunnel_row = super::RowLine {
+        tunnel_open: false,
+        ..open_tunnel_row
+    };
+    assert_eq!(
+        super::list_status_for_row(&closed_tunnel_row, Lang::Zh),
+        "隧道"
+    );
+    assert_eq!(
+        super::list_status_for_row(&closed_tunnel_row, Lang::En),
+        "TUNNEL"
     );
     let auto_cols = super::ListColumns::from_config(&crate::config::Config::default());
     assert_eq!(
@@ -1223,6 +1256,8 @@ fn list_sort_cycles_asc_desc_none_and_orders_rows() {
         size: "0 B".to_string(),
         size_bytes,
         failed,
+        tunnel_passthrough: false,
+        tunnel_open: false,
         pinned: false,
         is_marker: false,
         rule_marker: String::new(),
@@ -3013,6 +3048,8 @@ fn toolbar_start_stop_clears_right_and_left_title_bar_controls() {
             rules_on: signal(true),
             breaks_on: signal(true),
             show_tunnels: signal(false),
+            show_non_http: signal(false),
+            hidden_non_http: signal(0),
             proxy_auth: signal(String::new()),
             allow_hosts: signal(String::new()),
             allow_hosts_strict: signal(false),
@@ -4501,6 +4538,7 @@ fn list_empty_subtitle_reflects_running_and_filter_state() {
                 list_filter,
                 diagnosis,
                 running,
+                non_http: None,
                 on_clear_primary: None,
             }))
     }
@@ -4685,6 +4723,7 @@ fn list_empty_action_buttons_pause_and_clear_filters() {
                 list_filter,
                 diagnosis,
                 running,
+                non_http: None,
                 on_clear_primary: None,
             }))
     }
@@ -4776,6 +4815,8 @@ fn keyboard_step_selected_auto_scrolls_row_into_viewport() {
                     size: "128 B".into(),
                     size_bytes: 128,
                     failed: false,
+                    tunnel_passthrough: false,
+                    tunnel_open: false,
                     pinned: false,
                     is_marker: false,
                     rule_marker: String::new(),
@@ -4817,6 +4858,7 @@ fn keyboard_step_selected_auto_scrolls_row_into_viewport() {
             list_filter: signal(String::new()),
             diagnosis: signal(super::EmptyFilterDiagnosis::default()),
             running: signal(false),
+            non_http: None,
             on_clear_primary: None,
         };
         let table_layout = super::FlowTableLayout {
@@ -5839,6 +5881,8 @@ fn path_cell_rule_badge_centers_icons_with_gap_and_clears_path() {
             size: "1 KB".into(),
             size_bytes: 1024,
             failed: false,
+            tunnel_passthrough: false,
+            tunnel_open: false,
             pinned: false,
             is_marker: false,
             rule_marker: "✎⏱".into(),
@@ -6024,4 +6068,67 @@ async fn code_body_resets_scroll_on_flow_or_page_change_and_keeps_same_flow_scro
     step_press(&mut core, &mut tree, "after_flow=Some(0.0)");
     step_press(&mut core, &mut tree, "rescrolled=Some(180.0)");
     step_press(&mut core, &mut tree, "after_page=Some(0.0)");
+}
+
+#[test]
+fn apply_non_http_visibility_filters_only_tcp_and_tls_and_recomputes_gap() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let mut session = crate::session::Session::default();
+    let t1 = UNIX_EPOCH + Duration::from_secs(10);
+    let t2 = UNIX_EPOCH + Duration::from_secs(20);
+    let t3 = UNIX_EPOCH + Duration::from_secs(30);
+    let t4 = UNIX_EPOCH + Duration::from_secs(40);
+
+    let id_http = session.open(crate::session::FlowDraft {
+        protocol: crate::session::Protocol::Http11,
+        method: "GET".into(),
+        host: "api.vicanso.dev".into(),
+        path: "/ok".into(),
+        url: "https://api.vicanso.dev/ok".into(),
+        request_headers: vec![],
+    });
+    session.set_started(id_http, t1);
+
+    let id_tcp = session.open(crate::session::FlowDraft {
+        protocol: crate::session::Protocol::Tunnel,
+        method: "TCP".into(),
+        host: "tcp.vicanso.dev".into(),
+        path: ":9000".into(),
+        url: "tcp.vicanso.dev:9000".into(),
+        request_headers: vec![],
+    });
+    session.set_started(id_tcp, t2);
+
+    let id_tls = session.open(crate::session::FlowDraft {
+        protocol: crate::session::Protocol::Tunnel,
+        method: "TLS".into(),
+        host: "tls.vicanso.dev".into(),
+        path: ":8443".into(),
+        url: "tls.vicanso.dev:8443".into(),
+        request_headers: vec![],
+    });
+    session.set_started(id_tls, t3);
+
+    let id_bypass = session.open(crate::session::FlowDraft {
+        protocol: crate::session::Protocol::Tunnel,
+        method: "CONNECT".into(),
+        host: "bypass.vicanso.dev".into(),
+        path: ":443".into(),
+        url: "bypass.vicanso.dev:443".into(),
+        request_headers: vec![],
+    });
+    session.set_started(id_bypass, t4);
+
+    let raw = session.matching_with_previous_start("");
+    assert_eq!(raw.len(), 4);
+
+    let (hidden_list, hidden_count) =
+        super::apply_non_http_visibility(&session, raw.clone(), false);
+    assert_eq!(hidden_count, 2);
+    assert_eq!(hidden_list, vec![(id_http, None), (id_bypass, Some(t1))]);
+
+    let (shown_list, shown_hidden) = super::apply_non_http_visibility(&session, raw.clone(), true);
+    assert_eq!(shown_hidden, 0);
+    assert_eq!(shown_list, raw);
 }

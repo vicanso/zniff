@@ -312,6 +312,7 @@ pub(crate) fn status_cell(
     index: usize,
 ) -> impl IntoElement {
     let is_first = move || columns.get().first_visible() == Some(ListColumn::Status);
+    let langs = ui_langs();
     view()
         .w_full()
         .h_full()
@@ -330,15 +331,10 @@ pub(crate) fn status_cell(
         .overflow_hidden()
         .child(
             mono(move || {
+                let lang = ui_lang(langs);
                 rows.with(|rows| {
                     rows.get(index)
-                        .map(|row| {
-                            if row.is_marker {
-                                String::new()
-                            } else {
-                                list_status(row.status, row.failed)
-                            }
-                        })
+                        .map(|row| list_status_for_row(row, lang))
                         .unwrap_or_default()
                 })
             })
@@ -351,7 +347,15 @@ pub(crate) fn status_cell(
             .text_color(move || {
                 rows.with(|rows| {
                     rows.get(index)
-                        .map(|row| http_status_fg(row.status, row.failed))
+                        .map(|row| {
+                            if row.tunnel_open {
+                                accent_blue_text()
+                            } else if row.tunnel_passthrough {
+                                fg_secondary()
+                            } else {
+                                http_status_fg(row.status, row.failed)
+                            }
+                        })
                         .unwrap_or_else(fg_muted)
                 })
             }),

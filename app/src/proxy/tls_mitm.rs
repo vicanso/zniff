@@ -1,19 +1,6 @@
 #[allow(unused_imports)]
 use super::*;
 
-fn looks_like_http1_request(raw: &[u8]) -> bool {
-    const PREFIXES: &[&[u8]] = &[
-        b"GET ",
-        b"POST ",
-        b"PUT ",
-        b"DELETE ",
-        b"HEAD ",
-        b"OPTIONS ",
-        b"PATCH ",
-    ];
-    PREFIXES.iter().any(|prefix| raw.starts_with(prefix))
-}
-
 pub(super) async fn mitm_connect<S>(
     mut client: S,
     host: &str,
@@ -23,44 +10,80 @@ pub(super) async fn mitm_connect<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let hello = match timeout(IO_TIMEOUT, read_client_hello(&mut client)).await {
-        Ok(Ok(hello)) => hello,
-        Ok(Err(err)) => {
+    let probe_timeout = tunnel::client_hello_probe_timeout(port);
+    let hello = match read_client_hello_with_timeout(&mut client, probe_timeout, IO_TIMEOUT).await {
+        Ok(hello) => hello,
+        Err(err) if err.kind() == io::ErrorKind::TimedOut => {
+            record_tunnel(&hub, host, port, "读取 ClientHello 超时".into());
+            return Err(err.into());
+        }
+        Err(err) => {
             record_tunnel(&hub, host, port, format!("读取 ClientHello 失败: {err}"));
             return Err(err.into());
         }
-        Err(_) => {
-            record_tunnel(&hub, host, port, "读取 ClientHello 超时".into());
-            return Err(anyhow!("读取 ClientHello 超时"));
-        }
     };
-    let ReadHello::Hello(hello) = hello else {
-        let ReadHello::NotTls { raw } = hello else {
-            unreachable!();
-        };
-        if looks_like_http1_request(&raw) {
-            let mut prefixed = Prefixed {
-                prefix: raw,
-                pos: 0,
-                inner: client,
-            };
-            let (head_bytes, rest) = read_header_block(&mut prefixed).await?;
-            let mut head = parse_head(&head_bytes)?;
-            if header_value(&head.headers, "host").is_none() {
-                head.headers
-                    .push(("Host".to_string(), display_authority(host, port, "http")));
+    let hello = match hello {
+        ReadHello::Hello(hello) => hello,
+        ReadHello::Idle => {
+            if tunnel::is_standard_https_port(port) {
+                record_tunnel(&hub, host, port, "读取 ClientHello 超时".into());
+                return Err(anyhow!("读取 ClientHello 超时"));
             }
-            let mut rest_reader = Prefixed {
-                prefix: rest,
-                pos: 0,
-                inner: prefixed.inner,
-            };
-            return plain_http(&mut rest_reader, &head, hub).await;
-        }
-        record_tunnel(&hub, host, port, "不是 TLS，已改为隧道".into());
-        return tunnel_after_hello(&mut client, raw, host, port, &hub)
+            return tunnel::run_observed_dialed_tunnel(
+                client,
+                Vec::new(),
+                tunnel::ObservedTunnelSpec {
+                    method: "TCP",
+                    display_host: host,
+                    dial_host: host,
+                    port,
+                    notice: TUNNEL_NOTICE_SERVER_FIRST,
+                    sample_cap: TUNNEL_SAMPLE_CAP,
+                },
+                hub,
+            )
             .await
             .map(|_| ());
+        }
+        ReadHello::NotTls { mut raw } => {
+            if raw.is_empty() {
+                return Ok(());
+            }
+            if tunnel::ensure_http1_or_raw(&mut client, &mut raw).await? {
+                let mut prefixed = Prefixed {
+                    prefix: raw,
+                    pos: 0,
+                    inner: client,
+                };
+                let (head_bytes, rest) = read_header_block(&mut prefixed).await?;
+                let mut head = parse_head(&head_bytes)?;
+                if header_value(&head.headers, "host").is_none() {
+                    head.headers
+                        .push(("Host".to_string(), display_authority(host, port, "http")));
+                }
+                let mut rest_reader = Prefixed {
+                    prefix: rest,
+                    pos: 0,
+                    inner: prefixed.inner,
+                };
+                return plain_http(&mut rest_reader, &head, hub).await;
+            }
+            return tunnel::run_observed_dialed_tunnel(
+                client,
+                raw,
+                tunnel::ObservedTunnelSpec {
+                    method: "TCP",
+                    display_host: host,
+                    dial_host: host,
+                    port,
+                    notice: TUNNEL_NOTICE_NOT_TLS,
+                    sample_cap: TUNNEL_SAMPLE_CAP,
+                },
+                hub,
+            )
+            .await
+            .map(|_| ());
+        }
     };
     let sni_host = hello.sni.clone().unwrap_or_else(|| host.to_string());
     if is_tls_probe_host(&sni_host) {
@@ -71,10 +94,39 @@ where
         return Ok(());
     }
     if hub.skips_tls(&sni_host) {
-        record_tunnel(&hub, &sni_host, port, "直通名单，未解密".into());
-        return tunnel_after_hello(&mut client, hello.raw, host, port, &hub)
-            .await
-            .map(|_| ());
+        return tunnel::run_observed_dialed_tunnel(
+            client,
+            hello.raw,
+            tunnel::ObservedTunnelSpec {
+                method: "CONNECT",
+                display_host: &sni_host,
+                dial_host: host,
+                port,
+                notice: TUNNEL_NOTICE_BYPASS,
+                sample_cap: 0,
+            },
+            hub,
+        )
+        .await
+        .map(|_| ());
+    }
+    if tunnel::is_non_http_alpn_only(&hello.alpn) {
+        let notice = tunnel::tunnel_notice_non_http_alpn(&hello.alpn);
+        return tunnel::run_observed_dialed_tunnel(
+            client,
+            hello.raw,
+            tunnel::ObservedTunnelSpec {
+                method: "TLS",
+                display_host: &sni_host,
+                dial_host: host,
+                port,
+                notice: &notice,
+                sample_cap: 0,
+            },
+            hub,
+        )
+        .await
+        .map(|_| ());
     }
     let offers_h2 = hello.alpn.iter().any(|proto| proto == b"h2");
     if offers_h2
@@ -343,7 +395,18 @@ where
     if selected == b"h2" {
         serve_h2(client_tls, origin, host, port, conn_info, hub).await
     } else {
-        serve_h1(client_tls, origin, host, port, conn_info, hub).await
+        match tunnel::peek_decrypted_http1(client_tls, port).await? {
+            tunnel::DecryptedPeek::Eof => Ok(()),
+            tunnel::DecryptedPeek::Http1(prefixed) => {
+                serve_h1(prefixed, origin, host, port, conn_info, hub).await
+            }
+            tunnel::DecryptedPeek::NonHttp { stream, initial } => {
+                tunnel::relay_observed_decrypted_tls(
+                    stream, origin, initial, &host, port, conn_info, hub,
+                )
+                .await
+            }
+        }
     }
 }
 

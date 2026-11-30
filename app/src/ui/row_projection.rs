@@ -13,6 +13,19 @@ pub(crate) fn list_status(status: Option<u16>, failed: bool) -> String {
     }
 }
 
+pub(crate) fn list_status_for_row(row: &RowLine, lang: Lang) -> String {
+    if row.is_marker {
+        return String::new();
+    }
+    if row.tunnel_open {
+        return t(lang, "隧道…", "TUNNEL…").to_string();
+    }
+    if row.tunnel_passthrough {
+        return t(lang, "隧道", "TUNNEL").to_string();
+    }
+    list_status(row.status, row.failed)
+}
+
 fn format_failed_endpoint(endpoint: &str, error: Option<&str>, lang: Lang) -> String {
     let reason = localize_error(lang, error.unwrap_or(""));
     let reason = reason.trim();
@@ -46,7 +59,7 @@ pub(crate) fn list_host_path(
         clean_path.to_string()
     } else if clean_path.is_empty() {
         host.to_string()
-    } else if clean_path.starts_with('/') {
+    } else if clean_path.starts_with('/') || clean_path.starts_with(':') {
         format!("{host}{clean_path}")
     } else if clean_path == host || clean_path.starts_with(&format!("{host}:")) {
         clean_path.to_string()
@@ -138,7 +151,16 @@ pub(crate) fn project_rows(
             continue;
         }
         let is_marker = flow.is_marker();
-        let failed = !is_marker && flow.error.is_some() && flow.status.is_none();
+        let failed = !is_marker && flow.is_failed();
+        let tunnel_passthrough = !is_marker && flow.is_tunnel_passthrough();
+        let tunnel_open = tunnel_passthrough && flow.finished_at.is_none();
+        let size_bytes = if is_marker {
+            0
+        } else if flow.protocol == session::Protocol::Tunnel {
+            flow.transfer_bytes() as u64
+        } else {
+            flow.response_bytes
+        };
         let gap_nanos = previous
             .and_then(|prev| flow.started.duration_since(prev).ok())
             .map(|duration| duration.as_nanos())
@@ -196,10 +218,12 @@ pub(crate) fn project_rows(
             size: if is_marker {
                 String::new()
             } else {
-                format_bytes(flow.response_bytes as usize)
+                format_bytes(size_bytes as usize)
             },
-            size_bytes: flow.response_bytes,
+            size_bytes,
             failed,
+            tunnel_passthrough,
+            tunnel_open,
             pinned: flow.pinned,
             is_marker,
             rule_marker: rule_marker_for_flow(&flow.rule_hits, &flow.rule_hit),
@@ -283,9 +307,10 @@ pub(crate) fn cmp_ignore_ascii_case(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 pub(crate) fn status_sort_rank(row: &RowLine) -> (u8, u16) {
-    match (row.status, row.failed) {
-        (Some(code), _) => (0, code),
-        (None, true) => (1, u16::MAX),
-        (None, false) => (2, u16::MAX),
+    match (row.status, row.failed, row.tunnel_passthrough) {
+        (Some(code), _, _) => (0, code),
+        (None, true, _) => (1, u16::MAX),
+        (None, false, true) => (2, u16::MAX),
+        (None, false, false) => (3, u16::MAX),
     }
 }

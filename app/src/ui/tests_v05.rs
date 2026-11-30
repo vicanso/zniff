@@ -342,6 +342,8 @@ fn make_profiles() -> ProfileSignals {
         rules_on: signal(true),
         breaks_on: signal(true),
         show_tunnels: signal(false),
+        show_non_http: signal(false),
+        hidden_non_http: signal(0),
         proxy_auth: signal(String::new()),
         allow_hosts: signal(String::new()),
         allow_hosts_strict: signal(false),
@@ -849,6 +851,8 @@ fn more_menu_clear_unstarred_requires_two_step_confirm_and_disables_when_empty_z
             size: "12B".into(),
             size_bytes: 12,
             failed: false,
+            tunnel_passthrough: false,
+            tunnel_open: false,
             pinned: false,
             is_marker: false,
             rule_marker: String::new(),
@@ -1267,6 +1271,7 @@ fn d1_d2_d4_d5_d6_d8_ux_polish_features_zh_en() {
                 list_filter,
                 diagnosis,
                 running: signal(true),
+                non_http: None,
                 on_clear_primary: None,
             }))
             .child(filter_assist_input(
@@ -4829,6 +4834,7 @@ fn tray_close_destroys_workspace_and_reopen_restores_session_and_live_state() {
             show_tray: signal(true),
             minimize_to_tray: signal(true),
             main_open: signal(true),
+            show_non_http: signal(false),
             filter: signal(String::new()),
             filter_enabled: signal(true),
             list_filter: signal(String::new()),
@@ -5129,6 +5135,7 @@ fn layout_render_switches_builtin_and_custom_trees_with_standalone_summary_and_f
                                 list_filter,
                                 diagnosis: empty_diagnosis,
                                 running: signal(false),
+                                non_http: None,
                                 on_clear_primary: None,
                             },
                             profiles,
@@ -5562,6 +5569,7 @@ export default () => (
                                     list_filter,
                                     diagnosis: empty_diagnosis,
                                     running: signal(false),
+                                    non_http: None,
                                     on_clear_primary: None,
                                 },
                                 profiles,
@@ -5912,6 +5920,8 @@ fn tray_close_reopen_restores_real_flow_table_and_dirty_filter_state() {
         let mut profiles = make_profiles();
         profiles.filter = filter;
         profiles.filter_enabled = filter_enabled;
+        profiles.show_non_http = rt.show_non_http;
+        profiles.hidden_non_http = signal(snap.hidden_non_http);
         profiles.show_tray = rt.show_tray;
         profiles.minimize_to_tray = rt.minimize_to_tray;
         profiles.list_width = signal(660.0);
@@ -5951,6 +5961,7 @@ fn tray_close_reopen_restores_real_flow_table_and_dirty_filter_state() {
                             &mut c,
                         );
                         rows.set(next.rows);
+                        profiles.hidden_non_http.set(next.hidden_non_http);
                         filtered_stats.set(next.filtered_stats);
                         facets.set(next.facets);
                         session_tabs_sig.set(next.session_tabs);
@@ -5994,6 +6005,7 @@ fn tray_close_reopen_restores_real_flow_table_and_dirty_filter_state() {
                     list_filter,
                     diagnosis: empty_diagnosis,
                     running: rt_running_sig(false),
+                    non_http: None,
                     on_clear_primary: None,
                 },
                 profiles,
@@ -6036,6 +6048,7 @@ fn tray_close_reopen_restores_real_flow_table_and_dirty_filter_state() {
             show_tray: signal(ui_cfg.show_tray),
             minimize_to_tray: signal(ui_cfg.minimize_to_tray),
             main_open: signal(true),
+            show_non_http: signal(ui_cfg.show_non_http),
             filter: signal(ui_cfg.filter),
             filter_enabled: signal(true),
             list_filter: signal(String::new()),
@@ -7223,5 +7236,479 @@ fn transparent_proxy_empty_targets_blocks_start_expands_and_warns_when_cleared_z
         assert!(!saved_config().tp_capture_all);
         assert!(tree.has_text(run_idle_sub));
         assert!(tree.has_text_containing(run_idle_banner));
+    }
+}
+
+#[tokio::test]
+async fn tunnel_detail_switches_cleanly_with_http_and_bypass_action_works() {
+    #[derive(Clone)]
+    struct TunnelDetailState {
+        controls: Arc<Controls>,
+        id_tls: u64,
+        id_http: u64,
+    }
+
+    thread_local! {
+        static TUNNEL_DETAIL_ST: std::cell::RefCell<Option<TunnelDetailState>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    #[component]
+    fn TunnelDetailHarness() -> impl IntoElement {
+        let lang = TEST_LANG.with(Cell::get);
+        provide_base_contexts(lang);
+        let st = TUNNEL_DETAIL_ST.with(|slot| slot.borrow().as_ref().unwrap().clone());
+        let profiles = make_profiles();
+        let selected = signal(None::<u64>);
+        let paused = signal(None::<(u64, crate::proxy::BreakSide)>);
+        let compose = make_compose();
+        let baseline = signal(None::<u64>);
+        let folded = signal(0_u8);
+        let shown = make_shown("", None, "");
+        let c_tls = st.controls.clone();
+        let c_http = st.controls.clone();
+        let id_tls = st.id_tls;
+        let id_http = st.id_http;
+        view()
+            .w(px(900.0))
+            .h(px(860.0))
+            .flex_col()
+            .gap_2()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(
+                        button()
+                            .on_press(move |_: &()| {
+                                selected.set(Some(id_tls));
+                                publish_detail_for_controls(
+                                    &shown,
+                                    &c_tls,
+                                    Some(id_tls),
+                                    lang,
+                                    None,
+                                );
+                            })
+                            .child(text("LOAD_TLS")),
+                    )
+                    .child(
+                        button()
+                            .on_press(move |_: &()| {
+                                selected.set(Some(id_http));
+                                publish_detail_for_controls(
+                                    &shown,
+                                    &c_http,
+                                    Some(id_http),
+                                    lang,
+                                    None,
+                                );
+                            })
+                            .child(text("LOAD_HTTP")),
+                    ),
+            )
+            .child(scroll().w_full().flex_1().child(ready_detail(
+                shown,
+                st.controls,
+                selected,
+                paused,
+                compose,
+                profiles.filter,
+                baseline,
+                folded,
+                profiles,
+            )))
+    }
+
+    let controls = make_controls("tunnel-detail");
+    let (id_tls, id_http) = controls.hub.with_session(|s| {
+        let id_tls = s.open(session::FlowDraft {
+            protocol: session::Protocol::Tunnel,
+            method: "TLS".into(),
+            host: "tls.vicanso.dev".into(),
+            path: ":8443".into(),
+            url: "tls.vicanso.dev:8443".into(),
+            request_headers: vec![],
+        });
+        let sample = vec![b'Q'; session::TUNNEL_SAMPLE_CAP + 256];
+        assert!(s.append_body_capped(
+            id_tls,
+            session::Direction::Request,
+            &sample,
+            session::TUNNEL_SAMPLE_CAP,
+        ));
+        assert!(s.append_body_capped(
+            id_tls,
+            session::Direction::Response,
+            &sample,
+            session::TUNNEL_SAMPLE_CAP,
+        ));
+        s.add_transfer(id_tls, session::Direction::Request, 6000);
+        s.add_transfer(id_tls, session::Direction::Response, 6000);
+        s.set_tunnel_notice(id_tls, session::TUNNEL_NOTICE_NON_HTTP_TLS);
+        s.mark_finished(id_tls);
+
+        let id_http = s.open(session::FlowDraft {
+            protocol: session::Protocol::Http11,
+            method: "GET".into(),
+            host: "api.vicanso.dev".into(),
+            path: "/ok".into(),
+            url: "https://api.vicanso.dev/ok".into(),
+            request_headers: vec![],
+        });
+        s.set_response(
+            id_http,
+            200,
+            vec![("content-type".into(), "application/json".into())],
+            None,
+        );
+        s.append_body(id_http, session::Direction::Request, b"{\"req\":1}");
+        s.append_body(id_http, session::Direction::Response, b"{\"ok\":true}");
+        s.mark_finished(id_http);
+        (id_tls, id_http)
+    });
+
+    for lang in [Lang::Zh, Lang::En] {
+        reset_test_config();
+        controls.hub.set_bypass("");
+        TEST_LANG.set(lang);
+        TUNNEL_DETAIL_ST.with(|slot| {
+            *slot.borrow_mut() = Some(TunnelDetailState {
+                controls: controls.clone(),
+                id_tls,
+                id_http,
+            });
+        });
+        let (mut core, mut tree) = mount::<TunnelDetailHarness>(Size::new(px(900.0), px(860.0)));
+        let sample_note = t(
+            lang,
+            "仅采样前 4 KB 原始首包（未解析协议），完整转发仍继续。",
+            "Sampled only the first 4 KB raw payload (not parsed); full tunnel forwarding continued.",
+        );
+        let notice = localize_error(lang, session::TUNNEL_NOTICE_NON_HTTP_TLS);
+        let status_lbl = t(lang, "隧道", "TUNNEL");
+        assert!(tree.press_text(&mut core, "LOAD_TLS"));
+        assert!(tree.has_text("TLS") && tree.has_text(status_lbl) && !tree.has_text("ERR"));
+        assert!(
+            tree.has_text(&notice)
+                && tree.has_text(sample_note)
+                && !tree.has_text_containing("1 MB")
+        );
+        assert!(tree.press_text(&mut core, ErrorAction::BypassTls.label(lang, false)));
+        assert!(controls.hub.bypass_text().contains("tls.vicanso.dev"));
+        assert!(tree.has_text(ErrorAction::BypassTls.label(lang, true)));
+
+        assert!(tree.press_text(&mut core, "LOAD_HTTP"));
+        assert!(
+            tree.has_text("200")
+                && !tree.has_text(status_lbl)
+                && !tree.has_text(&notice)
+                && !tree.has_text(sample_note)
+        );
+        assert!(!tree.has_text(ErrorAction::BypassTls.label(lang, true)));
+
+        assert!(tree.press_text(&mut core, "LOAD_TLS"));
+        assert!(
+            tree.has_text(status_lbl)
+                && tree.has_text(sample_note)
+                && tree.has_text(ErrorAction::BypassTls.label(lang, true))
+        );
+    }
+}
+
+#[tokio::test]
+async fn non_http_visibility_toggle_hides_by_default_and_toggles_cleanly_zh_en() {
+    #[derive(Clone)]
+    struct ToggleState {
+        controls: Arc<Controls>,
+        id_http: u64,
+        id_tls: std::rc::Rc<Cell<Option<u64>>>,
+    }
+
+    thread_local! {
+        static NON_HTTP_ST: std::cell::RefCell<Option<ToggleState>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    #[component]
+    fn NonHttpToggleHarness() -> impl IntoElement {
+        let lang = TEST_LANG.with(Cell::get);
+        provide_base_contexts(lang);
+        let st = NON_HTTP_ST.with(|slot| slot.borrow().as_ref().unwrap().clone());
+        let saved = saved_config();
+        let mut profiles = make_profiles();
+        let show_non_http = signal(saved.show_non_http);
+        let hidden_non_http = signal(0_usize);
+        profiles.show_non_http = show_non_http;
+        profiles.hidden_non_http = hidden_non_http;
+        let selected = signal(None::<u64>);
+        let paused = signal(None::<(u64, crate::proxy::BreakSide)>);
+        let compose = make_compose();
+        let seq_builder = make_seq_builder();
+        let baseline = signal(None::<u64>);
+        let sort = signal(None::<ListSort>);
+        let columns = signal(ListColumns::from_config(&saved));
+        let list_filter = signal(String::new());
+        let effective_filter = signal(String::new());
+        effect(move || {
+            effective_filter.set(list_filter.get());
+        });
+        let rows = signal(Vec::<Arc<RowLine>>::new());
+        let facets = signal(session::SessionFacets::default());
+        let facets_open = signal(false);
+        let empty_diagnosis = signal(EmptyFilterDiagnosis::default());
+        let shown = make_shown("", None, "");
+        let filter_focus = element_ref();
+        let row_cache = Rc::new(RefCell::new(RowCache::new(lang)));
+        let _ = provide_popover_dismiss();
+        provide_context(profiles);
+        provide_context(SessionTabBarProps {
+            tabs: signal(vec![TabSummary {
+                id: LIVE_TAB_ID,
+                name: "Live".into(),
+                count: 3,
+                read_only: false,
+            }]),
+            active_tab: signal(LIVE_TAB_ID),
+            controls: st.controls.clone(),
+            selected,
+            baseline,
+            compose,
+            seq_builder,
+        });
+
+        let sync_controls = st.controls.clone();
+        let sync_rev = signal(0_u64);
+        effect(move || {
+            let _ = sync_rev.get();
+            let show = show_non_http.get();
+            let eff = effective_filter.get();
+            let cols = columns.get_untracked();
+            let sort_now = sort.get_untracked();
+            let path_display = effective_path_display(cols, &eff);
+            let mut cache = row_cache.borrow_mut();
+            let (next_rows, next_hidden, next_facets) = sync_controls.hub.with_session(|s| {
+                let raw = s.matching_with_previous_start(&eff);
+                let (visible, hidden) = apply_non_http_visibility(s, raw, show);
+                let lines = project_rows(s, &visible, lang, sort_now, path_display, &mut cache);
+                let next_facets = session::SessionFacets::from_flows(
+                    visible.iter().filter_map(|(id, _)| s.get(*id)),
+                );
+                (lines, hidden, next_facets)
+            });
+            rows.set(next_rows);
+            hidden_non_http.set(next_hidden);
+            facets.set(next_facets);
+        });
+
+        let id_tls_cell = st.id_tls;
+        let id_tls_btn = id_tls_cell.clone();
+        let id_http = st.id_http;
+        let seed_controls = st.controls.clone();
+        let seed_rev = sync_rev;
+        view()
+            .w(px(760.0))
+            .h(px(640.0))
+            .flex_col()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(
+                        button()
+                            .on_press(move |_: &()| {
+                                let id_tls = seed_controls.hub.with_session(|s| {
+                                    let id_tcp = s.open(session::FlowDraft {
+                                        protocol: session::Protocol::Tunnel,
+                                        method: "TCP".into(),
+                                        host: "tcp.vicanso.dev".into(),
+                                        path: ":9000".into(),
+                                        url: "tcp.vicanso.dev:9000".into(),
+                                        request_headers: vec![],
+                                    });
+                                    s.set_tunnel_notice(id_tcp, session::TUNNEL_NOTICE_NOT_TLS);
+                                    s.mark_finished(id_tcp);
+
+                                    let id_tls = s.open(session::FlowDraft {
+                                        protocol: session::Protocol::Tunnel,
+                                        method: "TLS".into(),
+                                        host: "tls.vicanso.dev".into(),
+                                        path: ":8443".into(),
+                                        url: "tls.vicanso.dev:8443".into(),
+                                        request_headers: vec![],
+                                    });
+                                    s.set_tunnel_notice(
+                                        id_tls,
+                                        session::TUNNEL_NOTICE_NON_HTTP_TLS,
+                                    );
+                                    s.mark_finished(id_tls);
+                                    id_tls
+                                });
+                                id_tls_cell.set(Some(id_tls));
+                                seed_rev.update(|v| *v += 1);
+                            })
+                            .child(text("SEED_NON_HTTP")),
+                    )
+                    .child(
+                        button()
+                            .on_press(move |_: &()| selected.set(id_tls_btn.get()))
+                            .child(text("SEL_TLS")),
+                    )
+                    .child(
+                        button()
+                            .on_press(move |_: &()| selected.set(Some(id_http)))
+                            .child(text("SEL_HTTP")),
+                    )
+                    .child(
+                        button()
+                            .on_press(move |_: &()| list_filter.set("method:TCP".into()))
+                            .child(text("FILTER_TCP")),
+                    )
+                    .child(text(move || {
+                        format!(
+                            "STATE|show={}|rows={}|hidden={}|sel={:?}",
+                            show_non_http.get(),
+                            rows.with(Vec::len),
+                            hidden_non_http.get(),
+                            selected.get(),
+                        )
+                    })),
+            )
+            .child(flow_list(
+                rows,
+                facets,
+                facets_open,
+                selected,
+                paused,
+                compose,
+                EmptyFilterState {
+                    effective_filter,
+                    main_filter: profiles.filter,
+                    filter_enabled: profiles.filter_enabled,
+                    list_filter,
+                    diagnosis: empty_diagnosis,
+                    running: signal(false),
+                    non_http: Some(NonHttpEmptyHint {
+                        hidden: hidden_non_http,
+                        on_show: Rc::new({
+                            let c = st.controls.clone();
+                            move || set_show_non_http(show_non_http, selected, &c, true)
+                        }),
+                    }),
+                    on_clear_primary: None,
+                },
+                profiles,
+                columns,
+                sort,
+                st.controls,
+                shown,
+                baseline,
+                filter_focus,
+                Rc::new(|| {}),
+            ))
+    }
+
+    for lang in [Lang::Zh, Lang::En] {
+        let tag = if lang == Lang::Zh {
+            "non-http-zh"
+        } else {
+            "non-http-en"
+        };
+        let controls = make_controls(tag);
+        let id_http = controls.hub.with_session(|s| {
+            let id_http = s.open(session::FlowDraft {
+                protocol: session::Protocol::Http11,
+                method: "GET".into(),
+                host: "api.vicanso.dev".into(),
+                path: "/ok".into(),
+                url: "https://api.vicanso.dev/ok".into(),
+                request_headers: vec![],
+            });
+            s.set_response(id_http, 200, vec![], None);
+            s.mark_finished(id_http);
+            id_http
+        });
+        reset_test_config();
+        TEST_LANG.set(lang);
+        NON_HTTP_ST.with(|slot| {
+            *slot.borrow_mut() = Some(ToggleState {
+                controls: controls.clone(),
+                id_http,
+                id_tls: std::rc::Rc::new(Cell::new(None)),
+            });
+        });
+        let (mut core, mut tree) = mount::<NonHttpToggleHarness>(Size::new(px(760.0), px(640.0)));
+        let toggle_lbl = t(lang, "非 HTTP", "Non-HTTP");
+        let cols_trigger = t(lang, "列", "Columns");
+        let cols_row_lbl = t(lang, "显示非 HTTP（TCP/TLS）", "Show non-HTTP (TCP/TLS)");
+        let show_empty_btn = match lang {
+            Lang::Zh => "显示非 HTTP（1）",
+            Lang::En => "Show Non-HTTP (1)",
+        };
+        let hidden_filter_hint = match lang {
+            Lang::Zh => "有 1 条匹配的非 HTTP（TCP/TLS）连接当前被开关隐藏",
+            Lang::En => "1 matching non-HTTP (TCP/TLS) connections are hidden by the toggle",
+        };
+
+        // 1. Progressive disclosure: with 0 non-HTTP flows and switch OFF, header pill stays hidden.
+        assert!(tree.has_text("STATE|show=false|rows=1|hidden=0|sel=None"));
+        assert!(!tree.has_text(toggle_lbl));
+        assert!(!saved_config().show_non_http);
+
+        // 2. Always accessible via Columns menu: open menu, enable toggle, close menu -> header pill shows.
+        assert!(tree.press_label(&mut core, cols_trigger));
+        assert!(tree.has_text(cols_row_lbl));
+        assert!(tree.press_text(&mut core, cols_row_lbl));
+        assert!(tree.has_text("STATE|show=true|rows=1|hidden=0|sel=None"));
+        assert!(saved_config().show_non_http);
+        let _ = tree.press_escape(&mut core, false);
+        assert!(tree.has_text(toggle_lbl));
+
+        // Clicking header pill OFF when hidden == 0 hides the header pill again cleanly.
+        assert!(tree.press_text(&mut core, toggle_lbl));
+        assert!(tree.has_text("STATE|show=false|rows=1|hidden=0|sel=None"));
+        assert!(!tree.has_text(toggle_lbl));
+        assert!(!saved_config().show_non_http);
+
+        // 3. Capturing non-HTTP flows auto-surfaces the header pill with hidden count `2`.
+        assert!(tree.press_text(&mut core, "SEED_NON_HTTP"));
+        let id_tls = NON_HTTP_ST
+            .with(|slot| slot.borrow().as_ref().unwrap().id_tls.get())
+            .unwrap();
+        assert!(tree.has_text("STATE|show=false|rows=1|hidden=2|sel=None"));
+        assert!(tree.has_text(toggle_lbl) && tree.has_text("2"));
+
+        // 4. Toggle ON reveals all 3 rows; selecting TLS then hiding resets `selected` to None.
+        assert!(tree.press_text(&mut core, toggle_lbl));
+        assert!(tree.has_text("STATE|show=true|rows=3|hidden=0|sel=None"));
+        assert!(saved_config().show_non_http);
+
+        assert!(tree.press_text(&mut core, "SEL_TLS"));
+        assert!(tree.has_text(&format!(
+            "STATE|show=true|rows=3|hidden=0|sel=Some({id_tls})"
+        )));
+        assert!(tree.press_text(&mut core, toggle_lbl));
+        assert!(tree.has_text("STATE|show=false|rows=1|hidden=2|sel=None"));
+        assert!(tree.has_text("2"));
+        assert!(!saved_config().show_non_http);
+
+        // 5. Hiding while HTTP is selected preserves `selected`; filter empty state reveals button.
+        assert!(tree.press_text(&mut core, toggle_lbl));
+        assert!(tree.press_text(&mut core, "SEL_HTTP"));
+        assert!(tree.press_text(&mut core, toggle_lbl));
+        assert!(tree.has_text(&format!(
+            "STATE|show=false|rows=1|hidden=2|sel=Some({id_http})"
+        )));
+
+        assert!(tree.press_text(&mut core, "FILTER_TCP"));
+        assert!(tree.has_text(&format!(
+            "STATE|show=false|rows=0|hidden=1|sel=Some({id_http})"
+        )));
+        assert!(tree.has_text(hidden_filter_hint));
+        assert!(tree.press_text(&mut core, show_empty_btn));
+        assert!(tree.has_text(&format!(
+            "STATE|show=true|rows=1|hidden=0|sel=Some({id_http})"
+        )));
+        assert!(saved_config().show_non_http);
     }
 }

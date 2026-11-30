@@ -2,6 +2,12 @@
 use super::*;
 
 #[derive(Clone)]
+pub(crate) struct NonHttpEmptyHint {
+    pub(crate) hidden: Signal<usize>,
+    pub(crate) on_show: Rc<dyn Fn()>,
+}
+
+#[derive(Clone)]
 pub(crate) struct EmptyFilterState {
     pub(crate) effective_filter: Signal<String>,
     pub(crate) main_filter: Signal<String>,
@@ -9,6 +15,7 @@ pub(crate) struct EmptyFilterState {
     pub(crate) list_filter: Signal<String>,
     pub(crate) diagnosis: Signal<EmptyFilterDiagnosis>,
     pub(crate) running: Signal<bool>,
+    pub(crate) non_http: Option<NonHttpEmptyHint>,
     pub(crate) on_clear_primary: Option<Rc<dyn Fn()>>,
 }
 
@@ -52,6 +59,9 @@ pub(crate) fn list_empty(state: EmptyFilterState) -> impl IntoElement {
     let list_filter = state.list_filter;
     let diagnosis = state.diagnosis;
     let running = state.running;
+    let non_http_sub = state.non_http.clone();
+    let non_http_act = state.non_http.clone();
+    let non_http_vis = state.non_http;
     let on_clear_primary = state.on_clear_primary;
 
     view()
@@ -84,6 +94,29 @@ pub(crate) fn list_empty(state: EmptyFilterState) -> impl IntoElement {
                 move || -> SharedString {
                     let lang = ui_lang(langs);
                     let filtered = !filter.get().trim().is_empty();
+                    let hidden = non_http_sub.as_ref().map_or(0, |h| h.hidden.get());
+                    if hidden > 0 {
+                        return if filtered {
+                            match lang {
+                                Lang::Zh => {
+                                    format!("有 {hidden} 条匹配的非 HTTP（TCP/TLS）连接当前被开关隐藏")
+                                }
+                                Lang::En => format!(
+                                    "{hidden} matching non-HTTP (TCP/TLS) connections are hidden by the toggle"
+                                ),
+                            }
+                        } else {
+                            match lang {
+                                Lang::Zh => {
+                                    format!("已捕获 {hidden} 条非 HTTP（TCP/TLS）连接，当前已隐藏")
+                                }
+                                Lang::En => format!(
+                                    "{hidden} non-HTTP (TCP/TLS) connections captured (currently hidden)"
+                                ),
+                            }
+                        }
+                        .into();
+                    }
                     if filtered
                         && let Some(diag_text) =
                             diagnosis.with(|d| format_empty_filter_diagnosis(lang, d))
@@ -98,9 +131,14 @@ pub(crate) fn list_empty(state: EmptyFilterState) -> impl IntoElement {
             .text_color(fg_muted()),
         )
         .child(when(
-            move || !filter.get().trim().is_empty(),
+            move || {
+                !filter.get().trim().is_empty()
+                    || non_http_vis.as_ref().is_some_and(|h| h.hidden.get() > 0)
+            },
             move || {
                 let on_clear_primary = on_clear_primary.clone();
+                let non_http_btn = non_http_act.clone();
+                let has_hidden = non_http_btn.as_ref().is_some_and(|h| h.hidden.get() > 0);
                 view()
                     .flex_row()
                     .flex_wrap()
@@ -108,11 +146,23 @@ pub(crate) fn list_empty(state: EmptyFilterState) -> impl IntoElement {
                     .justify_center()
                     .gap_2()
                     .mt_2()
-                    .child(empty_clear_filter_button(
-                        main_filter,
-                        filter_enabled,
-                        list_filter,
-                        on_clear_primary,
+                    .child(when(
+                        move || has_hidden,
+                        move || {
+                            let hint = non_http_btn.clone().expect("non_http hint present");
+                            empty_show_non_http_button(hint)
+                        },
+                    ))
+                    .child(when(
+                        move || !filter.get().trim().is_empty(),
+                        move || {
+                            empty_clear_filter_button(
+                                main_filter,
+                                filter_enabled,
+                                list_filter,
+                                on_clear_primary.clone(),
+                            )
+                        },
                     ))
                     .child(when(
                         move || filter_enabled.get() && !main_filter.get().trim().is_empty(),
@@ -120,6 +170,44 @@ pub(crate) fn list_empty(state: EmptyFilterState) -> impl IntoElement {
                     ))
             },
         ))
+}
+
+fn empty_show_non_http_button(hint: NonHttpEmptyHint) -> impl IntoElement {
+    let langs = ui_langs();
+    let hidden = hint.hidden;
+    let on_show = hint.on_show;
+    let label = move || -> SharedString {
+        let count = hidden.get();
+        match ui_lang(langs) {
+            Lang::Zh => format!("显示非 HTTP（{count}）"),
+            Lang::En => format!("Show Non-HTTP ({count})"),
+        }
+        .into()
+    };
+    button()
+        .h(px(CONTROL_H))
+        .px_3()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(accent_blue_border())
+        .bg(accent_blue_soft())
+        .hover(|style| style.bg(accent_blue_soft_hover()))
+        .active(|style| style.bg(bg_control_active()))
+        .transition_colors()
+        .duration(move || motion_ms(MOTION_INSTANT_MS))
+        .ease_out()
+        .focus_visible(apply_focus_ring)
+        .accessibility_label(move || Some(label()))
+        .on_press(move |_: &()| on_show())
+        .child(
+            control_text(label)
+                .text_size(px(TEXT_SM))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(accent_blue_text()),
+        )
 }
 
 fn empty_clear_filter_button(
@@ -328,7 +416,12 @@ pub(crate) fn list_menu(
                     .margin(px(8.0))
                     .on_press_outside(move |_: &Point<Points>| header_menu.set(false))
                     .on_cancel(move || header_menu.set(false))
-                    .child(column_picker_panel(columns, header_controls.clone()))
+                    .child(column_picker_panel(
+                        columns,
+                        header_controls.clone(),
+                        profiles,
+                        selected,
+                    ))
             },
         ))
 }

@@ -1,7 +1,11 @@
 //! Enough of a TLS ClientHello to read SNI and ALPN, plus the raw bytes
 //! so a failed probe can be replayed onto a fresh origin connection.
 
-use tokio::io::{AsyncRead, AsyncReadExt};
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientHello {
@@ -18,11 +22,86 @@ pub enum ReadHello {
     NotTls {
         raw: Vec<u8>,
     },
+    /// Client sent zero bytes before the initial idle probe timeout expired.
+    Idle,
 }
 
-/// Reads one ClientHello. Stops once the handshake message is complete,
-/// or as soon as the bytes are clearly not TLS.
+struct PrefixedReader<'a, R> {
+    prefix: &'a [u8],
+    pos: usize,
+    inner: &'a mut R,
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for PrefixedReader<'_, R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.pos < self.prefix.len() {
+            let take = (self.prefix.len() - self.pos).min(buf.remaining());
+            buf.put_slice(&self.prefix[self.pos..self.pos + take]);
+            self.pos += take;
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut *self.inner).poll_read(cx, buf)
+    }
+}
+
+/// Reads one ClientHello. Returns `Idle` when zero bytes arrive within
+/// `first_byte_timeout`, or `NotTls` immediately on short non-`0x16` packets.
+pub async fn read_client_hello_with_timeout<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    first_byte_timeout: Duration,
+    full_timeout: Duration,
+) -> std::io::Result<ReadHello> {
+    let mut first_buf = [0u8; 2048];
+    let first_len =
+        match tokio::time::timeout(first_byte_timeout, reader.read(&mut first_buf)).await {
+            Ok(Ok(n)) => n,
+            Ok(Err(err)) => return Err(err),
+            Err(_) => return Ok(ReadHello::Idle),
+        };
+    finish_client_hello_after_first_read(reader, &first_buf[..first_len], Some(full_timeout)).await
+}
+
+/// Reads one ClientHello without an initial idle timeout.
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn read_client_hello<R: AsyncRead + Unpin>(reader: &mut R) -> std::io::Result<ReadHello> {
+    let mut first_buf = [0u8; 2048];
+    let first_len = reader.read(&mut first_buf).await?;
+    finish_client_hello_after_first_read(reader, &first_buf[..first_len], None).await
+}
+
+async fn finish_client_hello_after_first_read<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    initial: &[u8],
+    full_timeout: Option<Duration>,
+) -> std::io::Result<ReadHello> {
+    if initial.is_empty() || initial[0] != 0x16 {
+        return Ok(ReadHello::NotTls {
+            raw: initial.to_vec(),
+        });
+    }
+    let mut prefixed = PrefixedReader {
+        prefix: initial,
+        pos: 0,
+        inner: reader,
+    };
+    match full_timeout {
+        Some(limit) => tokio::time::timeout(limit, read_client_hello_records(&mut prefixed))
+            .await
+            .map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::TimedOut, "ClientHello read timed out")
+            })?,
+        None => read_client_hello_records(&mut prefixed).await,
+    }
+}
+
+/// Reads full TLS ClientHello record(s) once byte `0` has been verified as `0x16`.
+async fn read_client_hello_records<R: AsyncRead + Unpin>(
+    reader: &mut R,
+) -> std::io::Result<ReadHello> {
     let mut raw = Vec::new();
     let mut handshake = Vec::new();
     loop {
@@ -275,7 +354,7 @@ mod tests {
         let raw = craft_client_hello(Some("example.com"), &[b"h2", b"http/1.1"]);
         let parsed = match futures_block(&raw) {
             ReadHello::Hello(hello) => hello,
-            ReadHello::NotTls { .. } => panic!("expected hello"),
+            ReadHello::NotTls { .. } | ReadHello::Idle => panic!("expected hello"),
         };
         assert_eq!(parsed.sni.as_deref(), Some("example.com"));
         assert_eq!(parsed.alpn, vec![b"h2".to_vec(), b"http/1.1".to_vec()]);
@@ -287,7 +366,7 @@ mod tests {
         let raw = b"GET / HTTP/1.1\r\n\r\n".to_vec();
         match futures_block(&raw) {
             ReadHello::NotTls { raw: got } => assert_eq!(&got[..4], b"GET "),
-            ReadHello::Hello(_) => panic!("expected not tls"),
+            ReadHello::Hello(_) | ReadHello::Idle => panic!("expected not tls"),
         }
     }
 
@@ -298,7 +377,7 @@ mod tests {
         let packet = vec![0x16, 0x03, 0x01, 0x12, 0x34, 0xaa, 0xbb, 0xcc];
         match futures_block(&packet) {
             ReadHello::NotTls { raw } => assert_eq!(raw, packet),
-            ReadHello::Hello(_) => panic!("expected NotTls"),
+            ReadHello::Hello(_) | ReadHello::Idle => panic!("expected NotTls"),
         }
     }
 
@@ -307,7 +386,7 @@ mod tests {
         let fqdn_raw = craft_client_hello(Some("api.example.com."), &[b"http/1.1"]);
         match futures_block(&fqdn_raw) {
             ReadHello::Hello(hello) => assert_eq!(hello.sni.as_deref(), Some("api.example.com")),
-            ReadHello::NotTls { .. } => panic!("expected hello"),
+            ReadHello::NotTls { .. } | ReadHello::Idle => panic!("expected hello"),
         }
 
         // ServerNameList with an unknown name_type (0x01) entry followed by host_name (0x00).
@@ -323,6 +402,50 @@ mod tests {
         sni_ext.extend_from_slice(&(sni_list.len() as u16).to_be_bytes());
         sni_ext.extend_from_slice(&sni_list);
         assert_eq!(parse_sni(&sni_ext).as_deref(), Some("second.example.org"));
+    }
+
+    #[test]
+    fn short_non_tls_returns_immediately_and_idle_timeout_preserves_later_bytes() {
+        use tokio::io::AsyncWriteExt;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            // (1) 2-byte non-TLS binary greeting returns NotTls without blocking for 5 bytes.
+            let (mut client_w, mut server_r) = tokio::io::duplex(64);
+            client_w.write_all(&[0xaa, 0xbb]).await.unwrap();
+            let got = read_client_hello_with_timeout(
+                &mut server_r,
+                Duration::from_millis(50),
+                Duration::from_millis(200),
+            )
+            .await
+            .unwrap();
+            match got {
+                ReadHello::NotTls { raw } => assert_eq!(raw, vec![0xaa, 0xbb]),
+                other => panic!("expected immediate NotTls, got {other:?}"),
+            }
+
+            // (2) Idle stream returns ReadHello::Idle without consuming later bytes.
+            let (mut w2, mut r2) = tokio::io::duplex(64);
+            let idle = read_client_hello_with_timeout(
+                &mut r2,
+                Duration::from_millis(30),
+                Duration::from_millis(200),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(idle, ReadHello::Idle));
+
+            w2.write_all(b"HELLO").await.unwrap();
+            let after = read_client_hello(&mut r2).await.unwrap();
+            match after {
+                ReadHello::NotTls { raw } => assert_eq!(raw, b"HELLO"),
+                other => panic!("expected preserved later bytes, got {other:?}"),
+            }
+        });
     }
 
     fn futures_block(bytes: &[u8]) -> ReadHello {

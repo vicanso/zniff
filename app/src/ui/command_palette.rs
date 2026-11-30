@@ -13,6 +13,7 @@ pub(crate) struct CommandPaletteState {
     pub(crate) sidebar_collapsed: bool,
     pub(crate) pretty: bool,
     pub(crate) default_json_tree: bool,
+    pub(crate) show_non_http: bool,
     pub(crate) adb_count: usize,
     pub(crate) network_preset: Option<NetworkPreset>,
     pub(crate) theme_mode: config::ThemeMode,
@@ -30,6 +31,7 @@ pub(crate) fn build_command_items(state: CommandPaletteState) -> Vec<CommandItem
         sidebar_collapsed,
         pretty,
         default_json_tree,
+        show_non_http,
         adb_count,
         network_preset,
         theme_mode,
@@ -501,6 +503,27 @@ pub(crate) fn build_command_items(state: CommandPaletteState) -> Vec<CommandItem
     );
     items.push(
         CommandItem::new(
+            "toggle_non_http",
+            if show_non_http {
+                t(
+                    lang,
+                    "隐藏非 HTTP 连接（TCP/TLS）",
+                    "Hide non-HTTP connections (TCP/TLS)",
+                )
+            } else {
+                t(
+                    lang,
+                    "显示非 HTTP 连接（TCP/TLS）",
+                    "Show non-HTTP connections (TCP/TLS)",
+                )
+            },
+        )
+        .group(g_view)
+        .checked(show_non_http)
+        .keywords(["tcp", "tls", "tunnel", "non-http", "非 http", "隧道"]),
+    );
+    items.push(
+        CommandItem::new(
             "show_summary",
             t(lang, "回到当前列表统计视图", "Show filtered summary"),
         )
@@ -657,6 +680,7 @@ pub(crate) fn command_palette_modal(
                         sidebar_collapsed: profiles.sidebar_collapsed.get(),
                         pretty: pretty.get(),
                         default_json_tree: profiles.default_json_tree.get(),
+                        show_non_http: profiles.show_non_http.get(),
                         adb_count,
                         network_preset,
                         theme_mode,
@@ -905,6 +929,10 @@ pub(crate) fn command_palette_modal(
                                 baseline.get(),
                             );
                         }
+                        "toggle_non_http" => {
+                            let next = !profiles.show_non_http.get();
+                            set_show_non_http(profiles.show_non_http, selected, &controls, next);
+                        }
                         "show_summary" => {
                             selected.set(None);
                             reset_compose(compose);
@@ -1042,6 +1070,7 @@ mod tests {
             sidebar_collapsed: false,
             pretty: true,
             default_json_tree: false,
+            show_non_http: false,
             adb_count: 2,
             network_preset: Some(NetworkPreset::Slow3g),
             theme_mode: config::ThemeMode::Dark,

@@ -227,6 +227,124 @@ fn list_clear_button(controls: Arc<Controls>, on_clear: Rc<dyn Fn()>) -> impl In
         )
 }
 
+fn list_non_http_toggle(
+    show_non_http: Signal<bool>,
+    hidden_non_http: Signal<usize>,
+    selected: Signal<Option<u64>>,
+    controls: Arc<Controls>,
+) -> impl IntoElement {
+    let langs = ui_langs();
+    let label_text = move || -> String {
+        let lang = ui_lang(langs);
+        let on = show_non_http.get();
+        let hidden = hidden_non_http.get();
+        if on {
+            t(
+                lang,
+                "隐藏非 HTTP（TCP/TLS）连接",
+                "Hide non-HTTP (TCP/TLS) connections",
+            )
+            .to_string()
+        } else if hidden > 0 {
+            match lang {
+                Lang::Zh => format!("显示 {hidden} 条已捕获的非 HTTP（TCP/TLS）连接"),
+                Lang::En => format!("Show {hidden} captured non-HTTP (TCP/TLS) connections"),
+            }
+        } else {
+            t(
+                lang,
+                "显示非 HTTP（TCP/TLS）连接（默认隐藏）",
+                "Show non-HTTP (TCP/TLS) connections (hidden by default)",
+            )
+            .to_string()
+        }
+    };
+    view()
+        .flex_shrink_0()
+        .tooltip(
+            tooltip().child(ui_tooltip_surface(
+                text(move || SharedString::from(label_text()))
+                    .text_size(move || scaled_px(TEXT_SM))
+                    .text_color(fg_primary()),
+            )),
+        )
+        .child(
+            toggle()
+                .pressed(move || show_non_http.get())
+                .h(px(CONTROL_H))
+                .px_2()
+                .gap_1()
+                .rounded(px(RADIUS_MD))
+                .flex_shrink_0()
+                .flex_row()
+                .items_center()
+                .border_1()
+                .border_color(move || {
+                    if show_non_http.get() {
+                        accent_blue_border()
+                    } else if hidden_non_http.get() > 0 {
+                        border_control()
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                })
+                .bg(move || {
+                    if show_non_http.get() {
+                        accent_blue_soft()
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                })
+                .hover(|style| {
+                    style.bg(move || {
+                        if show_non_http.get() {
+                            accent_blue_soft_hover()
+                        } else {
+                            bg_control_hover()
+                        }
+                    })
+                })
+                .active(|style| style.bg(bg_control_active()))
+                .transition_colors()
+                .duration(move || motion_ms(MOTION_INSTANT_MS))
+                .ease_out()
+                .focus_visible(apply_focus_ring)
+                .accessibility_label(move || Some(SharedString::from(label_text())))
+                .on_change(move |_: &bool| {
+                    let next = !show_non_http.get_untracked();
+                    set_show_non_http(show_non_http, selected, &controls, next);
+                })
+                .child(
+                    control_text(tr("非 HTTP", "Non-HTTP"))
+                        .text_size(px(TEXT_XS))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || {
+                            if show_non_http.get() {
+                                accent_blue_text()
+                            } else {
+                                fg_secondary()
+                            }
+                        }),
+                )
+                .child(when(
+                    move || !show_non_http.get() && hidden_non_http.get() > 0,
+                    move || {
+                        view()
+                            .px_1()
+                            .rounded(px(RADIUS_SM))
+                            .bg(accent_blue_soft())
+                            .child(
+                                mono(move || hidden_non_http.get().to_string())
+                                    .tabular_nums()
+                                    .text_size(px(TEXT_XS))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(accent_blue_text()),
+                            )
+                    },
+                )),
+        )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn flow_list(
     rows: Signal<Vec<Arc<RowLine>>>,
@@ -255,6 +373,7 @@ pub(crate) fn flow_list(
     let row_controls = controls.clone();
     let merge_controls = controls.clone();
     let clear_controls = controls.clone();
+    let non_http_controls = controls.clone();
     let column_controls = controls;
     let filter_enabled = profiles.filter_enabled;
     let langs = ui_langs();
@@ -491,7 +610,18 @@ pub(crate) fn flow_list(
                             )
                     },
                 ))
-                .child(column_menu(columns, column_controls))
+                .child(when(
+                    move || profiles.show_non_http.get() || profiles.hidden_non_http.get() > 0,
+                    move || {
+                        list_non_http_toggle(
+                            profiles.show_non_http,
+                            profiles.hidden_non_http,
+                            selected,
+                            non_http_controls.clone(),
+                        )
+                    },
+                ))
+                .child(column_menu(columns, column_controls, profiles, selected))
                 .child(list_clear_button(clear_controls, on_clear)),
         )
         .child(filter_syntax_error_strip(list_filter))

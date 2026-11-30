@@ -327,6 +327,8 @@ pub(crate) struct ProfileSignals {
     pub(crate) rules_on: Signal<bool>,
     pub(crate) breaks_on: Signal<bool>,
     pub(crate) show_tunnels: Signal<bool>,
+    pub(crate) show_non_http: Signal<bool>,
+    pub(crate) hidden_non_http: Signal<usize>,
     pub(crate) proxy_auth: Signal<String>,
     pub(crate) allow_hosts: Signal<String>,
     pub(crate) allow_hosts_strict: Signal<bool>,

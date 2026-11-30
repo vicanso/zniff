@@ -10,6 +10,7 @@ pub(crate) struct AppRuntime {
     pub(crate) show_tray: Signal<bool>,
     pub(crate) minimize_to_tray: Signal<bool>,
     pub(crate) main_open: Signal<bool>,
+    pub(crate) show_non_http: Signal<bool>,
     pub(crate) filter: Signal<String>,
     pub(crate) filter_enabled: Signal<bool>,
     pub(crate) list_filter: Signal<String>,
@@ -108,6 +109,7 @@ pub(crate) fn init_app_runtime(initial_cfg: &config::Config) -> AppRuntime {
         show_tray: signal(initial_cfg.show_tray),
         minimize_to_tray: signal(initial_cfg.minimize_to_tray),
         main_open: signal(true),
+        show_non_http: signal(ui_cfg.show_non_http),
         filter: signal(ui_cfg.filter),
         filter_enabled: signal(true),
         list_filter: signal(String::new()),
@@ -200,6 +202,7 @@ pub(crate) fn clear_runtime_selection(rt: &AppRuntime) {
 #[derive(Clone)]
 pub(crate) struct WorkspaceInitialSnapshot {
     pub(crate) rows: Vec<Arc<RowLine>>,
+    pub(crate) hidden_non_http: usize,
     pub(crate) filtered_stats: session::FilteredStats,
     pub(crate) empty_diagnosis: EmptyFilterDiagnosis,
     pub(crate) facets: session::SessionFacets,
@@ -317,6 +320,60 @@ fn validate_selection_and_baseline(rt: &AppRuntime) -> (Option<u64>, Option<u64>
 }
 
 /// Synchronously projects initial list rows, facets, stats, tabs, and selection state when mounting `app_workspace`.
+/// Filters non-HTTP (`TCP`/`TLS`) tunnel flows out of `raw_matched` when `show_non_http` is false,
+/// recomputing each visible row's previous-start timestamp and returning `(visible, hidden_count)`.
+pub(crate) fn apply_non_http_visibility(
+    session: &session::Session,
+    raw_matched: Vec<(u64, Option<SystemTime>)>,
+    show_non_http: bool,
+) -> (Vec<(u64, Option<SystemTime>)>, usize) {
+    if show_non_http {
+        return (raw_matched, 0);
+    }
+    let mut visible = Vec::with_capacity(raw_matched.len());
+    let mut hidden = 0_usize;
+    let mut prev_started: Option<SystemTime> = None;
+    for (id, _) in raw_matched {
+        let Some(flow) = session.get(id) else {
+            continue;
+        };
+        if flow.is_non_http_tunnel() {
+            hidden += 1;
+            continue;
+        }
+        visible.push((id, prev_started));
+        prev_started = Some(flow.started);
+    }
+    (visible, hidden)
+}
+
+/// Single state transition for toggling non-HTTP (`TCP`/`TLS`) tunnel visibility in the list.
+/// When hiding non-HTTP tunnels while one is selected, clears selection back to summary.
+pub(crate) fn set_show_non_http(
+    show_non_http: Signal<bool>,
+    selected: Signal<Option<u64>>,
+    controls: &Arc<Controls>,
+    next: bool,
+) {
+    if show_non_http.get_untracked() == next {
+        return;
+    }
+    show_non_http.set(next);
+    if !next
+        && let Some(sel_id) = selected.get_untracked()
+        && with_active_session(controls, |session| {
+            session
+                .get(sel_id)
+                .is_some_and(session::Flow::is_non_http_tunnel)
+        })
+    {
+        selected.set(None);
+    }
+    save_config_or_notify(controls, PrefName::List, |cfg| {
+        cfg.show_non_http = next;
+    });
+}
+
 pub(crate) fn compute_workspace_initial_snapshot(
     rt: &AppRuntime,
     columns: ListColumns,
@@ -334,6 +391,7 @@ pub(crate) fn compute_workspace_initial_snapshot(
     let filter_now = rt.filter.get_untracked();
     let filter_enabled_now = rt.filter_enabled.get_untracked();
     let list_filter_now = rt.list_filter.get_untracked();
+    let show_non_http_now = rt.show_non_http.get_untracked();
     let active_primary = if filter_enabled_now {
         filter_now.as_str()
     } else {
@@ -350,42 +408,51 @@ pub(crate) fn compute_workspace_initial_snapshot(
         None
     };
 
-    let (rows, filtered_stats, facets, filter_catalog, flow_total, memory, dropped, diag_plan) =
-        with_active_session(controls, |session| {
-            let lines = project_rows(session, &matched, lang, sort_now, path_display_now, cache);
-            let stats = session::FilteredStats::from_flows(
-                matched.iter().filter_map(|(id, _)| session.get(*id)),
-            );
-            let ids = facet_ids.as_ref().unwrap_or(&matched);
-            let next_facets = session::SessionFacets::from_flows(
-                ids.iter().filter_map(|(id, _)| session.get(*id)),
-            );
-            let next_catalog = FilterSuggestionsCatalog::from_flows(
-                ids.iter().filter_map(|(id, _)| session.get(*id)),
-                &next_facets,
-            );
-            let diag_plan = (matched.is_empty()
-                && session.len() > 0
-                && !effective_filter_now.trim().is_empty())
-            .then(|| {
-                plan_empty_filter_diagnosis(
-                    session,
-                    &filter_now,
-                    filter_enabled_now,
-                    &list_filter_now,
-                )
-            });
-            (
-                lines,
-                stats,
-                next_facets,
-                next_catalog,
-                session.len(),
-                format_bytes(session.memory_bytes()),
-                session.dropped(),
-                diag_plan,
-            )
+    let (
+        rows,
+        hidden_non_http,
+        filtered_stats,
+        facets,
+        filter_catalog,
+        flow_total,
+        memory,
+        dropped,
+        diag_plan,
+    ) = with_active_session(controls, |session| {
+        let (visible, hidden_non_http) =
+            apply_non_http_visibility(session, matched, show_non_http_now);
+        let visible_facet_ids =
+            facet_ids.map(|ids| apply_non_http_visibility(session, ids, show_non_http_now).0);
+        let lines = project_rows(session, &visible, lang, sort_now, path_display_now, cache);
+        let stats = session::FilteredStats::from_flows(
+            visible.iter().filter_map(|(id, _)| session.get(*id)),
+        );
+        let ids = visible_facet_ids.as_ref().unwrap_or(&visible);
+        let next_facets =
+            session::SessionFacets::from_flows(ids.iter().filter_map(|(id, _)| session.get(*id)));
+        let next_catalog = FilterSuggestionsCatalog::from_flows(
+            ids.iter().filter_map(|(id, _)| session.get(*id)),
+            &next_facets,
+        );
+        let diag_plan = (visible.is_empty()
+            && hidden_non_http == 0
+            && session.len() > 0
+            && !effective_filter_now.trim().is_empty())
+        .then(|| {
+            plan_empty_filter_diagnosis(session, &filter_now, filter_enabled_now, &list_filter_now)
         });
+        (
+            lines,
+            hidden_non_http,
+            stats,
+            next_facets,
+            next_catalog,
+            session.len(),
+            format_bytes(session.memory_bytes()),
+            session.dropped(),
+            diag_plan,
+        )
+    });
 
     let empty_diagnosis = diag_plan
         .map(FilterDiagnosisPlan::finish)
@@ -402,6 +469,7 @@ pub(crate) fn compute_workspace_initial_snapshot(
 
     WorkspaceInitialSnapshot {
         rows,
+        hidden_non_http,
         filtered_stats,
         empty_diagnosis,
         facets,
