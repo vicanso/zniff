@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
 """Mock backend for the zniff demo video.
 
-Serves a small "shop" API with realistic latency, sizes and content types so
-that the traffic table looks like a real session: JSON, GraphQL, a JWT login,
-protobuf, a PNG, a JS bundle, a 304, a 500 and a breakpoint target.
+Serves a small "shop" HTTP API plus an optional raw TCP (Redis/RESP) server so
+the demo captures realistic HTTP(S)-style traffic (JSON, GraphQL, JWT login,
+Protobuf, PNG, JS, 304, slow 1.2s, 500, map-local target, TSX hook order,
+breakpoint checkout) alongside non-HTTP raw TCP tunnels.
 
-usage: mock_server.py <port> [png-path]
+usage: mock_server.py <http-port> [png-path] [tcp-port]
 """
 
 import base64
 import http.server
 import json
 import random
+import socket
 import socketserver
 import sys
+import threading
 import time
 
 PORT = int(sys.argv[1])
-PNG = open(sys.argv[2], "rb").read() if len(sys.argv) > 2 else b""
+PNG = open(sys.argv[2], "rb").read() if len(sys.argv) > 2 and sys.argv[2] else b""
+TCP_PORT = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] else 0
 
 random.seed(7)
 
@@ -45,7 +49,7 @@ GQL = {
         "viewer": {
             "id": "usr_9482",
             "name": "Alice Chen",
-            "email": "alice@zniff.app",
+            "email": "alice@vicanso.dev",
             "plan": "PRO",
             "orders": {
                 "totalCount": 3,
@@ -77,7 +81,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def version_string(self):
         return "shop-api/2.14"
 
-    def reply(self, status, body=b"", ctype="application/json; charset=utf-8", extra=None, delay=(0.02, 0.09)):
+    def reply(self, status, body=b"", ctype="application/json; charset=utf-8", extra=None, delay=(0.02, 0.08)):
         time.sleep(random.uniform(*delay))
         if isinstance(body, (dict, list)):
             body = json.dumps(body, indent=2).encode()
@@ -86,6 +90,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Request-Id", "req_%06x" % random.randrange(1 << 24))
+        self.send_header("Connection", "close")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -99,13 +104,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         p = self.path
         if p.startswith("/api/v1/products"):
-            self.reply(200, {"page": 1, "pageSize": 4, "total": 128, "items": PRODUCTS}, delay=(0.08, 0.16))
+            self.reply(200, {"page": 1, "pageSize": 4, "total": 128, "items": PRODUCTS}, delay=(0.06, 0.12))
         elif p == "/api/v1/cart":
             self.reply(200, {"items": [{"sku": "sku_1001", "qty": 1}, {"sku": "sku_1003", "qty": 2}], "subtotal": 308.0})
+        elif p == "/api/v1/promo":
+            self.reply(200, {"campaign": "default", "discount": "0%", "source": "origin"})
         elif p == "/api/v1/recommendations":
-            self.reply(200, {"items": PRODUCTS[1:3], "model": "rec-v7"}, delay=(1.15, 1.3))
+            self.reply(200, {"items": PRODUCTS[1:3], "model": "rec-v7"}, delay=(1.15, 1.28))
         elif p == "/static/js/app.9f3c2e.js":
-            self.reply(200, JS, "application/javascript", {"Cache-Control": "public, max-age=31536000"}, delay=(0.03, 0.05))
+            self.reply(200, JS, "application/javascript", {"Cache-Control": "public, max-age=31536000"}, delay=(0.02, 0.04))
         elif p == "/static/img/logo.png":
             self.reply(200, PNG, "image/png", {"Cache-Control": "public, max-age=86400"})
         elif p == "/api/v1/feature-flags":
@@ -114,7 +121,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(200, PROTO, "application/x-protobuf")
         elif p == "/api/v1/billing/invoices":
             self.reply(500, {"error": "InternalServerError", "message": "Database connection pool exhausted", "code": 50012},
-                       delay=(0.25, 0.32))
+                       delay=(0.18, 0.25))
         elif p.startswith("/api/v1/checkout"):
             self.reply(200, {"status": "confirmed", "orderId": "ord_88231", "path": p})
         else:
@@ -125,11 +132,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
         p = self.path
         if p == "/api/v1/auth/login":
             self.reply(200, {"accessToken": JWT, "tokenType": "Bearer", "expiresIn": 86400},
-                       extra={"Set-Cookie": "sid=s%3A9f2c81d7; Path=/; HttpOnly; Secure; SameSite=Lax"}, delay=(0.12, 0.18))
+                       extra={"Set-Cookie": "sid=s%3A9f2c81d7; Path=/; HttpOnly; Secure; SameSite=Lax"}, delay=(0.09, 0.14))
         elif p == "/api/graphql":
-            self.reply(200, GQL, delay=(0.06, 0.12))
+            self.reply(200, GQL, delay=(0.05, 0.10))
         elif p == "/api/v1/orders":
-            self.reply(201, {"orderId": "ord_88231", "status": "created", "total": 308.0, "echo": json.loads(data or b"{}")})
+            echo = json.loads(data or b"{}")
+            self.reply(
+                201,
+                {
+                    "orderId": "ord_88231",
+                    "status": "CREATED",
+                    "customer": "Alice Chen",
+                    "currency": "USD",
+                    "total": 308.0,
+                    "coupon": echo.get("coupon", "ZNIFF10"),
+                    "items": echo.get("items", []),
+                    "region": "ap-east-1",
+                },
+                delay=(0.04, 0.08),
+            )
         elif p.startswith("/api/v1/checkout"):
             self.reply(200, {"status": "confirmed", "orderId": "ord_88231"})
         else:
@@ -150,6 +171,58 @@ class Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
+
+def handle_redis_tcp(conn):
+    try:
+        conn.settimeout(2.0)
+        req = conn.recv(4096)
+        if b"HGETALL" in req:
+            resp = (
+                b"*6\r\n"
+                b"$5\r\nitems\r\n$1\r\n3\r\n"
+                b"$8\r\nsubtotal\r\n$5\r\n308.0\r\n"
+                b"$6\r\ncoupon\r\n$7\r\nZNIFF10\r\n"
+            )
+        else:
+            val = json.dumps(
+                {
+                    "userId": "usr_9482",
+                    "name": "Alice Chen",
+                    "email": "alice@vicanso.dev",
+                    "plan": "PRO",
+                    "region": "ap-east-1",
+                    "ttl": 3592,
+                },
+                separators=(",", ":"),
+            ).encode("utf-8")
+            resp = f"${len(val)}\r\n".encode("ascii") + val + b"\r\n"
+        time.sleep(0.02)
+        conn.sendall(resp)
+    except Exception:
+        pass
+    finally:
+        try:
+            conn.shutdown(socket.SHUT_RDWR)
+        except Exception:
+            pass
+        conn.close()
+
+
+def run_tcp_server(port):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", port))
+    sock.listen(16)
+    while True:
+        try:
+            conn, _ = sock.accept()
+        except OSError:
+            break
+        threading.Thread(target=handle_redis_tcp, args=(conn,), daemon=True).start()
+
+
+if TCP_PORT > 0:
+    threading.Thread(target=run_tcp_server, args=(TCP_PORT,), daemon=True).start()
 
 with Server(("127.0.0.1", PORT), Handler) as httpd:
     httpd.serve_forever()

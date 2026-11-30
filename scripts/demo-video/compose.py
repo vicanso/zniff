@@ -4,21 +4,23 @@
 Layers (bottom to top), all built with one ffmpeg filter graph:
   window recording -> backdrop frame with a rounded hole and shadow (3200x1800)
   -> virtual camera (smooth zoom/pan driven by `cam` events) -> 1920x1080
-  -> chapter captions (from `mark` events) -> intro / outro cards with crossfades.
+  -> chapter captions (from `mark` events) -> hero intro (Frame 0) / outro cards with crossfades.
 
-usage: compose.py <raw.mov> <driver.log> <work-dir> <assets-bin> <icon> <out.mp4>
+usage: compose.py <raw.mov> <driver.log> <work-dir> <assets-bin> <icon> <out.mp4> [poster.png]
 """
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 
 RAW, LOG, WORK, ASSETS, ICON, OUT = sys.argv[1:7]
+POSTER_OUT = sys.argv[7] if len(sys.argv) > 7 and sys.argv[7] else os.path.join(os.path.dirname(OUT), "zniff_demo_poster.png")
 FPS = 60
 CANVAS_W, CANVAS_H = 3200, 1800
 WIN_OX, WIN_OY, SCALE = 320, 120, 2  # window origin on the canvas, retina scale
-INTRO, OUTRO, XFADE = 3.0, 3.6, 0.6
+INTRO, OUTRO, XFADE = 2.4, 3.4, 0.55
 CAP_FADE = 0.3
 
 
@@ -54,6 +56,7 @@ def main():
     marks = [e for e in events if e["ev"] == "mark"]
     begin = next(e["t"] for e in marks if e["id"] == "begin")
     end = next(e["t"] for e in marks if e["id"] == "end")
+    hero = next((e["t"] for e in marks if e["id"] == "hero"), None)
     length = end - begin
     rel = lambda t: t - begin  # noqa: E731  (time inside the main segment)
 
@@ -75,12 +78,11 @@ def main():
     x_expr = f"clip(({piecewise(CANVAS_W / 2, xs)})-iw/zoom/2,0,iw-iw/zoom)"
     y_expr = f"clip(({piecewise(CANVAS_H / 2, ys)})-ih/zoom/2,0,ih-ih/zoom)"
 
-    # Captions: one per mark that carries text, until the next mark.
+    # Captions: one per mark carrying text, spanning until the next caption mark (or end).
+    caption_marks = [m for m in marks if m.get("en")]
     captions = []
-    for i, m in enumerate(marks):
-        if not m.get("en"):
-            continue
-        nxt = marks[i + 1]["t"] if i + 1 < len(marks) else end
+    for i, m in enumerate(caption_marks):
+        nxt = caption_marks[i + 1]["t"] if i + 1 < len(caption_marks) else end
         start, stop = rel(m["t"]) + 0.15, rel(nxt) - 0.1
         if stop - start < 1.0:
             continue
@@ -93,14 +95,26 @@ def main():
     intro_png = os.path.join(WORK, "intro.png")
     outro_png = os.path.join(WORK, "outro.png")
     subprocess.check_call([ASSETS, "frame", frame_png])
-    subprocess.check_call([ASSETS, "card", "intro", intro_png, ICON])
+    if hero is not None:
+        hero_win_png = os.path.join(WORK, "hero_win.png")
+        hero_offset = max(0.0, hero - r0)
+        subprocess.check_call([
+            "ffmpeg", "-y", "-v", "error",
+            "-ss", f"{hero_offset:.4f}", "-i", RAW,
+            "-frames:v", "1", hero_win_png,
+        ])
+        subprocess.check_call([ASSETS, "card", "hero_intro", intro_png, ICON, hero_win_png])
+    else:
+        subprocess.check_call([ASSETS, "card", "intro", intro_png, ICON])
+    os.makedirs(os.path.dirname(os.path.abspath(POSTER_OUT)), exist_ok=True)
+    shutil.copyfile(intro_png, POSTER_OUT)
     subprocess.check_call([ASSETS, "card", "outro", outro_png, ICON])
 
     inputs = [
-        "-ss", f"{begin - r0:.4f}", "-t", f"{length:.4f}", "-i", RAW,          # 0
-        "-loop", "1", "-framerate", str(FPS), "-i", frame_png,                 # 1
-        "-loop", "1", "-framerate", str(FPS), "-t", str(INTRO), "-i", intro_png,  # 2
-        "-loop", "1", "-framerate", str(FPS), "-t", str(OUTRO), "-i", outro_png,  # 3
+        "-ss", f"{begin - r0:.4f}", "-t", f"{length:.4f}", "-i", RAW,            # 0
+        "-loop", "1", "-framerate", str(FPS), "-i", frame_png,                   # 1
+        "-loop", "1", "-framerate", str(FPS), "-t", str(INTRO), "-i", intro_png, # 2
+        "-loop", "1", "-framerate", str(FPS), "-t", str(OUTRO), "-i", outro_png, # 3
     ]
     for png, _, dur in captions:
         inputs += ["-loop", "1", "-framerate", str(FPS), "-t", f"{dur:.3f}", "-i", png]
@@ -128,7 +142,7 @@ def main():
     g.append(f"[{cur}]{norm}[main]")
     g.append(f"[2:v]{norm}[intro]")
     g.append(f"[3:v]{norm}[outro]")
-    g.append(f"[intro][main]xfade=transition=fade:duration={XFADE}:offset={INTRO - XFADE}[im]")
+    g.append(f"[intro][main]xfade=transition=fade:duration={XFADE}:offset={INTRO - XFADE:.3f}[im]")
     g.append(
         f"[im][outro]xfade=transition=fade:duration={XFADE}:"
         f"offset={INTRO - XFADE + length - XFADE:.3f},format=yuv420p[v]"
@@ -141,7 +155,7 @@ def main():
     cmd = ["ffmpeg", "-y", "-v", "error", "-stats", *inputs, "-/filter_complex", script,
            "-map", "[v]", "-c:v", "libx264", "-preset", "slow", "-crf", "18",
            "-pix_fmt", "yuv420p", "-movflags", "+faststart", OUT]
-    print(f"==> main {length:.1f}s, {len(captions)} captions, {len(zs)} camera moves")
+    print(f"==> main {length:.1f}s, {len(captions)} captions, {len(zs)} camera moves, poster={POSTER_OUT}")
     subprocess.check_call(cmd)
 
 

@@ -1,8 +1,9 @@
 // scripts/demo-video/assets.swift
 // Renders the still layers used by compose.py:
-//   frame   <out.png>                       3200x1800 backdrop with a rounded hole for the window + soft shadow
-//   card    <intro|outro> <out.png> <icon>  1920x1080 title / closing cards
-//   caption <out.png> <en> <zh> <index>     1920x1080 transparent lower-third caption
+//   frame   <out.png>                                       3200x1800 backdrop with a rounded hole + soft shadow
+//   card    <intro|outro> <out.png> <icon>                  1920x1080 title / closing cards
+//   card    hero_intro <out.png> <icon> <hero_win.png>      1920x1080 Frame-0 hero intro card (unobstructed UI + bottom bar)
+//   caption <out.png> <en> <zh> <index>                     1920x1080 transparent lower-third caption
 
 import AppKit
 import Foundation
@@ -128,26 +129,131 @@ case "card":
     render(1920, 1080, to: out) { r in
         backdrop(r)
         let icon = NSImage(contentsOfFile: iconPath)
-        if kind == "intro" {
+        if kind == "hero_intro", args.count >= 6 {
+            let heroPath = args[5]
+            let heroImg = NSImage(contentsOfFile: heroPath)
+            // Unobstructed hero screenshot: 1536x864 centered horizontally, top margin 34px -> AppKit y = 182..1046.
+            let shotRect = NSRect(x: 192, y: 182, width: 1536, height: 864)
+            let shotRadius: CGFloat = 24
+            let shotPath = NSBezierPath(roundedRect: shotRect, xRadius: shotRadius, yRadius: shotRadius)
+
+            // Soft drop shadow behind hero window.
+            NSGraphicsContext.saveGraphicsState()
+            let winShadow = NSShadow()
+            winShadow.shadowColor = NSColor.black.withAlphaComponent(0.62)
+            winShadow.shadowBlurRadius = 56
+            winShadow.shadowOffset = NSSize(width: 0, height: -20)
+            winShadow.set()
+            rgb(0x0b1020).setFill()
+            shotPath.fill()
+            NSGraphicsContext.restoreGraphicsState()
+
+            // Clipped high-resolution Retina screenshot draw.
+            NSGraphicsContext.saveGraphicsState()
+            shotPath.addClip()
+            heroImg?.draw(in: shotRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+            NSGraphicsContext.restoreGraphicsState()
+
+            // Subtle hairline border around the rounded window.
+            rgb(0xffffff, 0.15).setStroke()
+            let shotEdge = NSBezierPath(roundedRect: shotRect.insetBy(dx: -0.75, dy: -0.75), xRadius: shotRadius + 0.75, yRadius: shotRadius + 0.75)
+            shotEdge.lineWidth = 1.5
+            shotEdge.stroke()
+
+            // Sleek glassmorphic Hero Title Bar docked cleanly in the 182px bottom band (y = 34..148, h = 114px).
+            let barRect = NSRect(x: 192, y: 34, width: 1536, height: 114)
+            let barPath = NSBezierPath(roundedRect: barRect, xRadius: 22, yRadius: 22)
+            NSGraphicsContext.saveGraphicsState()
+            let barShadow = NSShadow()
+            barShadow.shadowColor = NSColor.black.withAlphaComponent(0.50)
+            barShadow.shadowBlurRadius = 28
+            barShadow.shadowOffset = NSSize(width: 0, height: -8)
+            barShadow.set()
+            rgb(0x0e1528, 0.88).setFill()
+            barPath.fill()
+            NSGraphicsContext.restoreGraphicsState()
+
+            // Subtle inner top-to-bottom sheen on the glass bar.
+            NSGraphicsContext.saveGraphicsState()
+            barPath.addClip()
+            NSGradient(colors: [rgb(0xffffff, 0.06), rgb(0xffffff, 0.0)], atLocations: [0, 1], colorSpace: .sRGB)?
+                .draw(in: barRect, angle: -90)
+            NSGraphicsContext.restoreGraphicsState()
+
+            rgb(0xffffff, 0.13).setStroke()
+            let barBorder = NSBezierPath(roundedRect: barRect.insetBy(dx: 0.75, dy: 0.75), xRadius: 22, yRadius: 22)
+            barBorder.lineWidth = 1.5
+            barBorder.stroke()
+
+            // Left: zniff icon + wordmark.
+            let iconSize: CGFloat = 72
+            let iconRect = NSRect(x: barRect.minX + 26, y: barRect.midY - iconSize / 2, width: iconSize, height: iconSize)
+            icon?.draw(in: iconRect)
+
+            let brandFont = NSFont.systemFont(ofSize: 50, weight: .heavy)
+            let brandStr = NSAttributedString(string: "zniff", attributes: [
+                .font: brandFont,
+                .foregroundColor: rgb(0xf8fafc),
+                .kern: -1.0,
+            ])
+            let brandSz = brandStr.size()
+            let brandX = iconRect.maxX + 18
+            brandStr.draw(at: NSPoint(x: brandX, y: barRect.midY - brandSz.height / 2 + 1))
+
+            // Vertical divider between brand and bilingual tagline.
+            let divX = brandX + brandSz.width + 28
+            rgb(0xffffff, 0.14).setFill()
+            NSRect(x: divX, y: barRect.minY + 24, width: 1.5, height: barRect.height - 48).fill()
+
+            // Bilingual tagline (0px overlap with screenshot above).
+            let tagX = divX + 28
+            let enFont = NSFont.systemFont(ofSize: 28, weight: .semibold)
+            let zhFont = NSFont.systemFont(ofSize: 21, weight: .regular)
+            let enTag = NSAttributedString(
+                string: "Fast, native HTTP(S) & TCP debugging proxy in pure Rust",
+                attributes: [.font: enFont, .foregroundColor: rgb(0xf1f5f9)]
+            )
+            let zhTag = NSAttributedString(
+                string: "原生 HTTP(S) / TCP 抓包调试工具 · TSX Hook · 断点 · 17 种规则 · 内置 MCP",
+                attributes: [.font: zhFont, .foregroundColor: rgb(0x94a3b8)]
+            )
+            enTag.draw(at: NSPoint(x: tagX, y: barRect.minY + 56))
+            zhTag.draw(at: NSPoint(x: tagX, y: barRect.minY + 22))
+
+            // Right accent pill badge.
+            let badgeFont = NSFont.monospacedSystemFont(ofSize: 16, weight: .semibold)
+            let badgeLabel = "Pure Rust · Native"
+            let badgeW = NSAttributedString(string: badgeLabel, attributes: [.font: badgeFont]).size().width + 32
+            let badgeH: CGFloat = 38
+            let badgeRect = NSRect(x: barRect.maxX - 28 - badgeW, y: barRect.midY - badgeH / 2, width: badgeW, height: badgeH)
+            let badgePath = NSBezierPath(roundedRect: badgeRect, xRadius: badgeH / 2, yRadius: badgeH / 2)
+            rgb(0x1d4ed8, 0.28).setFill(); badgePath.fill()
+            rgb(0x60a5fa, 0.45).setStroke(); badgePath.lineWidth = 1.25; badgePath.stroke()
+            let badgeStr = NSAttributedString(string: badgeLabel, attributes: [.font: badgeFont, .foregroundColor: rgb(0xbfdbfe)])
+            let badgeSz = badgeStr.size()
+            badgeStr.draw(at: NSPoint(x: badgeRect.midX - badgeSz.width / 2, y: badgeRect.midY - badgeSz.height / 2))
+        } else if kind == "intro" {
             icon?.draw(in: NSRect(x: 960 - 80, y: 640, width: 160, height: 160))
             _ = drawText("zniff", font: .systemFont(ofSize: 96, weight: .heavy), color: rgb(0xf8fafc), centerX: 960, y: 510, kern: -1)
-            _ = drawText("A fast, native HTTP(S) debugging proxy — written in Rust",
+            _ = drawText("Fast, native HTTP(S) & TCP debugging proxy in pure Rust",
                          font: .systemFont(ofSize: 34, weight: .medium), color: rgb(0xcbd5e1), centerX: 960, y: 440)
-            _ = drawText("原生、轻快的 HTTP(S) 抓包调试工具",
-                         font: .systemFont(ofSize: 30, weight: .regular), color: rgb(0x94a3b8), centerX: 960, y: 388)
-            pillsRow(["HTTP/1.1 · HTTP/2 · WebSocket", "Breakpoints · 断点", "17 rewrite rules · 改写规则", "Built-in MCP"],
+            _ = drawText("原生 HTTP(S) / TCP 抓包调试工具 · TSX Hook · 断点 · 17 种规则 · 内置 MCP",
+                         font: .systemFont(ofSize: 28, weight: .regular), color: rgb(0x94a3b8), centerX: 960, y: 388)
+            pillsRow(["HTTP/1.1 · HTTP/2 · TCP/TLS", "TSX Hooks · 脚本预览", "Breakpoints · 断点", "17 Rules · Built-in MCP"],
                      font: .systemFont(ofSize: 22, weight: .medium), centerX: 960, y: 270)
         } else {
-            icon?.draw(in: NSRect(x: 960 - 64, y: 650, width: 128, height: 128))
-            _ = drawText("zniff", font: .systemFont(ofSize: 84, weight: .heavy), color: rgb(0xf8fafc), centerX: 960, y: 530, kern: -1)
+            icon?.draw(in: NSRect(x: 960 - 64, y: 690, width: 128, height: 128))
+            _ = drawText("zniff", font: .systemFont(ofSize: 84, weight: .heavy), color: rgb(0xf8fafc), centerX: 960, y: 572, kern: -1)
             _ = drawText("github.com/vicanso/zniff", font: .monospacedSystemFont(ofSize: 36, weight: .semibold),
-                         color: rgb(0x93c5fd), centerX: 960, y: 450)
+                         color: rgb(0x93c5fd), centerX: 960, y: 492)
             _ = drawText("macOS · Linux · Windows · Web console", font: .systemFont(ofSize: 26, weight: .regular),
-                         color: rgb(0x94a3b8), centerX: 960, y: 392)
+                         color: rgb(0x94a3b8), centerX: 960, y: 438)
+            pillsRow(["HTTP/1.1 · H2 · TCP/TLS · WS", "TSX Hooks · Preview Cards", "Breakpoints · 17 Rules", "Built-in MCP"],
+                     font: .systemFont(ofSize: 20, weight: .medium), centerX: 960, y: 334)
             let cmd = "cargo install --git https://github.com/vicanso/zniff"
             let font = NSFont.monospacedSystemFont(ofSize: 24, weight: .regular)
             let w = NSAttributedString(string: cmd, attributes: [.font: font]).size().width + 44
-            _ = pill(cmd, font: font, at: NSPoint(x: 960 - w / 2, y: 280), fill: rgb(0x0f172a, 0.95),
+            _ = pill(cmd, font: font, at: NSPoint(x: 960 - w / 2, y: 230), fill: rgb(0x0f172a, 0.95),
                      stroke: rgb(0x334155), text: rgb(0xe2e8f0))
         }
     }

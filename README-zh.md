@@ -16,7 +16,7 @@
   <a href="./docs/cli-web-mcp-zh.md"><img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-blueviolet.svg" alt="MCP Ready"></a>
 </p>
 
-https://github.com/user-attachments/assets/19339425-f1df-47fe-ab8a-88bb586fd4a1
+https://github.com/user-attachments/assets/e249928d-29e2-4112-9eb8-be71cbc1b4bb
 
 ---
 
