@@ -80,6 +80,10 @@
   - 配置合法 `relay_url` + 单词 `relay_token` 后每秒向中继推流（单份 <= 32 MiB，最长 8h），`zniff --relay`（可配 `--view-auth`）或另一端「接收中继」通过本监听端口 origin-form / exact absolute-form 接收并在列表中标注 `中继 <8位hex>`。只读查看器 HTML 与「导出 HTML」共用同一套前端查看器。
 - **Web 操作台与无头部署**：
   - `zniff --web`（默认 `127.0.0.1:8080`）不开窗、不改系统代理，抓包端口仅在操作台点击开始后绑定；通过 `nsh package --target web` 编译 `app/.nsh/web` 提供完整界面；支持 `--relay` 伴生中继端口（默认 `8879`）、`--no-capture` 及 4 端口隔离认证（`web_auth` / `proxy_auth` / `relay_token` / `relay_view_auth`）；Docker 镜像以 `--no-default-features` 构建（默认 `ZNIFF_DATA_DIR=/data`）。
+- **反向代理中间人模式（`--reverse` / `/api/reverse`）**：
+  - 面向客户端无法配置系统代理或受限于证书绑定的场景（`Client -> 前置 Nginx/网关 TLS 终结 -> zniff 反向代理 -> 上游 HTTP/HTTPS`）。
+  - 通过 `--reverse <route>`（可重复，支持 `https://...` 默认上游、`host -> url`、`* -> url`、`*.domain -> url`，可选 `preserve-host` 保留入站 `Host` 与源站 TLS SNI 并拨号目标 `host:port`）、`--reverse-port <port>`（默认 `8880`，独立于 `8080`/`8877`/`8879`）、`--reverse-bind <ip>`（对应环境变量 `ZNIFF_REVERSE` / `ZNIFF_REVERSE_PORT` / `ZNIFF_REVERSE_BIND`）启动即监听，亦可在桌面端与 `--web` 的 **设置 → 网络与上游** 卡片或 `GET/POST /api/reverse` 热更新路由（无需重启）与启停/改端口。
+  - 入站仅接受明文 HTTP/1.1 与 WebSocket Upgrade；不走 `/zniff` / `/proxy.pac` 本地路由劫持，也不触发正向 `proxy_auth`；非 `101` 响应统一以 `Connection: close` 返回给前置网关，并完整经过全部规则、断点、脚本勾子（含 TSX 预览解码）、HAR/HTML 导出与重放链路。
 - **系统代理、更新与打包**：
   - 默认不改系统代理；仅 `use_system_proxy` 开启且主动抓包期间改动并在 `proxy-snapshot.toml` 留存现场，异常退出后启动时通过 `restore_if_dirty()` 恢复。
   - 自动更新每 2 天（`AUTO_CHECK_EVERY`）检查 Releases、强制校验 `SHA256SUMS` 并执行 macOS DMG / Linux tar.gz / Windows zip 原地替换重启；macOS 由 `sign_and_package_macos.sh --embed-sysext` 打包 Universal `.app`（含 `NETransparentProxyProvider` System Extension），CLI 由 `make release-cli` 构建。

@@ -201,8 +201,22 @@ pub(super) async fn connect_origin(
     Vec<u8>,
     crate::session::ConnInfo,
 )> {
-    let (config, presented_cert) = hub.client_config_for_host(host, alpn)?;
-    let (tcp, mut info) = timeout(IO_TIMEOUT, dial_timed(host, port, hub, true))
+    connect_origin_with_dial(host, host, port, alpn, hub).await
+}
+
+pub(super) async fn connect_origin_with_dial(
+    sni_host: &str,
+    dial_host: &str,
+    dial_port: u16,
+    alpn: &[Vec<u8>],
+    hub: &Hub,
+) -> Result<(
+    tokio_rustls::client::TlsStream<TcpStream>,
+    Vec<u8>,
+    crate::session::ConnInfo,
+)> {
+    let (config, presented_cert) = hub.client_config_for_host(sni_host, alpn)?;
+    let (tcp, mut info) = timeout(IO_TIMEOUT, dial_timed(dial_host, dial_port, hub, true))
         .await
         .context("连接源站超时")??;
     tcp.set_nodelay(true).ok();
@@ -210,7 +224,7 @@ pub(super) async fn connect_origin(
         info.client_cert = cert_path;
     }
     let connector = TlsConnector::from(Arc::new(config));
-    let name = server_name(host)?;
+    let name = server_name(sni_host)?;
     let tls_start = Instant::now();
     let tls = connector.connect(name, tcp).await.context("源站 TLS")?;
     info.tls_ms = Some(tls_start.elapsed().as_millis() as u64);

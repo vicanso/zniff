@@ -971,6 +971,8 @@ pub struct Config {
     pub tp_targets: String,
     /// macOS transparent proxy: drop outbound UDP 443 to force HTTP/3 fallback to HTTPS TCP.
     pub tp_block_quic: bool,
+    /// Reverse proxy listener settings and host-to-upstream route mappings.
+    pub reverse_proxy: crate::reverse_proxy::ReverseProxyConfig,
 }
 
 pub fn normalize_external_ca(raw: &str) -> String {
@@ -1137,6 +1139,11 @@ struct RawConfig {
     tp_targets: String,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     tp_block_quic: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::reverse_proxy::ReverseProxyConfig::is_default"
+    )]
+    reverse_proxy: crate::reverse_proxy::ReverseProxyConfig,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     saved_filters: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1360,6 +1367,7 @@ impl From<RawConfig> for Config {
             tp_capture_all: raw.tp_capture_all,
             tp_targets: raw.tp_targets,
             tp_block_quic: raw.tp_block_quic,
+            reverse_proxy: raw.reverse_proxy.sanitized(),
         }
     }
 }
@@ -1484,6 +1492,7 @@ impl From<Config> for RawConfig {
             tp_capture_all: config.tp_capture_all,
             tp_targets: config.tp_targets,
             tp_block_quic: config.tp_block_quic,
+            reverse_proxy: config.reverse_proxy.sanitized(),
             saved_filters: config.saved_filters,
             saved_rules: config.saved_rules,
             saved_profiles: config.saved_profiles,
@@ -1578,6 +1587,7 @@ impl Default for Config {
             tp_capture_all: false,
             tp_targets: String::new(),
             tp_block_quic: true,
+            reverse_proxy: crate::reverse_proxy::ReverseProxyConfig::default(),
         }
     }
 }

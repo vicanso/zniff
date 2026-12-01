@@ -316,6 +316,8 @@ fn make_controls(tag: &str) -> Arc<Controls> {
         relay_url: Mutex::new(String::new()),
         relay_token: Mutex::new(String::new()),
         relay_push: Mutex::new(None),
+        reverse_capture: Mutex::new(None),
+        reverse_error: Mutex::new(String::new()),
         toast_seq: std::sync::atomic::AtomicU64::new(0),
         toast_queue: Mutex::new(Vec::new()),
         config_error: Mutex::new(None),
@@ -9009,4 +9011,176 @@ export function onPreview(ctx: PreviewHookContext) {
         Some("json".to_string())
     );
     assert_eq!(resolve_code_editor_language(None, "plain log line"), None);
+}
+
+#[test]
+fn reverse_proxy_settings_save_start_restart_stop_zh_en() {
+    use nsh_core::prelude::*;
+    use nsh_core::{EventKind, EventPayload, NodeId};
+    use std::cell::{Cell, RefCell};
+
+    struct TempCleanup(std::path::PathBuf);
+    impl Drop for TempCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    thread_local! {
+        static TEST_LANG: Cell<Lang> = const { Cell::new(Lang::Zh) };
+        static CAPTURED: RefCell<Option<Arc<Controls>>> = const { RefCell::new(None) };
+    }
+
+    #[component]
+    fn ReverseSettingsHarness() -> impl IntoElement {
+        let lang = TEST_LANG.with(Cell::get);
+        provide_base_contexts(lang);
+        let controls = make_controls("reverse-settings-ui");
+        let profiles = make_profiles();
+        let reverse_ui = init_reverse_ui_state();
+        provide_context(reverse_ui);
+        CAPTURED.with(|slot| *slot.borrow_mut() = Some(controls.clone()));
+        let props = SettingsWindowProps {
+            profiles,
+            controls,
+            ca_ui: make_ca_signals(false),
+            running: signal(false),
+            listen: signal(String::new()),
+            proxy_on: signal(false),
+            port_text: signal("8877".into()),
+            listen_all: signal(false),
+            pretty: signal(true),
+            seq_builder: make_seq_builder(),
+            rows: signal(Vec::new()),
+            compose: make_compose(),
+            selected: signal(None),
+            shown_phase: signal(Phase::Empty),
+            update_state: signal(UpdateState::default()),
+            install_ca: Rc::new(|| {}),
+            remove_ca: Rc::new(|| {}),
+            toggle_proxy: Rc::new(|| {}),
+        };
+        view()
+            .w(px(780.0))
+            .h(px(680.0))
+            .child(settings_shell(props, false))
+    }
+
+    fn find_input_by_placeholder(tree: &HeadlessTree, needle: &str) -> NodeId {
+        tree.live_node_ids()
+            .into_iter()
+            .find(|id| {
+                tree.placeholders
+                    .get(id)
+                    .is_some_and(|p| p.contains(needle))
+            })
+            .unwrap_or_else(|| panic!("missing input with placeholder `{needle}`"))
+    }
+
+    fn reserve_ephemeral_port() -> u16 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    }
+
+    for lang in [Lang::Zh, Lang::En] {
+        TEST_LANG.set(lang);
+        let (mut core, mut tree) = mount::<ReverseSettingsHarness>(Size::new(px(780.0), px(680.0)));
+        let controls = CAPTURED.with(|slot| slot.borrow().clone().unwrap());
+        let data_dir = controls.hub.ca.dir().to_path_buf();
+        let _cleanup = TempCleanup(data_dir);
+
+        let (net_zh, net_en) = SettingsTab::Network.label();
+        assert!(tree.press_text(&mut core, t(lang, net_zh, net_en)));
+        assert!(tree.has_text(t(lang, "反向代理", "Reverse Proxy")));
+        assert!(tree.has_text(t(lang, "未启动", "Stopped")));
+        assert!(tree.has_text(t(lang, "0 条路由", "0 routes")));
+
+        let routes_input =
+            find_input_by_placeholder(&tree, "vicanso.dev -> https://origin.vicanso.dev");
+        let port_input = find_input_by_placeholder(&tree, "8880");
+
+        // 1. Dirty invalid route syntax shows validation error immediately.
+        core.component_event(
+            routes_input,
+            EventKind::ChangeText,
+            &EventPayload::Text {
+                text: "vicanso.dev -> ftp://bad.vicanso.dev".into(),
+                count: 1,
+            },
+        );
+        tree.pump(&mut core);
+        assert!(tree.has_text_containing(t(lang, "路由格式有误", "Invalid route syntax")));
+
+        // 2. Fix route + set ephemeral port -> click Save -> syncs Hub & shows saved badge.
+        let port1 = reserve_ephemeral_port();
+        core.component_event(
+            port_input,
+            EventKind::ChangeText,
+            &EventPayload::Text {
+                text: port1.to_string(),
+                count: 2,
+            },
+        );
+        core.component_event(
+            routes_input,
+            EventKind::ChangeText,
+            &EventPayload::Text {
+                text: "vicanso.dev -> https://origin.vicanso.dev".into(),
+                count: 3,
+            },
+        );
+        tree.pump(&mut core);
+        assert!(tree.has_text(t(lang, "1 条路由", "1 route")));
+        assert!(tree.press_text(&mut core, t(lang, "保存配置", "Save")));
+        assert!(tree.has_text(t(lang, "✓ 已保存", "✓ Saved")));
+        assert_eq!(
+            controls.hub.reverse_routes_text(),
+            "vicanso.dev -> https://origin.vicanso.dev"
+        );
+
+        // 3. Start reverse proxy via button click -> switches to Running status.
+        assert!(tree.press_text(&mut core, t(lang, "启动", "Start")));
+        assert!(controls.reverse_capture.lock().unwrap().is_some());
+        assert!(tree.has_text_containing(&format!(
+            "{} http://127.0.0.1:{port1}",
+            t(lang, "运行中", "Running")
+        )));
+
+        // 4. Edit port while running -> shows Restart banner.
+        let port2 = reserve_ephemeral_port();
+        core.component_event(
+            port_input,
+            EventKind::ChangeText,
+            &EventPayload::Text {
+                text: port2.to_string(),
+                count: 4,
+            },
+        );
+        tree.pump(&mut core);
+        assert!(tree.has_text(t(
+            lang,
+            "反向代理端口或绑定范围已修改，重启后生效",
+            "Reverse proxy listener settings changed — restart to apply",
+        )));
+
+        // 5. Restart reverse proxy -> switches active port to port2.
+        assert!(tree.press_text(&mut core, t(lang, "重启生效", "Restart")));
+        assert!(
+            controls
+                .reverse_capture
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|c| c.addr.port() == port2)
+        );
+        assert!(tree.has_text_containing(&format!(
+            "{} http://127.0.0.1:{port2}",
+            t(lang, "运行中", "Running")
+        )));
+
+        // 6. Stop reverse proxy cleanly.
+        assert!(tree.press_text(&mut core, t(lang, "停止", "Stop")));
+        assert!(controls.reverse_capture.lock().unwrap().is_none());
+        assert!(tree.has_text(t(lang, "未启动", "Stopped")));
+    }
 }

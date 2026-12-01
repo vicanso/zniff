@@ -795,6 +795,10 @@ mod tests {
             relay_token: Mutex::new(String::new()),
             #[cfg(not(target_arch = "wasm32"))]
             relay_push: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            reverse_capture: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            reverse_error: Mutex::new(String::new()),
             toast_seq: std::sync::atomic::AtomicU64::new(0),
             toast_queue: Mutex::new(Vec::new()),
             config_error: Mutex::new(None),

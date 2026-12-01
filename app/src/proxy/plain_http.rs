@@ -1,6 +1,32 @@
 #[allow(unused_imports)]
 use super::*;
 
+#[derive(Debug, Clone)]
+pub(super) struct PlainHttpOpts {
+    pub(super) initial_scheme: &'static str,
+    pub(super) dial_override: Option<(String, u16)>,
+    pub(super) force_close_client: bool,
+}
+
+impl Default for PlainHttpOpts {
+    fn default() -> Self {
+        Self {
+            initial_scheme: "http",
+            dial_override: None,
+            force_close_client: false,
+        }
+    }
+}
+
+pub(super) struct PlainHttpReq {
+    pub(super) method: String,
+    pub(super) host: String,
+    pub(super) port: u16,
+    pub(super) path: String,
+    pub(super) headers: Vec<(String, String)>,
+    pub(super) opts: PlainHttpOpts,
+}
+
 pub(super) async fn plain_http<S>(client: &mut S, head: &Head, hub: Arc<Hub>) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -34,11 +60,14 @@ where
         head,
         Arc::clone(&hub),
         id,
-        method,
-        host,
-        port,
-        path,
-        sanitized_headers,
+        PlainHttpReq {
+            method,
+            host,
+            port,
+            path,
+            headers: sanitized_headers,
+            opts: PlainHttpOpts::default(),
+        },
     )
     .await;
     if let Err(ref err) = res {
@@ -53,21 +82,24 @@ where
     res
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn plain_http_inner<S>(
     mut client: Prefixed<&mut S>,
     head: &Head,
     hub: Arc<Hub>,
     id: u64,
-    mut method: String,
-    mut host: String,
-    mut port: u16,
-    mut path: String,
-    mut headers: Vec<(String, String)>,
+    req: PlainHttpReq,
 ) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    let mut method = req.method;
+    let mut host = req.host;
+    let mut port = req.port;
+    let mut path = req.path;
+    let mut headers = req.headers;
+    let mut scheme = req.opts.initial_scheme;
+    let mut dial_override = req.opts.dial_override;
+    let force_close_client = req.opts.force_close_client;
     let mut body_override: Option<Vec<u8>> = None;
     let mut request_taken = false;
     let mut request_recorded = false;
@@ -183,7 +215,6 @@ where
         write_static(&mut client, &hub, id, 204, "No Content", &resp_headers, &[]).await?;
         return Ok(());
     }
-    let mut scheme = "http";
     match &plan.action {
         Some(Action::MapLocal {
             path_prefix,
@@ -306,6 +337,7 @@ where
                 };
                 host = next_host;
                 port = next_port;
+                dial_override = None;
                 path = rules::map_remote_path(&next_path, path_prefix, &path);
                 let authority = display_authority(&host, port, scheme);
                 hub.retarget(
@@ -673,21 +705,31 @@ where
             &mut client,
             &hub,
             id,
-            &method,
-            &host,
-            port,
-            &path,
-            &headers,
-            &body,
-            &plan,
-            break_response.as_ref(),
-            throttle_up_bps,
-            throttle_down_bps,
-            flow_now_ms,
+            TlsExchangeTarget {
+                method: &method,
+                host: &host,
+                port,
+                path: &path,
+                headers: &headers,
+                body: &body,
+            },
+            TlsExchangeOpts {
+                dial_override: dial_override.as_ref().map(|(h, p)| (h.as_str(), *p)),
+                force_close_client,
+                plan: &plan,
+                break_response: break_response.as_ref(),
+                throttle_up_bps,
+                throttle_down_bps,
+                flow_now_ms,
+            },
         )
         .await;
     }
-    let pool_key = pool_key(&host, port, &hub);
+    let (dial_host, dial_port) = dial_override
+        .as_ref()
+        .map(|(h, p)| (h.as_str(), *p))
+        .unwrap_or((host.as_str(), port));
+    let pool_key = pool_key(dial_host, dial_port, &hub);
     let (mut origin, mut conn_info) = match hub.take_idle(pool_key.clone()).await {
         Some(stream) => {
             let server_addr = stream
@@ -703,7 +745,7 @@ where
                 },
             )
         }
-        None => match timeout(IO_TIMEOUT, dial_timed(&host, port, &hub, false)).await {
+        None => match timeout(IO_TIMEOUT, dial_timed(dial_host, dial_port, &hub, false)).await {
             Ok(Ok(pair)) => pair,
             Ok(Err(err)) => return Err(err.context("连接源站")),
             Err(_) => return Err(anyhow!("连接源站超时")),
@@ -718,10 +760,13 @@ where
         });
         headers.push(("Content-Length".into(), body.len().to_string()));
     }
-    let upstream = hub.upstream_for_host(&host);
+    let upstream = hub.upstream_for_host(dial_host);
     let via_http_upstream = upstream.as_ref().is_some_and(Upstream::is_http_proxy);
     let target = if via_http_upstream {
-        format!("http://{}{path}", display_authority(&host, port, "http"))
+        format!(
+            "http://{}{path}",
+            display_authority(dial_host, dial_port, "http")
+        )
     } else {
         path.clone()
     };
@@ -773,7 +818,7 @@ where
     outbound.push_str("\r\n");
     if origin.write_all(outbound.as_bytes()).await.is_err() {
         let (next_origin, next_info) =
-            match timeout(IO_TIMEOUT, dial_timed(&host, port, &hub, false)).await {
+            match timeout(IO_TIMEOUT, dial_timed(dial_host, dial_port, &hub, false)).await {
                 Ok(Ok(pair)) => pair,
                 Ok(Err(err)) => return Err(err.context("连接源站")),
                 Err(_) => return Err(anyhow!("连接源站超时")),
@@ -981,7 +1026,7 @@ where
                     &mut client,
                     status,
                     &reason,
-                    &resp_headers,
+                    &wire_response_headers(&resp_headers, status, force_close_client),
                     &next,
                     throttle_down_bps,
                 )
@@ -999,7 +1044,7 @@ where
                 &mut client,
                 status,
                 &reason,
-                &resp_headers,
+                &wire_response_headers(&resp_headers, status, force_close_client),
                 &raw,
                 throttle_down_bps,
             )
@@ -1040,7 +1085,7 @@ where
                         &mut client,
                         status,
                         reason_phrase(status),
-                        &resp_headers,
+                        &wire_response_headers(&resp_headers, status, force_close_client),
                         &body,
                         throttle_down_bps,
                     )
@@ -1075,7 +1120,7 @@ where
                     &mut client,
                     status,
                     reason,
-                    &next_headers,
+                    &wire_response_headers(&next_headers, status, force_close_client),
                     &next_body,
                     throttle_down_bps,
                 )
@@ -1104,7 +1149,11 @@ where
         }
     }
     if !websocket {
-        let head = render_response_head(status, &reason, &resp_headers);
+        let head = render_response_head(
+            status,
+            &reason,
+            &wire_response_headers(&resp_headers, status, force_close_client),
+        );
         client.write_all(head.as_bytes()).await?;
     }
     let encoding = header_value(&resp_headers, "content-encoding");

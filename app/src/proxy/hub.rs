@@ -38,6 +38,8 @@ pub struct Hub {
     pub(super) show_tunnel_failures: AtomicBool,
     pub(super) upstream: Mutex<Option<Upstream>>,
     pub(super) upstream_text: Mutex<String>,
+    pub(super) reverse_routes: Mutex<Vec<crate::reverse_proxy::ReverseRoute>>,
+    pub(super) reverse_routes_text: Mutex<String>,
     pub(super) proxy_auth: Mutex<String>,
     pub(super) allow_hosts: Mutex<AllowHostRules>,
     pub(super) allow_hosts_text: Mutex<String>,
@@ -196,6 +198,8 @@ impl Hub {
             show_tunnel_failures: AtomicBool::new(false),
             upstream: Mutex::new(None),
             upstream_text: Mutex::new(String::new()),
+            reverse_routes: Mutex::new(Vec::new()),
+            reverse_routes_text: Mutex::new(String::new()),
             proxy_auth: Mutex::new(String::new()),
             allow_hosts: Mutex::new(AllowHostRules::default()),
             allow_hosts_text: Mutex::new(String::new()),
@@ -801,6 +805,46 @@ impl Hub {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .clone()
+    }
+
+    /// Parses and installs reverse-proxy host routes, invalidating if needed and notifying waiters.
+    pub fn set_reverse_routes(&self, text: &str) {
+        let parsed = crate::reverse_proxy::parse_reverse_routes(text);
+        *self
+            .reverse_routes_text
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = text.to_string();
+        *self
+            .reverse_routes
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = parsed.routes;
+        self.touch();
+    }
+
+    pub fn reverse_routes_text(&self) -> String {
+        self.reverse_routes_text
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+    }
+
+    pub fn reverse_route_count(&self) -> usize {
+        self.reverse_routes
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .len()
+    }
+
+    pub(super) fn resolve_reverse_route(
+        &self,
+        raw_host: &str,
+        req_path: &str,
+    ) -> Option<crate::reverse_proxy::ResolvedReverseTarget> {
+        let routes = self
+            .reverse_routes
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        crate::reverse_proxy::resolve_reverse_target(&routes, raw_host, req_path)
     }
 
     pub(super) fn resolve_for_host(&self, host: &str) -> Option<(String, Option<u16>)> {

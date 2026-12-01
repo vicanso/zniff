@@ -204,6 +204,25 @@ pub(super) fn reason_phrase(status: u16) -> &'static str {
         .unwrap_or("OK")
 }
 
+pub(super) fn wire_response_headers(
+    headers: &[(String, String)],
+    status: u16,
+    force_close: bool,
+) -> std::borrow::Cow<'_, [(String, String)]> {
+    if !force_close || status == 101 {
+        return std::borrow::Cow::Borrowed(headers);
+    }
+    let mut out: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(name, _)| {
+            !name.eq_ignore_ascii_case("connection") && !name.eq_ignore_ascii_case("keep-alive")
+        })
+        .cloned()
+        .collect();
+    out.push(("Connection".into(), "close".into()));
+    std::borrow::Cow::Owned(out)
+}
+
 pub(super) fn render_response_head(
     status: u16,
     reason: &str,

@@ -685,6 +685,7 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
         rt.cached_active_layout.get().as_ref(),
     );
     let hook_ui = init_hook_ui_state();
+    let reverse_ui = init_reverse_ui_state();
     let rt_layout_cache = rt.clone();
     effect(move || {
         let id = layout_ui.active_id.get();
@@ -1595,6 +1596,7 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
     provide_context(profile_signals);
     provide_context(layout_ui);
     provide_context(hook_ui);
+    provide_context(reverse_ui);
 
     view()
         .flex_1()

@@ -11,6 +11,7 @@
 以下能力超出 `zniff` 的轻量单进程显式 HTTP 代理定位，除非明确提出新需求，否则不纳入实现：
 
 - **HTTP/3 与 QUIC**：UDP 流量不经过显式 HTTP 代理。
+- **反向代理仅接明文 HTTP/1.1 + WebSocket 入站**：`zniff --reverse`（默认端口 `8880`）定位为紧跟 Nginx/网关 HTTPS 终结之后的中间人抓包/改包层，不在反代端口直接终结入站 TLS；出站上游完整支持 HTTP/HTTPS 与 WebSocket。
 - **透明代理（TUN/TAP）与网卡级随机丢包模拟**：保持显式代理模型；应用层带宽限流已由 `throttle` 规则覆盖，不做内核层丢包/乱序模拟。
 - **Firefox 证书库**：Firefox 默认不代理 `localhost` 且使用独立证书库；验收浏览器为 Chrome、Safari、Edge（及免证书隔离 Chromium）。
 - **SQLite 持久化会话与 cyberapi**：会话为内存 + 临时环形分片，重启清空。

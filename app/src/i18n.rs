@@ -55,6 +55,7 @@ pub enum PrefName {
     Theme,
     UiZoom,
     TransparentProxy,
+    ReverseProxy,
     Onboarding,
 }
 
@@ -471,6 +472,11 @@ impl StatusMsg {
                         lang,
                         "透明代理设置没有记住:",
                         "Transparent proxy settings were not saved:",
+                    ),
+                    PrefName::ReverseProxy => t(
+                        lang,
+                        "反向代理配置没有记住:",
+                        "Reverse proxy settings were not saved:",
                     ),
                     PrefName::Onboarding => t(
                         lang,

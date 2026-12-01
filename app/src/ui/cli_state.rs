@@ -45,6 +45,7 @@ pub(crate) fn cli_info_output(args: &[String]) -> Option<String> {
                 "  zniff [--data-dir <dir>] [--proxy-auth <user:pass>]         Open desktop window\n",
                 "  zniff --web [--web-bind <ip>] [--web-port <port>] [--web-prefix <path>]\n",
                 "              [--web-auth <user:pass>] [--bind <ip>] [-p|--port <port>]\n",
+                "              [--reverse <route>]... [--reverse-port <port>] [--reverse-bind <ip>]\n",
                 "              [--data-dir <dir>] [--proxy-auth <user:pass>]\n",
                 "              [--relay --token <secret> [--relay-bind <ip>] [--relay-port <port>]\n",
                 "               [--relay-prefix <path>] [--view-auth <user:pass>] [--no-capture]]\n",
@@ -60,10 +61,17 @@ pub(crate) fn cli_info_output(args: &[String]) -> Option<String> {
                 "  --web-prefix <path>      URL path prefix for --web console (env: ZNIFF_WEB_PREFIX)\n",
                 "  --web-auth <user:pass>   Require Basic auth on the --web console\n",
                 "                           (env: ZNIFF_WEB_AUTH, config: web_auth)\n",
+                "  --reverse <route>        Enable plain-HTTP reverse proxy MITM route (repeatable;\n",
+                "                           e.g. 'vicanso.dev -> https://origin.vicanso.dev preserve-host';\n",
+                "                           env: ZNIFF_REVERSE)\n",
+                "  --reverse-port <port>    Reverse proxy port next to --web (default 8880,\n",
+                "                           env: ZNIFF_REVERSE_PORT)\n",
+                "  --reverse-bind <ip>      Reverse proxy bind address (default 127.0.0.1,\n",
+                "                           env: ZNIFF_REVERSE_BIND)\n",
                 "  --relay-port <port>      Relay port next to --web (default 8879, bind 0.0.0.0)\n",
                 "  --relay-prefix <path>    URL path prefix for relay (--prefix on standalone --relay,\n",
                 "                           env: ZNIFF_RELAY_PREFIX)\n",
-                "  --no-capture             With --web --relay: never open the capture port\n",
+                "  --no-capture             With --web --relay or --web --reverse: never open forward capture port\n",
                 "  --view-auth <user:pass>  Require Basic auth to view relay share pages\n",
                 "                           (env: ZNIFF_RELAY_VIEW_AUTH, config: relay_view_auth)\n",
                 "  -V, --version            Print version and exit\n",
@@ -121,6 +129,8 @@ pub(crate) fn apply_global_cli_flags(args: &[String]) -> std::result::Result<(),
             config::set_allow_hosts_override(next);
         } else if arg == "--strict-allow-hosts" {
             config::set_strict_allow_hosts_override(true);
+        } else if arg == "--reverse" || arg == "--reverse-port" || arg == "--reverse-bind" {
+            idx += 1;
         }
         idx += 1;
     }
@@ -150,7 +160,7 @@ pub fn maybe_run_cli_mode() -> Option<i32> {
     let relay_mode = args.iter().any(|arg| arg == "--relay");
     let mcp = args.iter().any(|arg| arg == "--mcp");
     if args.iter().any(|arg| arg == "--no-capture") && !web {
-        eprintln!("--no-capture 只用于 zniff --web --relay");
+        eprintln!("--no-capture 只用于 zniff --web --relay 或 zniff --web --reverse");
         return Some(2);
     }
     if mcp && (web || relay_mode) {
@@ -188,7 +198,12 @@ pub fn maybe_run_cli_mode() -> Option<i32> {
                 port = parsed;
             }
             idx += 1;
-        } else if arg == "--data-dir" || arg == "--proxy-auth" {
+        } else if arg == "--data-dir"
+            || arg == "--proxy-auth"
+            || arg == "--reverse"
+            || arg == "--reverse-port"
+            || arg == "--reverse-bind"
+        {
             idx += 1;
         }
         idx += 1;
@@ -229,6 +244,10 @@ pub(crate) struct Controls {
     pub(crate) relay_token: Mutex<String>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) relay_push: Mutex<Option<relay::PushHandle>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) reverse_capture: Mutex<Option<crate::proxy::ReverseCapture>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) reverse_error: Mutex<String>,
     pub(crate) toast_seq: std::sync::atomic::AtomicU64,
     pub(crate) toast_queue: Mutex<Vec<(u64, StatusMsg)>>,
     pub(crate) config_error: Mutex<Option<String>>,

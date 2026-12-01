@@ -94,6 +94,7 @@ mod hyper_helpers;
 mod local_routes;
 mod plain_http;
 mod replay;
+mod reverse;
 mod socks5;
 mod tls_mitm;
 mod tunnel;
@@ -114,6 +115,7 @@ use self::local_routes::*;
 use self::plain_http::*;
 pub use self::replay::replay_batch;
 pub(crate) use self::replay::replay_once;
+pub use self::reverse::ReverseCapture;
 use self::tls_mitm::*;
 pub(crate) use self::upstream_io::verify_basic_auth;
 use self::upstream_io::*;
@@ -227,6 +229,14 @@ fn sanitize_source_app(raw: &str) -> String {
 }
 
 async fn handle_conn(socket: TcpStream, hub: Arc<Hub>) -> Result<()> {
+    with_client_ctx(socket, &hub, handle_conn_inner).await
+}
+
+pub(super) async fn with_client_ctx<F, Fut>(socket: TcpStream, hub: &Arc<Hub>, f: F) -> Result<()>
+where
+    F: FnOnce(TcpStream, Arc<Hub>) -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
     let peer = socket.peer_addr().ok();
     let base_ip = peer
         .map(|addr| addr.ip().to_canonical().to_string())
@@ -254,7 +264,7 @@ async fn handle_conn(socket: TcpStream, hub: Arc<Hub>) -> Result<()> {
     #[cfg(not(test))]
     if let Some(port) = lookup_port {
         let ctx_bg = Arc::clone(&ctx);
-        let hub_bg = Arc::clone(&hub);
+        let hub_bg = Arc::clone(hub);
         let ip_bg = base_ip;
         tokio::task::spawn_blocking(move || {
             let resolved = match resolve_local_process_name(port) {
@@ -285,7 +295,7 @@ async fn handle_conn(socket: TcpStream, hub: Arc<Hub>) -> Result<()> {
     }
     #[cfg(test)]
     let _ = lookup_port;
-    CLIENT_CTX.scope(ctx, handle_conn_inner(socket, hub)).await
+    CLIENT_CTX.scope(ctx, f(socket, Arc::clone(hub))).await
 }
 
 async fn handle_conn_inner(mut socket: TcpStream, hub: Arc<Hub>) -> Result<()> {

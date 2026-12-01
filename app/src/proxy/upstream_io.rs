@@ -482,7 +482,7 @@ where
         body.len()
     );
     for (name, value) in headers {
-        if name.eq_ignore_ascii_case("content-length") {
+        if name.eq_ignore_ascii_case("content-length") || name.eq_ignore_ascii_case("connection") {
             continue;
         }
         head.push_str(name);
@@ -510,35 +510,34 @@ where
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn exchange_tls<S>(
-    client: &mut S,
-    hub: &Hub,
-    id: u64,
-    method: &str,
-    host: &str,
-    port: u16,
-    path: &str,
-    headers: &[(String, String)],
-    body: &[u8],
-    plan: &rules::Effect,
-    break_response: Option<&rules::BreakCondition>,
-    throttle_up_bps: Option<u64>,
-    throttle_down_bps: Option<u64>,
-    flow_now_ms: u64,
-) -> Result<()>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    let (mut origin, _, conn_info) =
-        connect_origin(host, port, &[b"http/1.1".to_vec()], hub).await?;
-    hub.set_conn_info(id, conn_info);
-    let mut outbound = format!("{method} {path} HTTP/1.1\r\n");
+pub(super) struct TlsExchangeTarget<'a> {
+    pub(super) method: &'a str,
+    pub(super) host: &'a str,
+    pub(super) port: u16,
+    pub(super) path: &'a str,
+    pub(super) headers: &'a [(String, String)],
+    pub(super) body: &'a [u8],
+}
+
+pub(super) struct TlsExchangeOpts<'a> {
+    pub(super) dial_override: Option<(&'a str, u16)>,
+    pub(super) force_close_client: bool,
+    pub(super) plan: &'a rules::Effect,
+    pub(super) break_response: Option<&'a rules::BreakCondition>,
+    pub(super) throttle_up_bps: Option<u64>,
+    pub(super) throttle_down_bps: Option<u64>,
+    pub(super) flow_now_ms: u64,
+}
+
+fn build_tls_outbound_request(target: &TlsExchangeTarget<'_>, websocket: bool) -> String {
+    let mut outbound = format!("{} {} HTTP/1.1\r\n", target.method, target.path);
     let mut has_host = false;
-    for (name, value) in headers {
+    for (name, value) in target.headers {
         if name.eq_ignore_ascii_case("proxy-connection")
-            || name.eq_ignore_ascii_case("content-length")
-            || name.eq_ignore_ascii_case("transfer-encoding")
+            || (!websocket
+                && (name.eq_ignore_ascii_case("content-length")
+                    || name.eq_ignore_ascii_case("transfer-encoding")))
+            || (websocket && name.eq_ignore_ascii_case("sec-websocket-extensions"))
         {
             continue;
         }
@@ -553,17 +552,53 @@ where
     if !has_host {
         outbound.push_str(&format!(
             "Host: {}\r\n",
-            display_authority(host, port, "https")
+            display_authority(target.host, target.port, "https")
         ));
     }
-    outbound.push_str(&format!(
-        "Content-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    ));
+    if websocket {
+        outbound.push_str("\r\n");
+    } else {
+        outbound.push_str(&format!(
+            "Content-Length: {}\r\nConnection: close\r\n\r\n",
+            target.body.len()
+        ));
+    }
+    outbound
+}
+
+pub(super) async fn exchange_tls<S>(
+    client: &mut S,
+    hub: &Hub,
+    id: u64,
+    target: TlsExchangeTarget<'_>,
+    opts: TlsExchangeOpts<'_>,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let method = target.method;
+    let host = target.host;
+    let port = target.port;
+    let path = target.path;
+    let headers = target.headers;
+    let body = target.body;
+    let plan = opts.plan;
+    let break_response = opts.break_response;
+    let throttle_up_bps = opts.throttle_up_bps;
+    let throttle_down_bps = opts.throttle_down_bps;
+    let flow_now_ms = opts.flow_now_ms;
+    let (dial_host, dial_port) = opts.dial_override.unwrap_or((host, port));
+    let (mut origin, _, conn_info) =
+        connect_origin_with_dial(host, dial_host, dial_port, &[b"http/1.1".to_vec()], hub).await?;
+    hub.set_conn_info(id, conn_info);
+    let websocket = header_is_websocket(headers);
+    let outbound = build_tls_outbound_request(&target, websocket);
     origin.write_all(outbound.as_bytes()).await?;
-    write_all_throttled(&mut origin, body, throttle_up_bps).await?;
-    if !body.is_empty() && hub.with_session(|s| s.get(id).is_some_and(|f| f.request_bytes == 0)) {
-        hub.add_transfer(id, Direction::Request, body.len() as u64);
+    if !body.is_empty() {
+        write_all_throttled(&mut origin, body, throttle_up_bps).await?;
+        if hub.with_session(|s| s.get(id).is_some_and(|f| f.request_bytes == 0)) {
+            hub.add_transfer(id, Direction::Request, body.len() as u64);
+        }
     }
     let (mut resp_bytes, mut resp_rest) = read_header_block(&mut origin).await?;
     let mut resp = parse_head(&resp_bytes)?;
@@ -583,7 +618,26 @@ where
         status = s;
         reason = r;
     }
+    if websocket {
+        resp_bytes = strip_ws_extension(&resp_bytes);
+        resp = parse_head(&resp_bytes)?;
+        let (s, r) = status_and_reason(&resp.start);
+        status = s;
+        reason = r;
+    }
     let mut resp_headers = resp.headers.clone();
+    if status == 101 && websocket {
+        client.write_all(&resp_bytes).await?;
+        hub.set_response(id, status, resp_headers, None);
+        hub.mark_protocol(id, Protocol::WebSocket);
+        if !resp_rest.is_empty() {
+            client.write_all(&resp_rest).await?;
+        }
+        let copied = copy_with_messages(client, &mut origin, hub, id, &resp_rest).await;
+        hub.mark_finished(id);
+        copied?;
+        return Ok(());
+    }
     let expanded_res = expand_header_ops_for_flow(
         &plan.response_headers,
         method,
@@ -690,7 +744,7 @@ where
                     client,
                     status,
                     &reason,
-                    &resp_headers,
+                    &wire_response_headers(&resp_headers, status, opts.force_close_client),
                     &next,
                     throttle_down_bps,
                 )
@@ -708,7 +762,7 @@ where
                 client,
                 status,
                 &reason,
-                &resp_headers,
+                &wire_response_headers(&resp_headers, status, opts.force_close_client),
                 &raw,
                 throttle_down_bps,
             )
@@ -755,7 +809,7 @@ where
                         client,
                         status,
                         reason_phrase(status),
-                        &resp_headers,
+                        &wire_response_headers(&resp_headers, status, opts.force_close_client),
                         &resp_body,
                         throttle_down_bps,
                     )
@@ -794,7 +848,7 @@ where
                     client,
                     status,
                     reason,
-                    &next_headers,
+                    &wire_response_headers(&next_headers, status, opts.force_close_client),
                     &next_body,
                     throttle_down_bps,
                 )
@@ -822,7 +876,11 @@ where
             }
         }
     }
-    let head = render_response_head(status, &reason, &resp_headers);
+    let head = render_response_head(
+        status,
+        &reason,
+        &wire_response_headers(&resp_headers, status, opts.force_close_client),
+    );
     client.write_all(head.as_bytes()).await?;
     let _ = copy_message_body(
         &mut origin,

@@ -55,6 +55,12 @@ pub struct WebSettings {
     pub web_auth: Option<String>,
     /// Present with `--relay`: a relay listener in the same process.
     pub relay: Option<RelayListen>,
+    /// Repeatable `--reverse <route>` entries for immediate reverse-proxy MITM startup.
+    pub reverse_routes: Vec<String>,
+    /// `--reverse-port <port>` override.
+    pub reverse_port: Option<u16>,
+    /// `--reverse-bind <ip>` override.
+    pub reverse_bind: Option<IpAddr>,
 }
 
 /// Relay listener started next to the console by `zniff --web --relay`.
@@ -98,6 +104,9 @@ pub fn cli_settings(args: &[String], config_port: u16) -> std::result::Result<We
     let mut relay_prefix = None;
     let mut token = None;
     let mut view_auth = None;
+    let mut reverse_routes: Vec<String> = Vec::new();
+    let mut reverse_port: Option<u16> = None;
+    let mut reverse_bind: Option<IpAddr> = None;
     let mut index = 0;
     while index < args.len() {
         let arg = args[index].as_str();
@@ -185,6 +194,30 @@ pub fn cli_settings(args: &[String], config_port: u16) -> std::result::Result<We
                 .get(index)
                 .ok_or_else(|| "缺少操作台认证 (--web-auth <user:pass>)".to_string())?;
             web_auth = Some(next.clone());
+        } else if let Some(rest) = arg.strip_prefix("--reverse=") {
+            reverse_routes.push(rest.to_string());
+        } else if arg == "--reverse" {
+            index += 1;
+            let next = args
+                .get(index)
+                .ok_or_else(|| "缺少反向代理路由 (--reverse <url 或 host=url>)".to_string())?;
+            reverse_routes.push(next.clone());
+        } else if let Some(rest) = arg.strip_prefix("--reverse-port=") {
+            reverse_port = Some(parse_port(rest)?);
+        } else if arg == "--reverse-port" {
+            index += 1;
+            let next = args
+                .get(index)
+                .ok_or_else(|| "缺少反向代理端口 (--reverse-port <port>)".to_string())?;
+            reverse_port = Some(parse_port(next)?);
+        } else if let Some(rest) = arg.strip_prefix("--reverse-bind=") {
+            reverse_bind = Some(parse_bind(rest)?);
+        } else if arg == "--reverse-bind" {
+            index += 1;
+            let next = args
+                .get(index)
+                .ok_or_else(|| "缺少反向代理监听地址 (--reverse-bind <ip>)".to_string())?;
+            reverse_bind = Some(parse_bind(next)?);
         } else if arg == "--data-dir" || arg == "--proxy-auth" {
             index += 1;
         }
@@ -203,10 +236,13 @@ pub fn cli_settings(args: &[String], config_port: u16) -> std::result::Result<We
                 .to_string(),
         );
     }
-    if no_capture && !relay {
-        return Err("--no-capture 只用于中继：zniff --web --relay --no-capture".to_string());
+    if no_capture && !relay && reverse_routes.is_empty() {
+        return Err(
+            "--no-capture 只用于中继或反向代理：zniff --web --relay --no-capture 或 zniff --web --reverse <url> --no-capture"
+                .to_string(),
+        );
     }
-    if web_port == capture_port {
+    if web_port == capture_port && !no_capture {
         return Err(format!("网页端口和抓包端口都是 {web_port}，请换一个"));
     }
     let relay = relay.then(|| RelayListen {
@@ -220,8 +256,27 @@ pub fn cli_settings(args: &[String], config_port: u16) -> std::result::Result<We
         if relay.port == web_port {
             return Err(format!("中继端口和网页端口都是 {web_port}，请换一个"));
         }
-        if relay.port == capture_port {
+        if !no_capture && relay.port == capture_port {
             return Err(format!("中继端口和抓包端口都是 {capture_port}，请换一个"));
+        }
+    }
+    if !reverse_routes.is_empty() {
+        let _ = crate::web_reverse_api::parse_reverse_cli_routes(&reverse_routes)?;
+    }
+    if !reverse_routes.is_empty() || reverse_port.is_some() {
+        let r_port = reverse_port.unwrap_or(crate::reverse_proxy::REVERSE_DEFAULT_PORT);
+        if r_port == web_port {
+            return Err(format!("反向代理端口和网页端口都是 {web_port}，请换一个"));
+        }
+        if !no_capture && r_port == capture_port {
+            return Err(format!(
+                "反向代理端口和抓包端口都是 {capture_port}，请换一个"
+            ));
+        }
+        if let Some(relay) = &relay
+            && relay.port == r_port
+        {
+            return Err(format!("反向代理端口和中继端口都是 {r_port}，请换一个"));
         }
     }
     Ok(WebSettings {
@@ -233,6 +288,9 @@ pub fn cli_settings(args: &[String], config_port: u16) -> std::result::Result<We
         web_prefix,
         web_auth,
         relay,
+        reverse_routes,
+        reverse_port,
+        reverse_bind,
     })
 }
 
@@ -336,6 +394,24 @@ pub fn run_cli(args: &[String], config_port: u16) -> i32 {
         },
         None => None,
     };
+    let mut blocked_ports = vec![settings.web_port];
+    if !settings.no_capture {
+        blocked_ports.push(settings.capture_port);
+    }
+    if let Some(ref r) = relay {
+        blocked_ports.push(r.addr().port());
+    }
+    let reverse_slot = match crate::web_reverse_api::init_reverse_for_web_cli(
+        &settings.reverse_routes,
+        settings.reverse_port,
+        settings.reverse_bind,
+        &blocked_ports,
+        &loaded,
+        &hub,
+    ) {
+        Ok(slot) => slot,
+        Err(code) => return code,
+    };
     let mut prefs = WebPrefs::from_loaded(&loaded, data_dir, dev_mode);
     prefs.web_auth = web_auth.clone();
     prefs.web_prefix = web_prefix.clone();
@@ -345,13 +421,14 @@ pub fn run_cli(args: &[String], config_port: u16) -> i32 {
         Some(dir) => println!("界面目录 {}", dir.display()),
         None => eprintln!("没有共用界面，这次是简易操作台。在仓库根目录运行 make web-ui。"),
     }
-    let started = WebServer::start_with_prefs(
+    let started = WebServer::start_with_runtime(
         settings.web_addr(),
         hub.clone(),
         settings.capture_bind,
         settings.capture_port,
         web_root,
         prefs,
+        Some(reverse_slot),
     );
     let server = match started {
         Ok(server) => server,
@@ -370,7 +447,7 @@ pub fn run_cli(args: &[String], config_port: u16) -> i32 {
         );
     }
     if settings.no_capture {
-        println!("只做中继 (--no-capture)：这个进程不会打开抓包端口");
+        println!("已禁用正向抓包 (--no-capture)：这个进程不会打开抓包端口");
     } else {
         println!("抓包端口 {} 在页面里开始之后才打开", settings.capture_port);
         if hub.allow_hosts_denies_all() {
@@ -502,6 +579,26 @@ impl WebServer {
         web_root: Option<PathBuf>,
         prefs: WebPrefs,
     ) -> Result<Self> {
+        Self::start_with_runtime(
+            web_bind,
+            hub,
+            capture_ip,
+            capture_port,
+            web_root,
+            prefs,
+            None,
+        )
+    }
+
+    fn start_with_runtime(
+        web_bind: SocketAddr,
+        hub: Arc<Hub>,
+        capture_ip: IpAddr,
+        capture_port: u16,
+        web_root: Option<PathBuf>,
+        prefs: WebPrefs,
+        initial_reverse: Option<crate::web_reverse_api::ReverseSlotState>,
+    ) -> Result<Self> {
         if capture_port == 0 {
             return Err(std::io::Error::new(
                 ErrorKind::InvalidInput,
@@ -541,6 +638,7 @@ impl WebServer {
                         capture_port,
                         error: String::new(),
                         relay_push: None,
+                        reverse: initial_reverse.unwrap_or_default(),
                         web_root,
                         prefs,
                         prefs_rev: 0,
@@ -572,6 +670,7 @@ impl WebServer {
                     if let Some(capture) = lock(&slot).capture.take() {
                         capture.stop();
                     }
+                    lock(&slot).reverse.stop();
                     if let Some(handle) = lock(&slot).relay_push.take() {
                         handle.stop();
                     }
@@ -645,6 +744,7 @@ struct Slot {
     capture_port: u16,
     error: String,
     relay_push: Option<crate::relay::PushHandle>,
+    reverse: crate::web_reverse_api::ReverseSlotState,
     /// Packaged nsh page. `None` keeps the small HTML console.
     web_root: Option<PathBuf>,
     prefs: WebPrefs,
@@ -1070,6 +1170,12 @@ async fn route(
             let (status, reason, value) = crate::web_hooks_api::web_hooks_get(web_hooks_ctx(slot));
             return (json_reply(status, reason, &value), clean_nobody);
         }
+        if path == "/api/reverse" {
+            let guard = lock(slot);
+            let (status, reason, value) =
+                crate::web_reverse_api::web_reverse_get(&guard.reverse, &guard.hub);
+            return (json_reply(status, reason, &value), clean_nobody);
+        }
         if let Some(file) = static_reply(path, web_root.as_deref(), header(head, "accept-encoding"))
         {
             return (file, clean_nobody);
@@ -1077,7 +1183,11 @@ async fn route(
         return (text(404, "Not Found", "not found"), clean_nobody);
     }
     if method.eq_ignore_ascii_case("POST") {
-        let cap = if path == "/api/hub" || path == "/api/layouts" || path == "/api/hooks" {
+        let cap = if path == "/api/hub"
+            || path == "/api/layouts"
+            || path == "/api/hooks"
+            || path == "/api/reverse"
+        {
             HUB_BODY_CAP
         } else {
             BODY_CAP
@@ -1143,6 +1253,29 @@ async fn route(
                 crate::web_hooks_api::web_hooks_post(ctx, value).await;
             return (json_reply(status, reason, &reply_val), true);
         }
+        if path == "/api/reverse" {
+            let value = match serde_json::from_slice::<Value>(&body) {
+                Ok(value) => value,
+                Err(_) => return (text(400, "Bad Request", "need JSON"), true),
+            };
+            let (status, reason, reply_val) = {
+                let mut guard = lock(slot);
+                let persist = crate::web_reverse_api::ReversePersistCtx {
+                    config_dir: guard.prefs.config_dir.clone(),
+                    dev_mode: guard.prefs.dev_mode,
+                };
+                let active_capture_port = guard.capture.as_ref().map(|c| c.addr.port());
+                let hub = Arc::clone(&guard.hub);
+                crate::web_reverse_api::web_reverse_post(
+                    &mut guard.reverse,
+                    &hub,
+                    &persist,
+                    active_capture_port,
+                    value,
+                )
+            };
+            return (json_reply(status, reason, &reply_val), true);
+        }
         return (text(404, "Not Found", "not found"), true);
     }
     (text(405, "Method Not Allowed", "method not allowed"), false)
@@ -1156,7 +1289,7 @@ fn set_capture(
 ) -> (u16, StateBody) {
     if on {
         if slot.prefs.no_capture {
-            slot.error = "这个进程只做中继 (--no-capture)，不能开始抓包".to_string();
+            slot.error = "这个进程已禁用正向抓包 (--no-capture)，不能开始抓包".to_string();
             slot.hub.touch();
             return (403, state_of(slot));
         }
@@ -1169,6 +1302,12 @@ fn set_capture(
             slot.error = "端口无效".to_string();
             slot.hub.touch();
             return (400, state_of(slot));
+        }
+        let next_port = port.unwrap_or(slot.capture_port);
+        if slot.reverse.capture.is_some() && next_port == slot.reverse.port {
+            slot.error = format!("抓包端口 {next_port} 已被反向代理占用，请换一个端口");
+            slot.hub.touch();
+            return (409, state_of(slot));
         }
         if let Some(port) = port {
             slot.capture_port = port;
@@ -5043,5 +5182,189 @@ export default (ctx: LayoutContext) => (
         assert!(html_en.contains("async function load(id)"));
         assert!(!html_zh.contains("async fn "));
         assert!(!html_en.contains("async fn "));
+    }
+
+    #[test]
+    fn web_reverse_cli_flags_and_port_clashes() {
+        let ok = cli_settings(
+            &args(&[
+                "--web",
+                "--no-capture",
+                "--reverse",
+                "vicanso.dev -> https://origin.vicanso.dev",
+                "--reverse=api.vicanso.dev=http://127.0.0.1:9000 preserve-host",
+                "--reverse-port",
+                "8891",
+                "--reverse-bind=0.0.0.0",
+            ]),
+            8877,
+        )
+        .unwrap();
+        assert!(ok.no_capture);
+        assert_eq!(ok.reverse_routes.len(), 2);
+        assert_eq!(ok.reverse_port, Some(8891));
+        assert_eq!(ok.reverse_bind, Some(IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
+
+        let refused = [
+            &["--web", "--reverse", "vicanso.dev -> ftp://bad.vicanso.dev"][..],
+            &[
+                "--web",
+                "--reverse",
+                "https://origin.vicanso.dev",
+                "--reverse-port",
+                "8080",
+            ][..],
+            &[
+                "--web",
+                "--reverse",
+                "https://origin.vicanso.dev",
+                "--reverse-port",
+                "8877",
+            ][..],
+            &[
+                "--web",
+                "--relay",
+                "--reverse",
+                "https://origin.vicanso.dev",
+                "--reverse-port",
+                "8879",
+            ][..],
+        ];
+        for flags in refused {
+            assert!(cli_settings(&args(flags), 8877).is_err(), "{flags:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn web_reverse_api_crud_hot_reload_and_live_capture() {
+        let dir = std::env::temp_dir().join(format!("zniff-web-reverse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ca = Arc::new(Ca::open(&dir).unwrap());
+        let hub = Arc::new(Hub::new(ca).unwrap());
+        let rev_port = reserve_port();
+
+        let server = WebServer::start_with_prefs(
+            "127.0.0.1:0".parse().unwrap(),
+            Arc::clone(&hub),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            reserve_port(),
+            None,
+            WebPrefs {
+                config_dir: Some(dir.clone()),
+                ..WebPrefs::default()
+            },
+        )
+        .unwrap();
+        let web = server.addr();
+
+        // 1. Initial GET shows stopped state and 0 routes.
+        let (status, raw_get) = exchange(
+            web,
+            "GET /api/reverse HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(status, 200, "{raw_get}");
+        let v_get: Value = serde_json::from_str(body_of(&raw_get)).unwrap();
+        assert_eq!(v_get["running"], false);
+        assert_eq!(v_get["route_count"], 0);
+
+        // 2. Reject invalid port & bad syntax & empty start.
+        let (status, _) = post(
+            web,
+            "/api/reverse",
+            &json!({"op":"save","port":0}).to_string(),
+        )
+        .await;
+        assert_eq!(status, 400);
+        let (status, _) = post(
+            web,
+            "/api/reverse",
+            &json!({"op":"save","routes":"vicanso.dev -> ftp://bad"}).to_string(),
+        )
+        .await;
+        assert_eq!(status, 400);
+        let (status, _) = post(web, "/api/reverse", &json!({"op":"start"}).to_string()).await;
+        assert_eq!(status, 400);
+
+        // Spawn two mock upstreams so we can verify hot-reload without restarting listener.
+        async fn spawn_echo(tag: &'static str) -> SocketAddr {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                while let Ok((mut s, _)) = listener.accept().await {
+                    let mut buf = vec![0u8; 1024];
+                    let _ = s.read(&mut buf).await.unwrap();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{tag}",
+                        tag.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                }
+            });
+            addr
+        }
+        let up_a = spawn_echo("from-a").await;
+        let up_b = spawn_echo("from-b").await;
+
+        // 3. Start reverse proxy with route to up_a.
+        let (status, raw_start) = post(
+            web,
+            "/api/reverse",
+            &json!({
+                "op": "start",
+                "port": rev_port,
+                "listen_all": false,
+                "routes": format!("vicanso.dev -> http://{up_a}"),
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(status, 200, "{raw_start}");
+        let v_start: Value = serde_json::from_str(body_of(&raw_start)).unwrap();
+        assert_eq!(v_start["running"], true);
+        let rev_addr: SocketAddr = v_start["listen"].as_str().unwrap().parse().unwrap();
+
+        let (s1, rep1) = exchange(rev_addr, "GET /one HTTP/1.1\r\nHost: vicanso.dev\r\n\r\n").await;
+        assert_eq!(s1, 200);
+        assert_eq!(body_of(&rep1), "from-a");
+
+        // 4. Hot-reload route via `save` WITHOUT restarting listener.
+        let (status, raw_save) = post(
+            web,
+            "/api/reverse",
+            &json!({
+                "op": "save",
+                "port": rev_port,
+                "listen_all": false,
+                "routes": format!("vicanso.dev -> http://{up_b}"),
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(status, 200, "{raw_save}");
+        let (s2, rep2) = exchange(rev_addr, "GET /two HTTP/1.1\r\nHost: vicanso.dev\r\n\r\n").await;
+        assert_eq!(s2, 200);
+        assert_eq!(body_of(&rep2), "from-b");
+
+        // 5. Verify both reverse flows are recorded in Hub & exposed over /api/flows.
+        let (status, raw_flows) = exchange(
+            web,
+            "GET /api/flows HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(
+            raw_flows.contains("/one") && raw_flows.contains("/two"),
+            "{raw_flows}"
+        );
+
+        // 6. Stop cleanly.
+        let (status, raw_stop) = post(web, "/api/reverse", &json!({"op":"stop"}).to_string()).await;
+        assert_eq!(status, 200, "{raw_stop}");
+        let v_stop: Value = serde_json::from_str(body_of(&raw_stop)).unwrap();
+        assert_eq!(v_stop["running"], false);
+
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

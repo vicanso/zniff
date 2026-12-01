@@ -293,6 +293,7 @@ pub(crate) fn settings_network_tab(props: SettingsWindowProps) -> impl IntoEleme
         .gap_3()
         .flex_col()
         .child(capture_listener_card(&props))
+        .child(reverse_proxy_card(props.controls.clone()))
         .child(upstream_proxy_card(profiles.upstream, controls))
         .child(settings_card(
             "TLS 直通名单",

@@ -80,6 +80,8 @@ pub(crate) fn open_controls() -> Arc<Controls> {
                 relay_url: Mutex::new(saved.relay_url.clone()),
                 relay_token: Mutex::new(saved.relay_token.clone()),
                 relay_push: Mutex::new(None),
+                reverse_capture: Mutex::new(None),
+                reverse_error: Mutex::new(String::new()),
                 toast_seq: std::sync::atomic::AtomicU64::new(0),
                 toast_queue: Mutex::new(Vec::new()),
                 config_error: Mutex::new(cfg_err),
@@ -123,6 +125,8 @@ pub(crate) fn open_controls() -> Arc<Controls> {
                 relay_url: Mutex::new(saved.relay_url),
                 relay_token: Mutex::new(saved.relay_token),
                 relay_push: Mutex::new(None),
+                reverse_capture: Mutex::new(None),
+                reverse_error: Mutex::new(String::new()),
                 toast_seq: std::sync::atomic::AtomicU64::new(0),
                 toast_queue: Mutex::new(Vec::new()),
                 config_error: Mutex::new(cfg_err),
@@ -935,6 +939,22 @@ fn start_capture_locked(controls: &Controls) {
     }
     set_status(controls, StatusMsg::Starting);
     let port = lock_port(&controls.listen_port);
+    let reverse_conflict = controls
+        .reverse_capture
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|cap| cap.addr.port() == port);
+    if reverse_conflict {
+        set_status(
+            controls,
+            StatusMsg::BindFailed {
+                port,
+                err: "端口已被反向代理占用".into(),
+            },
+        );
+        return;
+    }
     let ip = if lock_bool(&controls.listen_all) {
         [0, 0, 0, 0]
     } else {

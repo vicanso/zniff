@@ -94,6 +94,7 @@ mod proxy;
 mod redact;
 #[cfg(not(target_arch = "wasm32"))]
 mod relay;
+mod reverse_proxy;
 mod rule_vars;
 mod rules;
 mod sample_har;
@@ -119,6 +120,8 @@ mod watch;
 mod web;
 #[cfg(not(target_arch = "wasm32"))]
 mod web_hooks_api;
+#[cfg(not(target_arch = "wasm32"))]
+mod web_reverse_api;
 #[cfg(not(target_arch = "wasm32"))]
 mod webhook;
 #[cfg(not(target_arch = "wasm32"))]
