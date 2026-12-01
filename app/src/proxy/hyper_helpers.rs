@@ -295,7 +295,10 @@ pub(super) async fn apply_response_hooks(
     status: &mut u16,
     resp_headers: &mut Vec<(String, String)>,
 ) -> (Option<Vec<u8>>, bool) {
-    if !specs.iter().any(|h| h.phase.runs_response()) {
+    let (host, path) = crate::webhook::split_url_host_path(url);
+    if !specs.iter().any(|h| h.phase.runs_response())
+        && !hub.has_response_interceptors(&host, &path)
+    {
         return (rewritten, false);
     }
     let plain_for_hook = match rewritten.as_ref() {

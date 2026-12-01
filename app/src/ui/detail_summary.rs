@@ -50,9 +50,9 @@ pub(crate) struct Shown {
     pub(crate) request_form: Signal<Vec<HeaderLine>>,
     pub(crate) request_note: Signal<String>,
     pub(crate) response_note: Signal<String>,
-    pub(crate) hook_cards: Signal<Vec<crate::hook_spec::PreviewCardNode>>,
-    pub(crate) req_hook_cards: Signal<Vec<crate::hook_spec::PreviewCardNode>>,
-    pub(crate) res_hook_cards: Signal<Vec<crate::hook_spec::PreviewCardNode>>,
+    pub(crate) inspect_overview_cards: Signal<Vec<crate::hook_spec::PreviewCardNode>>,
+    pub(crate) inspect_req_cards: Signal<Vec<crate::hook_spec::PreviewCardNode>>,
+    pub(crate) inspect_res_cards: Signal<Vec<crate::hook_spec::PreviewCardNode>>,
     pub(crate) metrics: Signal<String>,
     pub(crate) timing_bar: Signal<present::TimingBreakdown>,
     pub(crate) query: Signal<Vec<HeaderLine>>,
@@ -420,13 +420,13 @@ pub(crate) fn ready_detail(
     let res_controls_split = controls.clone();
     let req_controls_stack = controls.clone();
     let res_controls_stack = controls.clone();
-    let hook_view_ctx =
-        HookViewActionCtx::for_inspector(selected, filter, Some(profiles.filter_enabled));
-    let overview_hook_ctx = hook_view_ctx.clone();
-    let req_split_hook_ctx = hook_view_ctx.clone();
-    let res_split_hook_ctx = hook_view_ctx.clone();
-    let req_stack_hook_ctx = hook_view_ctx.clone();
-    let res_stack_hook_ctx = hook_view_ctx;
+    let inspect_ctx =
+        InspectActionCtx::for_inspector(selected, filter, Some(profiles.filter_enabled));
+    let overview_inspect_ctx = inspect_ctx.clone();
+    let req_split_inspect_ctx = inspect_ctx.clone();
+    let res_split_inspect_ctx = inspect_ctx.clone();
+    let req_stack_inspect_ctx = inspect_ctx.clone();
+    let res_stack_inspect_ctx = inspect_ctx;
     uncull_nested_scroll(view())
         .pl_3p5()
         .pr_5()
@@ -450,9 +450,9 @@ pub(crate) fn ready_detail(
             let controls = controls.clone();
             move || inline_mock_box(compose, controls.clone(), profiles)
         }))
-        .child(hook_preview_cards_with_actions(
-            shown.hook_cards,
-            overview_hook_ctx,
+        .child(inspect_preview_cards_with_actions(
+            shown.inspect_overview_cards,
+            overview_inspect_ctx,
         ))
         .child(
             when(side_by_side, move || {
@@ -472,7 +472,7 @@ pub(crate) fn ready_detail(
                                 selected,
                                 baseline,
                                 folded,
-                                req_split_hook_ctx.clone(),
+                                req_split_inspect_ctx.clone(),
                             )),
                     )
                     .child(
@@ -486,7 +486,7 @@ pub(crate) fn ready_detail(
                                 selected,
                                 baseline,
                                 folded,
-                                res_split_hook_ctx.clone(),
+                                res_split_inspect_ctx.clone(),
                             )),
                     )
             })
@@ -500,7 +500,7 @@ pub(crate) fn ready_detail(
                         selected,
                         baseline,
                         folded,
-                        res_stack_hook_ctx.clone(),
+                        res_stack_inspect_ctx.clone(),
                     ))
                     .child(request_cards(
                         shown,
@@ -508,7 +508,7 @@ pub(crate) fn ready_detail(
                         selected,
                         baseline,
                         folded,
-                        req_stack_hook_ctx.clone(),
+                        req_stack_inspect_ctx.clone(),
                     ))
             }),
         )
@@ -535,7 +535,7 @@ fn response_cards(
     selected: Signal<Option<u64>>,
     baseline: Signal<Option<u64>>,
     folded: Signal<u8>,
-    hook_view_ctx: HookViewActionCtx,
+    inspect_ctx: InspectActionCtx,
 ) -> impl IntoElement {
     let no_form = signal(Vec::<HeaderLine>::new());
     view()
@@ -574,9 +574,9 @@ fn response_cards(
                 }
             },
         ))
-        .child(hook_preview_cards_with_actions(
-            shown.res_hook_cards,
-            hook_view_ctx,
+        .child(inspect_preview_cards_with_actions(
+            shown.inspect_res_cards,
+            inspect_ctx,
         ))
         .child(header_section(HeaderSectionProps {
             zh: "响应头",
@@ -596,7 +596,7 @@ fn request_cards(
     selected: Signal<Option<u64>>,
     baseline: Signal<Option<u64>>,
     folded: Signal<u8>,
-    hook_view_ctx: HookViewActionCtx,
+    inspect_ctx: InspectActionCtx,
 ) -> impl IntoElement {
     let no_loading = signal(false);
     view()
@@ -635,9 +635,9 @@ fn request_cards(
                 }
             },
         ))
-        .child(hook_preview_cards_with_actions(
-            shown.req_hook_cards,
-            hook_view_ctx,
+        .child(inspect_preview_cards_with_actions(
+            shown.inspect_req_cards,
+            inspect_ctx,
         ))
         .child(when(move || !shown.query.with(Vec::is_empty), {
             let controls = controls.clone();

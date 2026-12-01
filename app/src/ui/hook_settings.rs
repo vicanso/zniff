@@ -170,10 +170,6 @@ pub(crate) fn apply_draft_stages(state: HookUiState, stages: &[HookStage]) {
     state.draft_stage_run.set(stages.contains(&HookStage::Run));
 }
 
-pub(crate) fn script_hook_count(hooks: &[ScriptHookEntry]) -> usize {
-    hooks.len()
-}
-
 pub(crate) fn trigger_copy_hooks_dir(state: HookUiState) {
     let path = state.init_status.with_untracked(|s| s.dir_path.clone());
     if path.is_empty() {

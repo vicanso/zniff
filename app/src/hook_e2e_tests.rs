@@ -16,6 +16,8 @@ use crate::ca::Ca;
 use crate::hook_spec::{HookStage, ScriptHookConfig};
 use crate::mcp;
 use crate::proxy::{self, Hub};
+use crate::script_spec::{ScriptConfig, ScriptInspectLookup};
+use crate::script_store::save_script_file;
 
 struct ScratchDir {
     path: PathBuf,
@@ -135,11 +137,15 @@ async fn live_proxy_hook_correlates_prior_flow_mutates_and_short_circuits_with_z
         }
     });
 
-    let hooks_dir = dir.path.join("hooks");
-    std::fs::create_dir_all(&hooks_dir).unwrap();
-    std::fs::write(
-        hooks_dir.join("biz.tsx"),
+    save_script_file(
+        &dir.path,
+        "biz.tsx",
         r#"
+export const meta = {
+  match: "api.vicanso.dev/v1",
+  timeoutMs: 500,
+};
+
 export function onRequest(ctx) {
   if (ctx.path === "/v1/mock") {
     return {
@@ -168,7 +174,7 @@ export function onRequest(ctx) {
 export function onResponse(ctx) {
   return {
     status: 201,
-    headers: [...ctx.headers, ["X-Post-Hook", "done"]],
+    headers: [...ctx.headers, ["X-Post-Script", "done"]],
     body: JSON.stringify({ wrapped: JSON.parse(zniff.codec.utf8Decode(ctx.body)), env: ctx.vars.env }),
   };
 }
@@ -176,67 +182,43 @@ export function onResponse(ctx) {
     )
     .unwrap();
 
+    // Rules no longer need or accept `hook @biz`; Script Interceptor matches via `meta.match`.
+    assert!(crate::rules::parse_rules("hook api.vicanso.dev/v1 @biz both").is_empty());
     hub.set_rules(&format!(
         "resolve login.vicanso.dev {origin_addr}\n\
          resolve api.vicanso.dev {origin_addr}\n\
-         resolve cdn.vicanso.dev {origin_addr}\n\
-         hook api.vicanso.dev/v1 @biz both timeout=500ms\n"
+         resolve cdn.vicanso.dev {origin_addr}\n"
     ));
-    let hook_cfg = ScriptHookConfig {
+    hub.set_scripts(&[ScriptConfig {
         id: "biz".into(),
-        name: "Biz".into(),
-        script: "biz.tsx".into(),
-        stages: vec![HookStage::Request, HookStage::Response],
-        timeout_ms: 500,
+        enabled: true,
         vars: BTreeMap::from([("env".into(), "qa".into())]),
-    };
-    let compiled_hook_rules = crate::rules::parse_rules(&hub.rules_text());
-    assert!(!crate::rules::has_request_hooks(
-        &compiled_hook_rules,
-        "cdn.vicanso.dev",
-        "/ping"
-    ));
-    assert!(
-        crate::rules::effect_with_ops(&compiled_hook_rules, "cdn.vicanso.dev", "/ping", &[])
-            .hooks
-            .is_empty()
-    );
-    assert!(
-        crate::rules::effect_with_ops(&compiled_hook_rules, "login.vicanso.dev", "/auth", &[])
-            .hooks
-            .is_empty()
-    );
-    assert!(
-        !crate::rules::effect_with_ops(&compiled_hook_rules, "api.vicanso.dev", "/v1/data", &[])
-            .hooks
-            .is_empty()
-    );
-    hub.set_script_hooks(&[hook_cfg]);
+    }]);
     hub.set_rules_enabled(true);
 
     let listener = proxy::listen().await.unwrap();
     let proxy_addr = listener.local_addr().unwrap();
     proxy::spawn_test_serve(listener, Arc::clone(&hub));
 
-    // 1) Unmatched traffic (cdn.vicanso.dev) must bypass hooks with zero hook overhead.
+    // 1) Unmatched traffic (cdn.vicanso.dev) bypasses scripts cleanly.
     let cdn_resp = send_proxy_request(
         proxy_addr,
         "GET http://cdn.vicanso.dev/ping HTTP/1.1\r\nHost: cdn.vicanso.dev\r\nConnection: close\r\n\r\n",
     )
     .await;
     assert!(cdn_resp.ends_with("pong"), "{cdn_resp}");
-    assert!(!cdn_resp.contains("X-Post-Hook"), "{cdn_resp}");
+    assert!(!cdn_resp.contains("X-Post-Script"), "{cdn_resp}");
 
-    // 2) Login request to login.vicanso.dev/auth seeds x-session-key in session without hooks.
+    // 2) Login request seeds x-session-key in session without interceptors running.
     let login_resp = send_proxy_request(
         proxy_addr,
         "POST http://login.vicanso.dev/auth HTTP/1.1\r\nHost: login.vicanso.dev\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
     )
     .await;
     assert!(login_resp.contains("secret-key-99"), "{login_resp}");
-    assert!(!login_resp.contains("X-Post-Hook"), "{login_resp}");
+    assert!(!login_resp.contains("X-Post-Script"), "{login_resp}");
 
-    // 3) Matched request to api.vicanso.dev/v1/data triggers onRequest + onResponse!
+    // 3) Matched request to api.vicanso.dev/v1/data triggers onRequest + onResponse.
     let hits_before_api = origin_hits.load(Ordering::Relaxed);
     let api_resp = send_proxy_request(
         proxy_addr,
@@ -244,7 +226,7 @@ export function onResponse(ctx) {
     )
     .await;
     assert!(api_resp.starts_with("HTTP/1.1 201 Created"), "{api_resp}");
-    assert!(api_resp.contains("X-Post-Hook: done"), "{api_resp}");
+    assert!(api_resp.contains("X-Post-Script: done"), "{api_resp}");
     assert!(api_resp.contains(r#""origin":true"#), "{api_resp}");
     assert!(api_resp.contains(r#""env":"qa""#), "{api_resp}");
     assert_eq!(origin_hits.load(Ordering::Relaxed), hits_before_api + 1);
@@ -273,24 +255,12 @@ export function onResponse(ctx) {
     assert!(mock_resp.contains("X-Short-Circuit: true"), "{mock_resp}");
     assert!(mock_resp.contains(r#""mocked":true"#), "{mock_resp}");
 
-    // Verify flows stored in Session reflect unmatched bypass, method mutation, and hook comments.
     let flows = hub.with_session(|s| s.flows());
     let cdn_flow = flows.iter().find(|f| f.path == "/ping").unwrap();
-    assert!(
-        !cdn_flow.rule_hit.contains("hook"),
-        "unmatched flow unexpectedly hit hook: {}",
-        cdn_flow.rule_hit
-    );
     assert!(cdn_flow.comment.is_empty(), "{}", cdn_flow.comment);
     let login_flow = flows.iter().find(|f| f.path == "/auth").unwrap();
-    assert!(
-        !login_flow.rule_hit.contains("hook"),
-        "unmatched login flow unexpectedly hit hook: {}",
-        login_flow.rule_hit
-    );
     assert!(login_flow.comment.is_empty(), "{}", login_flow.comment);
     let api_flow = flows.iter().find(|f| f.path == "/v1/data").unwrap();
-    assert!(api_flow.rule_hit.contains("hook"), "{}", api_flow.rule_hit);
     assert_eq!(api_flow.method, "PUT");
     assert!(
         api_flow.comment.contains("signed-from-login"),
@@ -388,7 +358,7 @@ export function onRun(ctx) {
 }
 
 #[tokio::test]
-async fn live_proxy_param_mutations_stage_views_and_web_flow_detail_sync() {
+async fn live_proxy_webhook_then_interceptor_and_rules_off_preserves_readonly_inspect() {
     use std::net::{IpAddr, Ipv4Addr};
 
     // Guard zero Flow struct bloat invariant explicitly.
@@ -421,39 +391,82 @@ async fn live_proxy_param_mutations_stage_views_and_web_flow_detail_sync() {
         }
     });
 
-    let hooks_dir = dir.path.join("hooks");
-    std::fs::create_dir_all(&hooks_dir).unwrap();
-    std::fs::write(
-        hooks_dir.join("live-mut.tsx"),
-        r#"
-import { Section, KeyValue, Badge, Callout } from "zniff/hook";
+    // Loopback HTTP webhook server verifies Rules/Webhook runs BEFORE Script Interceptor.
+    let webhook_hits = Arc::new(AtomicUsize::new(0));
+    let webhook_hits_bg = Arc::clone(&webhook_hits);
+    let wh_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let wh_port = wh_listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = wh_listener.accept().await {
+            let hits = Arc::clone(&webhook_hits_bg);
+            tokio::spawn(async move {
+                let raw = read_http_request(&mut sock).await;
+                let req_body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+                let parsed: Value = serde_json::from_str(req_body).unwrap_or(Value::Null);
+                let mut hdrs = parsed["headers"].as_array().cloned().unwrap_or_default();
+                hdrs.push(json!(["X-Webhook-First", "from-webhook"]));
+                hits.fetch_add(1, Ordering::Relaxed);
+                let body = json!({
+                    "headers": hdrs,
+                    "comment": "webhook-ran",
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
 
-export function onRequest(ctx) {
+    save_script_file(
+        &dir.path,
+        "live-mut.tsx",
+        r#"
+import type { RequestContext, ResponseContext, InspectContext, ScriptMeta } from "zniff/script";
+import { Section, KeyValue, Badge, Callout } from "zniff/script";
+
+export const meta: ScriptMeta = {
+  name: "Live Pipeline",
+  match: "api.vicanso.dev/v1",
+  timeoutMs: 500,
+};
+
+export function onRequest(ctx: RequestContext) {
+  const fromWebhook = ctx.header("x-webhook-first") ?? "missing";
   return {
     query: { drop: null, token: "xyz" },
     setHeaders: { authorization: "Bearer secret", "x-remove": null },
-    json: { ok: true, count: ctx.query.length },
-    view: (
-      <Section title="Req Live View">
-        <KeyValue label="Host" value={ctx.host} copyValue={ctx.host} />
-      </Section>
-    ),
+    json: { ok: true, count: ctx.query.length, webhookSeen: fromWebhook },
+    // Pure Interceptor: visual views on onRequest must never populate flow views.
+    view: <Badge tone="warn">MUST-NOT-COLLECT</Badge>,
   };
 }
 
-export function onResponse(ctx) {
+export function onResponse(ctx: ResponseContext) {
   return {
-    setHeaders: { "X-Res-Hook": "applied" },
+    setHeaders: { "X-Res-Script": "applied" },
     json: { wrapped: ctx.json(), tag: "vicanso" },
-    view: <Badge tone="ok" setFilter="host:api.vicanso.dev">RES-VERIFIED</Badge>,
+    view: <Badge tone="warn">MUST-NOT-COLLECT-RES</Badge>,
   };
 }
 
-export function onPreview() {
+export function inspect(ctx: InspectContext) {
   return {
-    view: <Callout tone="accent" title="Preview Overview">Both sides intact</Callout>,
-    req: { view: <Badge tone="neutral">REQ-SIDE</Badge> },
-    res: { view: <Badge tone="ok">RES-SIDE</Badge> },
+    overview: {
+      view: <Callout tone="accent" title="Inspect Overview">{`${ctx.method}:${ctx.res.status ?? 0}`}</Callout>,
+    },
+    request: {
+      view: (
+        <Section title="Req Slot">
+          <KeyValue label="Host" value={ctx.host} copyValue={ctx.host} />
+        </Section>
+      ),
+    },
+    response: {
+      view: <Badge tone="ok" setFilter="host:api.vicanso.dev">RES-SLOT</Badge>,
+    },
   };
 }
 "#,
@@ -462,15 +475,11 @@ export function onPreview() {
 
     hub.set_rules(&format!(
         "resolve api.vicanso.dev {origin_addr}\n\
-         hook api.vicanso.dev/v1 @live-mut both\n\
-         hook api.vicanso.dev/v1 @live-mut preview\n"
+         webhook api.vicanso.dev/v1 http://127.0.0.1:{wh_port}/req req timeout=500ms\n"
     ));
-    hub.set_script_hooks(&[ScriptHookConfig {
+    hub.set_scripts(&[ScriptConfig {
         id: "live-mut".into(),
-        name: "Live Mut".into(),
-        script: "live-mut.tsx".into(),
-        stages: vec![HookStage::Request, HookStage::Response, HookStage::Preview],
-        timeout_ms: 500,
+        enabled: true,
         vars: BTreeMap::new(),
     }]);
     hub.set_rules_enabled(true);
@@ -484,8 +493,9 @@ export function onPreview() {
         "POST http://api.vicanso.dev/v1/orders?drop=1&keep=yes HTTP/1.1\r\nHost: api.vicanso.dev\r\nX-Remove: gone\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
     )
     .await;
-    assert!(resp.contains("X-Res-Hook: applied"), "{resp}");
+    assert!(resp.contains("X-Res-Script: applied"), "{resp}");
     assert!(resp.contains(r#""tag":"vicanso""#), "{resp}");
+    assert_eq!(webhook_hits.load(Ordering::Relaxed), 1);
 
     let upstream_raw = origin_seen.lock().unwrap().clone();
     assert!(
@@ -501,18 +511,88 @@ export function onPreview() {
         "{upstream_raw}"
     );
     assert!(
-        upstream_raw
-            .to_ascii_lowercase()
-            .contains("content-type: application/json"),
-        "{upstream_raw}"
+        upstream_raw.contains(r#""webhookSeen":"from-webhook""#),
+        "Script Interceptor must see header added earlier by Webhook: {upstream_raw}"
     );
 
     let flow_id = hub.with_session(|s| s.iter().next().unwrap().id);
-    let live_views = hub.live_hook_views(flow_id);
-    assert_eq!(live_views.req.len(), 1);
-    assert_eq!(live_views.res.len(), 1);
+    let flow_1 = hub.with_session(|s| s.hydrated(flow_id)).unwrap();
+    let flow_1_inspect = hub
+        .inspect_flow_for_web(&flow_1)
+        .await
+        .expect("flow_1 inspect(ctx) cards should populate");
+    let flow_1_inspect_json = serde_json::to_string(&flow_1_inspect).unwrap();
+    assert!(
+        !flow_1_inspect_json.contains("MUST-NOT-COLLECT"),
+        "pure Interceptor must never collect visual cards: {flow_1_inspect_json}"
+    );
 
-    // Web console detail endpoint returns both raw data and stage views + preview overrides.
+    // Turning rules_enabled = false disables BOTH Webhook and Script Interceptor on live traffic,
+    // while read-only whole-flow inspect(ctx) MUST still work on existing, offline, and /api/flows/{id} flows!
+    // Use origin as upstream proxy fallback once `resolve` rules are also disabled.
+    hub.set_upstream(&origin_addr.to_string());
+    hub.set_rules_enabled(false);
+    let wh_before_off = webhook_hits.load(Ordering::Relaxed);
+    let passthrough_resp = send_proxy_request(
+        proxy_addr,
+        "POST http://api.vicanso.dev/v1/orders?raw=1 HTTP/1.1\r\nHost: api.vicanso.dev\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+    )
+    .await;
+    assert_eq!(webhook_hits.load(Ordering::Relaxed), wh_before_off);
+    assert!(
+        passthrough_resp.contains(r#""upstream":"ok""#),
+        "{passthrough_resp}"
+    );
+    assert!(
+        !passthrough_resp.contains("X-Res-Script"),
+        "{passthrough_resp}"
+    );
+    let second_origin = origin_seen.lock().unwrap().clone();
+    assert!(
+        second_origin.contains("/v1/orders?raw=1"),
+        "{second_origin}"
+    );
+    assert!(
+        !second_origin.contains("from-webhook"),
+        "rules_enabled=false must skip both Webhook and Interceptor: {second_origin}"
+    );
+
+    // Offline imported HAR / non-live flow still inspected cleanly via desktop inspect_flow_scripts even with rules_enabled=false.
+    let offline_id = hub.open(crate::session::FlowDraft {
+        protocol: crate::session::Protocol::Http11,
+        method: "GET".into(),
+        host: "api.vicanso.dev".into(),
+        path: "/v1/imported-har".into(),
+        url: "https://api.vicanso.dev/v1/imported-har".into(),
+        request_headers: vec![],
+    });
+    hub.set_response_for_test(offline_id, 204, vec![]);
+    hub.mark_finished(offline_id);
+
+    let offline_flow = hub.with_session(|s| s.hydrated(offline_id)).unwrap();
+    let rev_before = hub.preview_rev();
+    let first_lookup = hub.inspect_flow_scripts(&offline_flow);
+    assert!(matches!(first_lookup, Some(ScriptInspectLookup::Pending)));
+    for _ in 0..80 {
+        if hub.preview_rev() > rev_before
+            && matches!(
+                hub.inspect_flow_scripts(&offline_flow),
+                Some(ScriptInspectLookup::Ready(_))
+            )
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let Some(ScriptInspectLookup::Ready(offline_inspect)) = hub.inspect_flow_scripts(&offline_flow)
+    else {
+        panic!("offline inspect(ctx) did not become Ready while rules_enabled=false");
+    };
+    assert_eq!(offline_inspect.overview.len(), 1);
+    assert_eq!(offline_inspect.request.len(), 1);
+    assert_eq!(offline_inspect.response.len(), 1);
+
+    // Web console /api/flows/{id} returns whole-flow `"inspect": { overview, request, response }` even with rules_enabled=false!
     let server = crate::web::WebServer::start(
         "127.0.0.1:0".parse().unwrap(),
         Arc::clone(&hub),
@@ -530,54 +610,23 @@ export function onPreview() {
     .await;
     let body_json: Value =
         serde_json::from_str(web_resp.split_once("\r\n\r\n").unwrap().1).unwrap();
-    assert_eq!(
-        body_json["hook"]["views"]["req"][0]["title"],
-        "Req Live View"
-    );
-    assert_eq!(body_json["hook"]["views"]["res"][0]["text"], "RES-VERIFIED");
-    assert_eq!(
-        body_json["hook"]["preview"]["pending"],
-        serde_json::json!(false)
+    let serialized_inspect = body_json["inspect"].to_string();
+    assert!(
+        !serialized_inspect.contains("MUST-NOT-COLLECT"),
+        "web /api/flows inspect must never include Interceptor views: {serialized_inspect}"
     );
     assert_eq!(
-        body_json["hook"]["preview"]["overview"][0]["title"],
-        "Preview Overview"
+        body_json["inspect"]["overview"][0]["title"],
+        "Inspect Overview"
     );
-    assert_eq!(
-        body_json["hook"]["preview"]["req"]["cards"][0]["text"],
-        "REQ-SIDE"
-    );
-    assert_eq!(
-        body_json["hook"]["preview"]["res"]["cards"][0]["text"],
-        "RES-SIDE"
-    );
+    assert_eq!(body_json["inspect"]["request"][0]["title"], "Req Slot");
+    assert_eq!(body_json["inspect"]["response"][0]["text"], "RES-SLOT");
     assert!(
         body_json["response_body"]
             .as_str()
             .unwrap()
             .contains("vicanso")
     );
-
-    // HookViewStore cleanup respects pinned flows on clear_unpinned and clears on clear_session.
-    let unpinned_id = hub.open(crate::session::FlowDraft {
-        protocol: crate::session::Protocol::Http11,
-        method: "GET".into(),
-        host: "cdn.vicanso.dev".into(),
-        path: "/tmp".into(),
-        url: "https://cdn.vicanso.dev/tmp".into(),
-        request_headers: vec![],
-    });
-    hub.append_live_hook_view(
-        unpinned_id,
-        false,
-        vec![crate::hook_spec::PreviewCardNode::Divider],
-    );
-    hub.set_pinned(flow_id, true);
-    hub.clear_unpinned();
-    assert!(hub.live_hook_views(unpinned_id).is_empty());
-    assert_eq!(hub.live_hook_views(flow_id).req.len(), 1);
-    hub.clear_session();
-    assert!(hub.live_hook_views(flow_id).is_empty());
 
     drop(server);
 }

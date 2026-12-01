@@ -40,7 +40,7 @@ pub(crate) fn hook_run_modal(
                 return view().into_element();
             };
             let backdrop = ui_modal_backdrop(move || data.set(None));
-            let ctx = HookViewActionCtx::for_inspector(
+            let ctx = InspectActionCtx::for_inspector(
                 selected,
                 profiles.filter,
                 Some(profiles.filter_enabled),

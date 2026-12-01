@@ -338,6 +338,7 @@ where
 }
 
 /// Evaluates `onRequest` on the warm worker without blocking Tokio.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn eval_request_hook_async(
     host: HookSessionHost,
     resolved: ResolvedScriptHook,
@@ -380,6 +381,7 @@ pub(crate) async fn eval_request_hook_async(
 }
 
 /// Evaluates `onResponse` on the warm worker without blocking Tokio.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn eval_response_hook_async(
     host: HookSessionHost,
     resolved: ResolvedScriptHook,
@@ -422,6 +424,7 @@ pub(crate) async fn eval_response_hook_async(
 }
 
 /// Evaluates `onPreview` (read-only decrypt & optional TSX cards) on the warm worker.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn eval_preview_hook_async(
     host: HookSessionHost,
     resolved: ResolvedScriptHook,

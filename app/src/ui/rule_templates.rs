@@ -124,7 +124,7 @@ pub(crate) fn quick_rule_example(kind: u8) -> &'static str {
         12 => "no-cache api.example.com/v1",
         13 => "block ads.example.com 403",
         14 => "resolve api.example.com 127.0.0.1 8080",
-        15 => "hook api.example.com/v1 http://127.0.0.1:9000/hook",
+        15 => "webhook api.vicanso.dev/v1 http://127.0.0.1:9000/webhook",
         _ => r#"replace api.example.com/v1 res "old" -> "new""#,
     }
 }
@@ -441,7 +441,7 @@ fn rule_kind_form_group_section(
                 .text_color(fg_muted()),
         )
         .children(group.items.iter().copied().map(move |item| {
-            let (zh, en) = quick_kind(item.idx).label();
+            let (zh, en) = quick_kind_label(item.idx);
             menu_item()
                 .w_full()
                 .h(px(26.0))

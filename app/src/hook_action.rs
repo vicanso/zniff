@@ -37,6 +37,7 @@ pub(crate) struct HookResponseInputOwned {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct HookPreviewInputOwned {
     pub flow_id: u64,
     pub is_response: bool,
@@ -52,6 +53,7 @@ pub(crate) struct HookPreviewInputOwned {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub(crate) enum ScriptRequestAction {
     Pass {
         comment: Option<String>,
@@ -76,6 +78,7 @@ pub(crate) enum ScriptRequestAction {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub(crate) struct ScriptResponseAction {
     pub status: Option<u16>,
     pub headers: Option<Vec<(String, String)>>,
@@ -85,6 +88,7 @@ pub(crate) struct ScriptResponseAction {
 }
 
 #[derive(Debug, Clone, Default)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct ScriptPreviewSide {
     pub body: Option<Vec<u8>>,
     pub content_type: Option<String>,
@@ -93,6 +97,7 @@ pub(crate) struct ScriptPreviewSide {
 }
 
 #[derive(Debug, Clone, Default)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct ScriptPreviewAction {
     pub side: ScriptPreviewSide,
     pub cards: Vec<PreviewCardNode>,
@@ -194,6 +199,7 @@ pub(crate) fn parse_response_action<'js>(
     })
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn parse_preview_side_obj<'js>(
     cx: &Ctx<'js>,
     obj: &Object<'js>,
@@ -226,6 +232,7 @@ fn parse_preview_side_obj<'js>(
     })
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn parse_preview_action<'js>(
     cx: &Ctx<'js>,
     val: Value<'js>,

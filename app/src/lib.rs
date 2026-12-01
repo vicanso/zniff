@@ -52,7 +52,6 @@ mod hook_spec;
 #[cfg(not(target_arch = "wasm32"))]
 mod hook_store;
 mod hook_view_spec;
-mod hook_view_store;
 mod i18n;
 mod icon;
 mod import_charles;
@@ -101,6 +100,8 @@ mod sample_har;
 #[cfg(not(target_arch = "wasm32"))]
 mod script_action;
 mod script_dts;
+#[cfg(not(target_arch = "wasm32"))]
+mod script_inspect;
 #[cfg(not(target_arch = "wasm32"))]
 mod script_runtime;
 mod script_spec;

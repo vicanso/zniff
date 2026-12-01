@@ -6705,8 +6705,8 @@ async fn plain_http_webhook_mutates_request_and_response() {
 
     hub.set_rules(&format!(
         "resolve api.vicanso.dev {origin_addr}\n\
-             hook api.vicanso.dev/v1 http://{hook_addr}/hook both\n\
-             hook api.vicanso.dev/v2 http://{dead_addr}/dead res timeout=300ms"
+             webhook api.vicanso.dev/v1 http://{hook_addr}/hook both\n\
+             webhook api.vicanso.dev/v2 http://{dead_addr}/dead res timeout=300ms"
     ));
 
     let proxy = listen().await.unwrap();
@@ -6744,7 +6744,7 @@ async fn plain_http_webhook_mutates_request_and_response() {
     let flow = hub
         .with_session(|s| s.get(1).cloned())
         .expect("flow recorded");
-    assert!(flow.rule_hit.contains("hook"));
+    assert!(flow.rule_hit.contains("webhook"));
     assert!(flow.comment.contains("req-hooked"));
     assert!(flow.comment.contains("res-hooked"));
 
@@ -6760,7 +6760,7 @@ async fn plain_http_webhook_mutates_request_and_response() {
     });
     hub.set_rules(&format!(
         "resolve api.vicanso.dev {origin2_addr}\n\
-             hook api.vicanso.dev/v2 http://{dead_addr}/dead res timeout=300ms"
+             webhook api.vicanso.dev/v2 http://{dead_addr}/dead res timeout=300ms"
     ));
     let mut client2 = TcpStream::connect(proxy_addr).await.unwrap();
     client2
@@ -6774,7 +6774,11 @@ async fn plain_http_webhook_mutates_request_and_response() {
     let flow2 = hub
         .with_session(|s| s.get(2).cloned())
         .expect("flow2 recorded");
-    assert!(flow2.comment.contains("[hook failed:"), "{}", flow2.comment);
+    assert!(
+        flow2.comment.contains("[webhook failed:"),
+        "{}",
+        flow2.comment
+    );
 
     origin_task.abort();
     origin2_task.abort();

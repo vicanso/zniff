@@ -242,20 +242,6 @@ pub fn remove_script_hook_config(configs: &[ScriptHookConfig], id: &str) -> Vec<
         .collect()
 }
 
-/// Maps a script hook's configured stages to default Quick-Add `(is_response, option_text)`.
-pub fn default_hook_rule_options_for_stages(stages: &[HookStage]) -> (bool, &'static str) {
-    let has_req = stages.contains(&HookStage::Request);
-    let has_res = stages.contains(&HookStage::Response);
-    let has_preview = stages.contains(&HookStage::Preview);
-    match (has_req, has_res, has_preview) {
-        (false, false, true) => (true, "preview"),
-        (true, true, _) => (true, "both"),
-        (false, true, _) => (true, ""),
-        (true, false, _) => (false, ""),
-        (false, false, false) => (true, ""),
-    }
-}
-
 /// Reconciles configured hook stages with the stages actually exported by the script.
 /// When `exported` is non-empty, returns deduplicated `exported` stages in canonical order
 /// so saved metadata and Rules quick-pick defaults always reflect the real script exports.
@@ -307,12 +293,6 @@ pub fn sanitize_hook_id(raw: &str) -> Result<String, String> {
         return Err(format!("`{trimmed}` is a reserved hook ID"));
     }
     Ok(trimmed.to_string())
-}
-
-/// Normalizes a `@<id_or_file>` target reference from rules DSL into the canonical base ID or file stem.
-pub fn sanitize_hook_reference(raw: &str) -> Option<String> {
-    let stripped = raw.trim().strip_prefix('@')?;
-    sanitize_hook_script_file(stripped).ok()
 }
 
 /// Validates and normalizes a script filename relative to `<data_dir>/hooks/`.
@@ -852,11 +832,6 @@ mod tests {
         );
         assert_eq!(sanitize_hook_script_file("dec.ts").unwrap(), "dec.ts");
         assert!(sanitize_hook_script_file("../dec.tsx").is_err());
-        assert_eq!(
-            sanitize_hook_reference("@biz-crypto"),
-            Some("biz-crypto.tsx".into())
-        );
-        assert!(sanitize_hook_reference("http://127.0.0.1:9000").is_none());
     }
 
     #[test]
@@ -1028,33 +1003,11 @@ export function onRun(ctx) {
         let removed = remove_script_hook_config(&renamed_list, "BETA");
         assert!(removed.is_empty());
 
-        assert_eq!(
-            default_hook_rule_options_for_stages(&[HookStage::Preview]),
-            (true, "preview")
-        );
-        assert_eq!(
-            default_hook_rule_options_for_stages(&[HookStage::Request, HookStage::Response]),
-            (true, "both")
-        );
-        assert_eq!(
-            default_hook_rule_options_for_stages(&[HookStage::Response]),
-            (true, "")
-        );
-        assert_eq!(
-            default_hook_rule_options_for_stages(&[HookStage::Request]),
-            (false, "")
-        );
-        assert_eq!(default_hook_rule_options_for_stages(&[]), (true, ""));
-
         let synced_preview = sync_stages_with_exports(
             &[HookStage::Request, HookStage::Preview],
             &[HookStage::Preview],
         );
         assert_eq!(synced_preview, vec![HookStage::Preview]);
-        assert_eq!(
-            default_hook_rule_options_for_stages(&synced_preview),
-            (true, "preview")
-        );
         assert_eq!(
             sync_stages_with_exports(
                 &[HookStage::Request, HookStage::Preview],

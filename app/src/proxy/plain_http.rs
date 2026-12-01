@@ -554,7 +554,8 @@ where
     if !break_overrode_body
         && !request_overflowed
         && !websocket
-        && plan.hooks.iter().any(|h| h.phase.runs_request())
+        && (plan.hooks.iter().any(|h| h.phase.runs_request())
+            || hub.has_request_interceptors(&host, &path))
     {
         let authority = display_authority(&host, port, scheme);
         let cur_body = current_decoded_request_body(
@@ -928,7 +929,9 @@ where
         copied?;
         return Ok(());
     }
-    let has_resp_hooks = !websocket && plan.hooks.iter().any(|h| h.phase.runs_response());
+    let has_resp_hooks = !websocket
+        && (plan.hooks.iter().any(|h| h.phase.runs_response())
+            || hub.has_response_interceptors(&host, &path));
     let no_resp_body = response_has_no_body(&method, status);
     let mut origin = Prefixed {
         prefix: resp_rest,

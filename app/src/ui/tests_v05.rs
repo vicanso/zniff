@@ -494,9 +494,9 @@ fn make_shown(url: &str, status: Option<u16>, error: &str) -> Shown {
         request_form: signal(Vec::new()),
         request_note: signal(String::new()),
         response_note: signal(String::new()),
-        hook_cards: signal(Vec::new()),
-        req_hook_cards: signal(Vec::new()),
-        res_hook_cards: signal(Vec::new()),
+        inspect_overview_cards: signal(Vec::new()),
+        inspect_req_cards: signal(Vec::new()),
+        inspect_res_cards: signal(Vec::new()),
         metrics: signal(String::new()),
         timing_bar: signal(present::TimingBreakdown::default()),
         query: signal(Vec::new()),
@@ -2987,7 +2987,6 @@ fn switching_quick_rule_kind_clears_incompatible_action_inputs_and_preserves_tar
                 controls,
                 draft,
                 open,
-                None,
             ))
             .child(
                 view()
@@ -6648,7 +6647,7 @@ export default () => (
 }
 
 #[test]
-fn hook_preview_cards_transition_from_hook_flow_to_plain_flow_resets_cards() {
+fn inspect_cards_transition_from_inspected_flow_to_plain_flow_resets_cards() {
     struct TempCleanup(std::path::PathBuf);
     impl Drop for TempCleanup {
         fn drop(&mut self) {
@@ -6656,25 +6655,31 @@ fn hook_preview_cards_transition_from_hook_flow_to_plain_flow_resets_cards() {
         }
     }
 
-    let controls = make_controls("hook-preview-cards");
+    let controls = make_controls("inspect-preview-cards");
     let dir = controls.hub.ca.dir().to_path_buf();
     let _cleanup = TempCleanup(dir.clone());
-    let hooks_dir = dir.join("hooks");
-    std::fs::create_dir_all(&hooks_dir).unwrap();
+    let scripts_dir = dir.join("scripts");
+    std::fs::create_dir_all(&scripts_dir).unwrap();
     std::fs::write(
-        hooks_dir.join("dec.tsx"),
+        scripts_dir.join("dec.tsx"),
         r#"
-import { Section, Badge, KeyValue, Code } from "zniff/hook";
-export function onPreview(ctx) {
+import type { InspectContext } from "zniff/script";
+import { Section, Badge, KeyValue, Code } from "zniff/script";
+export const meta = {
+  name: "Decrypt Inspector",
+  match: "api.vicanso.dev",
+};
+export function inspect(ctx: InspectContext) {
   return {
-    res: { body: '{"plain":"ok"}', contentType: "application/json", note: "Decrypted" },
-    cards: (
-      <Section title="解密摘要">
-        <Badge tone="ok">AES-256-GCM</Badge>
-        <KeyValue label="Host" value={ctx.host} />
-        <Code language="json">{'{"plain":"ok"}'}</Code>
-      </Section>
-    ),
+    overview: {
+      view: (
+        <Section title="解密摘要">
+          <Badge tone="ok">AES-256-GCM</Badge>
+          <KeyValue label="Host" value={ctx.host} />
+          <Code language="json">{'{"plain":"ok"}'}</Code>
+        </Section>
+      ),
+    },
   };
 }
 "#,
@@ -6683,18 +6688,14 @@ export function onPreview(ctx) {
 
     controls
         .hub
-        .set_script_hooks(&[crate::hook_spec::ScriptHookConfig {
+        .set_scripts(&[crate::script_spec::ScriptConfig {
             id: "dec".into(),
-            name: "Decrypt".into(),
-            script: "dec.tsx".into(),
-            stages: vec![crate::hook_spec::HookStage::Preview],
-            timeout_ms: 500,
+            enabled: true,
             vars: std::collections::BTreeMap::new(),
         }]);
-    controls
-        .hub
-        .set_rules("hook api.vicanso.dev @dec res mode=preview");
-    controls.hub.set_rules_enabled(true);
+    controls.hub.set_rules("");
+    // Inspector scripts run independently even when global Rules are disabled.
+    controls.hub.set_rules_enabled(false);
 
     let id_a = seed_http_flow(
         &controls,
@@ -6712,17 +6713,17 @@ export function onPreview(ctx) {
     );
 
     #[derive(Clone)]
-    struct HookPreviewHarnessState {
+    struct InspectPreviewHarnessState {
         controls: Arc<Controls>,
         id_a: u64,
         id_b: u64,
     }
 
     thread_local! {
-        static HOOK_HARNESS: RefCell<Option<HookPreviewHarnessState>> = const { RefCell::new(None) };
+        static INSPECT_HARNESS: RefCell<Option<InspectPreviewHarnessState>> = const { RefCell::new(None) };
     }
-    HOOK_HARNESS.with(|slot| {
-        *slot.borrow_mut() = Some(HookPreviewHarnessState {
+    INSPECT_HARNESS.with(|slot| {
+        *slot.borrow_mut() = Some(InspectPreviewHarnessState {
             controls: controls.clone(),
             id_a,
             id_b,
@@ -6733,7 +6734,7 @@ export function onPreview(ctx) {
     fn PreviewCardHarness() -> impl IntoElement {
         provide_base_contexts(Lang::Zh);
         provide_mono_font(false);
-        let st = HOOK_HARNESS.with(|slot| slot.borrow().as_ref().unwrap().clone());
+        let st = INSPECT_HARNESS.with(|slot| slot.borrow().as_ref().unwrap().clone());
         let shown = make_shown("", Some(200), "");
         let c1 = st.controls.clone();
         let s1 = shown;
@@ -6759,12 +6760,12 @@ export function onPreview(ctx) {
                     })
                     .child(text("SELECT_B")),
             )
-            .child(hook_preview_cards(shown.hook_cards))
+            .child(inspect_preview_cards(shown.inspect_overview_cards))
             .child(text(move || {
                 format!(
                     "STATE|pretty={}|cards={}|note={}",
                     shown.pretty.get(),
-                    shown.hook_cards.with(Vec::len),
+                    shown.inspect_overview_cards.with(Vec::len),
                     shown.response_note.get(),
                 )
             }))
@@ -6772,24 +6773,24 @@ export function onPreview(ctx) {
 
     let (mut core, mut tree) = mount::<PreviewCardHarness>(Size::new(px(900.0), px(700.0)));
     assert!(tree.press_text(&mut core, "SELECT_A"));
-    // Poll briefly until async preview worker caches the result for flow A.
+    // Poll briefly until async inspect worker caches the result for flow A.
     let flow_a = controls.hub.with_session(|s| s.hydrated(id_a)).unwrap();
     for _ in 0..80 {
         if matches!(
-            controls.hub.preview_hook_body(&flow_a, true),
-            Some(crate::webhook::PreviewLookup::Ready(_))
+            controls.hub.inspect_flow_scripts(&flow_a),
+            Some(crate::script_spec::ScriptInspectLookup::Ready(_))
         ) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(tree.press_text(&mut core, "SELECT_A"));
-    assert!(tree.has_text("STATE|pretty=true|cards=1|note=hook 预览解码 · Decrypted"));
+    assert!(tree.has_text("STATE|pretty=true|cards=1|note="));
     assert!(tree.has_text("解密摘要"));
     assert!(tree.has_text("AES-256-GCM"));
     assert!(tree.has_text("api.vicanso.dev"));
 
-    // Transition A -> B (plain flow without hook): pretty stays preserved, cards and hook note reset.
+    // Transition A -> B (plain flow without matching inspector): pretty stays preserved, cards reset.
     assert!(tree.press_text(&mut core, "SELECT_B"));
     assert!(tree.has_text("STATE|pretty=true|cards=0|note="));
     assert!(!tree.has_text("解密摘要"));
@@ -6797,10 +6798,8 @@ export function onPreview(ctx) {
 }
 
 #[test]
-fn hook_pure_insertion_components_actions_and_modal_transitions() {
-    use crate::hook_spec::{
-        HookViewAction, HookViewTabItem, PreviewCardNode, PreviewTone, TextSizeTier,
-    };
+fn inspect_pure_insertion_components_actions_and_modal_transitions() {
+    use crate::hook_spec::{HookViewAction, PreviewCardNode, PreviewTone};
 
     struct TempCleanup(std::path::PathBuf);
     impl Drop for TempCleanup {
@@ -6809,39 +6808,9 @@ fn hook_pure_insertion_components_actions_and_modal_transitions() {
         }
     }
 
-    let controls = make_controls("hook-pure-insert");
+    let controls = make_controls("inspect-pure-insert");
     let dir = controls.hub.ca.dir().to_path_buf();
     let _cleanup = TempCleanup(dir.clone());
-    let hooks_dir = dir.join("hooks");
-    std::fs::create_dir_all(&hooks_dir).unwrap();
-    std::fs::write(
-        hooks_dir.join("ins.tsx"),
-        r#"
-import { Badge } from "zniff/hook";
-export function onPreview(ctx) {
-  return {
-    view: <Badge tone="accent" setFilter="host:api.vicanso.dev">FILTER_V</Badge>,
-    req: { view: <Badge tone="neutral">REQ_PREVIEW_SIDE</Badge> },
-    res: { view: <Badge tone="ok">RES_PREVIEW_SIDE</Badge> },
-  };
-}
-"#,
-    )
-    .unwrap();
-    controls
-        .hub
-        .set_script_hooks(&[crate::hook_spec::ScriptHookConfig {
-            id: "ins".into(),
-            name: "Insert Preview".into(),
-            script: "ins.tsx".into(),
-            stages: vec![crate::hook_spec::HookStage::Preview],
-            timeout_ms: 500,
-            vars: std::collections::BTreeMap::new(),
-        }]);
-    controls
-        .hub
-        .set_rules("hook api.vicanso.dev @ins both mode=preview");
-    controls.hub.set_rules_enabled(true);
 
     let id_a = controls.hub.open(crate::session::FlowDraft {
         protocol: crate::session::Protocol::Http11,
@@ -6876,62 +6845,66 @@ export function onPreview(ctx) {
         br#"{"plain":true}"#,
     );
 
-    // Live views from onRequest / onResponse stages stored in Hub's sidecar store.
-    controls.hub.append_live_hook_view(
-        id_a,
-        false,
-        vec![PreviewCardNode::Callout {
-            tone: PreviewTone::Warn,
-            title: Some("Req Live Callout".into()),
-            text: "Kept alongside original body".into(),
-            children: vec![PreviewCardNode::Badge {
-                tone: PreviewTone::Accent,
-                text: "JUMP_B".into(),
-                action: HookViewAction {
-                    select_flow_id: Some(id_b),
-                    ..Default::default()
-                },
-            }],
-            action: HookViewAction::default(),
-        }],
+    let scripts_dir = dir.join("scripts");
+    std::fs::create_dir_all(&scripts_dir).unwrap();
+    let tsx = format!(
+        r#"
+import type {{ InspectContext }} from "zniff/script";
+import {{ Badge, Callout, Collapsible, Col, Table, Tabs, Tab, Text }} from "zniff/script";
+
+export const meta = {{
+  name: "Multi-Slot Inspector",
+  match: "api.vicanso.dev",
+}};
+
+export function inspect(ctx: InspectContext) {{
+  return {{
+    overview: {{
+      view: <Badge tone="accent" setFilter="host:api.vicanso.dev">FILTER_V</Badge>,
+    }},
+    request: {{
+      view: (
+        <Col>
+          <Badge tone="neutral">REQ_INSPECT_SIDE</Badge>
+          <Callout tone="warn" title="Req Live Callout">
+            Kept alongside original body
+            <Badge tone="accent" selectFlowId={{{id_b}}}>JUMP_B</Badge>
+          </Callout>
+        </Col>
+      ),
+    }},
+    response: {{
+      view: (
+        <Col>
+          <Badge tone="ok">RES_INSPECT_SIDE</Badge>
+          <Collapsible title="细节折叠" defaultOpen={{false}}>
+            <Text tone="ok" size="sm">隐藏详细字段</Text>
+          </Collapsible>
+          <Tabs>
+            <Tab label="概要">
+              <Badge tone="ok">TAB1_ACTIVE</Badge>
+            </Tab>
+            <Tab label="表格">
+              <Table columns={{["Field", "Val"]}} rows={{[["env", "vicanso-prod"]]}} />
+            </Tab>
+          </Tabs>
+        </Col>
+      ),
+    }},
+  }};
+}}
+"#
     );
-    controls.hub.append_live_hook_view(
-        id_a,
-        true,
-        vec![
-            PreviewCardNode::Collapsible {
-                title: "细节折叠".into(),
-                default_open: false,
-                children: vec![PreviewCardNode::Text {
-                    text: "隐藏详细字段".into(),
-                    tone: PreviewTone::Ok,
-                    mono: false,
-                    bold: false,
-                    size: Some(TextSizeTier::Sm),
-                    action: HookViewAction::default(),
-                }],
-            },
-            PreviewCardNode::Tabs {
-                items: vec![
-                    HookViewTabItem {
-                        label: "概要".into(),
-                        children: vec![PreviewCardNode::Badge {
-                            tone: PreviewTone::Ok,
-                            text: "TAB1_ACTIVE".into(),
-                            action: HookViewAction::default(),
-                        }],
-                    },
-                    HookViewTabItem {
-                        label: "表格".into(),
-                        children: vec![PreviewCardNode::Table {
-                            columns: vec!["Field".into(), "Val".into()],
-                            rows: vec![vec!["env".into(), "vicanso-prod".into()]],
-                        }],
-                    },
-                ],
-            },
-        ],
-    );
+    std::fs::write(scripts_dir.join("ins.tsx"), tsx).unwrap();
+    controls
+        .hub
+        .set_scripts(&[crate::script_spec::ScriptConfig {
+            id: "ins".into(),
+            enabled: true,
+            vars: std::collections::BTreeMap::new(),
+        }]);
+    controls.hub.set_rules("");
+    controls.hub.set_rules_enabled(false);
 
     #[derive(Clone)]
     struct PureInsertState {
@@ -6959,7 +6932,7 @@ export function onPreview(ctx) {
         let selected = signal(None::<u64>);
         let modal_open = signal(None::<HookRunModalData>);
         let shown = make_shown("", Some(200), "");
-        let ctx = HookViewActionCtx::for_inspector(
+        let ctx = InspectActionCtx::for_inspector(
             selected,
             profiles.filter,
             Some(profiles.filter_enabled),
@@ -7004,18 +6977,21 @@ export function onPreview(ctx) {
                     })
                     .child(text("OPEN_RUN_MODAL")),
             )
-            .child(hook_preview_cards_with_actions(
-                shown.hook_cards,
+            .child(inspect_preview_cards_with_actions(
+                shown.inspect_overview_cards,
                 ctx.clone(),
             ))
-            .child(hook_preview_cards_with_actions(
-                shown.req_hook_cards,
+            .child(inspect_preview_cards_with_actions(
+                shown.inspect_req_cards,
                 ctx.clone(),
             ))
             .child(text(move || {
                 format!("ORIG_REQ={}", shown.request_body.get())
             }))
-            .child(hook_preview_cards_with_actions(shown.res_hook_cards, ctx))
+            .child(inspect_preview_cards_with_actions(
+                shown.inspect_res_cards,
+                ctx,
+            ))
             .child(text(move || {
                 format!("ORIG_RES={}", shown.response_body.get())
             }))
@@ -7025,9 +7001,9 @@ export function onPreview(ctx) {
                     selected.get(),
                     profiles.filter.get(),
                     shown.pretty.get(),
-                    shown.hook_cards.with(Vec::len),
-                    shown.req_hook_cards.with(Vec::len),
-                    shown.res_hook_cards.with(Vec::len),
+                    shown.inspect_overview_cards.with(Vec::len),
+                    shown.inspect_req_cards.with(Vec::len),
+                    shown.inspect_res_cards.with(Vec::len),
                 )
             }))
             .child(hook_run_modal(modal_open, selected, profiles))
@@ -7037,25 +7013,20 @@ export function onPreview(ctx) {
     assert!(tree.press_text(&mut core, "LOAD_A"));
     let flow_a = controls.hub.with_session(|s| s.hydrated(id_a)).unwrap();
     for _ in 0..80 {
-        let req_ready = matches!(
-            controls.hub.preview_hook_body(&flow_a, false),
-            Some(crate::webhook::PreviewLookup::Ready(_))
-        );
-        let res_ready = matches!(
-            controls.hub.preview_hook_body(&flow_a, true),
-            Some(crate::webhook::PreviewLookup::Ready(_))
-        );
-        if req_ready && res_ready {
+        if matches!(
+            controls.hub.inspect_flow_scripts(&flow_a),
+            Some(crate::script_spec::ScriptInspectLookup::Ready(_))
+        ) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(tree.press_text(&mut core, "LOAD_A"));
 
-    // Pure insertion: inserted stage views AND original bodies coexist cleanly.
+    // Pure insertion: all 3 inspect(ctx) slots AND original bodies coexist cleanly.
     assert!(tree.has_text("FILTER_V"));
-    assert!(tree.has_text("REQ_PREVIEW_SIDE"));
-    assert!(tree.has_text("RES_PREVIEW_SIDE"));
+    assert!(tree.has_text("REQ_INSPECT_SIDE"));
+    assert!(tree.has_text("RES_INSPECT_SIDE"));
     assert!(tree.has_text("Req Live Callout"));
     assert!(tree.has_text_containing("\"req\": 1"));
     assert!(tree.has_text_containing("\"res\": 2"));
@@ -7071,20 +7042,20 @@ export function onPreview(ctx) {
 
     assert!(tree.press_text(&mut core, "FILTER_V"));
     assert!(tree.has_text(&format!(
-        "HUD|sel=Some({id_a})|filter=host:api.vicanso.dev|pretty=true|ov=1|req=2|res=3"
+        "HUD|sel=Some({id_a})|filter=host:api.vicanso.dev|pretty=true|ov=1|req=1|res=1"
     )));
 
     assert!(tree.press_text(&mut core, "JUMP_B"));
     assert!(tree.has_text_containing(&format!("HUD|sel=Some({id_b})|")));
 
-    // A -> B transition clears all 3 view signals while keeping pretty and showing plain B.
+    // A -> B transition clears all 3 inspect slot signals while keeping pretty and showing plain B.
     assert!(tree.press_text(&mut core, "LOAD_B"));
     assert!(tree.has_text(&format!(
         "HUD|sel=Some({id_b})|filter=host:api.vicanso.dev|pretty=true|ov=0|req=0|res=0"
     )));
     assert!(!tree.has_text("Req Live Callout"));
 
-    // onRun modal opens cleanly and closes on Escape.
+    // onAction/onRun modal opens cleanly and closes on Escape.
     assert!(tree.press_text(&mut core, "OPEN_RUN_MODAL"));
     assert!(tree.has_text("MODAL_BADGE"));
     assert!(tree.has_text("Modal summary ok"));
@@ -8069,61 +8040,68 @@ fn PreviewStampRefreshHarness() -> impl IntoElement {
                         .child(text("SELECT_B")),
                 ),
         )
-        .child(hook_preview_cards(shown.hook_cards))
+        .child(inspect_preview_cards(shown.inspect_overview_cards))
         .child(text(move || {
             format!(
-                "HUD|sel={:?}|pubs={}|note={}|body={}",
+                "HUD|sel={:?}|pubs={}|cards={}",
                 selected.get(),
                 publish_count.get(),
-                shown.response_note.get(),
-                shown.response_body.get().contains("vicanso_decoded_ok"),
+                shown.inspect_overview_cards.with(Vec::len),
             )
         }))
 }
 
-async fn spawn_preview_stub_server() -> (u16, tokio::task::JoinHandle<()>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let handle = tokio::spawn(async move {
-        while let Ok((mut stream, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let mut buf = [0_u8; 4096];
-                let _ = stream.read(&mut buf).await;
-                let payload = r#"{"body":{"marker":"vicanso_decoded_ok"},"note":"StampRefreshOk"}"#;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    payload.len(),
-                    payload
-                );
-                let _ = stream.write_all(resp.as_bytes()).await;
-            });
-        }
-    });
-    (port, handle)
-}
-
-fn setup_preview_stamp_fixture(idx: usize, port: u16) -> (Arc<Controls>, u64, u64) {
+fn setup_inspect_stamp_fixture(idx: usize) -> (Arc<Controls>, u64, u64) {
     let tag = if idx == 0 {
-        "preview-stamp-zh"
+        "inspect-stamp-zh"
     } else {
-        "preview-stamp-en"
+        "inspect-stamp-en"
     };
     let controls = make_controls(tag);
-    // Distinct rules_rev per iteration avoids sharing process-wide preview_cache entries.
-    for _ in 0..(20 + idx) {
-        controls.hub.set_rules("");
-    }
-    controls.hub.set_rules(&format!(
-        "hook api.vicanso.dev/api/hook-demo http://127.0.0.1:{port}/dec res mode=preview timeout=1500ms"
-    ));
-    controls.hub.set_rules_enabled(true);
+    let scripts_dir = controls.hub.ca.dir().join("scripts");
+    std::fs::create_dir_all(&scripts_dir).unwrap();
+    std::fs::write(
+        scripts_dir.join("stamp-inspect.tsx"),
+        r#"
+import type { InspectContext } from "zniff/script";
+import { Badge } from "zniff/script";
+
+export const meta = {
+  name: "Stamp Refresh Inspector",
+  match: "api.vicanso.dev/api/inspect-demo",
+};
+
+export function inspect(ctx: InspectContext) {
+  return {
+    overview: {
+      view: <Badge tone="ok">StampRefreshOk</Badge>,
+    },
+  };
+}
+"#,
+    )
+    .unwrap();
+    controls
+        .hub
+        .set_scripts(&[crate::script_spec::ScriptConfig {
+            id: "stamp-inspect".into(),
+            enabled: true,
+            vars: std::collections::BTreeMap::new(),
+        }]);
+    controls.hub.set_rules("");
+    controls.hub.set_rules_enabled(false);
     let body_a = if idx == 0 {
-        br#"{"encrypted_payload":"vicanso_stamp_refresh_case_zh_01"}"#.as_slice()
+        br#"{"payload":"vicanso_stamp_refresh_case_zh_01"}"#.as_slice()
     } else {
-        br#"{"encrypted_payload":"vicanso_stamp_refresh_case_en_002"}"#.as_slice()
+        br#"{"payload":"vicanso_stamp_refresh_case_en_002"}"#.as_slice()
     };
-    let id_a = seed_http_flow(&controls, "api.vicanso.dev", "/api/hook-demo", 200, body_a);
+    let id_a = seed_http_flow(
+        &controls,
+        "api.vicanso.dev",
+        "/api/inspect-demo",
+        200,
+        body_a,
+    );
     let id_b = seed_http_flow(
         &controls,
         "plain.vicanso.dev",
@@ -8141,16 +8119,22 @@ async fn wait_preview_rev_gt(controls: &Controls, rev_before: u64) {
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    panic!("preview_rev did not increment after preview hook resolved");
+    panic!("preview_rev did not increment after inspect script resolved");
 }
 
 #[tokio::test]
-async fn preview_completion_bumps_detail_stamp_and_republishes_without_reselecting_zh_en() {
-    let (port, server) = spawn_preview_stub_server().await;
+async fn inspect_completion_bumps_detail_stamp_and_republishes_without_reselecting_zh_en() {
+    struct TempCleanup(std::path::PathBuf);
+    impl Drop for TempCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     for (idx, lang) in [Lang::Zh, Lang::En].into_iter().enumerate() {
         TEST_LANG.set(lang);
-        let (controls, id_a, id_b) = setup_preview_stamp_fixture(idx, port);
+        let (controls, id_a, id_b) = setup_inspect_stamp_fixture(idx);
+        let _cleanup = TempCleanup(controls.hub.ca.dir().to_path_buf());
         PREVIEW_STAMP_ST.with(|slot| {
             *slot.borrow_mut() = Some(PreviewStampTestState {
                 controls: controls.clone(),
@@ -8166,45 +8150,33 @@ async fn preview_completion_bumps_detail_stamp_and_republishes_without_reselecti
             compute_detail_stamp(&controls, LIVE_TAB_ID, Some(id_a), None, true, lang, 0);
 
         assert!(tree.press_text(&mut core, "SELECT_A"));
-        let pending_note = t(
-            lang,
-            "正在执行 hook 预览解码…",
-            "Running hook preview decode…",
-        );
         assert!(
-            tree.has_text(&format!(
-                "HUD|sel=Some({id_a})|pubs=1|note={pending_note}|body=false"
-            )),
-            "initial select in {lang:?} should show pending preview note; texts={:?}",
+            tree.has_text(&format!("HUD|sel=Some({id_a})|pubs=1|cards=0")),
+            "initial select in {lang:?} should publish before background inspect completes; texts={:?}",
             tree.all_live_texts()
         );
 
-        // Wait purely on Hub::preview_rev() without touching selection or calling preview_hook_body.
+        // Wait purely on Hub::preview_rev() without touching selection.
         wait_preview_rev_gt(&controls, rev_before).await;
         let (stamp_after, _) =
             compute_detail_stamp(&controls, LIVE_TAB_ID, Some(id_a), None, true, lang, 0);
         assert_ne!(stamp_before, stamp_after);
 
         // Next tick re-publishes detail automatically without changing selection.
-        // If a parallel test cleared global preview_cache right before TICK, one extra wait+tick settles it.
-        let ready_prefix = t(lang, "hook 预览解码", "Decoded by hook preview");
         let mut expected_pubs = 2_usize;
         assert!(tree.press_text(&mut core, "TICK"));
-        if tree.has_text_containing(pending_note) {
+        if !tree.has_text("StampRefreshOk") {
             let rev_retry = controls.hub.preview_rev();
             wait_preview_rev_gt(&controls, rev_retry).await;
             expected_pubs += 1;
             assert!(tree.press_text(&mut core, "TICK"));
         }
-        let expected_ready = format!(
-            "HUD|sel=Some({id_a})|pubs={expected_pubs}|note={ready_prefix} · StampRefreshOk|body=true"
-        );
+        let expected_ready = format!("HUD|sel=Some({id_a})|pubs={expected_pubs}|cards=1");
         assert!(
-            tree.has_text(&expected_ready),
-            "detail in {lang:?} must auto-refresh to decoded preview; expected={expected_ready} texts={:?}",
+            tree.has_text(&expected_ready) && tree.has_text("StampRefreshOk"),
+            "detail in {lang:?} must auto-refresh with inspect card; expected={expected_ready} texts={:?}",
             tree.all_live_texts()
         );
-        assert!(!tree.has_text_containing(pending_note));
 
         // Unrelated steady-state traffic bumps generation, NOT preview_rev -> zero extra re-publishes.
         let gen_before = controls.hub.generation();
@@ -8214,14 +8186,14 @@ async fn preview_completion_bumps_detail_stamp_and_republishes_without_reselecti
         assert_eq!(controls.hub.preview_rev(), preview_rev_before);
         assert!(tree.has_text(&expected_ready));
 
-        // A -> B transition clears preview note & decoded body cleanly.
+        // A -> B transition clears inspect cards cleanly.
         assert!(tree.press_text(&mut core, "SELECT_B"));
         assert!(tree.has_text(&format!(
-            "HUD|sel=Some({id_b})|pubs={}|note=|body=false",
+            "HUD|sel=Some({id_b})|pubs={}|cards=0",
             expected_pubs + 1
         )));
+        assert!(!tree.has_text("StampRefreshOk"));
     }
-    server.abort();
 }
 
 #[tokio::test]
@@ -8570,17 +8542,14 @@ async fn script_hooks_editor_dirty_switch_circuit_reset_and_entries_zh_en() {
         let _cleanup = TempCleanup(ENTRY_DIR.with(|slot| slot.borrow().clone().unwrap()));
 
         assert!(tree.press_text(&mut core, "RESET_ENTRIES"));
-        assert!(tree.press_text(&mut core, t(lang, "脚本勾子", "Hooks")));
-        assert!(tree.has_text("ENTRY_HUD|panel=false|open=true|tab=Hooks"));
-
-        assert!(tree.press_text(&mut core, "RESET_ENTRIES"));
+        assert!(!tree.has_text(t(lang, "脚本勾子", "Hooks")));
         assert!(tree.press_text(&mut core, t(lang, "脚本勾子…", "Script Hooks…")));
         assert!(tree.has_text("ENTRY_HUD|panel=true|open=true|tab=Hooks"));
     }
 }
 
 #[tokio::test]
-async fn rules_quick_add_hook_picker_selects_script_and_preserves_host_zh_en() {
+async fn rules_quick_add_webhook_only_and_switch_clears_dirty_fields_zh_en() {
     struct TempCleanup(std::path::PathBuf);
     impl Drop for TempCleanup {
         fn drop(&mut self) {
@@ -8593,37 +8562,11 @@ async fn rules_quick_add_hook_picker_selects_script_and_preserves_host_zh_en() {
     }
 
     #[component]
-    fn HookPickerHarness() -> impl IntoElement {
+    fn WebhookQuickAddHarness() -> impl IntoElement {
         let lang = TEST_LANG.with(Cell::get);
         provide_base_contexts(lang);
-        let controls = make_controls("rules-hook-picker");
+        let controls = make_controls("rules-webhook-only");
         PICKER_DIR.with(|slot| *slot.borrow_mut() = Some(controls.hub.ca.dir().to_path_buf()));
-
-        let hook_ui = init_hook_ui_state();
-        hook_ui.loaded.set(true);
-        hook_ui.hooks.set(vec![
-            crate::hook_spec::ScriptHookEntry {
-                id: "jose-decrypt".into(),
-                name: "JOSE Decrypt".into(),
-                file_name: "jose-decrypt.tsx".into(),
-                configured: true,
-                has_file: true,
-                stages: vec![crate::hook_spec::HookStage::Preview],
-                timeout_ms: 80,
-                ..Default::default()
-            },
-            crate::hook_spec::ScriptHookEntry {
-                id: "req-mutator".into(),
-                name: "Request Mutator".into(),
-                file_name: "req-mutator.tsx".into(),
-                configured: true,
-                has_file: true,
-                stages: vec![crate::hook_spec::HookStage::Request],
-                timeout_ms: 80,
-                ..Default::default()
-            },
-        ]);
-        provide_context(hook_ui);
 
         let profiles = make_profiles();
         let draft = make_rule_draft();
@@ -8639,15 +8582,26 @@ async fn rules_quick_add_hook_picker_selects_script_and_preserves_host_zh_en() {
                 controls,
                 draft,
                 quick_open,
-                Some(profiles),
             ))
             .child(
                 ui_button(ButtonVariant::Ghost, ControlSize::Xs)
                     .on_press(move || {
                         draft.host.set("api.vicanso.dev".into());
+                        draft.from.set("@legacy-script".into());
+                        draft.to.set(String::new());
                         quick_open.set(true);
                     })
-                    .child(text("PREP_DIRTY_HOST")),
+                    .child(text("PREP_LEGACY_AT_ID")),
+            )
+            .child(
+                ui_button(ButtonVariant::Ghost, ControlSize::Xs)
+                    .on_press(move || {
+                        draft.host.set("api.vicanso.dev".into());
+                        draft.from.set("http://127.0.0.1:9100/webhook".into());
+                        draft.to.set("both 1500ms".into());
+                        quick_open.set(true);
+                    })
+                    .child(text("PREP_VALID_WEBHOOK")),
             )
             .child(
                 ui_button(ButtonVariant::Ghost, ControlSize::Xs)
@@ -8656,7 +8610,7 @@ async fn rules_quick_add_hook_picker_selects_script_and_preserves_host_zh_en() {
             )
             .child(text(move || {
                 format!(
-                    "PICKER_HUD|kind={}|host={}|from={}|to={}|res={}|rules={}",
+                    "WEBHOOK_HUD|kind={}|host={}|from={}|to={}|res={}|rules={}",
                     draft.kind.get(),
                     draft.host.get(),
                     draft.from.get(),
@@ -8669,49 +8623,44 @@ async fn rules_quick_add_hook_picker_selects_script_and_preserves_host_zh_en() {
 
     for lang in [Lang::Zh, Lang::En] {
         TEST_LANG.set(lang);
-        let (mut core, mut tree) = mount::<HookPickerHarness>(Size::new(px(760.0), px(720.0)));
+        let (mut core, mut tree) = mount::<WebhookQuickAddHarness>(Size::new(px(760.0), px(720.0)));
         let _cleanup = TempCleanup(PICKER_DIR.with(|slot| slot.borrow().clone().unwrap()));
 
-        // 1. Open script picker with empty host -> picking @jose-decrypt fills host=*, res=true, to=preview.
-        assert!(tree.press_text(&mut core, t(lang, "选择脚本", "Scripts")));
-        assert!(tree.press_text(&mut core, "@jose-decrypt"));
-        assert!(tree.has_text_containing(
-            "PICKER_HUD|kind=15|host=*|from=@jose-decrypt|to=preview|res=true|"
-        ));
+        // 1. Rules UI exposes Webhook (never @id script picker or hook/preview hints).
+        assert!(tree.has_text("Webhook"));
+        assert!(!tree.has_text(t(lang, "选择脚本", "Scripts")));
+        assert!(!tree.has_text_containing("@my-hook"));
+        assert!(!tree.has_text_containing("preview"));
+        assert!(!tree.has_text(t(lang, "脚本勾子", "Hooks")));
+
+        // 2. Legacy `@id` input is rejected by validation and cannot be added.
+        assert!(tree.press_text(&mut core, "PREP_LEGACY_AT_ID"));
+        assert!(tree.has_text(t(
+            lang,
+            "请输入本机回环 Webhook URL（http://127.0.0.1 或 ::1）",
+            "Enter a local loopback Webhook URL (http://127.0.0.1 or ::1)",
+        )));
+
+        // 3. Valid loopback URL adds a `webhook` rule cleanly.
+        assert!(tree.press_text(&mut core, "PREP_VALID_WEBHOOK"));
         assert!(tree.press_text(&mut core, t(lang, "确认添加", "Add")));
         assert!(
-            tree.has_text_containing("rules=hook * @jose-decrypt.tsx res mode=preview;"),
+            tree.has_text_containing(
+                "rules=webhook api.vicanso.dev http://127.0.0.1:9100/webhook both timeout=1500ms;"
+            ),
             "after Add in {lang:?}, texts={:?}",
             tree.all_live_texts()
         );
 
-        // 2. Dirty host=api.vicanso.dev preserved when picking @req-mutator -> req=false, to="", adds rule.
-        assert!(tree.press_text(&mut core, "PREP_DIRTY_HOST"));
-        assert!(tree.press_text(&mut core, t(lang, "选择脚本", "Scripts")));
-        assert!(tree.press_text(&mut core, "@req-mutator"));
-        assert!(tree.has_text_containing(
-            "PICKER_HUD|kind=15|host=api.vicanso.dev|from=@req-mutator|to=|res=false|"
-        ));
-        assert!(tree.press_text(&mut core, t(lang, "确认添加", "Add")));
-        assert!(
-            tree.has_text_containing(
-                "rules=hook * @jose-decrypt.tsx res mode=preview;hook api.vicanso.dev @req-mutator.tsx req;"
-            ),
-            "after second Add in {lang:?}, texts={:?}",
-            tree.all_live_texts()
-        );
-
-        // 3. Re-prepare dirty fields and switch Hook -> Replace: host stays, hook action fields clear.
-        assert!(tree.press_text(&mut core, "PREP_DIRTY_HOST"));
-        assert!(tree.press_text(&mut core, t(lang, "选择脚本", "Scripts")));
-        assert!(tree.press_text(&mut core, "@jose-decrypt"));
+        // 4. Re-prepare dirty Webhook fields and switch Webhook -> Replace: host stays, action fields clear.
+        assert!(tree.press_text(&mut core, "PREP_VALID_WEBHOOK"));
         assert!(tree.press_text(&mut core, "SWITCH_TO_REPLACE"));
-        assert!(tree.has_text_containing("PICKER_HUD|kind=0|host=api.vicanso.dev|from=|to=|"));
+        assert!(tree.has_text_containing("WEBHOOK_HUD|kind=0|host=api.vicanso.dev|from=|to=|"));
     }
 }
 
 #[tokio::test]
-async fn preview_only_script_auto_syncs_stages_and_renders_jose_card_below_body() {
+async fn script_inspect_renders_jose_card_in_response_slot_with_code_and_tree_zh_en() {
     struct TempCleanup(std::path::PathBuf);
     impl Drop for TempCleanup {
         fn drop(&mut self) {
@@ -8719,63 +8668,25 @@ async fn preview_only_script_auto_syncs_stages_and_renders_jose_card_below_body(
         }
     }
 
-    fn press_last_text(
-        tree: &mut HeadlessTree,
-        core: &mut Core<ApproxTextEngine>,
-        exact: &str,
-    ) -> bool {
-        let matches: Vec<NodeId> = tree
-            .live_node_ids()
-            .into_iter()
-            .filter(|id| tree.texts.get(id).is_some_and(|s| s == exact))
-            .collect();
-        let Some(&target) = matches.last() else {
-            return false;
-        };
-        let mut cur = match tree.parent.get(&target).copied() {
-            Some(p) => p,
-            None => return false,
-        };
-        for _ in 0..3 {
-            core.component_event(
-                cur,
-                EventKind::Press,
-                &EventPayload::Press(PressEvent::default()),
-            );
-            if tree.pump(core) {
-                return true;
-            }
-            let Some(&next) = tree.parent.get(&cur) else {
-                break;
-            };
-            cur = next;
-        }
-        true
-    }
-
     thread_local! {
         static SYNC_PREVIEW_CTX: RefCell<Option<Arc<Controls>>> = const { RefCell::new(None) };
     }
 
-    const PREVIEW_ONLY_JOSE_TSX: &str = r#"import type { HeaderPair, PreviewHookContext } from "zniff/hook";
-import { Badge, Code, Section } from "zniff/hook";
+    const INSPECT_ONLY_JOSE_TSX: &str = r#"import type { InspectContext } from "zniff/script";
+import { Badge, Code, Section } from "zniff/script";
 
-function getHeader(headers: HeaderPair[], name: string): string | null {
-  const target = name.toLowerCase();
-  for (const [k, v] of headers) {
-    if (k.toLowerCase() === target) return v;
-  }
-  return null;
-}
+export const meta = {
+  name: "JOSE Decrypt",
+  match: "*.vicanso.dev",
+};
 
-export function onPreview(ctx: PreviewHookContext) {
-  if (ctx.side !== "response") return;
-  const enc = getHeader(ctx.res.headers, "x-content-encrypted");
+export function inspect(ctx: InspectContext) {
+  const enc = ctx.res.header("x-content-encrypted");
   if (!enc || enc.trim().toLowerCase() !== "true") return;
   const raw = JSON.parse(ctx.res.text());
   const plain = JSON.stringify({ decoded: true, protected: raw.protected, host: ctx.host }, null, 2);
   return {
-    res: {
+    response: {
       view: (
         <Section title="JOSE 解密明文">
           <Badge tone="ok">A256GCM</Badge>
@@ -8791,13 +8702,24 @@ export function onPreview(ctx: PreviewHookContext) {
     fn PreviewSyncHarness() -> impl IntoElement {
         let lang = TEST_LANG.with(Cell::get);
         provide_base_contexts(lang);
-        let controls = make_controls("preview-only-sync");
-        // Distinct rules_rev + response body lengths avoid process-wide preview_cache collisions across iterations/parallel tests.
-        let extra_revs = if lang == Lang::En { 41 } else { 40 };
-        for _ in 0..extra_revs {
-            controls.hub.set_rules("");
-        }
-        controls.hub.set_rules_enabled(true);
+        let controls = make_controls(if lang == Lang::En {
+            "inspect-jose-en"
+        } else {
+            "inspect-jose-zh"
+        });
+        let scripts_dir = controls.hub.ca.dir().join("scripts");
+        std::fs::create_dir_all(&scripts_dir).unwrap();
+        std::fs::write(scripts_dir.join("jose-decrypt.tsx"), INSPECT_ONLY_JOSE_TSX).unwrap();
+        controls
+            .hub
+            .set_scripts(&[crate::script_spec::ScriptConfig {
+                id: "jose-decrypt".into(),
+                enabled: true,
+                vars: std::collections::BTreeMap::new(),
+            }]);
+        controls.hub.set_rules("");
+        controls.hub.set_rules_enabled(false);
+
         let flow_id = controls.hub.open(crate::session::FlowDraft {
             protocol: crate::session::Protocol::Http11,
             method: "GET".into(),
@@ -8811,7 +8733,7 @@ export function onPreview(ctx: PreviewHookContext) {
             200,
             vec![
                 ("Content-Type".into(), "application/json".into()),
-                ("x-content-encrypted".into(), "true".into()),
+                ("X-Content-Encrypted".into(), "true".into()),
             ],
         );
         let wire_body: &[u8] = if lang == Lang::En {
@@ -8826,98 +8748,46 @@ export function onPreview(ctx: PreviewHookContext) {
         );
         controls.hub.mark_finished(flow_id);
 
-        let hook_ui = init_hook_ui_state();
-        provide_context(hook_ui);
         SYNC_PREVIEW_CTX.with(|slot| {
             *slot.borrow_mut() = Some(controls.clone());
         });
 
         let profiles = make_profiles();
-        let draft = make_rule_draft();
-        draft.kind.set(15);
-        let quick_open = signal(true);
         let shown = make_shown("", Some(200), "");
         let selected = signal(Some(flow_id));
-        let hook_view_ctx = HookViewActionCtx::for_inspector(
+        let inspect_ctx = InspectActionCtx::for_inspector(
             selected,
             profiles.filter,
             Some(profiles.filter_enabled),
         );
-
-        let settings_props = SettingsWindowProps {
-            profiles,
-            controls: controls.clone(),
-            ca_ui: make_ca_signals(false),
-            running: signal(false),
-            listen: signal(String::new()),
-            proxy_on: signal(false),
-            port_text: signal("8877".into()),
-            listen_all: signal(false),
-            pretty: signal(true),
-            seq_builder: make_seq_builder(),
-            rows: signal(Vec::new()),
-            compose: make_compose(),
-            selected,
-            shown_phase: signal(Phase::Ready),
-            update_state: signal(UpdateState::default()),
-            install_ca: Rc::new(|| {}),
-            remove_ca: Rc::new(|| {}),
-            toggle_proxy: Rc::new(|| {}),
-        };
-        let pub_controls = controls.clone();
+        let pub_controls = controls;
         let pub_shown = shown;
 
         view()
             .w(px(900.0))
             .h(px(1100.0))
             .flex_col()
-            .child(settings_hooks_tab(settings_props))
-            .child(quick_add_section(
-                RuleEditTarget::from_profiles(profiles),
-                controls,
-                draft,
-                quick_open,
-                Some(profiles),
-            ))
             .child(
                 ui_button(ButtonVariant::Ghost, ControlSize::Xs)
                     .on_press(move || {
-                        hook_ui.draft_id.set("jose-decrypt".into());
-                        hook_ui.draft_name.set("JOSE Decrypt".into());
-                        hook_ui.draft_source.set(PREVIEW_ONLY_JOSE_TSX.into());
-                    })
-                    .child(text("PASTE_JOSE_PREVIEW")),
-            )
-            .child(
-                ui_button(ButtonVariant::Ghost, ControlSize::Xs)
-                    .on_press(move || {
-                        draft.host.set("*.vicanso.dev".into());
-                        quick_open.set(true);
-                    })
-                    .child(text("PREP_WILDCARD_HOST")),
-            )
-            .child(
-                ui_button(ButtonVariant::Ghost, ControlSize::Xs)
-                    .on_press(move || {
-                        publish_detail_for_controls(&pub_shown, &pub_controls, Some(flow_id), lang, None);
+                        publish_detail_for_controls(
+                            &pub_shown,
+                            &pub_controls,
+                            Some(flow_id),
+                            lang,
+                            None,
+                        );
                     })
                     .child(text("PUBLISH_FLOW")),
             )
-            .child(hook_preview_cards_with_actions(
-                shown.res_hook_cards,
-                hook_view_ctx,
+            .child(inspect_preview_cards_with_actions(
+                shown.inspect_res_cards,
+                inspect_ctx,
             ))
             .child(text(move || {
                 format!(
-                    "SYNC_HUD|req={}|res={}|preview={}|run={}|picker_res={}|picker_to={}|cards={}|rules={}|orig_has_ct={}",
-                    hook_ui.draft_stage_req.get(),
-                    hook_ui.draft_stage_res.get(),
-                    hook_ui.draft_stage_preview.get(),
-                    hook_ui.draft_stage_run.get(),
-                    draft.modes.req_res.get(),
-                    draft.to.get(),
-                    shown.res_hook_cards.with(Vec::len),
-                    profiles.rules.get().replace('\n', ";"),
+                    "SYNC_HUD|cards={}|orig_has_ct={}",
+                    shown.inspect_res_cards.with(Vec::len),
                     shown.response_body.get().contains("\"CT\""),
                 )
             }))
@@ -8929,47 +8799,7 @@ export function onPreview(ctx: PreviewHookContext) {
         let controls = SYNC_PREVIEW_CTX.with(|slot| slot.borrow().clone().unwrap());
         let _cleanup = TempCleanup(controls.hub.ca.dir().to_path_buf());
 
-        // 1. Open New hook -> starter defaults start with req=true, preview=true.
-        assert!(tree.press_text(&mut core, t(lang, "新建脚本", "New hook")));
-        assert!(tree.has_text_containing("SYNC_HUD|req=true|res=false|preview=true|run=false|"));
-
-        // 2. Paste preview-only script WITHOUT manually touching stage checkboxes.
-        assert!(tree.press_text(&mut core, "PASTE_JOSE_PREVIEW"));
-        if lang == Lang::En {
-            // Validate syncs draft checkboxes before Save too.
-            assert!(tree.press_text(&mut core, "Validate"));
-            assert!(
-                tree.has_text_containing("SYNC_HUD|req=false|res=false|preview=true|run=false|")
-            );
-        }
-        // In Zh, Save script directly without clicking Validate first -> Save still auto-syncs stages.
-        assert!(tree.press_text(&mut core, t(lang, "保存脚本", "Save script")));
-        assert!(tree.has_text_containing("SYNC_HUD|req=false|res=false|preview=true|run=false|"));
-        let saved_hooks = controls.hub.script_hooks();
-        assert_eq!(saved_hooks.len(), 1);
-        assert_eq!(
-            saved_hooks[0].stages,
-            vec![crate::hook_spec::HookStage::Preview]
-        );
-
-        // 3. Configure wildcard host in Rules Quick-Add Hook, pick @jose-decrypt, and add rule.
-        assert!(tree.press_text(&mut core, "PREP_WILDCARD_HOST"));
-        assert!(tree.press_text(&mut core, t(lang, "选择脚本", "Scripts")));
-        assert!(press_last_text(&mut tree, &mut core, "@jose-decrypt"));
-        assert!(tree.has_text_containing(
-            "SYNC_HUD|req=false|res=false|preview=true|run=false|picker_res=true|picker_to=preview|"
-        ));
-        assert!(tree.press_text(&mut core, t(lang, "确认添加", "Add")));
-        assert!(
-            tree.has_text_containing(
-                "rules=hook *.vicanso.dev @jose-decrypt.tsx res mode=preview;"
-            )
-        );
-        assert!(!tree.has_text_containing("@jose-decrypt.tsx req;"));
-
-        // 4. Publish detail on t1.vicanso.dev flow -> preview resolves -> res_hook_cards renders without mutating response_body.
-        // Loop up to 8 rounds because parallel tests calling `clear_script_caches()` may evict
-        // the process-wide preview cache between `wait_preview_rev_gt` and `PUBLISH_FLOW`.
+        // Publish detail on t1.vicanso.dev flow (with rules_enabled=false) -> inspect resolves -> inspect_res_cards renders without mutating response_body.
         for _ in 0..8 {
             let rev_before = controls.hub.preview_rev();
             assert!(tree.press_text(&mut core, "PUBLISH_FLOW"));
@@ -8979,17 +8809,22 @@ export function onPreview(ctx: PreviewHookContext) {
             wait_preview_rev_gt(&controls, rev_before).await;
         }
         assert!(
-            tree.has_text_containing("cards=1|") && tree.has_text_containing("orig_has_ct=true"),
-            "detail should render 1 res hook card and keep original body in {lang:?}: {:?}",
+            tree.has_text("SYNC_HUD|cards=1|orig_has_ct=true"),
+            "detail should render 1 inspect response card and keep original body in {lang:?}: {:?}",
             tree.all_live_texts()
         );
+        let has_live_editor = |t: &HeadlessTree| -> bool {
+            t.live_node_ids()
+                .into_iter()
+                .any(|id| t.kinds.get(&id) == Some(&ViewKind::Input))
+        };
         assert!(tree.has_text("JOSE 解密明文"));
         assert!(tree.has_text("json"));
         assert!(tree.has_text(t(lang, "高亮", "Code")));
         assert!(tree.has_text(t(lang, "树形", "Tree")));
         assert!(
-            tree.kinds.values().any(|k| *k == ViewKind::Canvas),
-            "highlighted Hook <Code> should mount an editor canvas in {lang:?}"
+            has_live_editor(&tree),
+            "highlighted Inspector <Code> should mount nsh_base::editor in {lang:?}"
         );
 
         let tree_hint = t(
@@ -8999,6 +8834,7 @@ export function onPreview(ctx: PreviewHookContext) {
         );
         assert!(tree.press_text(&mut core, t(lang, "树形", "Tree")));
         assert!(tree.has_text(tree_hint));
+        assert!(!has_live_editor(&tree));
         assert!(
             tree.has_text_containing("decoded") && tree.has_text_containing("t1.vicanso.dev"),
             "JSON tree mode should display parsed JSON fields in {lang:?}: {:?}",
@@ -9007,7 +8843,7 @@ export function onPreview(ctx: PreviewHookContext) {
 
         assert!(tree.press_text(&mut core, t(lang, "高亮", "Code")));
         assert!(!tree.has_text(tree_hint));
-        assert!(tree.kinds.values().any(|k| *k == ViewKind::Canvas));
+        assert!(has_live_editor(&tree));
     }
 
     assert_eq!(

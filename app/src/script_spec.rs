@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::hook_view_spec::{PreviewCardNode, estimate_view_nodes_bytes};
-use crate::hook_view_store::merge_view_nodes;
 use crate::layout_tsx::{CompiledScriptProgram, MAX_LAYOUT_SCRIPT_BYTES, compile_script_program};
 #[allow(unused_imports)]
 pub use crate::script_dts::{ZNIFF_SCRIPT_DTS, default_script_template};
@@ -397,6 +396,27 @@ impl ScriptInspectResult {
             self.response = merge_view_nodes(&self.response, &other.response);
         }
     }
+}
+
+/// Concatenates `base` and `extra` in execution order, skipping consecutive duplicates.
+pub(crate) fn merge_view_nodes(
+    base: &[PreviewCardNode],
+    extra: &[PreviewCardNode],
+) -> Vec<PreviewCardNode> {
+    let mut out = Vec::with_capacity(base.len() + extra.len());
+    for node in base.iter().chain(extra.iter()) {
+        if out.last() != Some(node) {
+            out.push(node.clone());
+        }
+    }
+    out
+}
+
+/// Lookup state for asynchronous whole-flow `inspect(ctx)` execution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptInspectLookup {
+    Pending,
+    Ready(ScriptInspectResult),
 }
 
 /// Result produced by invoking an on-demand `Action` script (`onAction(ctx)`).

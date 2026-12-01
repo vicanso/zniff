@@ -1613,9 +1613,16 @@ async fn flow_detail(hub: &Hub, id: u64) -> Option<Value> {
         });
         Some((flow, detail))
     })?;
-    let hook = crate::webhook::web_flow_hook_json(hub, &flow).await;
+    let inspect = hub.inspect_flow_for_web(&flow).await.unwrap_or_default();
     if let Some(obj) = detail.as_object_mut() {
-        obj.insert("hook".to_string(), hook);
+        obj.insert(
+            "inspect".to_string(),
+            json!({
+                "overview": inspect.overview,
+                "request": inspect.request,
+                "response": inspect.response,
+            }),
+        );
     }
     Some(detail)
 }

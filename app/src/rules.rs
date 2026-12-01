@@ -27,7 +27,6 @@
 
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -200,9 +199,7 @@ pub enum Rule {
         target_host: String,
         port: Option<u16>,
     },
-    /// Loopback HTTP webhook (`http://127.0.0.1:...`) or bundled TSX script hook
-    /// (`@<id_or_file>`) that can mutate request/response metadata & body or run
-    /// in read-only `mode=preview` during detail inspection.
+    /// Loopback HTTP webhook (`http://127.0.0.1:...`) that can mutate request/response metadata & body.
     Hook {
         host: String,
         path_prefix: String,
@@ -234,7 +231,6 @@ pub struct ProtoSpec {
 pub enum HookMode {
     #[default]
     Mutate,
-    Preview,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,14 +250,10 @@ impl HookPhase {
     }
 }
 
-/// Target endpoint for a `hook` rule or configured `[[script_hooks]]` entry.
+/// Target endpoint for a `webhook` rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookTarget {
     Http(String),
-    Script {
-        id_or_file: String,
-        vars: BTreeMap<String, String>,
-    },
 }
 
 impl HookTarget {
@@ -269,7 +261,6 @@ impl HookTarget {
     pub fn display_target(&self) -> String {
         match self {
             Self::Http(url) => url.clone(),
-            Self::Script { id_or_file, .. } => format!("@{id_or_file}"),
         }
     }
 }
@@ -547,7 +538,7 @@ pub fn has_request_body_break(rules: &[Rule], host: &str, path: &str) -> bool {
     })
 }
 
-/// Returns true when at least one mutating `hook` rule matching `(host, path)` runs on requests.
+/// Returns true when at least one mutating `webhook` rule matching `(host, path)` runs on requests.
 pub fn has_request_hooks(rules: &[Rule], host: &str, path: &str) -> bool {
     rules.iter().any(|rule| {
         matches!(
@@ -559,43 +550,6 @@ pub fn has_request_hooks(rules: &[Rule], host: &str, path: &str) -> bool {
             } if phase.runs_request()
         ) && rule.matches_location(host, path)
     })
-}
-
-/// Returns read-only `mode=preview` hook specs matching `(host, path, ops)` for detail rendering.
-pub fn preview_hooks_with_ops(
-    rules: &[Rule],
-    host: &str,
-    path: &str,
-    ops: &[String],
-    is_response: bool,
-) -> Vec<HookSpec> {
-    let mut out = Vec::new();
-    for rule in rules {
-        let Rule::Hook {
-            target,
-            phase,
-            mode: HookMode::Preview,
-            timeout,
-            ..
-        } = rule
-        else {
-            continue;
-        };
-        let phase_ok = if is_response {
-            phase.runs_response()
-        } else {
-            phase.runs_request()
-        };
-        if phase_ok && rule.matches_with_ops(host, path, ops) {
-            out.push(HookSpec {
-                target: target.clone(),
-                phase: *phase,
-                mode: HookMode::Preview,
-                timeout: *timeout,
-            });
-        }
-    }
-    out
 }
 
 /// Returns `.proto` schema mount specs matching `(host, path)` for detail decoding.
@@ -679,12 +633,8 @@ fn rule_verb_and_terminal(rule: &Rule) -> Option<(&'static str, bool)> {
         Rule::NoCache { .. } => Some(("no-cache", false)),
         Rule::Block { .. } => Some(("block", true)),
         Rule::Resolve { .. } => Some(("resolve", false)),
-        Rule::Hook {
-            mode: HookMode::Preview,
-            ..
-        }
-        | Rule::Proto { .. } => None,
-        Rule::Hook { .. } => Some(("hook", false)),
+        Rule::Proto { .. } => None,
+        Rule::Hook { .. } => Some(("webhook", false)),
     }
 }
 
@@ -1665,14 +1615,13 @@ fn parse_line(line: &str) -> Option<Rule> {
                 port,
             })
         }
-        "hook" | "webhook" => {
+        "webhook" => {
             let tokens = rule_tokens(rest)?;
             if tokens.is_empty() {
                 return None;
             }
             let target = parse_hook_target(&tokens[0])?;
-            let is_script = matches!(target, HookTarget::Script { .. });
-            let (phase, mode, timeout, rule_op) = parse_hook_options(&tokens[1..], is_script)?;
+            let (phase, mode, timeout, rule_op) = parse_hook_options(&tokens[1..])?;
             Some(Rule::Hook {
                 host,
                 path_prefix,
@@ -2776,10 +2725,7 @@ pub fn append_quick_rule_with_op(
                 return None;
             }
             let target = parse_hook_target(from)?;
-            let is_script = matches!(target, HookTarget::Script { .. });
-            let min_timeout = if is_script { 10 } else { 50 };
             let mut phase = if response { "res" } else { "req" };
-            let mut preview = false;
             let mut timeout_ms: Option<u128> = None;
             for tok in to.split_whitespace() {
                 if tok.eq_ignore_ascii_case("both") {
@@ -2788,14 +2734,6 @@ pub fn append_quick_rule_with_op(
                     phase = "req";
                 } else if tok.eq_ignore_ascii_case("res") || tok.eq_ignore_ascii_case("response") {
                     phase = "res";
-                } else if tok.eq_ignore_ascii_case("preview")
-                    || tok.eq_ignore_ascii_case("mode=preview")
-                {
-                    preview = true;
-                } else if tok.eq_ignore_ascii_case("mutate")
-                    || tok.eq_ignore_ascii_case("mode=mutate")
-                {
-                    preview = false;
                 } else {
                     let raw = tok
                         .strip_prefix("timeout=")
@@ -2804,18 +2742,15 @@ pub fn append_quick_rule_with_op(
                     let parsed = parse_delay(raw)?;
                     timeout_ms = Some(
                         parsed
-                            .clamp(Duration::from_millis(min_timeout), DELAY_CAP)
+                            .clamp(Duration::from_millis(50), DELAY_CAP)
                             .as_millis(),
                     );
                 }
             }
             let mut line = format!(
-                "hook {pattern} {} {phase}",
+                "webhook {pattern} {} {phase}",
                 quote_rule_token(&target.display_target())
             );
-            if preview {
-                line.push_str(" mode=preview");
-            }
             if let Some(ms) = timeout_ms {
                 line.push_str(&format!(" timeout={ms}ms"));
             }
@@ -2930,29 +2865,15 @@ pub fn parse_loopback_hook_url(raw: &str) -> Option<String> {
 }
 
 pub fn parse_hook_target(raw: &str) -> Option<HookTarget> {
-    if let Some(script_ref) = crate::hook_spec::sanitize_hook_reference(raw) {
-        return Some(HookTarget::Script {
-            id_or_file: script_ref,
-            vars: BTreeMap::new(),
-        });
-    }
     parse_loopback_hook_url(raw).map(HookTarget::Http)
 }
 
 fn parse_hook_options(
     tokens: &[String],
-    is_script: bool,
 ) -> Option<(HookPhase, HookMode, Duration, Option<String>)> {
     let mut phase = HookPhase::Both;
     let mut seen_phase = false;
-    let mut mode = HookMode::Mutate;
-    let mut seen_mode = false;
-    let mut timeout = if is_script {
-        Duration::from_millis(crate::hook_spec::DEFAULT_HOOK_TIMEOUT_MS)
-    } else {
-        Duration::from_secs(2)
-    };
-    let min_ms = if is_script { 10 } else { 50 };
+    let mut timeout = Duration::from_secs(2);
     let mut seen_timeout = false;
     let mut op = None;
     for token in tokens {
@@ -2969,18 +2890,10 @@ fn parse_hook_options(
                 phase = HookPhase::Both;
                 seen_phase = true;
             }
-            "preview" | "mode=preview" if !seen_mode => {
-                mode = HookMode::Preview;
-                seen_mode = true;
-            }
-            "mutate" | "mode=mutate" if !seen_mode => {
-                mode = HookMode::Mutate;
-                seen_mode = true;
-            }
             t if (t.starts_with("timeout=") || t.starts_with("delay=")) && !seen_timeout => {
                 let raw = t.split_once('=').map(|(_, v)| v)?;
                 let parsed = parse_delay(raw)?;
-                timeout = parsed.clamp(Duration::from_millis(min_ms), DELAY_CAP);
+                timeout = parsed.clamp(Duration::from_millis(50), DELAY_CAP);
                 seen_timeout = true;
             }
             t if (t.starts_with("op=") || t.starts_with("operation=")) && op.is_none() => {
@@ -2989,7 +2902,7 @@ fn parse_hook_options(
             _ => return None,
         }
     }
-    Some((phase, mode, timeout, op))
+    Some((phase, HookMode::Mutate, timeout, op))
 }
 
 pub const THROTTLE_MIN_BPS: u64 = 512;
@@ -5003,14 +4916,46 @@ resolve a.com *
 
     #[test]
     fn hook_rules_enforce_loopback_urls_and_parse_phase_timeout_and_op() {
-        assert!(parse_rules("hook api.vicanso.dev/v1 http://evil.vicanso.dev/hook").is_empty());
-        assert!(parse_rules("hook api.vicanso.dev/v1 https://127.0.0.1:9000/hook").is_empty());
-        assert!(parse_rules("hook api.vicanso.dev/v1 http://10.0.0.1:9000/hook").is_empty());
+        assert!(parse_rules("webhook api.vicanso.dev/v1 http://evil.vicanso.dev/hook").is_empty());
+        assert!(parse_rules("webhook api.vicanso.dev/v1 https://127.0.0.1:9000/hook").is_empty());
+        assert!(parse_rules("webhook api.vicanso.dev/v1 http://10.0.0.1:9000/hook").is_empty());
+
+        // ADR-0001: legacy `hook` keyword, `@id` script targets, and `mode=preview` are rejected.
+        let legacy_lines = "\
+hook api.vicanso.dev/v1 http://127.0.0.1:9100/mutate req
+webhook api.vicanso.dev/v1 @biz-crypto both timeout=60ms
+webhook api.vicanso.dev/v1/enc http://127.0.0.1:9300/dec res mode=preview timeout=1500ms";
+        assert!(parse_rules(legacy_lines).is_empty());
+        assert_eq!(invalid_rule_lines(legacy_lines), vec![1, 2, 3]);
+        assert!(
+            append_quick_rule_with_op(
+                "",
+                QuickRule::Hook,
+                "api.vicanso.dev",
+                false,
+                "@orders",
+                "",
+                ""
+            )
+            .is_none()
+        );
+        assert!(
+            append_quick_rule_with_op(
+                "",
+                QuickRule::Hook,
+                "api.vicanso.dev",
+                true,
+                "http://127.0.0.1:9300/dec",
+                "mode=preview",
+                ""
+            )
+            .is_none()
+        );
 
         let parsed = parse_rules(
-            "hook api.vicanso.dev/v1 http://127.0.0.1:9100/mutate req timeout=750ms op=Login\n\
-             hook api.vicanso.dev/v2 http://localhost:9200 res\n\
-             hook api.vicanso.dev/v3 http://[::1]:9300/decode",
+            "webhook api.vicanso.dev/v1 http://127.0.0.1:9100/mutate req timeout=750ms op=Login\n\
+             webhook api.vicanso.dev/v2 http://localhost:9200 res\n\
+             webhook api.vicanso.dev/v3 http://[::1]:9300/decode",
         );
         assert_eq!(parsed.len(), 3);
         assert_eq!(
@@ -5051,49 +4996,10 @@ resolve a.com *
         );
         assert_eq!(
             hit_summary_with_ops(&parsed, "api.vicanso.dev", "/v1/auth", &["Login".into()]),
-            "hook"
+            "webhook"
         );
         assert!(has_request_hooks(&parsed, "api.vicanso.dev", "/v1/auth"));
         assert!(!has_request_hooks(&parsed, "api.vicanso.dev", "/v2/auth"));
-
-        let script_parsed = parse_rules("hook api.vicanso.dev/v1 @biz-crypto both timeout=60ms");
-        assert_eq!(script_parsed.len(), 1);
-        assert_eq!(
-            script_parsed[0],
-            Rule::Hook {
-                host: "api.vicanso.dev".into(),
-                path_prefix: "/v1".into(),
-                target: HookTarget::Script {
-                    id_or_file: "biz-crypto.tsx".into(),
-                    vars: BTreeMap::new(),
-                },
-                phase: HookPhase::Both,
-                mode: HookMode::Mutate,
-                timeout: Duration::from_millis(60),
-                op: None,
-            }
-        );
-        assert!(parse_rules("hook api.vicanso.dev/v1 @../evil").is_empty());
-
-        let preview_rules = parse_rules(
-            "hook api.vicanso.dev/v1/enc http://127.0.0.1:9300/dec res mode=preview timeout=1500ms",
-        );
-        assert_eq!(preview_rules.len(), 1);
-        assert!(!has_request_hooks(
-            &preview_rules,
-            "api.vicanso.dev",
-            "/v1/enc"
-        ));
-        assert!(
-            effect_with_ops(&preview_rules, "api.vicanso.dev", "/v1/enc", &[])
-                .hooks
-                .is_empty()
-        );
-        let preview_hits =
-            preview_hooks_with_ops(&preview_rules, "api.vicanso.dev", "/v1/enc", &[], true);
-        assert_eq!(preview_hits.len(), 1);
-        assert_eq!(preview_hits[0].mode, HookMode::Preview);
-        assert_eq!(preview_hits[0].timeout, Duration::from_millis(1500));
 
         let proto_rules = parse_rules(
             "proto grpc.vicanso.dev/vicanso.user.v1.UserService \"/tmp/my protos\" req=GetUserReq res=GetUserReply",

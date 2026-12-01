@@ -49,41 +49,6 @@ impl Capture {
     pub fn stop(self) {}
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
-pub(crate) struct WebPreviewSide {
-    #[serde(default)]
-    pub body_b64: Option<String>,
-    #[serde(default)]
-    pub body: Option<String>,
-    #[serde(default)]
-    pub content_type: Option<String>,
-    #[serde(default)]
-    pub note: Option<String>,
-    #[serde(default)]
-    pub cards: Vec<crate::hook_spec::PreviewCardNode>,
-}
-
-impl WebPreviewSide {
-    pub(crate) fn body_bytes(&self) -> Option<Vec<u8>> {
-        if let Some(ref b64) = self.body_b64 {
-            return crate::session::base64_decode(b64);
-        }
-        self.body.as_ref().map(|s| s.as_bytes().to_vec())
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
-pub(crate) struct WebPreviewOverrides {
-    #[serde(default)]
-    pub pending: bool,
-    #[serde(default)]
-    pub overview: Vec<crate::hook_spec::PreviewCardNode>,
-    #[serde(default)]
-    pub req: Option<WebPreviewSide>,
-    #[serde(default)]
-    pub res: Option<WebPreviewSide>,
-}
-
 pub struct Hub {
     session: Mutex<Session>,
     generation: AtomicU64,
@@ -95,8 +60,7 @@ pub struct Hub {
     scripts: Mutex<Vec<crate::script_spec::ScriptConfig>>,
     // TEMP(M1->M3/M4 bridge)
     script_hooks: Mutex<Vec<crate::hook_spec::ScriptHookConfig>>,
-    hook_views: crate::hook_view_store::HookViewStore,
-    preview_overrides: Mutex<HashMap<u64, WebPreviewOverrides>>,
+    inspect_results: Mutex<HashMap<u64, crate::script_spec::ScriptInspectResult>>,
     rules_rev: AtomicU64,
     upstream_text: Mutex<String>,
     proxy_auth: Mutex<String>,
@@ -126,8 +90,7 @@ impl Hub {
             rule_groups: Mutex::new(Vec::new()),
             scripts: Mutex::new(Vec::new()),
             script_hooks: Mutex::new(Vec::new()),
-            hook_views: crate::hook_view_store::HookViewStore::new(),
-            preview_overrides: Mutex::new(HashMap::new()),
+            inspect_results: Mutex::new(HashMap::new()),
             rules_rev: AtomicU64::new(0),
             upstream_text: Mutex::new(String::new()),
             proxy_auth: Mutex::new(String::new()),
@@ -320,35 +283,30 @@ impl Hub {
     pub fn fill_detail(&self, value: &Value) -> Option<u64> {
         let detail = parse_detail(value)?;
         let rev = self.with_session(|session| session.fill_cached_detail(detail))?;
-        if let Some(id) = value.get("id").and_then(Value::as_u64)
-            && let Some(hook) = value.get("hook")
-        {
+        if let Some(id) = value.get("id").and_then(Value::as_u64) {
             let mut preview_changed = false;
-            if let Some(views_val) = hook.get("views")
-                && let Ok(views) = serde_json::from_value::<crate::hook_view_store::FlowHookViews>(
-                    views_val.clone(),
+            if let Some(inspect_val) = value.get("inspect")
+                && let Ok(parsed) = serde_json::from_value::<crate::script_spec::ScriptInspectResult>(
+                    inspect_val.clone(),
                 )
             {
-                if self.hook_views.get(id) != views {
-                    preview_changed = true;
-                }
-                self.hook_views.set_all(id, views);
-            }
-            if let Some(preview_val) = hook.get("preview")
-                && let Ok(parsed) =
-                    serde_json::from_value::<WebPreviewOverrides>(preview_val.clone())
-            {
                 let mut guard = self
-                    .preview_overrides
+                    .inspect_results
                     .lock()
                     .unwrap_or_else(|err| err.into_inner());
-                if guard.get(&id) != Some(&parsed) {
-                    preview_changed = true;
+                if parsed.is_empty() {
+                    if guard.remove(&id).is_some() {
+                        preview_changed = true;
+                    }
+                } else {
+                    if guard.get(&id) != Some(&parsed) {
+                        preview_changed = true;
+                    }
+                    if guard.len() >= 256 && !guard.contains_key(&id) {
+                        guard.clear();
+                    }
+                    guard.insert(id, parsed);
                 }
-                if guard.len() >= 256 && !guard.contains_key(&id) {
-                    guard.clear();
-                }
-                guard.insert(id, parsed);
             }
             if preview_changed {
                 self.preview_rev.fetch_add(1, Ordering::AcqRel);
@@ -375,14 +333,13 @@ impl Hub {
     pub fn drop_cached_flow(&self, id: u64) -> bool {
         let dropped = self.with_session(|session| session.drop_cached_flow(id));
         if dropped {
-            self.hook_views.drop_flow(id);
-            let removed_preview = self
-                .preview_overrides
+            let removed_inspect = self
+                .inspect_results
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
                 .remove(&id)
                 .is_some();
-            if removed_preview {
+            if removed_inspect {
                 self.preview_rev.fetch_add(1, Ordering::AcqRel);
             }
             self.bump();
@@ -505,45 +462,28 @@ impl Hub {
             .clone()
     }
 
-    pub fn live_hook_views(&self, id: u64) -> crate::hook_view_store::FlowHookViews {
-        self.hook_views.get(id)
-    }
-
-    #[allow(dead_code)]
-    pub fn append_live_hook_view(
-        &self,
-        id: u64,
-        is_response: bool,
-        nodes: Vec<crate::hook_spec::PreviewCardNode>,
-    ) {
-        if nodes.is_empty() {
-            return;
-        }
-        self.hook_views.append_side(id, is_response, nodes);
-        self.bump();
-    }
-
-    #[allow(dead_code)]
-    pub fn clear_hook_views(&self) {
-        self.hook_views.clear();
+    fn clear_cached_detail_views(&self) -> bool {
         let mut guard = self
-            .preview_overrides
+            .inspect_results
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         let had = !guard.is_empty();
         guard.clear();
-        drop(guard);
-        if had {
-            self.preview_rev.fetch_add(1, Ordering::AcqRel);
-        }
+        had
     }
 
-    pub(crate) fn preview_overrides(&self, id: u64) -> Option<WebPreviewOverrides> {
-        self.preview_overrides
+    /// Returns cached whole-flow `inspect(ctx)` slots fetched via `/api/flows/{id}` (`wasm32` UI parity).
+    pub(crate) fn inspect_flow_scripts(
+        &self,
+        flow: &crate::session::Flow,
+    ) -> Option<crate::script_spec::ScriptInspectLookup> {
+        self.inspect_results
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .get(&id)
+            .get(&flow.id)
+            .filter(|res| !res.is_empty())
             .cloned()
+            .map(crate::script_spec::ScriptInspectLookup::Ready)
     }
 
     pub fn effective_rules_count(&self) -> usize {
@@ -789,17 +729,7 @@ impl Hub {
 
     pub fn clear_session(&self) {
         self.with_session(|session| session.clear());
-        self.hook_views.clear();
-        let had_preview = {
-            let mut guard = self
-                .preview_overrides
-                .lock()
-                .unwrap_or_else(|err| err.into_inner());
-            let had = !guard.is_empty();
-            guard.clear();
-            had
-        };
-        if had_preview {
+        if self.clear_cached_detail_views() {
             self.preview_rev.fetch_add(1, Ordering::AcqRel);
         }
         self.in_flight_details
@@ -813,17 +743,7 @@ impl Hub {
     pub fn clear_session_with_undo(&self) -> usize {
         let cleared = self.with_session(|session| session.clear_with_undo());
         if cleared > 0 {
-            self.hook_views.clear();
-            let had_preview = {
-                let mut guard = self
-                    .preview_overrides
-                    .lock()
-                    .unwrap_or_else(|err| err.into_inner());
-                let had = !guard.is_empty();
-                guard.clear();
-                had
-            };
-            if had_preview {
+            if self.clear_cached_detail_views() {
                 self.preview_rev.fetch_add(1, Ordering::AcqRel);
             }
             self.in_flight_details
@@ -871,17 +791,16 @@ impl Hub {
             (removed, keep)
         });
         if let Some(keep) = keep {
-            self.hook_views.retain_ids(&keep);
-            let preview_changed = {
+            let inspect_changed = {
                 let mut guard = self
-                    .preview_overrides
+                    .inspect_results
                     .lock()
                     .unwrap_or_else(|err| err.into_inner());
                 let before = guard.len();
                 guard.retain(|id, _| keep.contains(id));
                 guard.len() != before
             };
-            if preview_changed {
+            if inspect_changed {
                 self.preview_rev.fetch_add(1, Ordering::AcqRel);
             }
             self.bump();

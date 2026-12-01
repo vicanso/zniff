@@ -163,9 +163,9 @@ pub(crate) fn clear_shown(shown: Shown) {
     shown.request_form.set(Vec::new());
     shown.request_note.set(String::new());
     shown.response_note.set(String::new());
-    shown.hook_cards.set(Vec::new());
-    shown.req_hook_cards.set(Vec::new());
-    shown.res_hook_cards.set(Vec::new());
+    shown.inspect_overview_cards.set(Vec::new());
+    shown.inspect_req_cards.set(Vec::new());
+    shown.inspect_res_cards.set(Vec::new());
     shown.req_search.set(String::new());
     shown.res_search.set(String::new());
     reset_body_offsets(shown);

@@ -68,6 +68,7 @@ pub(crate) fn clear_script_metadata_cache() {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
+    crate::script_inspect::clear_inspect_cache();
 }
 
 /// Returns `<data_dir>/scripts`.
@@ -512,6 +513,30 @@ pub(crate) fn has_matching_interceptors(
                 script.exports.on_request
             }
         })
+}
+
+/// Hashes matched script IDs, `vars`, file size/mtime, and circuit state for cache invalidation.
+pub(crate) fn scripts_fingerprint(scripts: &[ResolvedScript]) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    scripts.len().hash(&mut hasher);
+    for script in scripts {
+        script.script_id.hash(&mut hasher);
+        script.vars.hash(&mut hasher);
+        is_circuit_tripped(&script.circuit_key).hash(&mut hasher);
+        if let Ok(meta) = fs::metadata(&script.script_path) {
+            meta.len().hash(&mut hasher);
+            let mtime_nanos = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            mtime_nanos.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }
 
 /// Writes `<data_dir>/scripts/<file_name>`, syncing `zniff-script.d.ts` and clearing circuit/cache.

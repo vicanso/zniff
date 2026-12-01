@@ -13,13 +13,13 @@ use crate::hook_spec::{
 };
 
 #[derive(Clone, Default)]
-pub(crate) struct HookViewActionCtx {
+pub(crate) struct InspectActionCtx {
     pub(crate) on_select_flow: Option<Rc<dyn Fn(u64)>>,
     pub(crate) on_set_filter: Option<Rc<dyn Fn(String)>>,
     pub(crate) on_copy: Option<Rc<dyn Fn(String)>>,
 }
 
-impl HookViewActionCtx {
+impl InspectActionCtx {
     pub(crate) fn for_inspector(
         selected: Signal<Option<u64>>,
         filter: Signal<String>,
@@ -89,7 +89,7 @@ fn callout_colors(tone: PreviewTone) -> (AdaptiveColor, AdaptiveColor, AdaptiveC
     }
 }
 
-fn copy_text_with_ctx(ctx: &HookViewActionCtx, value: &str) {
+fn copy_text_with_ctx(ctx: &InspectActionCtx, value: &str) {
     if let Some(ref on_copy) = ctx.on_copy {
         on_copy(value.to_string());
     } else {
@@ -130,7 +130,7 @@ fn action_chip_button(
         )
 }
 
-fn render_action_strip(action: &HookViewAction, ctx: &HookViewActionCtx) -> Option<AnyElement> {
+fn render_action_strip(action: &HookViewAction, ctx: &InspectActionCtx) -> Option<AnyElement> {
     if action.is_empty() {
         return None;
     }
@@ -188,7 +188,7 @@ fn render_action_strip(action: &HookViewAction, ctx: &HookViewActionCtx) -> Opti
     has_any.then(|| row.into_element())
 }
 
-fn trigger_primary_action(action: &HookViewAction, ctx: &HookViewActionCtx, copied: Signal<bool>) {
+fn trigger_primary_action(action: &HookViewAction, ctx: &InspectActionCtx, copied: Signal<bool>) {
     if let Some(ref copy_val) = action.copy_value {
         copy_text_with_ctx(ctx, copy_val);
         copied.set(true);
@@ -205,7 +205,7 @@ fn trigger_primary_action(action: &HookViewAction, ctx: &HookViewActionCtx, copi
     }
 }
 
-fn attach_action_row(content: View, action: &HookViewAction, ctx: &HookViewActionCtx) -> View {
+fn attach_action_row(content: View, action: &HookViewAction, ctx: &InspectActionCtx) -> View {
     if let Some(strip) = render_action_strip(action, ctx) {
         view()
             .w_full()
@@ -225,7 +225,7 @@ fn render_badge_node(
     tone: PreviewTone,
     label: String,
     action: HookViewAction,
-    ctx: &HookViewActionCtx,
+    ctx: &InspectActionCtx,
 ) -> AnyElement {
     if action.is_empty() {
         return view()
@@ -322,7 +322,7 @@ fn render_collapsible_node(
     title: String,
     default_open: bool,
     children: Vec<PreviewCardNode>,
-    ctx: &HookViewActionCtx,
+    ctx: &InspectActionCtx,
 ) -> AnyElement {
     let open = signal(default_open);
     let mut inner = view().w_full().p_2p5().gap_2();
@@ -376,7 +376,7 @@ fn render_collapsible_node(
         .into_element()
 }
 
-fn render_tabs_node(items: Vec<HookViewTabItem>, ctx: &HookViewActionCtx) -> AnyElement {
+fn render_tabs_node(items: Vec<HookViewTabItem>, ctx: &InspectActionCtx) -> AnyElement {
     if items.is_empty() {
         return view().into_element();
     }
@@ -384,7 +384,7 @@ fn render_tabs_node(items: Vec<HookViewTabItem>, ctx: &HookViewActionCtx) -> Any
     let total = items.len();
     let mut strip = tabs()
         .orientation(Axis::Horizontal)
-        .accessibility_label(tr_opt("脚本标签页", "Hook tabs"))
+        .accessibility_label(tr_opt("检查器标签", "Inspector tabs"))
         .flex_row()
         .flex_wrap()
         .items_center()
@@ -464,7 +464,7 @@ fn render_section_node(
     title: String,
     children: Vec<PreviewCardNode>,
     action: HookViewAction,
-    ctx: &HookViewActionCtx,
+    ctx: &InspectActionCtx,
 ) -> AnyElement {
     let mut body = view().w_full().gap_2();
     if !title.is_empty() || !action.is_empty() {
@@ -494,9 +494,9 @@ fn render_section_node(
         .into_element()
 }
 
-const HOOK_CODE_MAX_LINES: usize = 22;
+const INSPECT_CODE_MAX_LINES: usize = 22;
 
-/// Normalizes an optional Hook `<Code language="...">` hint into an editor syntax token,
+/// Normalizes an optional Inspector `<Code language="...">` hint into an editor syntax token,
 /// auto-detecting JSON when no explicit language hint is provided and returning `None`
 /// for plain text.
 pub(crate) fn resolve_code_editor_language(language: Option<&str>, code: &str) -> Option<String> {
@@ -523,21 +523,21 @@ pub(crate) fn resolve_code_editor_language(language: Option<&str>, code: &str) -
     (present::editor_language(None, code) == Some("json")).then(|| "json".to_string())
 }
 
-fn hook_code_box_height(text: &str, width: f32) -> f32 {
+fn inspect_code_box_height(text: &str, width: f32) -> f32 {
     let cols = editor_wrap_cols(width).max(1);
     let mut rows = 0usize;
     for line in text.lines() {
         rows += line.chars().count().div_ceil(cols).max(1);
-        if rows >= HOOK_CODE_MAX_LINES {
-            rows = HOOK_CODE_MAX_LINES;
+        if rows >= INSPECT_CODE_MAX_LINES {
+            rows = INSPECT_CODE_MAX_LINES;
             break;
         }
     }
-    let shown = rows.clamp(1, HOOK_CODE_MAX_LINES) as f32;
+    let shown = rows.clamp(1, INSPECT_CODE_MAX_LINES) as f32;
     shown * BODY_LINE_H + BODY_CHROME
 }
 
-fn parse_hook_code_json(editor_lang: &str, code: &str) -> Option<JsonBody> {
+fn parse_inspect_code_json(editor_lang: &str, code: &str) -> Option<JsonBody> {
     if editor_lang != "json" {
         return None;
     }
@@ -631,7 +631,7 @@ fn render_highlighted_code_editor(code: String, lang: String) -> impl IntoElemen
     let code_for_h = code.clone();
     guard_culled_pointer_events(view())
         .w_full()
-        .h(move || px(hook_code_box_height(&code_for_h, width.get())))
+        .h(move || px(inspect_code_box_height(&code_for_h, width.get())))
         .on_layout(move |bounds: &Bounds<Points>| {
             let w = bounds.size.width.0;
             if editor_wrap_cols(w) != editor_wrap_cols(width.get_untracked()) {
@@ -659,11 +659,11 @@ fn render_code_node(
     language: Option<String>,
     code: String,
     action: HookViewAction,
-    ctx: &HookViewActionCtx,
+    ctx: &InspectActionCtx,
 ) -> AnyElement {
     let lang_clean = language.as_deref().map(str::trim).filter(|s| !s.is_empty());
     if let Some(lang_token) = resolve_code_editor_language(lang_clean, &code) {
-        let json_body = parse_hook_code_json(&lang_token, &code);
+        let json_body = parse_inspect_code_json(&lang_token, &code);
         let has_json_tree = json_body.is_some();
         let tree_mode = signal(false);
         let display_label = lang_clean.unwrap_or(&lang_token).to_string();
@@ -768,7 +768,7 @@ fn render_view_box_node(
     bordered: bool,
     children: Vec<PreviewCardNode>,
     action: HookViewAction,
-    ctx: &HookViewActionCtx,
+    ctx: &InspectActionCtx,
 ) -> AnyElement {
     let mut container = view()
         .w_full()
@@ -794,7 +794,7 @@ fn render_row_node(
     justify: Option<String>,
     children: Vec<PreviewCardNode>,
     action: HookViewAction,
-    ctx: &HookViewActionCtx,
+    ctx: &InspectActionCtx,
 ) -> AnyElement {
     let mut row = view()
         .w_full()
@@ -826,7 +826,7 @@ fn render_callout_node(
     body_text: String,
     children: Vec<PreviewCardNode>,
     action: HookViewAction,
-    ctx: &HookViewActionCtx,
+    ctx: &InspectActionCtx,
 ) -> AnyElement {
     let (bg, border, fg) = callout_colors(tone);
     let mut box_view = view()
@@ -865,7 +865,7 @@ fn render_text_node(
     bold: bool,
     size: Option<TextSizeTier>,
     action: HookViewAction,
-    ctx: &HookViewActionCtx,
+    ctx: &InspectActionCtx,
 ) -> AnyElement {
     let font_sz = match size.unwrap_or(TextSizeTier::Sm) {
         TextSizeTier::Xs => scaled_px(TEXT_XS),
@@ -890,7 +890,7 @@ fn render_text_node(
     attach_action_row(view().child(el), &action, ctx).into_element()
 }
 
-pub(crate) fn render_card_node(node: PreviewCardNode, ctx: &HookViewActionCtx) -> AnyElement {
+pub(crate) fn render_card_node(node: PreviewCardNode, ctx: &InspectActionCtx) -> AnyElement {
     match node {
         PreviewCardNode::Section {
             title,
@@ -986,16 +986,16 @@ pub(crate) fn render_card_node(node: PreviewCardNode, ctx: &HookViewActionCtx) -
     }
 }
 
-/// Renders structured hook `view` / `cards` in Inspector regions without host actions.
+/// Renders structured `inspect(ctx)` view nodes in Inspector regions without host actions.
 #[allow(dead_code)]
-pub(crate) fn hook_preview_cards(cards: Signal<Vec<PreviewCardNode>>) -> impl IntoElement {
-    hook_preview_cards_with_actions(cards, HookViewActionCtx::default())
+pub(crate) fn inspect_preview_cards(cards: Signal<Vec<PreviewCardNode>>) -> impl IntoElement {
+    inspect_preview_cards_with_actions(cards, InspectActionCtx::default())
 }
 
-/// Renders structured hook `view` / `cards` with interactive Inspector actions.
-pub(crate) fn hook_preview_cards_with_actions(
+/// Renders structured `inspect(ctx)` view nodes with interactive Inspector actions.
+pub(crate) fn inspect_preview_cards_with_actions(
     cards: Signal<Vec<PreviewCardNode>>,
-    ctx: HookViewActionCtx,
+    ctx: InspectActionCtx,
 ) -> impl IntoElement {
     when(
         move || !cards.with(Vec::is_empty),

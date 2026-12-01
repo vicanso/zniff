@@ -4,8 +4,6 @@
 //! direct TCP + HTTP/1.1 connection (bypassing the zniff proxy) with bounded
 //! payloads (`<= BODY_CAP`) and per-hook timeouts, failing open on errors.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -17,15 +15,12 @@ use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
-use crate::hook_bridge::HookSessionHost;
-use crate::hook_runtime::{
-    HookPreviewInputOwned, HookRequestInputOwned, HookResponseInputOwned, ScriptRequestAction,
-    eval_preview_hook_async, eval_request_hook_async, eval_response_hook_async,
-    resolve_script_hook,
-};
-use crate::hook_spec::{HookViewAction, PreviewCardNode, PreviewTone, ScriptHookConfig};
 use crate::proxy::Hub;
-use crate::rules::{HookMode, HookSpec, HookTarget, parse_loopback_hook_url};
+use crate::rules::{HookSpec, HookTarget, parse_loopback_hook_url};
+use crate::script_runtime::{
+    RequestInterceptorState, RequestLocation, ResponseInterceptorState, ResponseLocation,
+    run_request_interceptors, run_response_interceptors,
+};
 use crate::session::{BODY_CAP, base64_decode, base64_encode};
 
 #[derive(Debug, Clone)]
@@ -237,8 +232,8 @@ fn header_pairs_json(headers: &[(String, String)]) -> Value {
     )
 }
 
-/// Runs matching request-phase `hook` specs in order, chaining mutations or
-/// returning a short-circuit `RespondWith` response, failing open if any hook fails.
+/// Runs matching request-phase `webhook` rules and then matching enabled `Interceptor`
+/// scripts (`onRequest`) in fixed ADR-0001 pipeline order, failing open on errors.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_request_hooks(
     hub: &Hub,
@@ -252,7 +247,9 @@ pub async fn run_request_hooks(
     initial_headers: &[(String, String)],
     initial_body: &[u8],
 ) -> Option<RequestHookOutcome> {
-    if !specs.iter().any(|s| s.phase.runs_request()) {
+    let has_webhook = specs.iter().any(|s| s.phase.runs_request());
+    let has_script = hub.rules_enabled() && hub.has_request_interceptors(host, initial_path);
+    if !has_webhook && !has_script {
         return None;
     }
     let mut cur_method = method.to_string();
@@ -263,9 +260,6 @@ pub async fn run_request_hooks(
     let mut changed_path = false;
     let mut changed_headers = false;
     let mut changed_body = false;
-    let mut last_comment = None;
-    let configured_hooks = hub.script_hooks();
-    let data_dir = hub.ca.dir().to_path_buf();
 
     for spec in specs.iter().filter(|s| s.phase.runs_request()) {
         match &spec.target {
@@ -300,7 +294,7 @@ pub async fn run_request_hooks(
                                     changed_headers = true;
                                 }
                                 Err(err) => {
-                                    hub.append_comment(id, &format!("[hook failed: {err}]"));
+                                    hub.append_comment(id, &format!("[webhook failed: {err}]"));
                                 }
                             }
                         }
@@ -311,117 +305,69 @@ pub async fn run_request_hooks(
                             }
                             Ok(None) => {}
                             Err(err) => {
-                                hub.append_comment(id, &format!("[hook failed: {err}]"));
+                                hub.append_comment(id, &format!("[webhook failed: {err}]"));
                             }
                         }
                         if let Some(comment) = map.get("comment").and_then(Value::as_str)
                             && !comment.trim().is_empty()
                         {
-                            last_comment = Some(comment.trim().to_string());
+                            hub.append_comment(id, comment.trim());
                         }
                     }
                     Ok(_) => {}
-                    Err(err) => hub.append_comment(id, &format!("[hook failed: {err}]")),
-                }
-            }
-            HookTarget::Script { id_or_file, vars } => {
-                let timeout_ms = spec.timeout.as_millis().max(10) as u64;
-                let resolved = match resolve_script_hook(
-                    &data_dir,
-                    &configured_hooks,
-                    id_or_file,
-                    vars,
-                    timeout_ms,
-                ) {
-                    Ok(r) => r,
-                    Err(err) => {
-                        hub.append_comment(id, &format!("[script hook failed: {err}]"));
-                        continue;
-                    }
-                };
-                let url = format!("{scheme}://{authority}{cur_path}");
-                let input = HookRequestInputOwned {
-                    flow_id: id,
-                    method: cur_method.clone(),
-                    scheme: scheme.to_string(),
-                    host: host.to_string(),
-                    url,
-                    path: cur_path.clone(),
-                    headers: cur_headers.clone(),
-                    body: cur_body.clone(),
-                };
-                match eval_request_hook_async(hub.hook_session_host(), resolved, input).await {
-                    Ok(ScriptRequestAction::Pass { comment, view }) => {
-                        if !view.is_empty() {
-                            hub.append_live_hook_view(id, false, view);
-                        }
-                        if let Some(c) = comment {
-                            last_comment = Some(c);
-                        }
-                    }
-                    Ok(ScriptRequestAction::RespondWith {
-                        status,
-                        headers,
-                        body,
-                        comment,
-                        view,
-                        res_view,
-                    }) => {
-                        if !view.is_empty() {
-                            hub.append_live_hook_view(id, false, view);
-                        }
-                        if !res_view.is_empty() {
-                            hub.append_live_hook_view(id, true, res_view);
-                        }
-                        if let Some(c) = comment.or(last_comment) {
-                            hub.append_comment(id, &c);
-                        }
-                        return Some(RequestHookOutcome::RespondWith(SyntheticHookResponse {
-                            status,
-                            headers,
-                            body,
-                        }));
-                    }
-                    Ok(ScriptRequestAction::Mutate {
-                        method: next_method,
-                        path: next_path,
-                        headers: next_headers,
-                        body: next_body,
-                        comment,
-                        view,
-                    }) => {
-                        if !view.is_empty() {
-                            hub.append_live_hook_view(id, false, view);
-                        }
-                        if let Some(m) = next_method {
-                            cur_method = m;
-                            changed_method = true;
-                        }
-                        if let Some(p) = next_path {
-                            cur_path = p;
-                            changed_path = true;
-                        }
-                        if let Some(h) = next_headers {
-                            cur_headers = h;
-                            changed_headers = true;
-                        }
-                        if let Some(b) = next_body {
-                            cur_body = b;
-                            changed_body = true;
-                        }
-                        if let Some(c) = comment {
-                            last_comment = Some(c);
-                        }
-                    }
-                    Err(err) => hub.append_comment(id, &format!("[script hook failed: {err}]")),
+                    Err(err) => hub.append_comment(id, &format!("[webhook failed: {err}]")),
                 }
             }
         }
     }
 
-    if let Some(ref comment) = last_comment {
-        hub.append_comment(id, comment);
+    if hub.rules_enabled() {
+        let state = run_request_interceptors(
+            hub.ca.dir(),
+            &hub.scripts(),
+            hub.hook_session_host(),
+            RequestLocation {
+                flow_id: id,
+                scheme,
+                host,
+                authority,
+                initial_path,
+            },
+            RequestInterceptorState {
+                method: cur_method,
+                path: cur_path,
+                headers: cur_headers,
+                body: cur_body,
+                changed_method,
+                changed_path,
+                changed_headers,
+                changed_body,
+                short_circuit: None,
+                comments: Vec::new(),
+                errors: Vec::new(),
+            },
+        )
+        .await;
+        for msg in state.comments.iter().chain(state.errors.iter()) {
+            hub.append_comment(id, msg);
+        }
+        if let Some(sc) = state.short_circuit {
+            return Some(RequestHookOutcome::RespondWith(SyntheticHookResponse {
+                status: sc.status,
+                headers: sc.headers,
+                body: sc.body,
+            }));
+        }
+        cur_method = state.method;
+        cur_path = state.path;
+        cur_headers = state.headers;
+        cur_body = state.body;
+        changed_method = state.changed_method;
+        changed_path = state.changed_path;
+        changed_headers = state.changed_headers;
+        changed_body = state.changed_body;
     }
+
     if changed_method || changed_path || changed_headers || changed_body {
         Some(RequestHookOutcome::Mutate(RequestHookMutation {
             method: changed_method.then_some(cur_method),
@@ -434,8 +380,8 @@ pub async fn run_request_hooks(
     }
 }
 
-/// Runs matching response-phase `hook` specs in order, chaining mutations and
-/// failing open (appending a flow comment) if any hook fails.
+/// Runs matching response-phase `webhook` rules and then matching enabled `Interceptor`
+/// scripts (`onResponse`) in fixed ADR-0001 pipeline order, failing open on errors.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_response_hooks(
     hub: &Hub,
@@ -447,7 +393,10 @@ pub async fn run_response_hooks(
     initial_headers: &[(String, String)],
     initial_body: &[u8],
 ) -> Option<ResponseHookMutation> {
-    if !specs.iter().any(|s| s.phase.runs_response()) {
+    let (host, path) = split_url_host_path(url);
+    let has_webhook = specs.iter().any(|s| s.phase.runs_response());
+    let has_script = hub.rules_enabled() && hub.has_response_interceptors(&host, &path);
+    if !has_webhook && !has_script {
         return None;
     }
     let mut cur_status = initial_status;
@@ -456,10 +405,6 @@ pub async fn run_response_hooks(
     let mut changed_status = false;
     let mut changed_headers = false;
     let mut changed_body = false;
-    let mut last_comment = None;
-    let configured_hooks = hub.script_hooks();
-    let data_dir = hub.ca.dir().to_path_buf();
-    let (host, path) = split_url_host_path(url);
 
     for spec in specs.iter().filter(|s| s.phase.runs_response()) {
         match &spec.target {
@@ -493,7 +438,7 @@ pub async fn run_response_hooks(
                                     changed_headers = true;
                                 }
                                 Err(err) => {
-                                    hub.append_comment(id, &format!("[hook failed: {err}]"));
+                                    hub.append_comment(id, &format!("[webhook failed: {err}]"));
                                 }
                             }
                         }
@@ -504,74 +449,57 @@ pub async fn run_response_hooks(
                             }
                             Ok(None) => {}
                             Err(err) => {
-                                hub.append_comment(id, &format!("[hook failed: {err}]"));
+                                hub.append_comment(id, &format!("[webhook failed: {err}]"));
                             }
                         }
                         if let Some(comment) = map.get("comment").and_then(Value::as_str)
                             && !comment.trim().is_empty()
                         {
-                            last_comment = Some(comment.trim().to_string());
+                            hub.append_comment(id, comment.trim());
                         }
                     }
                     Ok(_) => {}
-                    Err(err) => hub.append_comment(id, &format!("[hook failed: {err}]")),
-                }
-            }
-            HookTarget::Script { id_or_file, vars } => {
-                let timeout_ms = spec.timeout.as_millis().max(10) as u64;
-                let resolved = match resolve_script_hook(
-                    &data_dir,
-                    &configured_hooks,
-                    id_or_file,
-                    vars,
-                    timeout_ms,
-                ) {
-                    Ok(r) => r,
-                    Err(err) => {
-                        hub.append_comment(id, &format!("[script hook failed: {err}]"));
-                        continue;
-                    }
-                };
-                let input = HookResponseInputOwned {
-                    flow_id: id,
-                    method: method.to_string(),
-                    host: host.clone(),
-                    path: path.clone(),
-                    url: url.to_string(),
-                    status: cur_status,
-                    headers: cur_headers.clone(),
-                    body: cur_body.clone(),
-                };
-                match eval_response_hook_async(hub.hook_session_host(), resolved, input).await {
-                    Ok(res) => {
-                        if !res.view.is_empty() {
-                            hub.append_live_hook_view(id, true, res.view);
-                        }
-                        if let Some(code) = res.status {
-                            cur_status = code;
-                            changed_status = true;
-                        }
-                        if let Some(hdrs) = res.headers {
-                            cur_headers = hdrs;
-                            changed_headers = true;
-                        }
-                        if let Some(body) = res.body {
-                            cur_body = body;
-                            changed_body = true;
-                        }
-                        if let Some(c) = res.comment {
-                            last_comment = Some(c);
-                        }
-                    }
-                    Err(err) => hub.append_comment(id, &format!("[script hook failed: {err}]")),
+                    Err(err) => hub.append_comment(id, &format!("[webhook failed: {err}]")),
                 }
             }
         }
     }
 
-    if let Some(ref comment) = last_comment {
-        hub.append_comment(id, comment);
+    if hub.rules_enabled() {
+        let state = run_response_interceptors(
+            hub.ca.dir(),
+            &hub.scripts(),
+            hub.hook_session_host(),
+            ResponseLocation {
+                flow_id: id,
+                method,
+                host: &host,
+                path: &path,
+                url,
+            },
+            ResponseInterceptorState {
+                status: cur_status,
+                headers: cur_headers,
+                body: cur_body,
+                changed_status,
+                changed_headers,
+                changed_body,
+                comments: Vec::new(),
+                errors: Vec::new(),
+            },
+        )
+        .await;
+        for msg in state.comments.iter().chain(state.errors.iter()) {
+            hub.append_comment(id, msg);
+        }
+        cur_status = state.status;
+        cur_headers = state.headers;
+        cur_body = state.body;
+        changed_status = state.changed_status;
+        changed_headers = state.changed_headers;
+        changed_body = state.changed_body;
     }
+
     if changed_status || changed_headers || changed_body {
         Some(ResponseHookMutation {
             status: changed_status.then_some(cur_status),
@@ -583,7 +511,7 @@ pub async fn run_response_hooks(
     }
 }
 
-fn split_url_host_path(url: &str) -> (String, String) {
+pub(crate) fn split_url_host_path(url: &str) -> (String, String) {
     let rest = url.split_once("://").map(|(_, after)| after).unwrap_or(url);
     match rest.find(['/', '?']) {
         Some(idx) => {
@@ -600,511 +528,6 @@ fn split_url_host_path(url: &str) -> (String, String) {
             (host.to_string(), "/".to_string())
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PreviewHookResult {
-    pub body: Vec<u8>,
-    pub content_type: Option<String>,
-    pub note: Option<String>,
-    pub cards: Vec<PreviewCardNode>,
-    pub side_cards: Vec<PreviewCardNode>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PreviewLookup {
-    Pending,
-    Ready(Option<PreviewHookResult>),
-}
-
-const PREVIEW_CACHE_CAP: usize = 64;
-
-type PreviewCacheKey = (u64, bool, u64, usize);
-
-fn preview_cache() -> &'static Mutex<Vec<(PreviewCacheKey, PreviewLookup)>> {
-    static CACHE: OnceLock<Mutex<Vec<(PreviewCacheKey, PreviewLookup)>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-pub(crate) fn clear_preview_cache() {
-    preview_cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-}
-
-pub(crate) struct PreviewSpawnInput {
-    pub cache_key: PreviewCacheKey,
-    pub specs: Vec<HookSpec>,
-    pub flow_id: u64,
-    pub is_response: bool,
-    pub method: String,
-    pub host: String,
-    pub path: String,
-    pub url: String,
-    pub status: Option<u16>,
-    pub req_headers: Vec<(String, String)>,
-    pub req_body: Vec<u8>,
-    pub res_headers: Vec<(String, String)>,
-    pub res_body: Vec<u8>,
-    pub data_dir: PathBuf,
-    pub configured_hooks: Vec<ScriptHookConfig>,
-    pub host_session: HookSessionHost,
-}
-
-fn preview_runtime() -> Option<&'static tokio::runtime::Runtime> {
-    static RT: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
-    RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .thread_name("zniff-hook-preview")
-            .enable_all()
-            .build()
-            .ok()
-    })
-    .as_ref()
-}
-
-fn parse_preview_body_override(
-    map: &serde_json::Map<String, Value>,
-) -> Result<(Option<Vec<u8>>, Option<String>)> {
-    let explicit_ct = map
-        .get("content_type")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    if let Some(b64) = map.get("body_b64").and_then(Value::as_str) {
-        let decoded = base64_decode(b64).context("invalid base64 in body_b64")?;
-        if decoded.len() > BODY_CAP {
-            anyhow::bail!("hook body_b64 exceeds 1 MB limit");
-        }
-        return Ok((Some(decoded), explicit_ct));
-    }
-    if let Some(body_val) = map.get("body") {
-        if let Some(text) = body_val.as_str() {
-            let bytes = text.as_bytes().to_vec();
-            if bytes.len() > BODY_CAP {
-                anyhow::bail!("hook body exceeds 1 MB limit");
-            }
-            return Ok((Some(bytes), explicit_ct));
-        }
-        if body_val.is_object() || body_val.is_array() {
-            let bytes = serde_json::to_vec_pretty(body_val).context("serialize JSON body")?;
-            if bytes.len() > BODY_CAP {
-                anyhow::bail!("hook body exceeds 1 MB limit");
-            }
-            return Ok((
-                Some(bytes),
-                explicit_ct.or_else(|| Some("application/json".to_string())),
-            ));
-        }
-    }
-    Ok((None, explicit_ct))
-}
-
-pub(crate) struct PreviewScriptEnv<'a> {
-    pub data_dir: &'a Path,
-    pub configured_hooks: &'a [ScriptHookConfig],
-    pub host_session: &'a HookSessionHost,
-    pub host: &'a str,
-    pub path: &'a str,
-    pub req_headers: &'a [(String, String)],
-    pub req_body: &'a [u8],
-    pub res_headers: &'a [(String, String)],
-    pub res_body: &'a [u8],
-}
-
-fn preview_hook_error_card(id_or_file: &str, err: String) -> PreviewCardNode {
-    PreviewCardNode::Section {
-        title: format!("Script hook error ({id_or_file})"),
-        children: vec![PreviewCardNode::Callout {
-            tone: PreviewTone::Danger,
-            title: Some("onPreview failed".to_string()),
-            text: err,
-            children: Vec::new(),
-            action: HookViewAction::default(),
-        }],
-        action: HookViewAction::default(),
-    }
-}
-
-struct PreviewAccum {
-    body: Vec<u8>,
-    changed_body: bool,
-    ct: Option<String>,
-    note: Option<String>,
-    cards: Vec<PreviewCardNode>,
-    side_cards: Vec<PreviewCardNode>,
-}
-
-impl PreviewAccum {
-    fn push_card(&mut self, card: PreviewCardNode, is_side: bool) {
-        let target = if is_side {
-            &mut self.side_cards
-        } else {
-            &mut self.cards
-        };
-        if !target.contains(&card) {
-            target.push(card);
-        }
-    }
-
-    fn push_script_error(&mut self, id_or_file: &str, err: String) {
-        self.push_card(preview_hook_error_card(id_or_file, err), true);
-    }
-}
-
-struct PreviewCallMeta<'a> {
-    id: u64,
-    is_response: bool,
-    method: &'a str,
-    url: &'a str,
-    status: Option<u16>,
-    headers: &'a [(String, String)],
-}
-
-async fn run_http_preview_step(
-    acc: &mut PreviewAccum,
-    spec: &HookSpec,
-    hook_url: &str,
-    meta: &PreviewCallMeta<'_>,
-) {
-    let payload = json!({
-        "id": meta.id,
-        "phase": if meta.is_response { "res" } else { "req" },
-        "mode": "preview",
-        "method": meta.method,
-        "url": meta.url,
-        "status": meta.status,
-        "headers": meta.headers.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),
-        "body_b64": base64_encode(&acc.body),
-    });
-    let Ok(bytes) = serde_json::to_vec(&payload) else {
-        return;
-    };
-    if let Ok(Some(Value::Object(map))) = post_hook_json(hook_url, bytes, spec.timeout).await {
-        if let Ok((Some(next_body), next_ct)) = parse_preview_body_override(&map) {
-            acc.body = next_body;
-            if next_ct.is_some() {
-                acc.ct = next_ct;
-            }
-            acc.changed_body = true;
-        }
-        if let Some(note) = map
-            .get("note")
-            .or_else(|| map.get("comment"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            acc.note = Some(note.to_string());
-        }
-    }
-}
-
-async fn run_script_preview_step(
-    acc: &mut PreviewAccum,
-    env: &PreviewScriptEnv<'_>,
-    id_or_file: &str,
-    vars: &std::collections::BTreeMap<String, String>,
-    timeout_ms: u64,
-    meta: &PreviewCallMeta<'_>,
-) {
-    let resolved = match resolve_script_hook(
-        env.data_dir,
-        env.configured_hooks,
-        id_or_file,
-        vars,
-        timeout_ms,
-    ) {
-        Ok(r) => r,
-        Err(err) => {
-            acc.push_script_error(id_or_file, err);
-            return;
-        }
-    };
-    let input = HookPreviewInputOwned {
-        flow_id: meta.id,
-        is_response: meta.is_response,
-        method: meta.method.to_string(),
-        host: env.host.to_string(),
-        path: env.path.to_string(),
-        url: meta.url.to_string(),
-        status: meta.status,
-        req_headers: env.req_headers.to_vec(),
-        req_body: if meta.is_response {
-            env.req_body.to_vec()
-        } else {
-            acc.body.clone()
-        },
-        res_headers: env.res_headers.to_vec(),
-        res_body: if meta.is_response {
-            acc.body.clone()
-        } else {
-            env.res_body.to_vec()
-        },
-    };
-    match eval_preview_hook_async(env.host_session.clone(), resolved, input).await {
-        Ok(res) => {
-            if let Some(next_body) = res.side.body {
-                acc.body = next_body;
-                acc.changed_body = true;
-            }
-            if let Some(next_ct) = res.side.content_type {
-                acc.ct = Some(next_ct);
-            }
-            if let Some(note) = res.side.note {
-                acc.note = Some(note);
-            }
-            for card in res.cards {
-                acc.push_card(card, false);
-            }
-            for card in res.side.view {
-                acc.push_card(card, true);
-            }
-        }
-        Err(err) => acc.push_script_error(id_or_file, err),
-    }
-}
-
-/// Runs all matching read-only `mode=preview` hooks sequentially without mutating proxied traffic.
-pub(crate) async fn run_preview_hooks(
-    specs: &[HookSpec],
-    id: u64,
-    is_response: bool,
-    method: &str,
-    url: &str,
-    status: Option<u16>,
-    headers: &[(String, String)],
-    body: &[u8],
-    script_env: Option<PreviewScriptEnv<'_>>,
-) -> Option<PreviewHookResult> {
-    let mut acc = PreviewAccum {
-        body: body.to_vec(),
-        changed_body: false,
-        ct: None,
-        note: None,
-        cards: Vec::new(),
-        side_cards: Vec::new(),
-    };
-    let meta = PreviewCallMeta {
-        id,
-        is_response,
-        method,
-        url,
-        status,
-        headers,
-    };
-
-    for spec in specs {
-        if spec.mode != HookMode::Preview {
-            continue;
-        }
-        let phase_ok = if is_response {
-            spec.phase.runs_response()
-        } else {
-            spec.phase.runs_request()
-        };
-        if !phase_ok {
-            continue;
-        }
-        match &spec.target {
-            HookTarget::Http(hook_url) => {
-                run_http_preview_step(&mut acc, spec, hook_url, &meta).await;
-            }
-            HookTarget::Script { id_or_file, vars } => {
-                let Some(ref env) = script_env else {
-                    continue;
-                };
-                let timeout_ms = spec.timeout.as_millis().max(200) as u64;
-                run_script_preview_step(&mut acc, env, id_or_file, vars, timeout_ms, &meta).await;
-            }
-        }
-    }
-
-    if acc.changed_body || acc.note.is_some() || !acc.cards.is_empty() || !acc.side_cards.is_empty()
-    {
-        Some(PreviewHookResult {
-            body: if acc.changed_body {
-                acc.body
-            } else {
-                Vec::new()
-            },
-            content_type: acc.ct,
-            note: acc.note,
-            cards: acc.cards,
-            side_cards: acc.side_cards,
-        })
-    } else {
-        None
-    }
-}
-
-async fn resolve_preview_for_web(input: Option<PreviewSpawnInput>) -> Option<PreviewHookResult> {
-    let input = input?;
-    let cache_key = input.cache_key;
-    {
-        let cache = preview_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, PreviewLookup::Ready(res))) = cache.iter().find(|(k, _)| *k == cache_key) {
-            return res.clone();
-        }
-    }
-    let headers = if input.is_response {
-        &input.res_headers
-    } else {
-        &input.req_headers
-    };
-    let body = if input.is_response {
-        &input.res_body
-    } else {
-        &input.req_body
-    };
-    let env = PreviewScriptEnv {
-        data_dir: &input.data_dir,
-        configured_hooks: &input.configured_hooks,
-        host_session: &input.host_session,
-        host: &input.host,
-        path: &input.path,
-        req_headers: &input.req_headers,
-        req_body: &input.req_body,
-        res_headers: &input.res_headers,
-        res_body: &input.res_body,
-    };
-    let result = run_preview_hooks(
-        &input.specs,
-        input.flow_id,
-        input.is_response,
-        &input.method,
-        &input.url,
-        input.status,
-        headers,
-        body,
-        Some(env),
-    )
-    .await;
-    {
-        let mut cache = preview_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, entry)) = cache.iter_mut().find(|(k, _)| *k == cache_key) {
-            *entry = PreviewLookup::Ready(result.clone());
-        } else {
-            if cache.len() >= PREVIEW_CACHE_CAP {
-                cache.remove(0);
-            }
-            cache.push((cache_key, PreviewLookup::Ready(result.clone())));
-        }
-    }
-    result
-}
-
-fn preview_side_to_json(res: &PreviewHookResult) -> Value {
-    let body_b64 = (!res.body.is_empty()).then(|| base64_encode(&res.body));
-    json!({
-        "body_b64": body_b64,
-        "content_type": res.content_type,
-        "note": res.note,
-        "cards": res.side_cards,
-    })
-}
-
-/// Computes live stage views and preview hook overrides for `/api/flows/{id}` (`zniff --web`).
-pub(crate) async fn web_flow_hook_json(hub: &Hub, flow: &crate::session::Flow) -> Value {
-    let views = hub.live_hook_views(flow.id);
-    let req_input = hub.preview_spawn_input(flow, false);
-    let res_input = hub.preview_spawn_input(flow, true);
-    let (req_res, res_res) = tokio::join!(
-        resolve_preview_for_web(req_input),
-        resolve_preview_for_web(res_input)
-    );
-    let mut overview = Vec::new();
-    for card in req_res
-        .iter()
-        .flat_map(|r| r.cards.iter())
-        .chain(res_res.iter().flat_map(|r| r.cards.iter()))
-    {
-        if !overview.contains(card) {
-            overview.push(card.clone());
-        }
-    }
-    json!({
-        "views": views,
-        "preview": {
-            "pending": false,
-            "overview": overview,
-            "req": req_res.as_ref().map(preview_side_to_json),
-            "res": res_res.as_ref().map(preview_side_to_json),
-        }
-    })
-}
-
-/// Looks up cached preview-hook output or spawns a background request on the preview runtime.
-pub(crate) fn lookup_or_spawn_preview(
-    input: PreviewSpawnInput,
-    on_done: impl FnOnce() + Send + 'static,
-) -> PreviewLookup {
-    let cache_key = input.cache_key;
-    {
-        let mut cache = preview_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, entry)) = cache.iter().find(|(k, _)| *k == cache_key) {
-            return entry.clone();
-        }
-        if cache.len() >= PREVIEW_CACHE_CAP {
-            cache.remove(0);
-        }
-        cache.push((cache_key, PreviewLookup::Pending));
-    }
-
-    let Some(rt) = preview_runtime() else {
-        return PreviewLookup::Ready(None);
-    };
-    rt.spawn(async move {
-        let headers = if input.is_response {
-            &input.res_headers
-        } else {
-            &input.req_headers
-        };
-        let body = if input.is_response {
-            &input.res_body
-        } else {
-            &input.req_body
-        };
-        let env = PreviewScriptEnv {
-            data_dir: &input.data_dir,
-            configured_hooks: &input.configured_hooks,
-            host_session: &input.host_session,
-            host: &input.host,
-            path: &input.path,
-            req_headers: &input.req_headers,
-            req_body: &input.req_body,
-            res_headers: &input.res_headers,
-            res_body: &input.res_body,
-        };
-        let result = run_preview_hooks(
-            &input.specs,
-            input.flow_id,
-            input.is_response,
-            &input.method,
-            &input.url,
-            input.status,
-            headers,
-            body,
-            Some(env),
-        )
-        .await;
-        {
-            let mut cache = preview_cache().lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((_, entry)) = cache.iter_mut().find(|(k, _)| *k == cache_key) {
-                *entry = PreviewLookup::Ready(result);
-            } else {
-                if cache.len() >= PREVIEW_CACHE_CAP {
-                    cache.remove(0);
-                }
-                cache.push((cache_key, PreviewLookup::Ready(result)));
-            }
-        }
-        on_done();
-    });
-    PreviewLookup::Pending
 }
 
 #[cfg(test)]
@@ -1129,186 +552,5 @@ mod tests {
         assert_eq!(ep3.path_and_query, "/hook");
 
         assert!(parse_endpoint("http://api.vicanso.dev/hook").is_err());
-    }
-
-    #[tokio::test]
-    async fn preview_hook_decodes_json_object_without_mutating_origin() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            if let Ok((mut stream, _)) = listener.accept().await {
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf).await;
-                let resp_body =
-                    r#"{"body":{"decrypted":true,"host":"api.vicanso.dev"},"note":"AES-256-GCM"}"#;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    resp_body.len(),
-                    resp_body
-                );
-                let _ = stream.write_all(resp.as_bytes()).await;
-            }
-        });
-
-        let spec = HookSpec {
-            target: HookTarget::Http(format!("http://127.0.0.1:{port}/preview")),
-            phase: crate::rules::HookPhase::Response,
-            mode: HookMode::Preview,
-            timeout: Duration::from_secs(2),
-        };
-        let decoded = run_preview_hooks(
-            &[spec],
-            7,
-            true,
-            "POST",
-            "https://api.vicanso.dev/v1/secret",
-            Some(200),
-            &[("Content-Type".into(), "application/octet-stream".into())],
-            b"\x01\x02\x03ciphertext",
-            None,
-        )
-        .await
-        .expect("preview hook should return decoded body");
-        assert_eq!(decoded.content_type.as_deref(), Some("application/json"));
-        assert_eq!(decoded.note.as_deref(), Some("AES-256-GCM"));
-        let parsed: Value = serde_json::from_slice(&decoded.body).unwrap();
-        assert_eq!(parsed["decrypted"], true);
-        assert_eq!(parsed["host"], "api.vicanso.dev");
-    }
-
-    #[tokio::test]
-    async fn preview_script_hook_error_surfaces_danger_callout_card() {
-        use std::collections::BTreeMap;
-        use std::sync::Arc;
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        struct TempCleanup(std::path::PathBuf);
-        impl Drop for TempCleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "zniff-webhook-preview-err-{}-{nanos}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let _cleanup = TempCleanup(dir.clone());
-
-        let ca = Arc::new(crate::ca::Ca::open(&dir).unwrap());
-        let hub = Arc::new(Hub::new(ca).unwrap());
-        crate::hook_store::save_script_hook_file(
-            &dir,
-            "broken-preview.tsx",
-            r#"export function onPreview() { throw new Error("boom from preview"); }"#,
-        )
-        .unwrap();
-        let configured = vec![ScriptHookConfig {
-            id: "broken-preview".into(),
-            name: "Broken Preview".into(),
-            script: "broken-preview.tsx".into(),
-            stages: vec![crate::hook_spec::HookStage::Preview],
-            timeout_ms: 500,
-            vars: BTreeMap::new(),
-        }];
-        let host_session = hub.hook_session_host();
-
-        let check_err = |res: PreviewHookResult, needle: &str| {
-            assert!(res.body.is_empty(), "error card must not mutate body");
-            assert_eq!(res.side_cards.len(), 1);
-            let PreviewCardNode::Section {
-                title, children, ..
-            } = &res.side_cards[0]
-            else {
-                panic!("expected Section error card, got {:?}", res.side_cards);
-            };
-            assert!(title.starts_with("Script hook error ("), "title={title}");
-            assert!(matches!(
-                &children[0],
-                PreviewCardNode::Callout {
-                    tone: PreviewTone::Danger,
-                    text,
-                    ..
-                } if text.contains(needle)
-            ));
-        };
-
-        let missing_spec = HookSpec {
-            target: HookTarget::Script {
-                id_or_file: "missing-hook.tsx".into(),
-                vars: BTreeMap::new(),
-            },
-            phase: crate::rules::HookPhase::Response,
-            mode: HookMode::Preview,
-            timeout: Duration::from_secs(1),
-        };
-        let env = PreviewScriptEnv {
-            data_dir: &dir,
-            configured_hooks: &configured,
-            host_session: &host_session,
-            host: "api.vicanso.dev",
-            path: "/v1/secret",
-            req_headers: &[],
-            req_body: &[],
-            res_headers: &[],
-            res_body: b"cipher",
-        };
-        let missing_res = run_preview_hooks(
-            &[missing_spec],
-            1,
-            true,
-            "GET",
-            "https://api.vicanso.dev/v1/secret",
-            Some(200),
-            &[],
-            b"cipher",
-            Some(env),
-        )
-        .await
-        .expect("missing preview hook should emit danger card");
-        check_err(missing_res, "missing-hook");
-
-        let broken_spec = HookSpec {
-            target: HookTarget::Script {
-                id_or_file: "broken-preview.tsx".into(),
-                vars: BTreeMap::new(),
-            },
-            phase: crate::rules::HookPhase::Response,
-            mode: HookMode::Preview,
-            timeout: Duration::from_secs(1),
-        };
-        let env2 = PreviewScriptEnv {
-            data_dir: &dir,
-            configured_hooks: &configured,
-            host_session: &host_session,
-            host: "api.vicanso.dev",
-            path: "/v1/secret",
-            req_headers: &[],
-            req_body: &[],
-            res_headers: &[],
-            res_body: b"cipher",
-        };
-        let thrown_res = run_preview_hooks(
-            &[broken_spec],
-            2,
-            true,
-            "GET",
-            "https://api.vicanso.dev/v1/secret",
-            Some(200),
-            &[],
-            b"cipher",
-            Some(env2),
-        )
-        .await
-        .expect("throwing preview hook should emit danger card");
-        check_err(thrown_res, "boom from preview");
     }
 }

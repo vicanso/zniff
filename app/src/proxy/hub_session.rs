@@ -445,75 +445,120 @@ impl Hub {
         self.set_response(id, status, headers, None);
     }
 
-    pub(crate) fn preview_spawn_input(
+    fn flow_inspect_wire_hash(flow: &crate::session::Flow) -> u64 {
+        use std::hash::{Hash, Hasher};
+
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        flow.id.hash(&mut hasher);
+        flow.protocol.label().hash(&mut hasher);
+        flow.method.hash(&mut hasher);
+        flow.url.hash(&mut hasher);
+        flow.host.hash(&mut hasher);
+        flow.path.hash(&mut hasher);
+        flow.status.hash(&mut hasher);
+        flow.error.hash(&mut hasher);
+        flow.finished_at.is_some().hash(&mut hasher);
+        flow.request_headers.hash(&mut hasher);
+        flow.request_bytes.hash(&mut hasher);
+        flow.request_body.hash(&mut hasher);
+        flow.request_spill
+            .map(|s| (s.segment_id, s.offset, s.len))
+            .hash(&mut hasher);
+        flow.response_headers.hash(&mut hasher);
+        flow.response_bytes.hash(&mut hasher);
+        flow.response_body.hash(&mut hasher);
+        flow.response_spill
+            .map(|s| (s.segment_id, s.offset, s.len))
+            .hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn hydrate_inspect_input(
         &self,
         flow: &crate::session::Flow,
-        is_response: bool,
-    ) -> Option<crate::webhook::PreviewSpawnInput> {
-        if !self.rules_enabled() {
-            return None;
-        }
-        let body = if is_response {
-            &flow.response_body
-        } else {
-            &flow.request_body
+    ) -> crate::script_action::ScriptInspectInput {
+        let read_side = |inline: &[u8], spill: Option<crate::session::SpillRef>, dir: Direction| {
+            if !inline.is_empty() || spill.is_none() {
+                return inline.to_vec();
+            }
+            let plan = self.with_session(|s| s.plan_body_read(flow.id, dir));
+            plan.map_or_else(Vec::new, |p| p.finish())
         };
-        let ops = crate::present::graphql_operations(&flow.path, &flow.request_body);
-        let specs = {
-            let guard = self.rules.lock().unwrap_or_else(|err| err.into_inner());
-            rules::preview_hooks_with_ops(&guard, &flow.host, &flow.path, &ops, is_response)
-        };
-        if specs.is_empty() {
-            return None;
-        }
-        let has_script = specs
-            .iter()
-            .any(|s| matches!(s.target, rules::HookTarget::Script { .. }));
-        let skip_empty = if is_response {
-            body.is_empty()
-                && (!has_script || (flow.status.is_none() && flow.response_headers.is_empty()))
-        } else {
-            body.is_empty() && (!has_script || flow.request_headers.is_empty())
-        };
-        if skip_empty {
-            return None;
-        }
-        let rev = self.rules_revision();
-        Some(crate::webhook::PreviewSpawnInput {
-            cache_key: (flow.id, is_response, rev, body.len()),
-            specs,
+        let req_body = read_side(&flow.request_body, flow.request_spill, Direction::Request);
+        let res_body = read_side(
+            &flow.response_body,
+            flow.response_spill,
+            Direction::Response,
+        );
+        crate::script_action::ScriptInspectInput {
             flow_id: flow.id,
-            is_response,
+            protocol: flow.protocol.label().to_string(),
             method: flow.method.clone(),
             host: flow.host.clone(),
             path: flow.path.clone(),
             url: flow.url.clone(),
             status: flow.status,
+            error: flow.error.clone(),
+            elapsed_ms: flow.elapsed_ms(),
             req_headers: flow.request_headers.clone(),
-            req_body: flow.request_body.clone(),
+            req_body,
             res_headers: flow.response_headers.clone(),
-            res_body: flow.response_body.clone(),
-            data_dir: self.ca.dir().to_path_buf(),
-            configured_hooks: self.script_hooks(),
-            host_session: self.hook_session_host(),
-        })
+            res_body,
+        }
     }
 
+    /// Evaluates or fetches cached whole-flow `inspect(ctx)` slots for `flow` (desktop UI).
+    /// Runs read-only independently of `rules_enabled` (including offline & imported HAR flows).
     #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-    pub(crate) fn preview_hook_body(
+    pub(crate) fn inspect_flow_scripts(
         &self,
         flow: &crate::session::Flow,
-        is_response: bool,
-    ) -> Option<crate::webhook::PreviewLookup> {
-        let input = self.preview_spawn_input(flow, is_response)?;
+    ) -> Option<crate::script_spec::ScriptInspectLookup> {
+        let configured = self.scripts();
+        let target = crate::script_inspect::InspectFlowTarget {
+            flow_id: flow.id,
+            wire_hash: Self::flow_inspect_wire_hash(flow),
+            host: &flow.host,
+            path: &flow.path,
+        };
         let gen_arc = Arc::clone(&self.generation);
         let preview_rev_arc = Arc::clone(&self.preview_rev);
         let tx = self.state_tx.clone();
-        Some(crate::webhook::lookup_or_spawn_preview(input, move || {
-            preview_rev_arc.fetch_add(1, Ordering::AcqRel);
-            gen_arc.fetch_add(1, Ordering::Relaxed);
-            tx.send_modify(|v| *v = v.wrapping_add(1));
-        }))
+        crate::script_inspect::inspect_flow_lookup(
+            self.ca.dir(),
+            &configured,
+            self.hook_session_host(),
+            target,
+            || self.hydrate_inspect_input(flow),
+            move || {
+                preview_rev_arc.fetch_add(1, Ordering::AcqRel);
+                gen_arc.fetch_add(1, Ordering::Relaxed);
+                tx.send_modify(|v| *v = v.wrapping_add(1));
+            },
+        )
+    }
+
+    /// Evaluates or fetches cached whole-flow `inspect(ctx)` slots for `/api/flows/{id}` (`--web`).
+    /// Runs read-only independently of `rules_enabled`.
+    pub(crate) async fn inspect_flow_for_web(
+        &self,
+        flow: &crate::session::Flow,
+    ) -> Option<crate::script_spec::ScriptInspectResult> {
+        let configured = self.scripts();
+        let target = crate::script_inspect::InspectFlowTarget {
+            flow_id: flow.id,
+            wire_hash: Self::flow_inspect_wire_hash(flow),
+            host: &flow.host,
+            path: &flow.path,
+        };
+        crate::script_inspect::inspect_flow_async(
+            self.ca.dir(),
+            &configured,
+            self.hook_session_host(),
+            target,
+            || self.hydrate_inspect_input(flow),
+        )
+        .await
     }
 
     #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
@@ -693,14 +738,14 @@ impl Hub {
 
     pub fn clear_session(&self) {
         self.with_session(|session| session.clear());
-        self.hook_views.clear();
+        crate::script_inspect::clear_inspect_cache();
         self.touch();
     }
 
     pub fn clear_session_with_undo(&self) -> usize {
         let cleared = self.with_session(|session| session.clear_with_undo());
         if cleared > 0 {
-            self.hook_views.clear();
+            crate::script_inspect::clear_inspect_cache();
             self.touch();
         }
         cleared
@@ -719,14 +764,8 @@ impl Hub {
     }
 
     pub fn clear_unpinned(&self) -> usize {
-        let (removed, keep) = self.with_session(|session| {
-            let removed = session.clear_unpinned();
-            let keep: Option<std::collections::HashSet<u64>> =
-                (removed > 0).then(|| session.iter().map(|f| f.id).collect());
-            (removed, keep)
-        });
-        if let Some(keep) = keep {
-            self.hook_views.retain_ids(&keep);
+        let removed = self.with_session(|session| session.clear_unpinned());
+        if removed > 0 {
             self.touch();
         }
         removed

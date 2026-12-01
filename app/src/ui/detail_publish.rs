@@ -37,117 +37,58 @@ pub(crate) fn effective_body_bytes(raw_len: usize, flow_bytes: usize, truncated:
 }
 
 #[derive(Default)]
-struct PreviewHookOverride {
+struct ProtoBodyOverride {
     body: Option<Vec<u8>>,
     content_type: Option<String>,
     note: Option<String>,
-    overview_cards: Vec<crate::hook_spec::PreviewCardNode>,
-    side_cards: Vec<crate::hook_spec::PreviewCardNode>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn resolve_preview_hook_override(
+fn resolve_proto_override(
     hub: &Hub,
     flow: &session::Flow,
     is_response: bool,
     pretty: bool,
     lang: Lang,
-) -> PreviewHookOverride {
+) -> ProtoBodyOverride {
     if !pretty {
-        return PreviewHookOverride::default();
+        return ProtoBodyOverride::default();
     }
-    match hub.preview_hook_body(flow, is_response) {
-        Some(crate::webhook::PreviewLookup::Ready(Some(res))) => {
-            let label = match res.note {
-                Some(ref detail) => format!(
-                    "{} · {detail}",
-                    t(lang, "hook 预览解码", "Decoded by hook preview")
-                ),
-                None => t(lang, "hook 预览解码", "Decoded by hook preview").to_string(),
-            };
-            let body = (!res.body.is_empty()).then_some(res.body);
-            let note_out = if res.note.is_some() || body.is_some() {
-                Some(label)
-            } else {
-                None
-            };
-            PreviewHookOverride {
-                body,
-                content_type: res.content_type,
-                note: note_out,
-                overview_cards: res.cards,
-                side_cards: res.side_cards,
-            }
-        }
-        Some(crate::webhook::PreviewLookup::Pending) => PreviewHookOverride {
-            note: Some(
-                t(
-                    lang,
-                    "正在执行 hook 预览解码…",
-                    "Running hook preview decode…",
-                )
-                .to_string(),
-            ),
-            ..Default::default()
-        },
-        _ => {
-            if let Some(decoded) = hub.decode_proto_body(flow, is_response) {
-                let label = format!(
-                    "{} · {}",
-                    t(lang, ".proto 解码", "Decoded via .proto"),
-                    decoded.message_name
-                );
-                return PreviewHookOverride {
-                    body: Some(decoded.json_bytes),
-                    content_type: Some("application/json".to_string()),
-                    note: Some(label),
-                    ..Default::default()
-                };
-            }
-            PreviewHookOverride::default()
-        }
+    if let Some(decoded) = hub.decode_proto_body(flow, is_response) {
+        let label = format!(
+            "{} · {}",
+            t(lang, ".proto 解码", "Decoded via .proto"),
+            decoded.message_name
+        );
+        return ProtoBodyOverride {
+            body: Some(decoded.json_bytes),
+            content_type: Some("application/json".to_string()),
+            note: Some(label),
+        };
     }
+    ProtoBodyOverride::default()
 }
 
 #[cfg(target_arch = "wasm32")]
-fn resolve_preview_hook_override(
+fn resolve_proto_override(
+    _hub: &Hub,
+    _flow: &session::Flow,
+    _is_response: bool,
+    _pretty: bool,
+    _lang: Lang,
+) -> ProtoBodyOverride {
+    ProtoBodyOverride::default()
+}
+
+fn resolve_inspect_slots(
     hub: &Hub,
     flow: &session::Flow,
-    is_response: bool,
-    pretty: bool,
-    lang: Lang,
-) -> PreviewHookOverride {
-    if !pretty {
-        return PreviewHookOverride::default();
-    }
-    let Some(ov) = hub.preview_overrides(flow.id) else {
-        return PreviewHookOverride::default();
-    };
-    let overview_cards = if is_response { Vec::new() } else { ov.overview };
-    let Some(side) = (if is_response { ov.res } else { ov.req }) else {
-        return PreviewHookOverride {
-            overview_cards,
-            ..Default::default()
-        };
-    };
-    let body = side.body_bytes().filter(|b| !b.is_empty());
-    let note = if side.note.is_some() || body.is_some() {
-        Some(match side.note {
-            Some(ref detail) => format!(
-                "{} · {detail}",
-                t(lang, "hook 预览解码", "Decoded by hook preview")
-            ),
-            None => t(lang, "hook 预览解码", "Decoded by hook preview").to_string(),
-        })
-    } else {
-        None
-    };
-    PreviewHookOverride {
-        body,
-        content_type: side.content_type,
-        note,
-        overview_cards,
-        side_cards: side.cards,
+) -> crate::script_spec::ScriptInspectResult {
+    match hub.inspect_flow_scripts(flow) {
+        Some(crate::script_spec::ScriptInspectLookup::Ready(result)) => result,
+        Some(crate::script_spec::ScriptInspectLookup::Pending) | None => {
+            crate::script_spec::ScriptInspectResult::default()
+        }
     }
 }
 
@@ -261,25 +202,26 @@ fn publish_detail_with_flows(
     let pretty = shown.pretty.get();
     let request_type = present::content_type(&flow.request_headers);
     let response_type = present::content_type(&flow.response_headers);
-    let req_ov = resolve_preview_hook_override(hub, &flow, false, pretty, lang);
-    let res_ov = resolve_preview_hook_override(hub, &flow, true, pretty, lang);
-    let live_views = hub.live_hook_views(flow.id);
-    let mut combined_cards =
-        crate::hook_view_store::merge_view_nodes(&live_views.overview, &req_ov.overview_cards);
-    combined_cards =
-        crate::hook_view_store::merge_view_nodes(&combined_cards, &res_ov.overview_cards);
-    let req_hook_cards =
-        crate::hook_view_store::merge_view_nodes(&live_views.req, &req_ov.side_cards);
-    let res_hook_cards =
-        crate::hook_view_store::merge_view_nodes(&live_views.res, &res_ov.side_cards);
-    if shown.hook_cards.with(|cur| *cur != combined_cards) {
-        shown.hook_cards.set(combined_cards);
+    let req_ov = resolve_proto_override(hub, &flow, false, pretty, lang);
+    let res_ov = resolve_proto_override(hub, &flow, true, pretty, lang);
+    let inspect_slots = resolve_inspect_slots(hub, &flow);
+    if shown
+        .inspect_overview_cards
+        .with(|cur| *cur != inspect_slots.overview)
+    {
+        shown.inspect_overview_cards.set(inspect_slots.overview);
     }
-    if shown.req_hook_cards.with(|cur| *cur != req_hook_cards) {
-        shown.req_hook_cards.set(req_hook_cards);
+    if shown
+        .inspect_req_cards
+        .with(|cur| *cur != inspect_slots.request)
+    {
+        shown.inspect_req_cards.set(inspect_slots.request);
     }
-    if shown.res_hook_cards.with(|cur| *cur != res_hook_cards) {
-        shown.res_hook_cards.set(res_hook_cards);
+    if shown
+        .inspect_res_cards
+        .with(|cur| *cur != inspect_slots.response)
+    {
+        shown.inspect_res_cards.set(inspect_slots.response);
     }
     let (req_preview_body, req_preview_ct, req_preview_note) =
         (req_ov.body, req_ov.content_type, req_ov.note);
@@ -939,9 +881,9 @@ mod tests {
             request_form: signal(Vec::new()),
             request_note: signal(String::new()),
             response_note: signal(String::new()),
-            hook_cards: signal(Vec::new()),
-            req_hook_cards: signal(Vec::new()),
-            res_hook_cards: signal(Vec::new()),
+            inspect_overview_cards: signal(Vec::new()),
+            inspect_req_cards: signal(Vec::new()),
+            inspect_res_cards: signal(Vec::new()),
             metrics: signal(String::new()),
             timing_bar: signal(present::TimingBreakdown::default()),
             query: signal(Vec::new()),

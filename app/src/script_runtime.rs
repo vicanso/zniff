@@ -335,21 +335,12 @@ fn inspect_error_node(script_id: &str, err: String) -> PreviewCardNode {
     }
 }
 
-/// Runs every matching enabled `Inspector` script ONCE for a flow and merges `{ overview, request, response }`.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) async fn eval_matching_inspectors_async(
-    data_dir: &Path,
-    configured: &[ScriptConfig],
+/// Runs a resolved list of `Inspector` scripts ONCE each for a flow and merges their slots.
+pub(crate) async fn eval_resolved_inspectors_async(
+    matches: Vec<ResolvedScript>,
     host: HookSessionHost,
     input: ScriptInspectInput,
 ) -> ScriptInspectResult {
-    let matches = matching_scripts(
-        data_dir,
-        configured,
-        ScriptRole::Inspector,
-        &input.host,
-        &input.path,
-    );
     if matches.is_empty() {
         return ScriptInspectResult::default();
     }
@@ -365,6 +356,209 @@ pub(crate) async fn eval_matching_inspectors_async(
         }
     }
     combined
+}
+
+/// Runs every matching enabled `Inspector` script ONCE for a flow and merges `{ overview, request, response }`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) async fn eval_matching_inspectors_async(
+    data_dir: &Path,
+    configured: &[ScriptConfig],
+    host: HookSessionHost,
+    input: ScriptInspectInput,
+) -> ScriptInspectResult {
+    let matches = matching_scripts(
+        data_dir,
+        configured,
+        ScriptRole::Inspector,
+        &input.host,
+        &input.path,
+    );
+    eval_resolved_inspectors_async(matches, host, input).await
+}
+
+/// Request context parameters for running `ScriptRole::Interceptor` scripts.
+pub(crate) struct RequestLocation<'a> {
+    pub flow_id: u64,
+    pub scheme: &'a str,
+    pub host: &'a str,
+    pub authority: &'a str,
+    pub initial_path: &'a str,
+}
+
+/// Synthetic HTTP response returned when an `onRequest` Interceptor short-circuits traffic.
+pub(crate) struct ShortCircuitPayload {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// Mutable state threaded through `onRequest` interceptors in script execution order.
+pub(crate) struct RequestInterceptorState {
+    pub method: String,
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub changed_method: bool,
+    pub changed_path: bool,
+    pub changed_headers: bool,
+    pub changed_body: bool,
+    pub short_circuit: Option<ShortCircuitPayload>,
+    pub comments: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+/// Executes matching enabled `onRequest` Interceptor scripts in order (strictly traffic mutation + comments).
+pub(crate) async fn run_request_interceptors(
+    data_dir: &Path,
+    configured: &[ScriptConfig],
+    host_session: HookSessionHost,
+    loc: RequestLocation<'_>,
+    mut state: RequestInterceptorState,
+) -> RequestInterceptorState {
+    let matches = matching_scripts(
+        data_dir,
+        configured,
+        ScriptRole::Interceptor,
+        loc.host,
+        loc.initial_path,
+    );
+    for script in matches.into_iter().filter(|s| s.exports.on_request) {
+        let id = script.script_id.clone();
+        let input = ScriptRequestInput {
+            flow_id: loc.flow_id,
+            method: state.method.clone(),
+            scheme: loc.scheme.to_string(),
+            host: loc.host.to_string(),
+            url: format!("{}://{}{}", loc.scheme, loc.authority, state.path),
+            path: state.path.clone(),
+            headers: state.headers.clone(),
+            body: state.body.clone(),
+        };
+        match eval_request_script_async(host_session.clone(), script, input).await {
+            Ok(ScriptRequestOutcome::Pass { comment }) => {
+                if let Some(c) = comment {
+                    state.comments.push(c);
+                }
+            }
+            Ok(ScriptRequestOutcome::RespondWith {
+                status,
+                headers,
+                body,
+                comment,
+            }) => {
+                if let Some(c) = comment {
+                    state.comments.push(c);
+                }
+                state.short_circuit = Some(ShortCircuitPayload {
+                    status,
+                    headers,
+                    body,
+                });
+                break;
+            }
+            Ok(ScriptRequestOutcome::Mutate {
+                method,
+                path,
+                headers,
+                body,
+                comment,
+            }) => {
+                if let Some(m) = method {
+                    state.method = m;
+                    state.changed_method = true;
+                }
+                if let Some(p) = path {
+                    state.path = p;
+                    state.changed_path = true;
+                }
+                if let Some(h) = headers {
+                    state.headers = h;
+                    state.changed_headers = true;
+                }
+                if let Some(b) = body {
+                    state.body = b;
+                    state.changed_body = true;
+                }
+                if let Some(c) = comment {
+                    state.comments.push(c);
+                }
+            }
+            Err(err) => state.errors.push(format!("[script `{id}` failed: {err}]")),
+        }
+    }
+    state
+}
+
+/// Response context parameters for running `ScriptRole::Interceptor` scripts.
+pub(crate) struct ResponseLocation<'a> {
+    pub flow_id: u64,
+    pub method: &'a str,
+    pub host: &'a str,
+    pub path: &'a str,
+    pub url: &'a str,
+}
+
+/// Mutable state threaded through `onResponse` interceptors in script execution order.
+pub(crate) struct ResponseInterceptorState {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub changed_status: bool,
+    pub changed_headers: bool,
+    pub changed_body: bool,
+    pub comments: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+/// Executes matching enabled `onResponse` Interceptor scripts in order (strictly traffic mutation + comments).
+pub(crate) async fn run_response_interceptors(
+    data_dir: &Path,
+    configured: &[ScriptConfig],
+    host_session: HookSessionHost,
+    loc: ResponseLocation<'_>,
+    mut state: ResponseInterceptorState,
+) -> ResponseInterceptorState {
+    let matches = matching_scripts(
+        data_dir,
+        configured,
+        ScriptRole::Interceptor,
+        loc.host,
+        loc.path,
+    );
+    for script in matches.into_iter().filter(|s| s.exports.on_response) {
+        let id = script.script_id.clone();
+        let input = ScriptResponseInput {
+            flow_id: loc.flow_id,
+            method: loc.method.to_string(),
+            host: loc.host.to_string(),
+            path: loc.path.to_string(),
+            url: loc.url.to_string(),
+            status: state.status,
+            headers: state.headers.clone(),
+            body: state.body.clone(),
+        };
+        match eval_response_script_async(host_session.clone(), script, input).await {
+            Ok(res) => {
+                if let Some(s) = res.status {
+                    state.status = s;
+                    state.changed_status = true;
+                }
+                if let Some(h) = res.headers {
+                    state.headers = h;
+                    state.changed_headers = true;
+                }
+                if let Some(b) = res.body {
+                    state.body = b;
+                    state.changed_body = true;
+                }
+                if let Some(c) = res.comment {
+                    state.comments.push(c);
+                }
+            }
+            Err(err) => state.errors.push(format!("[script `{id}` failed: {err}]")),
+        }
+    }
+    state
 }
 
 struct ActionJobArgs {

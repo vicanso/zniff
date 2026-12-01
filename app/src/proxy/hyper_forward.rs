@@ -673,7 +673,8 @@ pub(super) async fn forward_request(
     if !break_overrode_body
         && request_prefixed.is_none()
         && !websocket
-        && req_hooks.iter().any(|h| h.phase.runs_request())
+        && (req_hooks.iter().any(|h| h.phase.runs_request())
+            || hub.has_request_interceptors(&host, &path))
     {
         let authority = display_authority(&host, port, &scheme);
         let mut pairs = header_pairs(&parts.headers);
@@ -938,7 +939,9 @@ pub(super) async fn forward_request(
         }
         replace_header_map(&mut parts.headers, &pairs);
     }
-    let has_resp_hooks = !websocket && req_hooks.iter().any(|h| h.phase.runs_response());
+    let has_resp_hooks = !websocket
+        && (req_hooks.iter().any(|h| h.phase.runs_response())
+            || hub.has_response_interceptors(&host, &path));
     let no_resp_body = response_has_no_body(req_method.as_str(), parts.status.as_u16());
     if !websocket
         && break_response.is_none()

@@ -654,7 +654,8 @@ where
         rules::ensure_cors(&mut resp_headers);
     }
     hub.set_response(id, status, resp_headers.clone(), None);
-    let has_resp_hooks = plan.hooks.iter().any(|h| h.phase.runs_response());
+    let has_resp_hooks = plan.hooks.iter().any(|h| h.phase.runs_response())
+        || hub.has_response_interceptors(host, path);
     let no_resp_body = response_has_no_body(method, status);
     let mut origin = Prefixed {
         prefix: resp_rest,

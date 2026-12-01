@@ -463,8 +463,8 @@ pub fn packet_cache_stats() -> (usize, usize) {
 
 /// Clears packet transform caches and, if the worker is alive, clears its transpiler cache.
 pub fn clear_script_caches() {
-    crate::webhook::clear_preview_cache();
     crate::script_store::clear_script_metadata_cache();
+    crate::script_inspect::clear_inspect_cache();
     packet_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
