@@ -2,7 +2,7 @@
 
 English | [简体中文](./rules-zh.md) | [Docs Index](./README.md)
 
-This guide covers where **zniff** stores configuration and certificates, how to use the traffic filter syntax, TLS bypass lists, proxy allowed-host restrictions (`allow_hosts`), all 17 rule types (routing, rewrites, breakpoints, host-level TLS/DNS, local HTTP webhooks, and `.proto` schema decoding), dynamic template variables with `HMAC-SHA256` signing, upstream proxy chaining, external root CA reuse, machine-wide settings, and saved setups (`.toml` presets).
+This guide covers where **zniff** stores configuration, certificates, and scripts, how to use the traffic filter syntax, TLS bypass lists, proxy allowed-host restrictions (`allow_hosts`), all 17 rule types (routing, rewrites, breakpoints, host-level TLS/DNS, loopback HTTP webhooks, and `.proto` schema decoding), how Rules interact with built-in TSX **Scripts**, dynamic template variables with `HMAC-SHA256` signing, upstream proxy chaining, external root CA reuse, machine-wide settings, and saved setups (`.toml` presets).
 
 ---
 
@@ -43,12 +43,13 @@ Override the directory with `--data-dir <dir>` or the `ZNIFF_DATA_DIR` environme
 
 | File Name | Purpose |
 | :--- | :--- |
-| `config.toml` | **Production configuration** (default port `8877`): stores listener settings, window size/position/display/mode, layout & column widths, primary filter, TLS bypass list, rules, upstream proxy, and saved setups (`saved_profiles`). |
+| `config.toml` | **Production configuration** (default port `8877`): stores listener settings, window size/position/display/mode, layout & column widths, primary filter, TLS bypass list, rules, `[[scripts]]` (`id`, `enabled`, `vars`), upstream proxy, and saved setups (`saved_profiles`). |
 | `proxy-snapshot.toml` | **Production system-proxy recovery snapshot**: backs up original OS proxy settings before applying the system proxy; restored automatically on next launch after an unexpected exit. |
 | `config.dev.toml` | **Development configuration** (`make dev`, debug builds, or `ZNIFF_DEV=1`, default port `8878`): isolated from `config.toml` so dev runs never overwrite production settings. |
 | `proxy-snapshot.dev.toml` | **Development system-proxy recovery snapshot**. |
 | `ca.crt` / `ca.key` | Local `zniff CA` root certificate and private key (shared across production and dev modes; optionally overridden by reusing a trusted local external CA from Whistle, mitmproxy, mkcert, or Proxyman via `external_ca`). |
 | `certs/` (optional) | Directory for auto-loaded custom server certificates keyed by hostname (including `_wildcard.<domain>`). |
+| `scripts/` (optional) | Directory for QuickJS TypeScript/TSX traffic scripts (`*.tsx` / `*.ts`) and generated `zniff-script.d.ts` type definitions. (Legacy `hooks/` and `[[script_hooks]]` are ignored; a non-blocking migration hint appears if `hooks/` is non-empty.) |
 
 > **Temporary Large-Body Spill Store**: Completed unpinned request/response bodies larger than `16 KB` are appended to a rotating ring buffer in the system temp directory (e.g., `$TMPDIR/zniff-spill/`, 64 MB per segment, 512 MB cap) and cleaned up on exit or after 30 minutes idle.
 
@@ -150,7 +151,7 @@ Configured in **Rules** on the right side of the **Filters** popover (`rules` in
 | **Modifier** | `no-cache` (`nocache`) | Additive | ✅ | — | Strip conditional headers & force `no-cache`/`no-store` on both sides to prevent `304` |
 | **Host-level** | `cert` / `client-cert` (`mtls`) | Host only | — | — | Mount custom MITM server cert or upstream mTLS client cert |
 | **Host-level** | `resolve` (`dns` / `hosts`) | Host only | — | — | Override dial IP/host and optional port while preserving `Host` and TLS SNI |
-| **Extension** | `hook` (`webhook`) | Additive | ✅ | — | Call loopback HTTP service to mutate payloads (`mutate`) or decrypt in detail view (`preview`) |
+| **Extension** | `webhook` | Additive | ✅ | — | Call a loopback HTTP service to mutate live requests/responses |
 | **Schema** | `proto` | Read-only | — | — | Mount `.proto` file or directory for Protobuf/gRPC schema decoding in detail view |
 
 > **Precedence**: **Terminal rules** use first-match-wins in top-to-bottom order. **Modifier rules** never consume the terminal slot—every matching modifier stacks in order, even if written below the winning terminal rule.
@@ -399,39 +400,37 @@ dns api.example.com [::1]:8080
 
 ### 4.6 Extension & Schema Rules (Webhook / Protobuf)
 
-#### ⑯ `hook` (`webhook`) — Loopback HTTP Webhook Extension
+#### ⑯ `webhook` — Loopback HTTP Webhook Extension
 
-Delegate custom encryption/decryption, signing, or complex payload transforms to a local HTTP server in any language (Python, Node, Go, Rust) without embedding a script VM in `zniff`.
+Delegate custom in-flight encryption/decryption, signing, or complex payload transforms to an external loopback HTTP service in any language (Python, Node, Go, Rust). For in-process QuickJS TypeScript/TSX extensions (**Interceptor**, **Inspector**, and **Action**), use the dedicated **Scripts** window instead of Rules (see [Scripts vs. Rules](#scripts-vs-rules)).
 
 **Guardrails**:
 - Restricted strictly to loopback HTTP URLs (`http://127.0.0.1:...`, `http://localhost:...`, `http://[::1]:...`) to prevent accidental exfiltration.
 - Connects directly (bypassing the `zniff` proxy and flow list), bounded by `timeout` (default `2000ms`, range `50ms..=30s`) and `1 MB` payload cap; fails open with a flow note on error/timeout.
+- Only `webhook` is accepted (legacy `hook`, `@id`, and `mode=preview` syntax are rejected by the rules parser).
 
 ```text
-hook <pattern> <http://127.0.0.1:port/endpoint> [req|res|both] [mode=mutate|preview] [timeout=2000ms] [op=<GraphQL-Operation>]
+webhook <pattern> <http://127.0.0.1:port/endpoint> [req|res|both] [timeout=2000ms] [op=<GraphQL-Operation>]
 ```
 
-Two modes and JSON wire formats:
-
-1. **`mode=mutate` (default) — In-flight mutation during forwarding**
-   - `zniff` POSTs JSON:
-     - Request phase: `{"id", "phase": "request", "method", "url", "host", "path", "headers": [["Name","Val"], ...], "body_base64", "body_utf8"}`
-     - Response phase: `{"id", "phase": "response", "method", "url", "status", "headers": [["Name","Val"], ...], "body_base64", "body_utf8"}`
-   - Hook responds with `2xx` JSON (all fields optional; omitted fields stay unchanged):
-     - `path` (request only, must start with `/`), `status` (response only, `100..=599`), `headers` (`[["K","V"]]` or `{"K":"V"}`), `body_base64` or `body_utf8`, `comment` (appended to flow note).
-
-2. **`mode=preview` — Read-only detail-view decryption (zero wire modification)**
-   - Forwarded bytes are untouched. When viewing Pretty / Tree mode in the detail pane, `zniff` asynchronously invokes the hook and caches the decoded output; switching to Raw shows the original ciphertext.
-   - `zniff` POSTs: `{"id", "phase": "req"|"res", "mode": "preview", "method", "url", "status", "headers", "body_b64"}`
-   - Hook responds with: `{"body_b64" | "body" (string or JSON object/array), "content_type"?, "note"? | "comment"?}`
+- `zniff` POSTs JSON during forwarding:
+  - Request phase: `{"id", "phase": "request", "method", "url", "host", "path", "headers": [["Name","Val"], ...], "body_base64", "body_utf8"}`
+  - Response phase: `{"id", "phase": "response", "method", "url", "status", "headers": [["Name","Val"], ...], "body_base64", "body_utf8"}`
+- The webhook responds with `2xx` JSON (all fields optional; omitted fields stay unchanged):
+  - `path` (request only, must start with `/`), `status` (response only, `100..=599`), `headers` (`[["K","V"]]` or `{"K":"V"}`), `body_base64` or `body_utf8`, `comment` (appended to flow note).
 
 ```text
 # Mutate request/response payloads through a local Python/Node service
-hook api.example.com/v1/pay http://127.0.0.1:9001/mutate both timeout=3000ms
-
-# Read-only decryption in detail view without altering wire traffic
-hook api.example.com/v1/cipher http://127.0.0.1:9001/decrypt res mode=preview
+webhook api.example.com/v1/pay http://127.0.0.1:9001/mutate both timeout=3000ms
 ```
+
+##### Scripts vs. Rules
+
+In-process QuickJS TSX scripts live in `<data_dir>/scripts/` (with `zniff-script.d.ts` and `[[scripts]]` `{ id, enabled, vars }` in `config.toml`), authored in the dedicated **Scripts** window (Toolbar **Scripts**, **More → Scripts…**, or `Cmd/Ctrl+Shift+P`). Matching scope and timeout live in code via `export const meta = { name?, match?, timeoutMs? }`, and roles are inferred strictly from exported functions:
+
+- **Interceptor** (`onRequest` / `onResponse`): mutates live traffic (plus optional `comment` / `respondWith`). Gated by the global **Rules (`rules_enabled`)** switch and executes in fixed pipeline order **Rules / Webhook → Script Interceptor**.
+- **Inspector** (whole-flow `inspect(ctx)`): read-only detail decoding returning `{ overview?, request?, response? }` (`{ view }` slots). Runs **independently of `rules_enabled`** (including offline and imported HAR flows).
+- **Action** (`onAction(ctx)`): on-demand analysis returning `{ summary?, view }`, triggered from the **Scripts** window, Command Palette (`run_script:<id>`), `/api/scripts`, or MCP `run_script`.
 
 #### ⑰ `proto` — Zero-Dependency `.proto` Schema Decoding
 
@@ -475,7 +474,7 @@ header api.example.com/v1 req set X-Signature {{hmac_sha256("dev-secret", req.me
 ### 4.8 GraphQL Operation Matching (`op=`)
 
 **12 rule types** support appending `op=<name>` (or `operation=<name>`):
-`map-local`, `map-remote`, `break`, `break-res`, `block`, `replace`, `json`, `delay`, `header`, `query`, `no-cache`, and `hook`.
+`map-local`, `map-remote`, `break`, `break-res`, `block`, `replace`, `json`, `delay`, `header`, `query`, `no-cache`, and `webhook`.
 (Not supported on: `cors`, `throttle`, `cert`/`client-cert`, `resolve`, `proto`.)
 
 - Matches explicit `operationName`, inferred named queries/mutations/subscriptions, `anonymous`, and batched arrays (bounded `<= 1 MB` request reading on both HTTP and HTTPS).

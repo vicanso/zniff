@@ -14,7 +14,10 @@ zniff runs as a desktop app by default, and can also run headless as a web conso
 | **Relay Server** | `zniff --relay --token <secret>` | Standalone relay for real-time `/s/{uuid}` session sharing. |
 | **MCP Bridge** | `zniff --mcp` | Stdio bridge for AI clients (also exposed over loopback `POST /mcp`). |
 
-The web console runs the same UI compiled to WebAssembly; the browser talks to the `zniff --web` process over `/api` and never listens, decrypts, or changes the system proxy itself. Only clients that set the capture port as their HTTP proxy are recorded.
+The web console runs the same UI compiled to WebAssembly; the browser talks to the `zniff --web` process over `/api` and never listens, decrypts, runs a JS engine, or changes the system proxy itself. Only clients that set the capture port as their HTTP proxy are recorded.
+
+- **Scripts API (`/api/scripts`)**: Protected by `--web-auth` when enabled. `GET /api/scripts` returns `{ init_status, scripts, default_template }` (including `legacy_hooks_present` when `<data_dir>/hooks/` is non-empty); `POST /api/scripts` accepts `{ op, ... }` for `init` (`<data_dir>/scripts/zniff-script.d.ts`), `validate`, `save` (writes `.tsx`/`.ts` and `[[scripts]]`), `toggle`, `delete`, `reset_circuit`, and `run` (invokes `onAction(ctx)` and returns `{ ok, report }`).
+- **Detail Inspection (`/api/flows/{id}` & `/api/state`)**: `GET /api/flows/{id}` evaluates matching **Inspector** (`inspect(ctx)`) scripts server-side regardless of `rules_enabled` and attaches `"inspect": { "overview": [...], "request": [...], "response": [...] }`; `GET /api/state` includes `prefs.scripts` and `prefs.script_summaries`.
 
 ## Global Flags
 
@@ -62,7 +65,11 @@ Claude Desktop / Cursor configuration:
 }
 ```
 
-**Tools (10)**: `list_flows`, `get_flow_detail`, `get_session_summary`, `annotate_flow`, `replay_flow`, `get_rules`, `set_rules`, `clear_flows`, `manage_breaks`, `generate_openapi`.
+**Tools (15)**:
+- **Flows & Rules**: `list_flows`, `get_flow_detail`, `get_session_summary`, `annotate_flow`, `replay_flow`, `get_rules`, `set_rules`, `clear_flows`, `manage_breaks`, `generate_openapi`, `wait_for_flow`, `mock_flow` (alias `add_rule_from_flow`), `diff_flows`.
+- **Scripts**:
+  - `list_scripts`: lists `[[scripts]]` and `<data_dir>/scripts/*.tsx|*.ts` (syncing `zniff-script.d.ts` without modifying legacy `<data_dir>/hooks/`), along with `legacy_hooks_present`, inferred `roles` (`interceptor` / `inspector` / `action`), `match`, `timeout_ms`, and `circuit_tripped`.
+  - `run_script`: invokes a Script's exported `onAction(ctx)` handler (`id`, optional `filter`, `selected_id`, `flow_ids`, `vars`), refusing scripts without `onAction`, and returns `{ ok, script_id, summary, view, duration_ms }`.
 
 **Resources**: `zniff://flows/current` (summary and statistics of captured flows in the active session) and `zniff://rules/active` (active rules, rule groups, TLS bypass list, and switch states).
 

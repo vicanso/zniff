@@ -2,7 +2,7 @@
 
 > 返回 [文档索引](./README.md) · 常规行为边界另见 [已知限制与行为边界](known-issues.md) · v0.5 规划见 [易用性与功能增强规划](usability-roadmap-v0.5.md)
 
-本文档记录涉及**用户习惯、协议语义边界与产品复杂度取舍**的问题。第 1–23 项均已决策并落地（E7、E9 明确暂缓），第 24 项已记录纳入下一版本规划。
+本文档记录涉及**用户习惯、协议语义边界与产品复杂度取舍**的问题。第 1–24 项均已决策并落地（E7、E9 明确暂缓；第 24 项已由 [ADR-0001](./adr/0001-script-roles-and-declarative-matching.md) 演进定稿）。
 
 ---
 
@@ -47,7 +47,7 @@
 - **代码位置**：`app/src/rules.rs`、`app/src/ui/quick_rules.rs`、`app/src/ui/filter_panel.rs`
 - **评估选项**：
   - 选项 A：仅在少数输入框较少的规则标签提示手写 `op=`。
-  - **选项 B（已采用）**：在快速添加区的 `域名 + Path` 匹配行右侧提供紧凑可选 `GraphQL op` 输入框，统一覆盖全部支持 `op=` 的快捷规则（当前共 12 项：`替换`、`转发`、`文件`、`延迟`、`断点`、`响应断点`、`改头`、`改参`、`JSON`、`禁缓存`、`阻断` 以及后续新增的 `Hook`；不支持 `op=` 的 `跨域`、`限速`、`证书`、`解析` 自动隐藏）。
+  - **选项 B（已采用）**：在快速添加区的 `域名 + Path` 匹配行右侧提供紧凑可选 `GraphQL op` 输入框，统一覆盖全部支持 `op=` 的快捷规则（当前共 12 项：`替换`、`转发`、`文件`、`延迟`、`断点`、`响应断点`、`改头`、`改参`、`JSON`、`禁缓存`、`阻断` 以及 `Webhook`；不支持 `op=` 的 `跨域`、`限速`、`证书`、`解析` 自动隐藏）。
 - **落地说明**：`rules.rs` 新增 `QuickRule::supports_graphql_op` 与 `append_quick_rule_with_op`（保留 `append_quick_rule` 兼容委托），`quick_rules.rs` / `filter_panel.rs` 将 `op_pattern` 完整接入添加校验、预设未保存改动检测、配置导出与新建配置重置，并精简 `from`/`to` 冗余占位提示。
 
 ### 6. 时序图面板与主列表联动及依赖图源码复制 — ✅ 已决策并落地（选项 A）
@@ -211,13 +211,13 @@
 
 ---
 
-## 五、下一版本规划待办
+## 五、脚本独立工作区与角色模型（ADR-0001）
 
-### 24. 脚本勾子（`Script Hooks`）界面点击入口与内置 TSX 编辑面板 — ✅ 已落地（`hook_settings.rs`、`web_hooks_api.rs`）
+### 24. 脚本（`Scripts`）独立窗口、导出推断角色与声明式匹配 — ✅ 已落地（[`ADR-0001`](./adr/0001-script-roles-and-declarative-matching.md)）
 
-- **关联模块**：`app/src/hook_spec.rs`、`app/src/hook_store.rs`、`app/src/web_hooks_api.rs`、`app/src/ui/hook_settings.rs`、`app/src/ui/hook_settings_view.rs`、`app/src/ui/hook_settings_editor.rs`、`app/src/ui/settings_window.rs`、`app/src/ui/rules_panel.rs`、`app/src/ui/more_menu.rs`、`app/src/ui/command_palette.rs`
-- **已实现方案**：
-  1. **可点击界面入口**：新增「设置 → 脚本勾子（`Script Hooks`）」独立页签（纯脚本库与编辑器），并在顶栏「规则」弹出层（「脚本勾子」按钮及快速添加 `Hook` 内「选择脚本」原生下拉菜单）、「更多 → 帮助」（「脚本勾子…」菜单项）与全局命令面板（`open_script_hooks`）补齐鼠标点击入口；脚本仅通过规则 `hook <host[/path]> @<id>` 匹配与启用。
-  2. **目录初始化与状态显隐**：界面展示 `<data_dir>/hooks` 路径、脚本计数与 `未初始化` / `类型定义需更新` / `✓ 已初始化` 实时状态徽章，提供一键初始化/更新/同步 `zniff-hook.d.ts`、复制路径与打开目录操作。
-  3. **内置 TSX 编辑与管理面板**：支持在应用内新建/重命名/编辑/校验（QuickJS 编译与导出阶段检测）/保存/两步确认删除 `.tsx` 与 `[[script_hooks]]`（`stages`、`timeout_ms`、`vars`），显示「已熔断」状态并支持一键重置熔断与试跑 `onRun`。
-  4. **Web 操作台对齐**：在 `zniff --web` 补齐受 `web_auth` 保护的 `/api/hooks` 接口与 `wasm32` 全功能管理对齐。
+- **关联模块**：`app/src/script_dts.rs`、`app/src/script_spec.rs`、`app/src/script_store.rs`、`app/src/script_runtime.rs`、`app/src/script_action.rs`、`app/src/script_inspect.rs`、`app/src/web_scripts_api.rs`、`app/src/mcp_tools.rs`、`app/src/ui/scripts_window.rs`、`app/src/ui/scripts_list.rs`、`app/src/ui/scripts_editor.rs`、`app/src/ui/scripts_state.rs`、`app/src/ui/scripts_web.rs`、`app/src/ui/action_run_modal.rs`、`app/src/ui/toolbar.rs`、`app/src/ui/more_menu.rs`、`app/src/ui/command_palette.rs`
+- **演进与落地说明**（替代原在「设置」中编辑与通过规则 `@id` 绑定的旧方案）：
+  1. **职责解耦与规则收敛**：规则引擎只保留本机回环 `webhook`（移除 `hook`、`@id` 与 `mode=preview`），并删除「设置」中的脚本页签（设置保持 6 个页签）；规则开关 `rules_enabled` 统一门控 **Rules / Webhook → Script Interceptor**，而只读 **Inspector**（`inspect(ctx)`）与按需 **Action**（`onAction(ctx)`）不受 `rules_enabled` 影响。
+  2. **独立「脚本」窗口与多入口**：桌面端采用 `desktop::window().id("scripts")`（默认 `1040×700`，可调左右分栏与记忆窗口边界），`wasm32` 为约 92% 视口自适应弹窗；顶栏「脚本」按钮、顶栏「更多 → 脚本…」与命令面板（`open_scripts`、`init_scripts`、`run_script:<id>`）均可打开或触发。
+  3. **代码优先声明与自动角色推断**：目录切换为 `<data_dir>/scripts/` 与 `zniff-script.d.ts`（检测到非空旧 `<data_dir>/hooks/` 时仅显示只读迁移提示）；在源码通过 `export const meta = { name?, match?, timeoutMs? }` 声明范围与超时，由导出函数 `onRequest`/`onResponse`（Interceptor）、全流量 `inspect`（Inspector，输出 `{ overview?, request?, response? }` 仅含 `view`）与 `onAction`（Action，输出 `{ summary?, view }`）推断角色，`config.toml`（`[[scripts]]`）仅持久化 `id`、`enabled` 与 `vars`（忽略旧 `[[script_hooks]]`）。
+  4. **Web 与 MCP 对齐**：`zniff --web` 提供受 `web_auth` 保护的 `/api/scripts`（`init`、`validate`、`save`、`toggle`、`delete`、`reset_circuit`、`run`）与 `/api/flows/{id}` 的 `inspect` 槽位；MCP 工具标准化为 `list_scripts` 与 `run_script`。

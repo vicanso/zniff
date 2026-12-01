@@ -17,7 +17,9 @@
   - `.agents/skills/nsh-app-craft/SKILL.md`：通用 NSH 应用工程规范、UX 8 原则、Apple 级动效与 `reduce_motion()` 体系、`nsh 0.7 + wasm32` 避坑手册（可经 `npx skills add <repo> --skill nsh-app-craft -g` 安装到任何机器）
   - `.agents/skills/zniff-regression/SKILL.md`：3 层发布与合入前回归流程（Tier 1 静态/单测、Tier 2 实机代理 + MCP 冒烟、Tier 3 桌面 Retina 截图巡检）
 - **产品与设计文档（按需查阅）**：
-  - `docs/product-spec.md`：完整界面交互、列/过滤语法、详情视图、规则引擎、分享/中继、`--web` 与自动更新规格明细
+  - `CONTEXT.md`：领域统一术语表（`Script`、`Interceptor`、`Inspector`、`Action`、`Webhook` 及禁用别名）
+  - `docs/adr/0001-script-roles-and-declarative-matching.md`：TSX 脚本角色模型与规则解耦架构决策
+  - `docs/product-spec.md`：完整界面交互、列/过滤语法、详情视图、规则引擎、脚本工作区、分享/中继、`--web` 与自动更新规格明细
   - `docs/known-issues.md`：已接受的能力缺口（新发现的已接受缺口补于此处）
   - `docs/open-questions.md`：产品或架构取舍待决项（记录于此，不因未定而阻塞当前开发）
 
@@ -32,8 +34,8 @@
   - `app/src/proxy/`（`mod.rs`, `hub.rs`, `hub_session.rs`, `tls_mitm.rs`, `plain_http.rs`, `upstream_io.rs`, `local_routes.rs`, `replay.rs`, `wire.rs`, `hyper_forward.rs`, `hyper_helpers.rs`, `tests.rs`）与 `app/src/local_proc.rs`：抓包代理内核与回环进程识别
   - `macos/transparent-proxy/`、`linux/ebpf/`、`app/src/transparent_proxy*.rs`：桌面按进程透明抓包后端
   - `app/src/session.rs`、`ca.rs`、`sysproxy.rs`、`client_hello.rs`、`decompress.rs`：会话、CA 证书、系统代理、ClientHello 与解压
-  - `app/src/script_worker.rs`、`layout_runtime.rs`、`layout_spec.rs`、`layout_tsx.rs`、`layout_jsx.rs`：沙箱化 QuickJS 懒加载后台工作池、布局 IR 与轻量 TSX 转译器（仅非 `wasm32` 链接 QuickJS）
-  - `app/src/web.rs`、`allow_hosts.rs`、`external_ca.rs`、`bypass.rs`、`rules.rs`、`rule_vars.rs`、`webhook.rs`、`proto_schema.rs`、`har.rs`、`share.rs`、`relay.rs`、`present.rs`、`openapi.rs`、`mock_gen.rs`、`launcher.rs`、`mcp.rs`、`ws.rs`、`updater.rs`、`ios_guide.rs`、`android_guide.rs`
+  - `app/src/script_worker.rs`、`script_dts.rs`、`script_spec.rs`、`script_store.rs`、`script_runtime.rs`、`script_action.rs`、`script_inspect.rs`、`layout_runtime.rs`、`layout_spec.rs`、`layout_tsx.rs`、`layout_jsx.rs`：沙箱化 QuickJS 懒加载后台工作池、ADR-0001 脚本角色运行时/元数据/缓存、布局 IR 与轻量 TSX 转译器（仅非 `wasm32` 链接 QuickJS；`script_dts.rs`/`script_spec.rs` 跨端共用）
+  - `app/src/web.rs`、`web_scripts_api.rs`、`web_reverse_api.rs`、`allow_hosts.rs`、`external_ca.rs`、`bypass.rs`、`rules.rs`、`rule_vars.rs`、`webhook.rs`、`proto_schema.rs`、`har.rs`、`share.rs`、`relay.rs`、`present.rs`、`openapi.rs`、`mock_gen.rs`、`launcher.rs`、`mcp.rs`、`mcp_tools.rs`、`mcp_resources.rs`、`ws.rs`、`updater.rs`、`ios_guide.rs`、`android_guide.rs`
   - `app/src/hub_web.rs`、`app/src/ca_web.rs`：仅 `wasm32` 替代本地 `proxy`/`ca`，经 `/api` 读写服务端
   - `app/src/config.rs`、`i18n.rs`、`icon.rs`：正式版读 `config.toml`，开发模式（`debug_assertions` 或 `ZNIFF_DEV=1`）隔离读写 `config.dev.toml`（默认端口 `8878`）与 `proxy-snapshot.dev.toml`；CA 共用
 

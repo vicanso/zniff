@@ -247,7 +247,7 @@ PY
 echo "==> [6/7] Verifying MCP set_rules (map-local + break), manage_breaks, HAR/HTML export, and clear_flows..."
 MAP_FILE="$DATA_DIR/mock.json"
 printf '{"mocked":true,"host":"api.vicanso.dev"}\n' >"$MAP_FILE"
-SET_RULES_RESP="$(mcp_call 4 set_rules "{\"rules\":\"map-local 127.0.0.1/mock $MAP_FILE\\nbreak 127.0.0.1/hold\\nheader 127.0.0.1/signed req set X-Smoke-Sig {{hmac_sha256(\\\"k\\\", req.path)}}\\nhook 127.0.0.1/hooked http://127.0.0.1:$ORIGIN_PORT/__hook__ req\",\"rules_enabled\":true,\"breaks_enabled\":true}")"
+SET_RULES_RESP="$(mcp_call 4 set_rules "{\"rules\":\"map-local 127.0.0.1/mock $MAP_FILE\\nbreak 127.0.0.1/hold\\nheader 127.0.0.1/signed req set X-Smoke-Sig {{hmac_sha256(\\\"k\\\", req.path)}}\\nwebhook 127.0.0.1/hooked http://127.0.0.1:$ORIGIN_PORT/__hook__ req\",\"rules_enabled\":true,\"breaks_enabled\":true}")"
 python3 - "$SET_RULES_RESP" <<'PY'
 import json, sys
 resp = json.loads(sys.argv[1])

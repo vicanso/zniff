@@ -28,9 +28,10 @@ https://github.com/user-attachments/assets/e249928d-29e2-4112-9eb8-be71cbc1b4bb
 - **Real protocols** — follows ALPN for HTTP/2, WebSocket, and SSE without HTTP/1.1 downgrades; HTTP and SOCKS5 upstreams.
 - **Deep inspection** — JSON tree, GraphQL, LLM / AI SSE streams, Protobuf, MessagePack, JWT, and baseline diffs.
 - **Plain-text rules** — 17 rule types (mock, map, rewrite, delay, breakpoints, webhooks…) in stackable groups.
+- **TSX Scripts** — dedicated **Scripts** window (`<data_dir>/scripts/`) for sandboxed QuickJS **Interceptor**, **Inspector**, and **Action** scripts.
 - **Self-healing errors** — failed flows offer one-click fixes such as **Bypass TLS** or **Install CA**.
 - **Diagrams & exports** — waterfall, sequence, and dependency diagrams; cURL / code snippets, OpenAPI, HAR, local mocks.
-- **AI-native** — built-in MCP server (`zniff --mcp` / `POST /mcp`) with 10 tools.
+- **AI-native** — built-in MCP server (`zniff --mcp` / `POST /mcp`) with 15 tools.
 - **Easy migration** — import Charles / Whistle rules and reuse an already-trusted root CA.
 
 ## Screenshots

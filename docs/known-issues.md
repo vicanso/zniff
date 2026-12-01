@@ -2,7 +2,7 @@
 
 > 返回 [文档索引](./README.md) · 产品取舍决策见 [产品与架构决策记录 (ADR)](./open-questions.md) · 规则语法见 [规则与配置指南](./rules-zh.md)
 
-本文档维护 **zniff（当前基线 `v0.4.0` / `nsh 0.6.1`）** 明确接受的架构边界、平台限制与关键行为约束。核心阶段与 v0.4 规划能力已全部落地，见文末[已落地里程碑速查](#6-已落地里程碑速查)。
+本文档维护 **zniff（当前基线 `v0.6.0` / `nsh 0.7.2`）** 明确接受的架构边界、平台限制与关键行为约束。核心阶段与演进能力已全部落地，见文末[已落地里程碑速查](#6-已落地里程碑速查)。
 
 ---
 
@@ -15,10 +15,10 @@
 - **透明代理（TUN/TAP）与网卡级随机丢包模拟**：保持显式代理模型；应用层带宽限流已由 `throttle` 规则覆盖，不做内核层丢包/乱序模拟。
 - **Firefox 证书库**：Firefox 默认不代理 `localhost` 且使用独立证书库；验收浏览器为 Chrome、Safari、Edge（及免证书隔离 Chromium）。
 - **SQLite 持久化会话与 cyberapi**：会话为内存 + 临时环形分片，重启清空。
-- **重型脚本运行时与抓包热路径内嵌脚本（Node / Python / `nsh-engine/js` / `swc` / `oxc`）**：代理转发与 10k/100k 列表热路径不跑脚本（动态改写继续使用纯 Rust `rule_vars.rs` + 本机回环 `hook`）；仅在非 `wasm32` 服务端/桌面端内置轻量沙箱 `quickjs-jit` 懒加载后台池（布局限 `8 MiB / 25 ms`，按需包转换限 `16 MiB / 80 ms`，连续超时 3 次自动熔断，闲置 60s 或最小化到托盘回收），保持桌面体积极轻且 `wasm32` 零 JS VM 膨胀。
+- **重型脚本运行时与抓包热路径内嵌脚本（Node / Python / `nsh-engine/js` / `swc` / `oxc`）**：代理转发与 10k/100k 列表热路径不跑未命中脚本（动态改写继续使用纯 Rust `rule_vars.rs` + 本机回环 `webhook`）；仅在非 `wasm32` 服务端/桌面端内置轻量沙箱 `quickjs-jit` 懒加载后台池（布局限 `8 MiB / 25 ms`，按需包脚本限 `16 MiB` 内存、Interceptor 默认 `80 ms`、Inspector/Action 默认 `2000 ms`、允许范围 `10..=10000 ms`，连续超时 3 次自动熔断，闲置 60s 或最小化到托盘回收），保持桌面体积极轻且 `wasm32` 零 JS VM 膨胀。
 - **正则（Regex）过滤与正则替换**：多域名 OR、多 Path 前缀 OR 与 `*` 通配已覆盖绝大多数场景，避免正则转义负担与全量流量匹配开销。
 - **JSON 树级 Diff 与非 JSON 类型推导**：详情正文支持交互式 JSON 树形视图，但**基准对比（Diff）**固定为 URL / 请求头 / 请求体 / 响应头 / 响应体的行级对比（每边上限 200 行）；非 JSON 响应不推导 TypeScript / Rust 类型。
-- **超过 `1 MB` 的正文改写与断点缓冲**：响应断点、`replace` / `json` 改写与 `hook` 载荷统一受 `BODY_CAP = 1 MB` 约束，超大响应保持流式转发。
+- **超过 `1 MB` 的正文改写与断点缓冲**：响应断点、`replace` / `json` 改写、`webhook` 与脚本 `Interceptor` 载荷统一受 `BODY_CAP = 1 MB` 约束，超大响应保持流式转发。
 - **完整 cURL 参数与 `jsAppend://` 专用语法**：粘贴 cURL 支持行尾 `\`、`$'...'`、`--json`、`-G`/`--get`、`-I`/`--head` 与多段 `-d`，不解析读取本地磁盘文件的 `-F`/`--form`（未识别旗标忽略）；网页脚本注入请直接使用 `replace ... res </body> -> ...`。
 - **完整表格行规则编辑器与拖拽排序**：规则区保持纯文本一行一条（配合行号校验与单行辅助条：单行 `#` 启停、回填快速添加表单、删除），不拆成重型表格行编辑器。
 
@@ -91,13 +91,13 @@
 
 - **17 类规则生效顺序**：
   - 终点规则（`map-local`、`map-remote`、`break`、`break-res`、`block`）自上而下首条命中生效；
-  - 修饰/扩展规则（`replace`、`json`、`header`、`query`、`delay`、`throttle`、`cors`、`no-cache`、`hook`）顺序叠加；
+  - 修饰/扩展规则（`replace`、`json`、`header`、`query`、`delay`、`throttle`、`cors`、`no-cache`、`webhook`）顺序叠加（后接已启用的 Script **Interceptor**）；
   - 域名级与只读解码规则（`cert`/`client-cert`、`resolve`、`proto`）按主机/路径生效。
   - WebSocket 升级后的数据帧与 `CONNECT` 隧道不套用 HTTP 改写规则；明文在拨号前应用，HTTPS 在源站连接打开后应用。
 - **Chunked 改写与冲突**：仅当流量明确命中 `replace` 或 `json` 时，才对无 `Content-Length` 的 `chunked` 报文按需有界缓冲 `<= 1 MB` 解压改写并重算 `Content-Length`；未命中改写规则或超限时保持流式直通（超限跳过写入备注）。同时命中响应断点时，该轮不提前执行 `replace`，由断点查看源站原文。
-- **动态变量与本地钩子**：
+- **动态变量与本地 Webhook**：
   - `{{...}}` 模板变量作用于 `header`、`query`、`replace`、`json`（不作用于 `map-local`）；未识别的 `{{...}}` 原样保留。
-  - `hook` 严格限定本机回环 HTTP（`127.0.0.1` / `localhost` / `[::1]`）直连调用，单次超时 `50ms..=30s`（默认 `2000ms`），失败时 fail-open 并写备注；`mode=mutate` 协议使用 `body_base64` / `body_utf8`，`mode=preview` 使用 `body_b64` / `body`。
+  - `webhook` 严格限定本机回环 HTTP（`127.0.0.1` / `localhost` / `[::1]`）直连调用，仅用于转发期改包（`req`/`res`/`both`，单次超时 `50ms..=30s`，默认 `2000ms`，失败时 fail-open 并写备注；请求/响应 JSON 使用 `body_base64` / `body_utf8`）。旧版规则语法中的 `hook`、`@id` 与 `mode=preview` 已移除。
 - **断点队列**：请求与响应断点共用 `BREAK_QUEUE_CAP = 8` 有界 FIFO 队列（满载自动放行队首最旧项）；队首默认 60 秒无操作自动放行（编辑中延长至 5 分钟）。响应断点仅缓冲 `<= 1 MB`；已知 `Content-Length > 1 MB` 时跳过暂停并写备注，未知长度读超 `1 MB` 则该条记失败。点击「丢弃」直接关闭连接/重置流，记 `ERR · 断点丢弃`。
 
 ---
@@ -114,7 +114,7 @@
   - 路径显示模式（`path_display`）支持 `auto`（默认：未开主机列且无生效正向 `host:`/`domain:` 过滤时显示域名+路径，否则仅显示路径）、`path_only`、`host_and_path`、`full_url`（兼容旧 `show_full_url`）；省略模式（`ellipsize`）支持 `head` / `middle`（默认） / `tail`。
   - `host:` / `domain:` 过滤为**精确（忽略大小写）或通配符（`*.` / `*`）匹配**，非子串匹配；子串查找请用裸词。
   - 方向键 `↑` / `↓` 切换选中行时自动将选中行滚入列表可见视口；`make dev` 热重载可能拦截 `Cmd+R`；全局命令面板快捷键为 `Cmd/Ctrl+Shift+P`（基于 `nsh_base::command`）。
-  - 脚本勾子（`<data_dir>/hooks/*.tsx` 与 `[[script_hooks]]`）支持在 **设置 → 脚本勾子**（也可经顶栏「规则 → 脚本勾子」、「更多 → 脚本勾子…」或 `Cmd/Ctrl+Shift+P` 进入）维护纯脚本库（初始化/更新 `hooks/` 与 `zniff-hook.d.ts`、应用内新建/编辑/校验 TSX、配置 `stages`/`timeout_ms`/`vars`、重置熔断及试跑 `onRun`），并统一在「规则 → 按类型配置规则 → 钩子」通过原生「选择脚本」菜单（`@<id>`）配置匹配规则并启用；同时支持 `zniff --web` 经 `/api/hooks` 对齐操作，单侧 `req.view`/`res.view` 展示在对应请求/响应正文下方（见 [`open-questions.md` #24](./open-questions.md)）。
+  - 脚本（`<data_dir>/scripts/*.tsx|*.ts`、`zniff-script.d.ts` 与 `[[scripts]]`）与规则彻底解耦，在独立「脚本」窗口（桌面 `1040×700`、Wasm 端自适应弹窗；经顶栏「脚本」、`更多 → 脚本…` 或 `Cmd/Ctrl+Shift+P` 进入；「设置」保留 6 个标签页且不再包含脚本页签）管理：支持初始化/同步 `zniff-script.d.ts`、保留只读旧版 `<data_dir>/hooks/` 迁移提示、在代码内通过 `export const meta` 声明 `name`/`match`/`timeoutMs`、自动推断 **Interceptor**（`onRequest`/`onResponse`）/ **Inspector**（`inspect`）/ **Action**（`onAction`）角色、开关 `enabled`、折叠式 `Vars`、`3` 次超时熔断重置及运行 `onAction`；规则与转发期执行固定为 **Rules / Webhook → Script Interceptor**（均受 `rules_enabled` 控制），而只读 `inspect(ctx)` 槽位（`overview`/`request`/`response`）与 `onAction(ctx)` 独立于 `rules_enabled`（离线及导入 HAR 流量同样生效）；`zniff --web` 经 `/api/scripts` 与 `/api/flows/{id}`（`inspect` 字段）对齐（见 [`open-questions.md` #24](./open-questions.md) 与 [ADR-0001](./adr/0001-script-roles-and-declarative-matching.md)）。
 - **字体与编码**：
   - 代码与表格等宽列默认使用随包压缩的 `JetBrains Mono NL`（可在「更多」切回系统等宽）；该字体无中文字形，中文回落系统字体。HTML 快照与 Web 端不内嵌字体。
 - **详情预览与图片**：
@@ -136,5 +136,5 @@
 | **核心基线** | 单进程 MITM（HTTP/1.1 + HTTP/2 ALPN 跟随 + WebSocket/SSE）、`zniff-spill` 环形分片、HAR/HTML 导出与结构化脱敏（含 `multipart` 与 `redact_strict`）、`/s/{uuid}` 实时分享与 `--relay`、同构 Wasm `--web` | `proxy/`、`session.rs`、`ca.rs`、`redact.rs`、`share.rs`、`har.rs`、`relay.rs`、`web.rs` |
 | **P1–P3 调试体验** | 右键一键「本地映射」/「填入断点」、独立「构造请求」（含 cURL 粘贴）、`query` 改参、Body 卡片内搜索与 HTML/Markdown 预览、本地回环进程名归属（`lsof +c 0` / `/proc`）、8 槽位 FIFO 断点队列、备注与「清空未星标」、并发批量重放、列表统计与瀑布/时序/依赖图 | `local_proc.rs`、`rules.rs`、`present.rs`、`ui/` |
 | **P4 差异化增强** | 连接阶段耗时分段条（DNS/TCP/TLS/Wait/Download）与复用标记、内置 JSON-RPC 2.0 MCP（10 个 Tools：`POST /mcp` 与 `--mcp`）、Rust/Go 代码与类型生成、`no-cache`/`block`/`resolve` 规则、iOS 模拟器一键配置与 Linux 系统证书指引、`Split` 可折叠分面侧栏、JSON 树形视图、单行规则辅助条、全局命令面板与多屏窗口记忆 | `mcp.rs`、`ui/json_tree.rs`、`ui/rule_assist.rs`、`ui/command_palette.rs`、`ui/facet_sidebar.rs` |
-| **P5 高阶扩展** | 零配置接入三件套（免证书 SPKI 独立 Chromium / 预注入代理终端 / Android `adb` 一键反代）、`{{...}}` 动态模板变量与 `HMAC-SHA256`、本地回环 HTTP `hook`（`mutate` + `preview`）、零依赖 `.proto` Schema 挂载解码、OpenAPI 3.0.3（JSON/YAML/复制）与批量本地 Mock 目录生成 | `launcher.rs`、`rule_vars.rs`、`webhook.rs`、`proto_schema.rs`、`openapi.rs`、`mock_gen.rs` |
-| **v0.4 迁移、接入与安全收口** | 无流量引导卡与底栏「接入中心」、Whistle `.txt` 与 Charles `.xml`/`.chlsj` 迁移导入、并行多组规则（`[[rule_groups]]`）、`socks5://`/`socks5h://` 上游、动态 `/proxy.pac`、LLM/AI SSE 聚合视图（OpenAI/Anthropic/Gemini）、持久化 20 条构造历史、外部根证书探测复用（Whistle/mitmproxy/mkcert/Proxyman）、代理域名准入控制（`allow_hosts` + Docker 严格全拒）、`TopBottom` 宽屏左右并排详情与 Windows ARM64 构建更新 | `import_whistle.rs`、`import_charles.rs`、`proxy/socks5.rs`、`llm_stream.rs`、`external_ca.rs`、`allow_hosts.rs`、`ui/onboarding_card.rs`、`ui/connect_hub.rs`、`ui/rule_groups.rs`、`ui/llm_view.rs`、`ui/access_popover.rs` |
+| **P5 高阶扩展** | 零配置接入三件套（免证书 SPKI 独立 Chromium / 预注入代理终端 / Android `adb` 一键反代）、`{{...}}` 动态模板变量与 `HMAC-SHA256`、本地回环 HTTP `webhook`、零依赖 `.proto` Schema 挂载解码、OpenAPI 3.0.3（JSON/YAML/复制）与批量本地 Mock 目录生成 | `launcher.rs`、`rule_vars.rs`、`webhook.rs`、`proto_schema.rs`、`openapi.rs`、`mock_gen.rs` |
+| **v0.4–v0.6 脚本、反代与可观测性演进** | 无流量引导卡与底栏「接入中心」、Whistle/Charles 迁移导入、并行多组规则（`[[rule_groups]]`）、`socks5://`/`socks5h://` 上游、动态 `/proxy.pac`、LLM/AI SSE 聚合视图、构造历史、外部根证书探测复用、`allow_hosts`、`TopBottom` 并排详情、纯 HTTP 反向代理（`--reverse` / `/api/reverse`）、非 HTTP TCP/TLS 透明隧道采样、TSX 脚本（`Interceptor`/`Inspector`/`Action`）、独立「脚本」窗口与 MCP `list_scripts`/`run_script` | `import_whistle.rs`、`import_charles.rs`、`reverse_proxy.rs`、`script_*.rs`、`web_scripts_api.rs`、`mcp_tools.rs`、`ui/scripts_*.rs`、`ui/action_run_modal.rs` |

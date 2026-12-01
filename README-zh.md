@@ -28,9 +28,10 @@ https://github.com/user-attachments/assets/e249928d-29e2-4112-9eb8-be71cbc1b4bb
 - **真实协议** — 按 ALPN 跟随 HTTP/2、WebSocket 与 SSE，不降级 HTTP/1.1；支持 HTTP 与 SOCKS5 上游。
 - **深度检视** — JSON 树、GraphQL、LLM / AI SSE 流、Protobuf、MessagePack、JWT 与基准对比。
 - **纯文本规则** — 17 类规则（Mock、映射、改写、延迟、断点、Webhook…），支持多组叠加。
+- **TSX 脚本** — 独立「脚本」窗口（`<data_dir>/scripts/`），基于沙箱化 QuickJS 自动推断 **Interceptor**（改包）、**Inspector**（只读解析）与 **Action**（动作）。
 - **出错自救** — 失败流量直接给出 **加入直通**、**安装证书** 等一键修复。
 - **图表与导出** — 瀑布图、时序图、依赖图；cURL / 多语言代码、OpenAPI、HAR、本地 Mock。
-- **AI 原生** — 内置 MCP 服务（`zniff --mcp` / `POST /mcp`），提供 10 个工具。
+- **AI 原生** — 内置 MCP 服务（`zniff --mcp` / `POST /mcp`），提供 15 个工具。
 - **平滑迁移** — 导入 Charles / Whistle 规则，复用本机已信任的根证书。
 
 ## 界面预览

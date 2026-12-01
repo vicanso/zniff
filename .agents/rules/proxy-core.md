@@ -11,7 +11,7 @@ trigger: always_on
 - **内存会话与盘溢环**：
   - Body 与 WebSocket/SSE 均为旁路记录，不阻塞转发主链路。单条正文上限 1 MB（`BODY_CAP`），未星标超过 `INLINE_BODY_CAP`（16 KB）自动写入临时 `zniff-spill/` 环形分片（Unix 打开即 unlink 匿名化），点详情/导出/重放/`body:` 时 `pread` 按需读取；内存总上限 `SESSION_CAP`（256 MB），星标 `PIN_CAP`（32 条）不参与淘汰。
 - **准入与规则安全**：
-  - `allow_hosts`（含 `--strict-allow-hosts` / `ZNIFF_STRICT_ALLOW_HOSTS`）拦截所有代理目标与 `/proxy.pac`，豁免 `/zniff`、`/zniff-ca.crt`、`/proxy.pac`、`/mcp`、`/s/`、`/relay` 本地路由；`hook` 仅允许向本机回环地址发起调用；静态目录 `map-local` 严格防 `..` 与软链目录越界。
+  - `allow_hosts`（含 `--strict-allow-hosts` / `ZNIFF_STRICT_ALLOW_HOSTS`）拦截所有代理目标与 `/proxy.pac`，豁免 `/zniff`、`/zniff-ca.crt`、`/proxy.pac`、`/mcp`、`/s/`、`/relay` 本地路由；`webhook` 仅允许向本机回环地址发起调用；静态目录 `map-local` 严格防 `..` 与软链目录越界。
 - **根证书与系统代理安全**：
   - 根 CA 名为 `zniff CA`（移除同时清理旧名 `Snoop CA`）；退出程序不卸载根 CA；真机 CA 与 Wi-Fi 代理仅由用户操作，桌面「安装证书」仅影响本机或明确点击的 `Booted` iOS 模拟器（`xcrun simctl` 退出时恢复模拟器代理）。
   - `use_system_proxy` 默认关，仅在开启且处于抓包中改动，现场独立记在 `proxy-snapshot.toml`，启动时通过 `restore_if_dirty()` 恢复，停止抓包与测试期间绝不能污染或遗留系统代理配置。

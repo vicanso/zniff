@@ -2,7 +2,7 @@
 
 [English](./rules.md) | 简体中文 | [文档索引](./README.md)
 
-本文档系统介绍 **zniff** 的配置目录与开发隔离、流量过滤语法、TLS 直通名单（Bypass）、代理域名准入控制（`allow_hosts`）、17 类规则（转发、改写、断点、域名级控制、本地 Webhook 与 `.proto` Schema 解码）、动态模板变量与 `HMAC-SHA256` 签名、上游代理、外部根证书复用与本机设置，以及命名配置预设（Saved Setups）的导入导出。
+本文档系统介绍 **zniff** 的配置目录与开发隔离、流量过滤语法、TLS 直通名单（Bypass）、代理域名准入控制（`allow_hosts`）、17 类规则（转发、改写、断点、域名级控制、本地 Webhook 与 `.proto` Schema 解码）、规则与 TSX **脚本（Scripts）** 的协作边界、动态模板变量与 `HMAC-SHA256` 签名、上游代理、外部根证书复用与本机设置，以及命名配置预设（Saved Setups）的导入导出。
 
 ---
 
@@ -43,12 +43,13 @@
 
 | 文件名 | 用途 |
 | :--- | :--- |
-| `config.toml` | **正式版配置文件**（默认监听端口 `8877`）：保存监听设置、窗口位置/尺寸/显示器/模式、界面布局与列宽、主过滤词、直通名单、规则文本、上游代理与已保存预设（`saved_profiles`）。 |
+| `config.toml` | **正式版配置文件**（默认监听端口 `8877`）：保存监听设置、窗口位置/尺寸/显示器/模式、界面布局与列宽、主过滤词、直通名单、规则文本、`[[scripts]]`（`id`、`enabled`、`vars`）、上游代理与已保存预设（`saved_profiles`）。 |
 | `proxy-snapshot.toml` | **正式版系统代理恢复快照**：开启系统代理前备份原系统网络设置；若进程异常退出，下次启动自动读取恢复。 |
 | `config.dev.toml` | **开发模式配置文件**（`make dev`、Debug 构建或 `ZNIFF_DEV=1`，默认监听端口 `8878`）：与正式版完全隔离，避免开发调试覆盖日常配置。 |
 | `proxy-snapshot.dev.toml` | **开发模式系统代理恢复快照**。 |
 | `ca.crt` / `ca.key` | 本地生成的 `zniff CA` 根证书与私钥（正式版与开发模式共用；可通过 `external_ca` 切换复用本机已信任的 Whistle / mitmproxy / mkcert / Proxyman 外部根证书）。 |
 | `certs/`（可选） | 按主机名（支持 `_wildcard.<domain>`）自动加载的自定义服务端证书目录。 |
+| `scripts/`（可选） | QuickJS TypeScript / TSX 流量脚本目录（`*.tsx` / `*.ts`）与自动生成的 `zniff-script.d.ts` 类型定义。（旧版 `hooks/` 与 `[[script_hooks]]` 已忽略；若 `hooks/` 非空，界面仅显示非阻塞迁移提示。） |
 
 > **临时大体积正文缓存**：抓包过程中超过 `16 KB` 的已完成非星标请求/响应正文会写入系统临时目录（如 `$TMPDIR/zniff-spill/`）的环形分片文件（单分片 64 MB，总上限 512 MB），退出或闲置 30 分钟后自动回收，不在配置目录中落盘。
 
@@ -150,7 +151,7 @@ only: api.example.com *.dev.internal
 | **修饰** | `no-cache`（`nocache`） | 顺序叠加 | ✅ | — | 剥离条件缓存头并强制双端 `no-cache` / `no-store`，避免 `304` |
 | **域名级** | `cert` / `client-cert`（`mtls`） | 按主机 | — | — | 挂载自定义服务端证书或上游 mTLS 客户端证书 |
 | **域名级** | `resolve`（`dns` / `hosts`） | 按主机 | — | — | 自定义目标 IP/主机与端口解析（保留原 `Host` 与 TLS SNI） |
-| **扩展** | `hook`（`webhook`） | 顺序叠加 | ✅ | — | 调用本机回环 HTTP 服务改写报文（`mutate`）或只读解密预览（`preview`） |
+| **扩展** | `webhook` | 顺序叠加 | ✅ | — | 调用本机回环 HTTP 服务在转发期改写请求或响应报文 |
 | **Schema** | `proto` | 只读解码 | — | — | 挂载 `.proto` 文件或目录，在详情页解码 Protobuf/gRPC 字段名 |
 
 > **优先级说明**：**终点规则**按从上到下的顺序仅**第一条命中生效**；**叠加修饰规则**不占用终点名额，所有命中行按顺序累加生效（即使写在终点规则之后）。
@@ -419,39 +420,37 @@ dns api.example.com [::1]:8080
 
 ### 4.6 扩展与 Schema 规则（Webhook / Protobuf）
 
-#### ⑯ `hook`（别名 `webhook`）— 本机回环 HTTP 钩子扩展
+#### ⑯ `webhook` — 本机回环 HTTP Webhook 扩展
 
-通过任意语言（Python / Node / Go / Rust）编写的本机 HTTP 服务，对抓包流量执行自定义加解密、签名、脱敏或报文改写，无需在 `zniff` 中内嵌脚本虚拟机。
+通过任意语言（Python / Node / Go / Rust）编写的本机 HTTP 服务，在代理转发期对抓包流量执行自定义加解密、签名或报文改写。若需使用进程内 QuickJS TypeScript/TSX 脚本（**改包器 Interceptor**、**解析器 Inspector**、**动作 Action**），请使用独立的 **「脚本（Scripts）」** 窗口而非规则文本（见 [脚本与规则边界](#脚本与规则边界)）。
 
 **安全护栏**：
 - 仅允许指向本机回环地址（`http://127.0.0.1:...`、`http://localhost:...`、`http://[::1]:...`），防止配置误写导致流量外泄。
-- 钩子请求直连，不进入 `zniff` 自身代理与会话列表；受限于 `timeout`（默认 `2000ms`，范围 `50ms..=30s`）与 `1 MB` 正文上限，超时或报错时记录备注并按原报文放行（fail-open）。
+- Webhook 请求直连，不进入 `zniff` 自身代理与会话列表；受限于 `timeout`（默认 `2000ms`，范围 `50ms..=30s`）与 `1 MB` 正文上限，超时或报错时记录备注并按原报文放行（fail-open）。
+- 仅接受 `webhook` 关键词（规则解析器会拒绝旧版 `hook`、`@id` 与 `mode=preview` 语法）。
 
 ```text
-hook <pattern> <http://127.0.0.1:port/endpoint> [req|res|both] [mode=mutate|preview] [timeout=2000ms] [op=<GraphQL操作名>]
+webhook <pattern> <http://127.0.0.1:port/endpoint> [req|res|both] [timeout=2000ms] [op=<GraphQL操作名>]
 ```
 
-两种工作模式与 JSON 协议：
-
-1. **`mode=mutate`（默认）— 代理转发期原地改写**
-   - `zniff` 向钩子 `POST` JSON：
-     - 请求阶段：`{"id", "phase": "request", "method", "url", "host", "path", "headers": [["Name","Val"], ...], "body_base64", "body_utf8"}`
-     - 响应阶段：`{"id", "phase": "response", "method", "url", "status", "headers": [["Name","Val"], ...], "body_base64", "body_utf8"}`
-   - 钩子返回 `2xx` JSON（字段均可选，缺省表示不修改）：
-     - `path`（仅请求阶段，须以 `/` 开头）、`status`（仅响应阶段，`100..=599`）、`headers`（`[["K","V"]]` 或 `{"K":"V"}`）、`body_base64` 或 `body_utf8`、`comment`（追加到流量备注）。
-
-2. **`mode=preview` — 详情页只读解密预览（不改动转发字节）**
-   - 代理转发完全零改动；打开详情页的「美化 / 树形」视图时，后台非阻塞调用本地钩子解密渲染并缓存结果，切回「原文」可对照原始密文。
-   - `zniff` 发送：`{"id", "phase": "req"|"res", "mode": "preview", "method", "url", "status", "headers", "body_b64"}`
-   - 钩子返回：`{"body_b64" | "body" (字符串或 JSON 对象/数组), "content_type"?, "note"? | "comment"?}`
+- `zniff` 在转发期向 Webhook `POST` JSON：
+  - 请求阶段：`{"id", "phase": "request", "method", "url", "host", "path", "headers": [["Name","Val"], ...], "body_base64", "body_utf8"}`
+  - 响应阶段：`{"id", "phase": "response", "method", "url", "status", "headers": [["Name","Val"], ...], "body_base64", "body_utf8"}`
+- Webhook 返回 `2xx` JSON（字段均可选，缺省表示不修改）：
+  - `path`（仅请求阶段，须以 `/` 开头）、`status`（仅响应阶段，`100..=599`）、`headers`（`[["K","V"]]` 或 `{"K":"V"}`）、`body_base64` 或 `body_utf8`、`comment`（追加到流量备注）。
 
 ```text
-# 对支付接口的请求/响应做自定义 AES 加解密改写
-hook api.example.com/v1/pay http://127.0.0.1:9001/mutate both timeout=3000ms
-
-# 不改转发流量，仅在详情页自动解密查看密文响应
-hook api.example.com/v1/cipher http://127.0.0.1:9001/decrypt res mode=preview
+# 在转发期通过本地 Python/Node 服务对支付接口执行自定义加解密改写
+webhook api.example.com/v1/pay http://127.0.0.1:9001/mutate both timeout=3000ms
 ```
+
+##### 脚本与规则边界
+
+进程内 QuickJS TSX 脚本存放于 `<data_dir>/scripts/`（随带 `zniff-script.d.ts` 与 `config.toml` 的 `[[scripts]]` `{ id, enabled, vars }`），在独立 **「脚本（Scripts）」** 窗口（顶栏 **「脚本」**、顶栏 **「更多 → 脚本…」** 或 `Cmd/Ctrl+Shift+P`）中编写与管理。匹配范围与超时在源码中通过 `export const meta = { name?, match?, timeoutMs? }` 声明，角色严格由导出函数推断：
+
+- **改包器（Interceptor）**：导出 `onRequest` / `onResponse`，在转发期改写报文（支持可选 `comment` / `respondWith`）。受全局 **「启用规则（`rules_enabled`）」** 统一门控，执行顺序固定为 **Rules / Webhook → Script Interceptor**。
+- **解析器（Inspector）**：导出全流量只读 `inspect(ctx)`，输出 `{ overview?, request?, response? }`（`{ view }` 槽位）并在详情页展示。**独立于 `rules_enabled`**（关闭规则、离线及导入 HAR 流量均生效）。
+- **动作（Action）**：导出 `onAction(ctx)`，输出 `{ summary?, view }`，由「脚本」窗口、命令面板（`run_script:<id>`）、`/api/scripts` 或 MCP `run_script` 按需触发。
 
 #### ⑰ `proto` — 零依赖 `.proto` Schema 挂载解码
 
@@ -498,7 +497,7 @@ header api.example.com/v1 req set X-Signature {{hmac_sha256("dev-secret", req.me
 ### 4.8 GraphQL 操作名匹配（`op=`）
 
 以下 **12 类规则**支持追加 `op=<操作名>`（或 `operation=<操作名>`）精准限定 GraphQL 生效范围：
-`map-local`、`map-remote`、`break`、`break-res`、`block`、`replace`、`json`、`delay`、`header`、`query`、`no-cache`、`hook`。
+`map-local`、`map-remote`、`break`、`break-res`、`block`、`replace`、`json`、`delay`、`header`、`query`、`no-cache`、`webhook`。
 （不支持 `op=`：`cors`、`throttle`、`cert`/`client-cert`、`resolve`、`proto`。）
 
 - 自动提取显式 `operationName` 或从查询语句推断命名操作（含匿名操作 `anonymous` 与批量数组），明文 HTTP 与 HTTPS 均支持有界读取 `<= 1 MB` 请求体。

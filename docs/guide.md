@@ -17,13 +17,14 @@ A tour of what zniff can do, how to point clients at it, and how to move over fr
 
 ## Features
 
-- **Native & Zero-Config Capture**: Pure-Rust single binary (proxy + `nsh 0.6.1` GUI, bounded memory with disk spill). Launch an **isolated Chromium browser** (SPKI trust, no OS keychain edits), **proxied terminal**, **Android `adb` reverse proxy**, **iOS Simulator**, or phone QR from the **Connect** hub—or click **Load Sample Traffic** on the empty onboarding card to explore immediately without configuring a proxy.
+- **Native & Zero-Config Capture**: Pure-Rust single binary (proxy + `nsh 0.7` GUI, bounded memory with disk spill). Launch an **isolated Chromium browser** (SPKI trust, no OS keychain edits), **proxied terminal**, **Android `adb` reverse proxy**, **iOS Simulator**, or phone QR from the **Connect** hub—or click **Load Sample Traffic** on the empty onboarding card to explore immediately without configuring a proxy.
 - **Self-Healing Diagnostics & Smooth Daily UX**: Failed (`ERR` / `407`) flows show one-click repair buttons (**Bypass TLS**, **Install CA**, **Open in Browser**, **Check Upstream**, **Add resolve**, **Open Security**). Empty filtered views diagnose which filter token blocked traffic with quick reset/pause actions; clearing a session offers a **5-second Undo toast**; press `?` or `Cmd/Ctrl+/` for the shortcuts cheatsheet and `Cmd/Ctrl+Shift+P` for the Command Palette.
 - **True Protocol Following & SOCKS5 Upstream**: Reads `ClientHello` ALPN offers and negotiates directly with origins for HTTP/2 multiplexing, WebSocket (RFC 6455), and SSE without HTTP/1.1 downgrades; upstream chaining supports HTTP/CONNECT, `socks5://`, and `socks5h://`.
 - **Deep Inspection, AI SSE & Schema Decoding**: Pretty JSON + searchable JSON tree, GraphQL (`operationName` + query/variables), **LLM / AI SSE Stream Inspector** (OpenAI, Anthropic, Gemini thinking/output/tool calls/TTFT/tok/s), HTML/Markdown preview, XML, MessagePack, zero-dependency `.proto` schema decoding, inline JWT/timestamp/Base64 annotations, baseline Diff, and timing waterfalls.
-- **17 Rule Types & Multi-Group Stacking**: Independently toggleable rule groups (`[[rule_groups]]`), terminal (`map-local`, `map-remote`, `break`, `break-res`, `block`), additive (`replace`, `json`, `delay`, `throttle`, `header`, `query`, `cors`, `no-cache`), host-level (`cert`, `client-cert`, `resolve`), and extension rules (`hook` mutate/preview, `proto`), with `{{uuid}}` / `{{hmac_sha256(...)}}` templates, GraphQL `op=` targeting, and an 8-slot FIFO breakpoint queue.
+- **17 Rule Types & Multi-Group Stacking**: Independently toggleable rule groups (`[[rule_groups]]`), terminal (`map-local`, `map-remote`, `break`, `break-res`, `block`), additive (`replace`, `json`, `delay`, `throttle`, `header`, `query`, `cors`, `no-cache`), host-level (`cert`, `client-cert`, `resolve`), and extension rules (`webhook`, `proto`), with `{{uuid}}` / `{{hmac_sha256(...)}}` templates, GraphQL `op=` targeting, and an 8-slot FIFO breakpoint queue.
+- **TSX Scripts Workspace (Interceptor, Inspector, Action)**: Decoupled from Rules in a dedicated **Scripts** window (Toolbar **Scripts**, **More → Scripts…**, or `Cmd/Ctrl+Shift+P`), storing `<data_dir>/scripts/*.tsx|*.ts` + `zniff-script.d.ts` with code-first `export const meta` matching and export-inferred roles: **Interceptor** (`onRequest`/`onResponse`, gated by `rules_enabled` after Rules/Webhook), read-only whole-flow **Inspector** (`inspect(ctx)` rendering `{ overview?, request?, response? }` views even with rules off or on imported HAR flows), and on-demand **Action** (`onAction(ctx)`).
 - **Diagrams, OpenAPI, Mock & Collaboration**: Interactive Waterfall, Swimlane Sequence, Dependency (`flowchart TD`), and Mermaid views; copy as cURL, `fetch`, Python, Rust, Go, TypeScript interfaces, or Rust `serde` structs; export OpenAPI 3.0.3, batch Local Mock directories, redacted HAR/HTML, or live `/s/{uuid}` & `--relay` shares.
-- **AI-Native MCP & Web Console**: Built-in JSON-RPC 2.0 MCP server (`POST /mcp` and `zniff --mcp`, 10 tools) plus a WebAssembly console (`zniff --web`) with Basic auth, capture-port `allow_hosts` control (strict deny-all default in Docker), and verified in-place updates via `SHA256SUMS`. See [CLI, Web Console & MCP](./cli-web-mcp.md).
+- **AI-Native MCP & Web Console**: Built-in JSON-RPC 2.0 MCP server (`POST /mcp` and `zniff --mcp`, 15 tools including `list_scripts` / `run_script`) plus a WebAssembly console (`zniff --web`) with Basic auth, `/api/scripts`, capture-port `allow_hosts` control (strict deny-all default in Docker), and verified in-place updates via `SHA256SUMS`. See [CLI, Web Console & MCP](./cli-web-mcp.md).
 
 Filter syntax (`host:`, `path:`, `status:`, `body:`, `op:`, `-term`, …) is documented in [Rules & Configuration → Traffic Filter Syntax](./rules.md#2-traffic-filter-syntax).
 
@@ -89,8 +90,8 @@ json       api.example.com/v1 res set /data/is_vip true
 delay      api.example.com/graphql 2s op=Update*
 header     api.example.com/v1 req set X-Signature {{hmac_sha256("secret", req.body)}}
 
-# Local HTTP webhook extension & .proto schema decoding
-hook       api.example.com/v1/cipher http://127.0.0.1:9001/decrypt res mode=preview
+# Loopback HTTP webhook extension & .proto schema decoding
+webhook    api.example.com/v1/pay http://127.0.0.1:9001/mutate both timeout=3000ms
 proto      grpc.example.com ./protos
 ```
 
@@ -115,7 +116,7 @@ See the full syntax and examples in the **[Rules & Configuration Guide](./rules.
 - **Linux**: `$XDG_DATA_HOME/zniff` or `~/.local/share/zniff`
 - **Windows**: `%APPDATA%\zniff`
 
-Override with `--data-dir <dir>` or `ZNIFF_DATA_DIR` (the Docker image uses `/data`). Contains `config.toml`, `ca.crt` / `ca.key`, `proxy-snapshot.toml`, and `config.dev.toml` (dev mode, port `8878`). Sessions cap at 256 MB in memory, spilling unpinned bodies > 16 KB to a rotating 512 MB disk ring buffer (`zniff-spill/`).
+Override with `--data-dir <dir>` or `ZNIFF_DATA_DIR` (the Docker image uses `/data`). Contains `config.toml`, `ca.crt` / `ca.key`, `scripts/` (with `zniff-script.d.ts` for TSX Scripts), `proxy-snapshot.toml`, and `config.dev.toml` (dev mode, port `8878`). Sessions cap at 256 MB in memory, spilling unpinned bodies > 16 KB to a rotating 512 MB disk ring buffer (`zniff-spill/`).
 
 ## Build & Test
 
