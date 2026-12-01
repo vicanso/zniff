@@ -23,7 +23,7 @@ use crate::hook_runtime::{
     eval_preview_hook_async, eval_request_hook_async, eval_response_hook_async,
     resolve_script_hook,
 };
-use crate::hook_spec::{PreviewCardNode, ScriptHookConfig};
+use crate::hook_spec::{HookViewAction, PreviewCardNode, PreviewTone, ScriptHookConfig};
 use crate::proxy::Hub;
 use crate::rules::{HookMode, HookSpec, HookTarget, parse_loopback_hook_url};
 use crate::session::{BODY_CAP, base64_decode, base64_encode};
@@ -715,6 +715,159 @@ pub(crate) struct PreviewScriptEnv<'a> {
     pub res_body: &'a [u8],
 }
 
+fn preview_hook_error_card(id_or_file: &str, err: String) -> PreviewCardNode {
+    PreviewCardNode::Section {
+        title: format!("Script hook error ({id_or_file})"),
+        children: vec![PreviewCardNode::Callout {
+            tone: PreviewTone::Danger,
+            title: Some("onPreview failed".to_string()),
+            text: err,
+            children: Vec::new(),
+            action: HookViewAction::default(),
+        }],
+        action: HookViewAction::default(),
+    }
+}
+
+struct PreviewAccum {
+    body: Vec<u8>,
+    changed_body: bool,
+    ct: Option<String>,
+    note: Option<String>,
+    cards: Vec<PreviewCardNode>,
+    side_cards: Vec<PreviewCardNode>,
+}
+
+impl PreviewAccum {
+    fn push_card(&mut self, card: PreviewCardNode, is_side: bool) {
+        let target = if is_side {
+            &mut self.side_cards
+        } else {
+            &mut self.cards
+        };
+        if !target.contains(&card) {
+            target.push(card);
+        }
+    }
+
+    fn push_script_error(&mut self, id_or_file: &str, err: String) {
+        self.push_card(preview_hook_error_card(id_or_file, err), true);
+    }
+}
+
+struct PreviewCallMeta<'a> {
+    id: u64,
+    is_response: bool,
+    method: &'a str,
+    url: &'a str,
+    status: Option<u16>,
+    headers: &'a [(String, String)],
+}
+
+async fn run_http_preview_step(
+    acc: &mut PreviewAccum,
+    spec: &HookSpec,
+    hook_url: &str,
+    meta: &PreviewCallMeta<'_>,
+) {
+    let payload = json!({
+        "id": meta.id,
+        "phase": if meta.is_response { "res" } else { "req" },
+        "mode": "preview",
+        "method": meta.method,
+        "url": meta.url,
+        "status": meta.status,
+        "headers": meta.headers.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),
+        "body_b64": base64_encode(&acc.body),
+    });
+    let Ok(bytes) = serde_json::to_vec(&payload) else {
+        return;
+    };
+    if let Ok(Some(Value::Object(map))) = post_hook_json(hook_url, bytes, spec.timeout).await {
+        if let Ok((Some(next_body), next_ct)) = parse_preview_body_override(&map) {
+            acc.body = next_body;
+            if next_ct.is_some() {
+                acc.ct = next_ct;
+            }
+            acc.changed_body = true;
+        }
+        if let Some(note) = map
+            .get("note")
+            .or_else(|| map.get("comment"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            acc.note = Some(note.to_string());
+        }
+    }
+}
+
+async fn run_script_preview_step(
+    acc: &mut PreviewAccum,
+    env: &PreviewScriptEnv<'_>,
+    id_or_file: &str,
+    vars: &std::collections::BTreeMap<String, String>,
+    timeout_ms: u64,
+    meta: &PreviewCallMeta<'_>,
+) {
+    let resolved = match resolve_script_hook(
+        env.data_dir,
+        env.configured_hooks,
+        id_or_file,
+        vars,
+        timeout_ms,
+    ) {
+        Ok(r) => r,
+        Err(err) => {
+            acc.push_script_error(id_or_file, err);
+            return;
+        }
+    };
+    let input = HookPreviewInputOwned {
+        flow_id: meta.id,
+        is_response: meta.is_response,
+        method: meta.method.to_string(),
+        host: env.host.to_string(),
+        path: env.path.to_string(),
+        url: meta.url.to_string(),
+        status: meta.status,
+        req_headers: env.req_headers.to_vec(),
+        req_body: if meta.is_response {
+            env.req_body.to_vec()
+        } else {
+            acc.body.clone()
+        },
+        res_headers: env.res_headers.to_vec(),
+        res_body: if meta.is_response {
+            acc.body.clone()
+        } else {
+            env.res_body.to_vec()
+        },
+    };
+    match eval_preview_hook_async(env.host_session.clone(), resolved, input).await {
+        Ok(res) => {
+            if let Some(next_body) = res.side.body {
+                acc.body = next_body;
+                acc.changed_body = true;
+            }
+            if let Some(next_ct) = res.side.content_type {
+                acc.ct = Some(next_ct);
+            }
+            if let Some(note) = res.side.note {
+                acc.note = Some(note);
+            }
+            for card in res.cards {
+                acc.push_card(card, false);
+            }
+            for card in res.side.view {
+                acc.push_card(card, true);
+            }
+        }
+        Err(err) => acc.push_script_error(id_or_file, err),
+    }
+}
+
 /// Runs all matching read-only `mode=preview` hooks sequentially without mutating proxied traffic.
 pub(crate) async fn run_preview_hooks(
     specs: &[HookSpec],
@@ -727,12 +880,22 @@ pub(crate) async fn run_preview_hooks(
     body: &[u8],
     script_env: Option<PreviewScriptEnv<'_>>,
 ) -> Option<PreviewHookResult> {
-    let mut cur_body = body.to_vec();
-    let mut cur_ct: Option<String> = None;
-    let mut last_note: Option<String> = None;
-    let mut cards: Vec<PreviewCardNode> = Vec::new();
-    let mut side_cards: Vec<PreviewCardNode> = Vec::new();
-    let mut changed_body = false;
+    let mut acc = PreviewAccum {
+        body: body.to_vec(),
+        changed_body: false,
+        ct: None,
+        note: None,
+        cards: Vec::new(),
+        side_cards: Vec::new(),
+    };
+    let meta = PreviewCallMeta {
+        id,
+        is_response,
+        method,
+        url,
+        status,
+        headers,
+    };
 
     for spec in specs {
         if spec.mode != HookMode::Preview {
@@ -748,110 +911,30 @@ pub(crate) async fn run_preview_hooks(
         }
         match &spec.target {
             HookTarget::Http(hook_url) => {
-                let payload = json!({
-                    "id": id,
-                    "phase": if is_response { "res" } else { "req" },
-                    "mode": "preview",
-                    "method": method,
-                    "url": url,
-                    "status": status,
-                    "headers": headers.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),
-                    "body_b64": base64_encode(&cur_body),
-                });
-                let Ok(bytes) = serde_json::to_vec(&payload) else {
-                    continue;
-                };
-                if let Ok(Some(Value::Object(map))) =
-                    post_hook_json(hook_url, bytes, spec.timeout).await
-                {
-                    if let Ok((Some(next_body), next_ct)) = parse_preview_body_override(&map) {
-                        cur_body = next_body;
-                        if next_ct.is_some() {
-                            cur_ct = next_ct;
-                        }
-                        changed_body = true;
-                    }
-                    if let Some(note) = map
-                        .get("note")
-                        .or_else(|| map.get("comment"))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        last_note = Some(note.to_string());
-                    }
-                }
+                run_http_preview_step(&mut acc, spec, hook_url, &meta).await;
             }
             HookTarget::Script { id_or_file, vars } => {
                 let Some(ref env) = script_env else {
                     continue;
                 };
                 let timeout_ms = spec.timeout.as_millis().max(200) as u64;
-                let Ok(resolved) = resolve_script_hook(
-                    env.data_dir,
-                    env.configured_hooks,
-                    id_or_file,
-                    vars,
-                    timeout_ms,
-                ) else {
-                    continue;
-                };
-                let input = HookPreviewInputOwned {
-                    flow_id: id,
-                    is_response,
-                    method: method.to_string(),
-                    host: env.host.to_string(),
-                    path: env.path.to_string(),
-                    url: url.to_string(),
-                    status,
-                    req_headers: env.req_headers.to_vec(),
-                    req_body: if is_response {
-                        env.req_body.to_vec()
-                    } else {
-                        cur_body.clone()
-                    },
-                    res_headers: env.res_headers.to_vec(),
-                    res_body: if is_response {
-                        cur_body.clone()
-                    } else {
-                        env.res_body.to_vec()
-                    },
-                };
-                if let Ok(res) =
-                    eval_preview_hook_async(env.host_session.clone(), resolved, input).await
-                {
-                    if let Some(next_body) = res.side.body {
-                        cur_body = next_body;
-                        changed_body = true;
-                    }
-                    if let Some(next_ct) = res.side.content_type {
-                        cur_ct = Some(next_ct);
-                    }
-                    if let Some(note) = res.side.note {
-                        last_note = Some(note);
-                    }
-                    for card in res.cards {
-                        if !cards.contains(&card) {
-                            cards.push(card);
-                        }
-                    }
-                    for card in res.side.view {
-                        if !side_cards.contains(&card) {
-                            side_cards.push(card);
-                        }
-                    }
-                }
+                run_script_preview_step(&mut acc, env, id_or_file, vars, timeout_ms, &meta).await;
             }
         }
     }
 
-    if changed_body || last_note.is_some() || !cards.is_empty() || !side_cards.is_empty() {
+    if acc.changed_body || acc.note.is_some() || !acc.cards.is_empty() || !acc.side_cards.is_empty()
+    {
         Some(PreviewHookResult {
-            body: if changed_body { cur_body } else { Vec::new() },
-            content_type: cur_ct,
-            note: last_note,
-            cards,
-            side_cards,
+            body: if acc.changed_body {
+                acc.body
+            } else {
+                Vec::new()
+            },
+            content_type: acc.ct,
+            note: acc.note,
+            cards: acc.cards,
+            side_cards: acc.side_cards,
         })
     } else {
         None
@@ -1094,5 +1177,138 @@ mod tests {
         let parsed: Value = serde_json::from_slice(&decoded.body).unwrap();
         assert_eq!(parsed["decrypted"], true);
         assert_eq!(parsed["host"], "api.vicanso.dev");
+    }
+
+    #[tokio::test]
+    async fn preview_script_hook_error_surfaces_danger_callout_card() {
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct TempCleanup(std::path::PathBuf);
+        impl Drop for TempCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "zniff-webhook-preview-err-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = TempCleanup(dir.clone());
+
+        let ca = Arc::new(crate::ca::Ca::open(&dir).unwrap());
+        let hub = Arc::new(Hub::new(ca).unwrap());
+        crate::hook_store::save_script_hook_file(
+            &dir,
+            "broken-preview.tsx",
+            r#"export function onPreview() { throw new Error("boom from preview"); }"#,
+        )
+        .unwrap();
+        let configured = vec![ScriptHookConfig {
+            id: "broken-preview".into(),
+            name: "Broken Preview".into(),
+            script: "broken-preview.tsx".into(),
+            stages: vec![crate::hook_spec::HookStage::Preview],
+            timeout_ms: 500,
+            vars: BTreeMap::new(),
+        }];
+        let host_session = hub.hook_session_host();
+
+        let check_err = |res: PreviewHookResult, needle: &str| {
+            assert!(res.body.is_empty(), "error card must not mutate body");
+            assert_eq!(res.side_cards.len(), 1);
+            let PreviewCardNode::Section {
+                title, children, ..
+            } = &res.side_cards[0]
+            else {
+                panic!("expected Section error card, got {:?}", res.side_cards);
+            };
+            assert!(title.starts_with("Script hook error ("), "title={title}");
+            assert!(matches!(
+                &children[0],
+                PreviewCardNode::Callout {
+                    tone: PreviewTone::Danger,
+                    text,
+                    ..
+                } if text.contains(needle)
+            ));
+        };
+
+        let missing_spec = HookSpec {
+            target: HookTarget::Script {
+                id_or_file: "missing-hook.tsx".into(),
+                vars: BTreeMap::new(),
+            },
+            phase: crate::rules::HookPhase::Response,
+            mode: HookMode::Preview,
+            timeout: Duration::from_secs(1),
+        };
+        let env = PreviewScriptEnv {
+            data_dir: &dir,
+            configured_hooks: &configured,
+            host_session: &host_session,
+            host: "api.vicanso.dev",
+            path: "/v1/secret",
+            req_headers: &[],
+            req_body: &[],
+            res_headers: &[],
+            res_body: b"cipher",
+        };
+        let missing_res = run_preview_hooks(
+            &[missing_spec],
+            1,
+            true,
+            "GET",
+            "https://api.vicanso.dev/v1/secret",
+            Some(200),
+            &[],
+            b"cipher",
+            Some(env),
+        )
+        .await
+        .expect("missing preview hook should emit danger card");
+        check_err(missing_res, "missing-hook");
+
+        let broken_spec = HookSpec {
+            target: HookTarget::Script {
+                id_or_file: "broken-preview.tsx".into(),
+                vars: BTreeMap::new(),
+            },
+            phase: crate::rules::HookPhase::Response,
+            mode: HookMode::Preview,
+            timeout: Duration::from_secs(1),
+        };
+        let env2 = PreviewScriptEnv {
+            data_dir: &dir,
+            configured_hooks: &configured,
+            host_session: &host_session,
+            host: "api.vicanso.dev",
+            path: "/v1/secret",
+            req_headers: &[],
+            req_body: &[],
+            res_headers: &[],
+            res_body: b"cipher",
+        };
+        let thrown_res = run_preview_hooks(
+            &[broken_spec],
+            2,
+            true,
+            "GET",
+            "https://api.vicanso.dev/v1/secret",
+            Some(200),
+            &[],
+            b"cipher",
+            Some(env2),
+        )
+        .await
+        .expect("throwing preview hook should emit danger card");
+        check_err(thrown_res, "boom from preview");
     }
 }

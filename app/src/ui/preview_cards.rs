@@ -5,6 +5,9 @@
 #[allow(unused_imports)]
 use super::*;
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use crate::hook_spec::{
     HookViewAction, HookViewTabItem, PreviewCardNode, PreviewTone, TextSizeTier,
 };
@@ -491,12 +494,245 @@ fn render_section_node(
         .into_element()
 }
 
+const HOOK_CODE_MAX_LINES: usize = 22;
+
+/// Normalizes an optional Hook `<Code language="...">` hint into an editor syntax token,
+/// auto-detecting JSON when no explicit language hint is provided and returning `None`
+/// for plain text.
+pub(crate) fn resolve_code_editor_language(language: Option<&str>, code: &str) -> Option<String> {
+    if code.is_empty() {
+        return None;
+    }
+    if let Some(raw) = language.map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = raw.to_ascii_lowercase();
+        let normalized = match lower.as_str() {
+            "text" | "txt" | "plain" | "plaintext" => return None,
+            "json" | "jsonc" | "json5" | "jsonl" => "json",
+            "js" | "mjs" | "cjs" | "javascript" => "javascript",
+            "ts" | "typescript" => "typescript",
+            "jsx" | "tsx" => "tsx",
+            "yml" | "yaml" => "yaml",
+            "md" | "markdown" => "markdown",
+            "sh" | "bash" | "zsh" | "shell" | "shellscript" | "console" => "sh",
+            "py" | "python" => "python",
+            "rs" | "rust" => "rust",
+            other => other,
+        };
+        return Some(normalized.to_string());
+    }
+    (present::editor_language(None, code) == Some("json")).then(|| "json".to_string())
+}
+
+fn hook_code_box_height(text: &str, width: f32) -> f32 {
+    let cols = editor_wrap_cols(width).max(1);
+    let mut rows = 0usize;
+    for line in text.lines() {
+        rows += line.chars().count().div_ceil(cols).max(1);
+        if rows >= HOOK_CODE_MAX_LINES {
+            rows = HOOK_CODE_MAX_LINES;
+            break;
+        }
+    }
+    let shown = rows.clamp(1, HOOK_CODE_MAX_LINES) as f32;
+    shown * BODY_LINE_H + BODY_CHROME
+}
+
+fn parse_hook_code_json(editor_lang: &str, code: &str) -> Option<JsonBody> {
+    if editor_lang != "json" {
+        return None;
+    }
+    let val = present::parse_json_body(Some("application/json"), code.as_bytes())?;
+    if !matches!(
+        val,
+        serde_json::Value::Object(_) | serde_json::Value::Array(_)
+    ) {
+        return None;
+    }
+    let mut hasher = DefaultHasher::new();
+    code.hash(&mut hasher);
+    Some(JsonBody {
+        flow_id: 0,
+        body_hash: hasher.finish(),
+        value: Arc::new(val),
+    })
+}
+
+fn code_mode_tab(
+    zh: &'static str,
+    en: &'static str,
+    target_tree: bool,
+    tree_mode: Signal<bool>,
+) -> impl IntoElement {
+    let active = move || tree_mode.get() == target_tree;
+    tab()
+        .selected(active)
+        .h(px(ControlSize::Xs.height()))
+        .px_1p5()
+        .flex_row()
+        .items_center()
+        .border_r(if !target_tree { px(1.0) } else { px(0.0) })
+        .border_r_color(border_control())
+        .bg(move || if active() { accent_blue() } else { bg_card() })
+        .hover(move |s| {
+            s.bg(move || {
+                if active() {
+                    accent_blue_hover()
+                } else {
+                    bg_control_hover()
+                }
+            })
+        })
+        .active(move |s| {
+            s.bg(move || {
+                if active() {
+                    accent_blue_active()
+                } else {
+                    bg_control_active()
+                }
+            })
+        })
+        .transition_colors()
+        .duration(move || motion_ms(MOTION_INSTANT_MS))
+        .ease_out()
+        .focus_visible(apply_focus_ring)
+        .on_press(move |_: &()| tree_mode.set(target_tree))
+        .child(
+            text(tr(zh, en))
+                .number_of_lines(1)
+                .text_size(px(TEXT_XS))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if active() {
+                        fg_on_accent()
+                    } else {
+                        fg_secondary()
+                    }
+                }),
+        )
+}
+
+fn code_mode_toggle(tree_mode: Signal<bool>) -> impl IntoElement {
+    tabs()
+        .orientation(Axis::Horizontal)
+        .accessibility_label(tr_opt("代码视图模式", "Code view mode"))
+        .flex_row()
+        .flex_shrink_0()
+        .h(px(ControlSize::Xs.height()))
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(border_control())
+        .overflow_hidden()
+        .child(code_mode_tab("高亮", "Code", false, tree_mode))
+        .child(code_mode_tab("树形", "Tree", true, tree_mode))
+}
+
+fn render_highlighted_code_editor(code: String, lang: String) -> impl IntoElement {
+    let width = signal(0.0_f32);
+    let code_for_h = code.clone();
+    guard_culled_pointer_events(view())
+        .w_full()
+        .h(move || px(hook_code_box_height(&code_for_h, width.get())))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            let w = bounds.size.width.0;
+            if editor_wrap_cols(w) != editor_wrap_cols(width.get_untracked()) {
+                width.set(w);
+            }
+        })
+        .bg(bg_code())
+        .overflow_hidden()
+        .child(
+            editor()
+                .value(SharedString::from(code))
+                .read_only(true)
+                .language(SharedString::from(lang))
+                .line_numbers(true)
+                .folding(true)
+                .soft_wrap(true)
+                .font_size(move || scaled_px(12.0))
+                .line_height(move || scaled_px(18.0))
+                .scroll_beyond_last_line(false)
+                .size_full(),
+        )
+}
+
 fn render_code_node(
     language: Option<String>,
     code: String,
     action: HookViewAction,
     ctx: &HookViewActionCtx,
 ) -> AnyElement {
+    let lang_clean = language.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if let Some(lang_token) = resolve_code_editor_language(lang_clean, &code) {
+        let json_body = parse_hook_code_json(&lang_token, &code);
+        let has_json_tree = json_body.is_some();
+        let tree_mode = signal(false);
+        let display_label = lang_clean.unwrap_or(&lang_token).to_string();
+        let toggle_el = has_json_tree.then(|| code_mode_toggle(tree_mode));
+        let action_el = render_action_strip(&action, ctx);
+
+        let mut right_row = view()
+            .flex_row()
+            .flex_wrap()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1p5();
+        if let Some(t) = toggle_el {
+            right_row = right_row.child(t);
+        }
+        if let Some(a) = action_el {
+            right_row = right_row.child(a);
+        }
+
+        let header = view()
+            .w_full()
+            .px_2p5()
+            .py_1p5()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .border_b_1()
+            .border_b_color(border_subtle())
+            .child(
+                text(display_label)
+                    .text_size(px(TEXT_XS))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg_muted()),
+            )
+            .child(right_row);
+
+        let body: AnyElement = if let Some(jb) = json_body {
+            let json_sig = signal(Some(jb));
+            let empty_search = signal(String::new());
+            let ctx_tree = ctx.clone();
+            when(
+                move || !tree_mode.get(),
+                move || render_highlighted_code_editor(code.clone(), lang_token.clone()),
+            )
+            .otherwise(move || {
+                let ctx_copy = ctx_tree.clone();
+                json_tree_panel(json_sig, empty_search, move |payload| {
+                    copy_text_with_ctx(&ctx_copy, &payload);
+                })
+            })
+            .into_element()
+        } else {
+            render_highlighted_code_editor(code, lang_token).into_element()
+        };
+
+        return view()
+            .w_full()
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(border_subtle())
+            .bg(bg_code())
+            .overflow_hidden()
+            .child(header)
+            .child(body)
+            .into_element();
+    }
+
     let mut box_view = view()
         .w_full()
         .p_2p5()
@@ -505,11 +741,10 @@ fn render_code_node(
         .border_1()
         .border_color(border_subtle())
         .bg(bg_code());
-    let lang_clean = language.filter(|l| !l.trim().is_empty());
     if lang_clean.is_some() || !action.is_empty() {
         let header = match lang_clean {
             Some(lang) => view().child(
-                text(lang)
+                text(lang.to_string())
                     .text_size(px(TEXT_XS))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg_muted()),

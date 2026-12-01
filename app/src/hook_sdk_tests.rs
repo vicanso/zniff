@@ -327,8 +327,6 @@ export function onPreview(ctx: PreviewHookContext): PreviewHookResult {
         id: "proto-preview".into(),
         name: "Proto Preview".into(),
         script: "proto-preview.tsx".into(),
-        enabled: true,
-        match_pattern: "rpc.vicanso.dev".into(),
         stages: vec![HookStage::Preview],
         timeout_ms: 500,
         vars: BTreeMap::from([
@@ -570,4 +568,396 @@ export function onRun(ctx: RunHookContext): RunHookResult {
     )
     .await;
     assert_eq!(hdr(&req_hdrs_again, "x-dollar-same"), Some("true"));
+}
+
+const JOSE_DECRYPT_SCRIPT: &str = r#"
+import type { HeaderPair, PreviewHookContext } from "zniff/hook";
+import { Badge, Callout, Code, KeyValue, Row, Section } from "zniff/hook";
+
+const CONFIG_PATH = "/v1/crypto/configs";
+const CONFIG_QUERY = "supportCrypto=true";
+const MAX_CODE_BYTES = 52 * 1024;
+const MAX_COPY_BYTES = 15 * 1024;
+
+interface CryptoConfig {
+  key: string;
+  joseKey?: string;
+  isCurrentKeyValid?: boolean;
+  expiredAt?: string;
+  algorithms?: string;
+}
+
+interface JweParts {
+  protectedB64: string;
+  encryptedKeyB64: string;
+  ivB64: string;
+  ciphertextB64: string;
+  tagB64: string;
+  extraAadB64?: string;
+}
+
+function getHeader(headers: HeaderPair[], name: string): string | null {
+  const target = name.toLowerCase();
+  for (const [k, v] of headers) {
+    if (k.toLowerCase() === target) return v;
+  }
+  return null;
+}
+
+function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
+}
+
+function truncateUtf8(text: string, maxBytes: number): { text: string; truncated: boolean } {
+  if (zniff.codec.utf8Encode(text).length <= maxBytes) {
+    return { text, truncated: false };
+  }
+  let end = Math.min(text.length, maxBytes);
+  while (end > 0 && zniff.codec.utf8Encode(text.slice(0, end)).length > maxBytes) {
+    end = Math.floor(end * 0.9);
+  }
+  return {
+    text: text.slice(0, end) + "\n... (内容超过视图上限，已截断)",
+    truncated: true,
+  };
+}
+
+function findLatestCryptoConfig(): { flowId: number; cfg: CryptoConfig } | null {
+  const ids = zniff.flows.ids(`${CONFIG_PATH} 200`, 50);
+  for (const id of ids) {
+    const url = zniff.flows.url(id) || "";
+    if (url.indexOf(CONFIG_PATH) < 0 || url.indexOf(CONFIG_QUERY) < 0) continue;
+    const rawText = zniff.flows.responseText(id);
+    if (!rawText) continue;
+    try {
+      const parsed = JSON.parse(rawText);
+      const cfg: CryptoConfig | null =
+        parsed && typeof parsed.key === "string"
+          ? parsed
+          : parsed && parsed.data && typeof parsed.data.key === "string"
+            ? parsed.data
+            : null;
+      if (cfg && cfg.key) {
+        return { flowId: id, cfg };
+      }
+    } catch {
+    }
+  }
+  return null;
+}
+
+function toCompactParts(token: string): JweParts | null {
+  const parts = token.trim().split(".");
+  if (parts.length !== 5) return null;
+  return {
+    protectedB64: parts[0],
+    encryptedKeyB64: parts[1],
+    ivB64: parts[2],
+    ciphertextB64: parts[3],
+    tagB64: parts[4],
+  };
+}
+
+function objectToJweParts(obj: Record<string, unknown>): JweParts | null {
+  if (
+    typeof obj.protected === "string" &&
+    typeof obj.iv === "string" &&
+    typeof obj.ciphertext === "string" &&
+    typeof obj.tag === "string"
+  ) {
+    return {
+      protectedB64: obj.protected,
+      encryptedKeyB64: typeof obj.encrypted_key === "string" ? obj.encrypted_key : "",
+      ivB64: obj.iv,
+      ciphertextB64: obj.ciphertext,
+      tagB64: obj.tag,
+      extraAadB64: typeof obj.aad === "string" ? obj.aad : undefined,
+    };
+  }
+  return null;
+}
+
+function extractJweParts(raw: string): JweParts | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const compact = toCompactParts(trimmed);
+  if (compact) return compact;
+
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (typeof parsed === "string") return toCompactParts(parsed);
+    if (parsed && typeof parsed === "object") {
+      const direct = objectToJweParts(parsed as Record<string, unknown>);
+      if (direct) return direct;
+      for (const field of ["data", "jwe", "payload"]) {
+        const inner = (parsed as Record<string, unknown>)[field];
+        if (typeof inner === "string") {
+          const hit = toCompactParts(inner);
+          if (hit) return hit;
+        } else if (inner && typeof inner === "object") {
+          const hit = objectToJweParts(inner as Record<string, unknown>);
+          if (hit) return hit;
+        }
+      }
+    }
+  } catch {
+  }
+  return null;
+}
+
+function decryptJwe(parts: JweParts, cfg: CryptoConfig) {
+  const headerText = zniff.codec.utf8Decode(zniff.codec.base64UrlDecode(parts.protectedB64));
+  const header = JSON.parse(headerText);
+  const masterKey = zniff.codec.base64Decode(cfg.key);
+  const alg = String(header.alg || "dir");
+  const enc = String(header.enc || cfg.algorithms || "A256GCM");
+
+  let cek: Uint8Array;
+  if (alg === "dir" || !parts.encryptedKeyB64) {
+    cek = masterKey;
+  } else if (alg === "A256GCMKW" && header.iv && header.tag) {
+    const kwIv = zniff.codec.base64UrlDecode(String(header.iv));
+    const kwCt = zniff.codec.base64UrlDecode(parts.encryptedKeyB64);
+    const kwTag = zniff.codec.base64UrlDecode(String(header.tag));
+    cek = zniff.crypto.aes256GcmDecrypt(masterKey, kwIv, concatBytes(kwCt, kwTag));
+  } else {
+    throw new Error(`暂不支持的 JWE alg: ${alg}`);
+  }
+
+  const iv = zniff.codec.base64UrlDecode(parts.ivB64);
+  const ciphertext = zniff.codec.base64UrlDecode(parts.ciphertextB64);
+  const tag = zniff.codec.base64UrlDecode(parts.tagB64);
+  const aad = parts.extraAadB64
+    ? `${parts.protectedB64}.${parts.extraAadB64}`
+    : parts.protectedB64;
+  const ctWithTag = concatBytes(ciphertext, tag);
+
+  let plainBytes: Uint8Array;
+  if (enc === "A256GCM") {
+    plainBytes = zniff.crypto.aes256GcmDecrypt(cek, iv, ctWithTag, aad);
+  } else if (enc === "A128GCM") {
+    plainBytes = zniff.crypto.aes128GcmDecrypt(cek, iv, ctWithTag, aad);
+  } else {
+    throw new Error(`暂不支持的 JWE enc: ${enc}`);
+  }
+
+  if (header.zip === "DEF") {
+    plainBytes = zniff.codec.inflate(plainBytes);
+  }
+  return { header, alg, enc, plainText: zniff.codec.utf8Decode(plainBytes) };
+}
+
+export function onPreview(ctx: PreviewHookContext) {
+  if (ctx.side !== "response") return;
+  const encrypted = getHeader(ctx.res.headers, "x-content-encrypted");
+  if (!encrypted || encrypted.trim().toLowerCase() !== "true") return;
+
+  const found = findLatestCryptoConfig();
+  if (!found) {
+    return {
+      res: {
+        view: (
+          <Section title="JOSE 解密">
+            <Callout tone="warn" title="未找到密钥配置">
+              当前会话中还没有成功的 {CONFIG_PATH}?{CONFIG_QUERY}（HTTP 200）响应，抓到该接口后再点击本条请求即可自动解密。
+            </Callout>
+          </Section>
+        ),
+      },
+    };
+  }
+
+  const parts = extractJweParts(ctx.res.text());
+  if (!parts) {
+    return {
+      res: {
+        view: (
+          <Section title="JOSE 解密">
+            <Callout tone="warn" title="未识别到 JWE 密文">
+              响应头带有 x-content-encrypted: true，但响应体既不是 JWE JSON（protected/iv/ciphertext/tag），也不是 5 段 Compact JWE。
+            </Callout>
+          </Section>
+        ),
+      },
+    };
+  }
+
+  try {
+    const { header, alg, enc, plainText } = decryptJwe(parts, found.cfg);
+    let formatted = plainText;
+    let language = "text";
+    try {
+      formatted = JSON.stringify(JSON.parse(plainText), null, 2);
+      language = "json";
+    } catch {
+    }
+    const { text: displayText, truncated } = truncateUtf8(formatted, MAX_CODE_BYTES);
+    const canCopy = zniff.codec.utf8Encode(formatted).length <= MAX_COPY_BYTES;
+    const kidMismatch =
+      Boolean(header.kid && found.cfg.joseKey && String(header.kid) !== found.cfg.joseKey);
+
+    return {
+      res: {
+        view: (
+          <Section title="JOSE 解密明文">
+            <Row gap={6} wrap>
+              <Badge tone="ok">{enc}</Badge>
+              <Badge tone="accent">{alg}</Badge>
+              {truncated ? <Badge tone="warn">已截断</Badge> : null}
+              {kidMismatch ? <Badge tone="warn">kid 与最新配置不一致</Badge> : null}
+            </Row>
+            <KeyValue label="密钥来源" value={`Flow #${found.flowId}`} selectFlowId={found.flowId} />
+            {found.cfg.joseKey ? (
+              <KeyValue label="joseKey" value={found.cfg.joseKey} copyValue={found.cfg.joseKey} />
+            ) : null}
+            {found.cfg.expiredAt ? <KeyValue label="expiredAt" value={found.cfg.expiredAt} /> : null}
+            <Code language={language} copyValue={canCopy ? formatted : undefined}>{displayText}</Code>
+          </Section>
+        ),
+      },
+    };
+  } catch (err) {
+    return {
+      res: {
+        view: (
+          <Section title="JOSE 解密失败">
+            <Callout tone="danger" title="AES-GCM 解密出错">{String(err)}</Callout>
+            <KeyValue label="当前使用密钥来源" value={`Flow #${found.flowId}`} selectFlowId={found.flowId} />
+            {found.cfg.joseKey ? <KeyValue label="最新 joseKey" value={found.cfg.joseKey} /> : null}
+          </Section>
+        ),
+      },
+    };
+  }
+}
+"#;
+
+#[tokio::test]
+async fn jose_flattened_jwe_json_preview_decrypts_without_mutating_body() {
+    let dir = TempSdkDir::new("jose-jwe-json");
+    let ca = Arc::new(Ca::open(&dir.0).expect("open ca"));
+    let hub = Arc::new(Hub::new(ca).expect("hub"));
+    dir.write("jose-decrypt.tsx", JOSE_DECRYPT_SCRIPT);
+
+    let b64u = |bytes: &[u8]| -> String {
+        crate::session::base64_encode(bytes)
+            .trim_end_matches('=')
+            .replace('+', "-")
+            .replace('/', "_")
+    };
+
+    let key_b64 = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+    let raw_key = crate::session::base64_decode(key_b64).expect("32-byte base64 key");
+    assert_eq!(raw_key.len(), 32);
+
+    let cfg_id = hub.open(crate::session::FlowDraft {
+        protocol: crate::session::Protocol::Http11,
+        method: "GET".into(),
+        host: "api.vicanso.dev".into(),
+        path: "/v1/crypto/configs?supportCrypto=true".into(),
+        url: "https://api.vicanso.dev/v1/crypto/configs?supportCrypto=true".into(),
+        request_headers: vec![],
+    });
+    hub.set_response_for_test(
+        cfg_id,
+        200,
+        vec![("Content-Type".into(), "application/json".into())],
+    );
+    let cfg_json = serde_json::json!({
+        "key": key_b64,
+        "joseKey": "00000000-0000-4000-8000-000000000001",
+        "isCurrentKeyValid": false,
+        "expiredAt": "2026-12-08T13:35:47+08:00",
+        "algorithms": "A256GCM"
+    });
+    hub.append_body_bytes_for_test(
+        cfg_id,
+        crate::session::Direction::Response,
+        serde_json::to_vec(&cfg_json).unwrap().as_slice(),
+    );
+    hub.mark_finished(cfg_id);
+
+    let protected_b64 = b64u(br#"{"alg":"dir","enc":"A256GCM"}"#);
+    let nonce = b"123456789012";
+    let plain = br#"{"userId":"u-889","nickname":"vicanso"}"#;
+    let mut sealed = aes_gcm_encrypt(
+        &ring::aead::AES_256_GCM,
+        &raw_key,
+        nonce,
+        plain,
+        protected_b64.as_bytes(),
+    )
+    .expect("seal A256GCM JWE");
+    let tag_offset = sealed.len() - 16;
+    let tag = sealed.split_off(tag_offset);
+    let ciphertext = sealed;
+    let jwe_json = serde_json::json!({
+        "protected": protected_b64,
+        "iv": b64u(nonce),
+        "ciphertext": b64u(&ciphertext),
+        "tag": b64u(&tag),
+    });
+    let wire_body = serde_json::to_vec(&jwe_json).unwrap();
+
+    let cfg = vec![ScriptHookConfig {
+        id: "jose-decrypt".into(),
+        name: "JOSE Decrypt".into(),
+        script: "jose-decrypt.tsx".into(),
+        stages: vec![HookStage::Preview],
+        timeout_ms: 500,
+        vars: BTreeMap::new(),
+    }];
+    let resolved = resolve_script_hook(&dir.0, &cfg, "@jose-decrypt", &BTreeMap::new(), 0).unwrap();
+    let preview = eval_preview_hook_async(
+        hub.hook_session_host(),
+        resolved,
+        HookPreviewInputOwned {
+            flow_id: 99,
+            is_response: true,
+            method: "GET".into(),
+            host: "api.vicanso.dev".into(),
+            path: "/v1/profile/me".into(),
+            url: "https://api.vicanso.dev/v1/profile/me".into(),
+            status: Some(200),
+            req_headers: vec![],
+            req_body: vec![],
+            res_headers: vec![
+                (
+                    "Content-Type".into(),
+                    "application/json; charset=utf-8".into(),
+                ),
+                ("x-content-encrypted".into(), "true".into()),
+            ],
+            res_body: wire_body,
+        },
+    )
+    .await
+    .expect("JOSE onPreview decrypt succeeds");
+
+    assert!(
+        preview.side.body.is_none(),
+        "must not mutate original response body"
+    );
+    assert_eq!(preview.side.view.len(), 1);
+    let PreviewCardNode::Section {
+        title, children, ..
+    } = &preview.side.view[0]
+    else {
+        panic!("expected Section card, got {:?}", preview.side.view);
+    };
+    assert_eq!(title, "JOSE 解密明文");
+    let has_plain = children.iter().any(|node| {
+        matches!(
+            node,
+            PreviewCardNode::Code { language, code, .. }
+                if language.as_deref() == Some("json") && code.contains("\"u-889\"")
+        )
+    });
+    assert!(
+        has_plain,
+        "expected decrypted JSON in Code card: {children:?}"
+    );
 }

@@ -3636,8 +3636,6 @@ mod tests {
                 id: "biz-crypto".into(),
                 name: "API Decrypt".into(),
                 script: "biz-crypto".into(),
-                enabled: true,
-                match_pattern: "api.vicanso.dev/v1".into(),
                 stages: vec![
                     crate::hook_spec::HookStage::Request,
                     crate::hook_spec::HookStage::Response,
@@ -3655,7 +3653,6 @@ mod tests {
         let hook = &reloaded.script_hooks[0];
         assert_eq!(hook.id, "biz-crypto");
         assert_eq!(hook.script, "biz-crypto.tsx");
-        assert_eq!(hook.match_pattern, "api.vicanso.dev/v1");
         assert_eq!(hook.timeout_ms, 80);
         assert_eq!(hook.vars.get("env").map(String::as_str), Some("staging"));
     }

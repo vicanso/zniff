@@ -218,8 +218,6 @@ export function onPreview(ctx: PreviewHookContext) {
         id: "aes-preview".into(),
         name: "AES Preview".into(),
         script: "aes-preview.tsx".into(),
-        enabled: true,
-        match_pattern: "api.vicanso.dev".into(),
         stages: vec![HookStage::Preview],
         timeout_ms: 500,
         vars: BTreeMap::from([

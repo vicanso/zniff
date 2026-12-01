@@ -170,6 +170,14 @@ pub(crate) fn more_menu(
                 open_settings_tab(profiles, SettingsTab::General);
             },
         ))
+        .child(menu_action(
+            Glyph::RuleRewrite,
+            tr("脚本勾子…", "Script Hooks…"),
+            move || {
+                open.set(false);
+                open_settings_tab(profiles, SettingsTab::Hooks);
+            },
+        ))
         .child(menu_action_meta(
             Glyph::List,
             tr("快捷键速查", "Keyboard shortcuts"),

@@ -245,6 +245,7 @@ pub(crate) fn quick_add_section(
     controls: Arc<Controls>,
     draft: QuickRuleDraftSignals,
     open: Signal<bool>,
+    profiles: Option<ProfileSignals>,
 ) -> impl IntoElement {
     let langs = ui_langs();
     when(
@@ -392,7 +393,13 @@ pub(crate) fn quick_add_section(
                         ),
                 )
                 .child(quick_add_row_one(target, controls.clone(), draft, open))
-                .child(quick_add_row_two(target, row2_controls, draft, open))
+                .child(quick_add_row_two(
+                    target,
+                    row2_controls,
+                    draft,
+                    open,
+                    profiles,
+                ))
                 .child(quick_add_validation_hint(draft))
                 .child(quick_add_example_row(draft))
         },
@@ -689,8 +696,8 @@ fn quick_from_placeholder(kind: u8, lang: Lang) -> &'static str {
         ),
         15 => t(
             lang,
-            "本地回环 URL: http://127.0.0.1:9000/hook",
-            "Loopback URL: http://127.0.0.1:9000/hook",
+            "@my-hook 或 http://127.0.0.1:9000/hook",
+            "@my-hook or http://127.0.0.1:9000/hook",
         ),
         _ => t(lang, "查找原文（from）", "Find text (from)"),
     }
@@ -776,6 +783,7 @@ fn quick_add_row_two(
     controls: Arc<Controls>,
     draft: QuickRuleDraftSignals,
     open: Signal<bool>,
+    profiles: Option<ProfileSignals>,
 ) -> impl IntoElement {
     let langs = ui_langs();
     let kind = draft.kind;
@@ -818,7 +826,11 @@ fn quick_add_row_two(
                 })
             },
         )
-    );
+    )
+    .child(when(
+        move || kind.get() == 15,
+        move || quick_hook_script_menu(draft, profiles),
+    ));
     let row = row
         .child(each(
             move || {
@@ -937,8 +949,8 @@ pub(crate) fn quick_add_validation_error(
         ),
         15 => t(
             lang,
-            "Hook 仅支持本机回环 URL（http://127.0.0.1 或 ::1）",
-            "Hook requires a local loopback URL (127.0.0.1 or ::1)",
+            "请输入 @脚本ID 或本机回环 URL（http://127.0.0.1 或 ::1）",
+            "Enter @script-id or a local loopback URL (127.0.0.1 or ::1)",
         ),
         _ => t(
             lang,

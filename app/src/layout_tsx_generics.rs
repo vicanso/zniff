@@ -6,10 +6,11 @@ use super::{TsxCompiler, is_ident_continue, is_ident_start};
 pub(super) enum TypeStop<'a> {
     Until(&'a [u8]),
     Arrow,
+    FnReturn,
     Assertion,
 }
 
-enum AssertionStep {
+enum TypeStep {
     Stop,
     Consumed,
     Fallthrough,
@@ -22,6 +23,7 @@ impl<'a> TsxCompiler<'a> {
         }
         let (mut angle, mut brace, mut paren, mut bracket) = (0usize, 0usize, 0usize, 0usize);
         let (mut last_ident, mut saw_any, mut allow_minus) = (None, false, true);
+        let mut expecting_type = true;
         while !self.is_eof() {
             let b = self.bytes[self.pos];
             let flat = angle == 0 && brace == 0 && paren == 0 && bracket == 0;
@@ -32,30 +34,31 @@ impl<'a> TsxCompiler<'a> {
                 }
                 if flat && matches!(b, b'\'' | b'"' | b'`') {
                     (last_ident, saw_any, allow_minus) = (None, true, false);
+                    expecting_type = false;
                 }
                 continue;
             }
             if flat {
-                match stop {
-                    TypeStop::Arrow if self.starts_with("=>") => return Ok(()),
+                let step = match stop {
+                    TypeStop::Arrow if self.starts_with("=>") => TypeStep::Stop,
                     TypeStop::Until(terms) if terms.contains(&b) => {
                         if b == b'=' && self.starts_with("=>") {
                             self.pos += 2;
-                            continue;
+                            TypeStep::Consumed
+                        } else {
+                            TypeStep::Stop
                         }
-                        return Ok(());
                     }
-                    TypeStop::Assertion => match self.step_assertion_flat(
-                        b,
-                        &mut last_ident,
-                        &mut saw_any,
-                        &mut allow_minus,
-                    ) {
-                        AssertionStep::Stop => return Ok(()),
-                        AssertionStep::Consumed => continue,
-                        AssertionStep::Fallthrough => {}
-                    },
-                    _ => {}
+                    TypeStop::FnReturn => self.step_fn_return_flat(b, &mut expecting_type),
+                    TypeStop::Assertion => {
+                        self.step_assertion_flat(b, &mut last_ident, &mut saw_any, &mut allow_minus)
+                    }
+                    _ => TypeStep::Fallthrough,
+                };
+                match step {
+                    TypeStep::Stop => return Ok(()),
+                    TypeStep::Consumed => continue,
+                    TypeStep::Fallthrough => {}
                 }
             }
             match b {
@@ -74,6 +77,7 @@ impl<'a> TsxCompiler<'a> {
             if angle == 0 && brace == 0 && paren == 0 && bracket == 0 {
                 (last_ident, saw_any) = (None, true);
                 allow_minus = matches!(b, b'|' | b'&');
+                expecting_type = false;
             }
             self.next_char();
         }
@@ -82,6 +86,42 @@ impl<'a> TsxCompiler<'a> {
         } else {
             Ok(())
         }
+    }
+
+    fn step_fn_return_flat(&mut self, b: u8, expecting_type: &mut bool) -> TypeStep {
+        if b.is_ascii_whitespace() {
+            self.pos += 1;
+            return TypeStep::Consumed;
+        }
+        if b == b'=' {
+            if self.starts_with("=>") {
+                self.pos += 2;
+                *expecting_type = true;
+                return TypeStep::Consumed;
+            }
+            return TypeStep::Stop;
+        }
+        if b == b';' {
+            return TypeStep::Stop;
+        }
+        if b == b'{' {
+            return if *expecting_type {
+                TypeStep::Fallthrough
+            } else {
+                TypeStep::Stop
+            };
+        }
+        if matches!(b, b'|' | b'&' | b'?' | b':' | b'.' | b'-') {
+            self.pos += 1;
+            *expecting_type = true;
+            return TypeStep::Consumed;
+        }
+        if is_ident_start(b) {
+            let ident = self.read_ident();
+            *expecting_type = TYPE_PREFIX_KW.contains(&ident) || matches!(ident, "extends" | "is");
+            return TypeStep::Consumed;
+        }
+        TypeStep::Fallthrough
     }
 
     pub(super) fn skip_type_trivia(
@@ -121,40 +161,40 @@ impl<'a> TsxCompiler<'a> {
         last_ident: &mut Option<&'a str>,
         saw_any: &mut bool,
         allow_minus: &mut bool,
-    ) -> AssertionStep {
+    ) -> TypeStep {
         if self.starts_with("=>") {
             self.pos += 2;
             (*last_ident, *saw_any, *allow_minus) = (None, true, true);
-            return AssertionStep::Consumed;
+            return TypeStep::Consumed;
         }
         if b == b'<' {
             if self.try_skip_assertion_generics(*last_ident, *saw_any) {
                 (*last_ident, *saw_any, *allow_minus) = (None, true, false);
-                return AssertionStep::Consumed;
+                return TypeStep::Consumed;
             }
-            return AssertionStep::Stop;
+            return TypeStep::Stop;
         }
         if b == b'-' && *allow_minus && self.peek_at(1).is_some_and(|n| n.is_ascii_digit()) {
             self.pos += 1;
             (*last_ident, *saw_any, *allow_minus) = (None, true, false);
-            return AssertionStep::Consumed;
+            return TypeStep::Consumed;
         }
         if self.is_assertion_terminator(b) {
-            return AssertionStep::Stop;
+            return TypeStep::Stop;
         }
         if is_ident_start(b) {
             if *saw_any && matches!(self.peek_ident(), Some("instanceof" | "in")) {
-                return AssertionStep::Stop;
+                return TypeStep::Stop;
             }
             *last_ident = Some(self.read_ident());
             (*saw_any, *allow_minus) = (true, false);
-            return AssertionStep::Consumed;
+            return TypeStep::Consumed;
         }
         if matches!(b, b' ' | b'\t' | b'\r') {
             self.pos += 1;
-            return AssertionStep::Consumed;
+            return TypeStep::Consumed;
         }
-        AssertionStep::Fallthrough
+        TypeStep::Fallthrough
     }
 
     fn is_assertion_terminator(&self, b: u8) -> bool {

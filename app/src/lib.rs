@@ -49,6 +49,8 @@ mod hook_runtime;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod hook_sdk_tests;
 mod hook_spec;
+#[cfg(not(target_arch = "wasm32"))]
+mod hook_store;
 mod hook_view_spec;
 mod hook_view_store;
 mod i18n;
@@ -115,6 +117,8 @@ mod updater;
 mod watch;
 #[cfg(not(target_arch = "wasm32"))]
 mod web;
+#[cfg(not(target_arch = "wasm32"))]
+mod web_hooks_api;
 #[cfg(not(target_arch = "wasm32"))]
 mod webhook;
 #[cfg(not(target_arch = "wasm32"))]

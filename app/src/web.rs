@@ -1066,6 +1066,10 @@ async fn route(
         if path == "/api/layouts" {
             return (web_layouts_get(slot), clean_nobody);
         }
+        if path == "/api/hooks" {
+            let (status, reason, value) = crate::web_hooks_api::web_hooks_get(web_hooks_ctx(slot));
+            return (json_reply(status, reason, &value), clean_nobody);
+        }
         if let Some(file) = static_reply(path, web_root.as_deref(), header(head, "accept-encoding"))
         {
             return (file, clean_nobody);
@@ -1073,7 +1077,7 @@ async fn route(
         return (text(404, "Not Found", "not found"), clean_nobody);
     }
     if method.eq_ignore_ascii_case("POST") {
-        let cap = if path == "/api/hub" || path == "/api/layouts" {
+        let cap = if path == "/api/hub" || path == "/api/layouts" || path == "/api/hooks" {
             HUB_BODY_CAP
         } else {
             BODY_CAP
@@ -1128,6 +1132,16 @@ async fn route(
                 Err(_) => return (text(400, "Bad Request", "need JSON"), true),
             };
             return (web_layouts_post(slot, value).await, true);
+        }
+        if path == "/api/hooks" {
+            let value = match serde_json::from_slice::<Value>(&body) {
+                Ok(value) => value,
+                Err(_) => return (text(400, "Bad Request", "need JSON"), true),
+            };
+            let ctx = web_hooks_ctx(slot);
+            let (status, reason, reply_val) =
+                crate::web_hooks_api::web_hooks_post(ctx, value).await;
+            return (json_reply(status, reason, &reply_val), true);
         }
         return (text(404, "Not Found", "not found"), true);
     }
@@ -1720,6 +1734,21 @@ fn web_layouts_data_dir(slot: &Mutex<Slot>) -> PathBuf {
         .config_dir
         .clone()
         .unwrap_or_else(crate::ca::data_dir)
+}
+
+fn web_hooks_ctx(slot: &Mutex<Slot>) -> crate::web_hooks_api::WebHooksCtx {
+    let guard = lock(slot);
+    let dir = guard
+        .prefs
+        .config_dir
+        .clone()
+        .unwrap_or_else(|| guard.hub.ca.dir().to_path_buf());
+    crate::web_hooks_api::WebHooksCtx {
+        dir,
+        hub: Arc::clone(&guard.hub),
+        config_dir: guard.prefs.config_dir.clone(),
+        dev_mode: guard.prefs.dev_mode,
+    }
 }
 
 fn parse_web_layout_context(value: &Value) -> crate::layout_spec::LayoutContext {

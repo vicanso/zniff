@@ -123,6 +123,7 @@ pub(crate) fn rules_menu_popover(
             || has_enabled_group_rules(&rule_groups.get())
             || enabled_groups_count.get() > 0
     };
+    let open_controls = controls.clone();
     let is_tinted = move || open.get() || active_rules_count.get() > 0;
     popover()
         .open(move || Some(open.get()))
@@ -131,6 +132,9 @@ pub(crate) fn rules_menu_popover(
                 if *next {
                     profiles.filter_panel_open.set(false);
                     profiles.preset_panel_open.set(false);
+                    if let Some(hook_ui) = use_context::<HookUiState>() {
+                        refresh_hooks_state(hook_ui, &open_controls);
+                    }
                 }
                 open.set(*next);
             }
@@ -288,6 +292,9 @@ pub(crate) fn rules_panel(
     draft: QuickRuleDraftSignals,
 ) -> impl IntoElement {
     let langs = ui_langs();
+    if let Some(hook_ui) = use_context::<HookUiState>() {
+        ensure_hooks_loaded(hook_ui, &controls);
+    }
     let rule_target = RuleEditTarget::from_profiles(profiles);
     let parsed_rules_count = computed(move || {
         let effective =
@@ -358,9 +365,9 @@ pub(crate) fn rules_panel(
                             move || active_tab.get() == 0,
                             move || {
                                 rules_tab_body(
+                                    profiles,
                                     rule_target,
                                     invalid_lines,
-                                    profiles.rules_on,
                                     tab0_controls.clone(),
                                     draft,
                                     quick_add_open,
@@ -439,6 +446,7 @@ fn rules_panel_top_bar(
                 .flex_row()
                 .items_center()
                 .gap_1p5()
+                .child(rules_script_hooks_button(profiles))
                 .child(mini_toggle_switch(
                     rules_on,
                     "启用",
@@ -462,6 +470,51 @@ fn rules_panel_top_bar(
                     },
                 )),
         )
+}
+
+fn rules_script_hooks_button(profiles: ProfileSignals) -> impl IntoElement {
+    let hook_ui = use_context::<HookUiState>();
+    let script_count = move || {
+        hook_ui
+            .map(|st| st.hooks.with(|list| script_hook_count(list)))
+            .unwrap_or(0)
+    };
+    ui_button(ButtonVariant::Outline, ControlSize::Xs)
+        .accessibility_label(tr_opt("管理脚本勾子", "Manage script hooks"))
+        .on_press(move || {
+            profiles.panel_open.set(false);
+            open_settings_tab(profiles, SettingsTab::Hooks);
+        })
+        .child(glyph_px(
+            11.0,
+            || Glyph::RuleRewrite,
+            move || {
+                color(if script_count() > 0 {
+                    accent_blue_text()
+                } else {
+                    fg_secondary()
+                })
+            },
+        ))
+        .child(
+            compact_control_text(tr("脚本勾子", "Hooks"), TEXT_XS).text_color(move || {
+                if script_count() > 0 {
+                    accent_blue_text()
+                } else {
+                    fg_primary()
+                }
+            }),
+        )
+        .child(when(
+            move || script_count() > 0,
+            move || {
+                mono(move || script_count().to_string())
+                    .tabular_nums()
+                    .text_size(px(TEXT_XS))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(accent_blue_text())
+            },
+        ))
 }
 
 fn rules_panel_tab_button(
@@ -522,9 +575,9 @@ fn rules_panel_tab_button(
 }
 
 fn rules_tab_body(
+    profiles: ProfileSignals,
     rule_target: RuleEditTarget,
     invalid_lines: Memo<Vec<usize>>,
-    rules_on: Signal<bool>,
     controls: Arc<Controls>,
     draft: QuickRuleDraftSignals,
     quick_add_open: Signal<bool>,
@@ -571,7 +624,7 @@ fn rules_tab_body(
         ))
         .child(rule_dry_run_strip_live(
             rule_target,
-            Some(rules_on),
+            Some(profiles.rules_on),
             dry_run_controls,
             move || {
                 if !quick_add_open.get() {
@@ -603,6 +656,7 @@ fn rules_tab_body(
             quick_controls,
             draft,
             quick_add_open,
+            Some(profiles),
         ))
 }
 

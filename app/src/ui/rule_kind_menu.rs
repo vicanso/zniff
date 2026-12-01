@@ -360,3 +360,258 @@ pub(crate) fn quick_var_menu(target: Signal<String>) -> impl IntoElement {
             ),
         )
 }
+
+/// Single state-transition helper applying a chosen script hook to the Quick-Add Hook draft.
+pub(crate) fn apply_picked_script_hook(
+    draft: QuickRuleDraftSignals,
+    entry: &crate::hook_spec::ScriptHookEntry,
+) {
+    draft.from.set(format!("@{}", entry.id));
+    let (is_res, to_opt) = crate::hook_spec::default_hook_rule_options_for_stages(&entry.stages);
+    draft.modes.req_res.set(is_res);
+    draft.to.set(to_opt.to_string());
+    if draft.host.get_untracked().trim().is_empty() {
+        draft.host.set("*".to_string());
+    }
+}
+
+fn quick_hook_picker_row(
+    draft: QuickRuleDraftSignals,
+    open: Signal<bool>,
+    entry: crate::hook_spec::ScriptHookEntry,
+) -> impl IntoElement {
+    let select_entry = entry.clone();
+    let show_name = !entry.name.is_empty() && !entry.name.eq_ignore_ascii_case(&entry.id);
+    let mut badges = view().flex_shrink_0().flex_row().items_center().gap_1();
+    for &st in &entry.stages {
+        badges = badges.child(ui_badge(stage_short_label(st), BadgeTone::Neutral));
+    }
+    menu_item()
+        .w_full()
+        .min_h(px(28.0))
+        .px_2()
+        .py_1()
+        .rounded(px(RADIUS_MD))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .hover(|style| style.bg(bg_control_hover()))
+        .active(|style| style.bg(bg_control_active()))
+        .transition_colors()
+        .duration(MOTION_INSTANT_MS)
+        .ease_out()
+        .focus_visible(apply_focus_ring)
+        .on_select(move || {
+            apply_picked_script_hook(draft, &select_entry);
+            open.set(false);
+        })
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    mono(format!("@{}", entry.id))
+                        .text_size(px(TEXT_XS))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(accent_blue_text()),
+                )
+                .child(if show_name {
+                    view().flex_1().min_w(px(0.0)).child(
+                        text(entry.name.clone())
+                            .number_of_lines(1)
+                            .text_overflow(EllipsizeMode::Tail)
+                            .text_size(px(TEXT_XS))
+                            .text_color(fg_muted()),
+                    )
+                } else {
+                    view()
+                }),
+        )
+        .child(badges)
+}
+
+fn quick_hook_picker_trigger(
+    open: Signal<bool>,
+    hook_count: impl Fn() -> usize + Copy + 'static,
+    tinted: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    view()
+        .role(AccessibilityRole::Button)
+        .h(px(CONTROL_H))
+        .px_1p5()
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(move || {
+            if tinted() {
+                accent_blue_border()
+            } else {
+                border_control()
+            }
+        })
+        .bg(move || {
+            if tinted() {
+                accent_blue_soft()
+            } else {
+                bg_control()
+            }
+        })
+        .hover(|style| {
+            style.bg(move || {
+                if tinted() {
+                    accent_blue_soft_hover()
+                } else {
+                    bg_control_hover()
+                }
+            })
+        })
+        .active(|style| style.bg(bg_control_active()))
+        .transition_colors()
+        .duration(MOTION_INSTANT_MS)
+        .ease_out()
+        .focus_visible(apply_focus_ring)
+        .tooltip(label_tip_unless(
+            open,
+            "从已保存的脚本勾子中选择",
+            "Pick from saved script hooks",
+        ))
+        .child(
+            text(tr("选择脚本", "Scripts"))
+                .text_size(px(TEXT_XS))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if tinted() {
+                        accent_blue_text()
+                    } else {
+                        fg_primary()
+                    }
+                }),
+        )
+        .child(when(
+            move || hook_count() > 0,
+            move || {
+                mono(move || hook_count().to_string())
+                    .tabular_nums()
+                    .text_size(px(TEXT_XS))
+                    .text_color(move || {
+                        if tinted() {
+                            accent_blue_text()
+                        } else {
+                            fg_muted()
+                        }
+                    })
+            },
+        ))
+        .child(glyph_px(10.0, || Glyph::Chevron, || color(fg_muted())))
+}
+
+fn quick_hook_picker_body(
+    draft: QuickRuleDraftSignals,
+    open: Signal<bool>,
+    hook_ui: Option<HookUiState>,
+    profiles: Option<ProfileSignals>,
+) -> impl IntoElement {
+    let hook_count = move || hook_ui.map(|st| st.hooks.with(Vec::len)).unwrap_or(0);
+    let empty_hint = when(
+        move || hook_count() == 0,
+        move || {
+            view().w_full().px_2().py_1p5().child(
+                text(tr("暂无脚本勾子", "No script hooks yet"))
+                    .text_size(px(TEXT_XS))
+                    .text_color(fg_muted()),
+            )
+        },
+    );
+    let items_list = view().w_full().gap_0p5().flex_col().child(each(
+        move || hook_ui.map(|st| st.hooks.get()).unwrap_or_default(),
+        |entry| (entry.id.clone(), entry.name.clone(), entry.stages.clone()),
+        move |item, _| quick_hook_picker_row(draft, open, item.get_untracked()),
+    ));
+    let mut content = view()
+        .w_full()
+        .p_1p5()
+        .gap_0p5()
+        .flex_col()
+        .child(empty_hint)
+        .child(items_list);
+    if let Some(p) = profiles {
+        content = content
+            .child(view().w_full().h(px(1.0)).my_1().bg(border_subtle()))
+            .child(
+                menu_item()
+                    .w_full()
+                    .h(px(26.0))
+                    .px_2()
+                    .rounded(px(RADIUS_MD))
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .hover(|style| style.bg(bg_control_hover()))
+                    .active(|style| style.bg(bg_control_active()))
+                    .transition_colors()
+                    .duration(MOTION_INSTANT_MS)
+                    .ease_out()
+                    .focus_visible(apply_focus_ring)
+                    .on_select(move || {
+                        open.set(false);
+                        p.panel_open.set(false);
+                        open_settings_tab(p, SettingsTab::Hooks);
+                    })
+                    .child(glyph_px(
+                        11.0,
+                        || Glyph::RuleRewrite,
+                        || color(fg_secondary()),
+                    ))
+                    .child(
+                        text(tr("管理脚本勾子…", "Manage script hooks…"))
+                            .text_size(px(TEXT_XS))
+                            .text_color(fg_primary()),
+                    ),
+            );
+    }
+    view()
+        .w(px(284.0))
+        .max_w(move || px((window().width.0 - 32.0).max(220.0)))
+        .overflow_hidden()
+        .child(scroll().w_full().max_h(px(240.0)).child(content))
+}
+
+/// Native script-hook picker menu inside Rules -> Configure Rule -> Hook.
+pub(crate) fn quick_hook_script_menu(
+    draft: QuickRuleDraftSignals,
+    profiles: Option<ProfileSignals>,
+) -> impl IntoElement {
+    let hook_ui = use_context::<HookUiState>();
+    let open = signal(false);
+    bind_escape_while(
+        move || open.get(),
+        nsh_core::keymap::When::Always,
+        move || open.set(false),
+    );
+    let hook_count = move || hook_ui.map(|st| st.hooks.with(Vec::len)).unwrap_or(0);
+    let tinted = move || open.get() || draft.from.with(|s| s.trim_start().starts_with('@'));
+
+    menu()
+        .open(move || Some(open.get()))
+        .on_open_change(move |event: &nsh_base::MenuEvent| {
+            if let nsh_base::MenuEvent::OpenChange(next, _) = event {
+                open.set(*next);
+            }
+        })
+        .placement(Placement::Bottom)
+        .align(Align::End)
+        .offset(px(4.0))
+        .margin(px(8.0))
+        .popup_style(ui_popup_style)
+        .popup_starting_style(ui_popup_starting_style)
+        .popup_ending_style(ui_popup_ending_style)
+        .trigger(quick_hook_picker_trigger(open, hook_count, tinted))
+        .child(quick_hook_picker_body(draft, open, hook_ui, profiles))
+}

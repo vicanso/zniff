@@ -20,9 +20,6 @@ pub const MIN_HOOK_TIMEOUT_MS: u64 = 10;
 /// Maximum allowed hook timeout in milliseconds (offline/preview/run).
 pub const MAX_HOOK_TIMEOUT_MS: u64 = 10_000;
 
-/// Maximum wall-clock budget allowed on live proxy `onRequest` / `onResponse` stages.
-pub const MAX_LIVE_HOOK_TIMEOUT_MS: u64 = 500;
-
 #[allow(unused_imports)]
 pub use crate::hook_view_spec::{
     HookViewAction, HookViewNode, HookViewTabItem, MAX_PREVIEW_CARD_DEPTH, MAX_PREVIEW_CARD_NODES,
@@ -56,14 +53,6 @@ impl HookStage {
     }
 }
 
-const fn default_true() -> bool {
-    true
-}
-
-fn is_true(val: &bool) -> bool {
-    *val
-}
-
 const fn default_hook_timeout_ms() -> u64 {
     DEFAULT_HOOK_TIMEOUT_MS
 }
@@ -79,10 +68,6 @@ pub struct ScriptHookConfig {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
     pub script: String,
-    #[serde(default = "default_true", skip_serializing_if = "is_true")]
-    pub enabled: bool,
-    #[serde(default, rename = "match", skip_serializing_if = "String::is_empty")]
-    pub match_pattern: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stages: Vec<HookStage>,
     #[serde(
@@ -100,13 +85,220 @@ pub struct ScriptHookSummary {
     pub id: String,
     pub name: String,
     pub file_name: String,
-    pub enabled: bool,
     pub configured: bool,
     pub has_file: bool,
-    pub match_pattern: String,
     pub stages: Vec<HookStage>,
     pub timeout_ms: u64,
     pub circuit_tripped: bool,
+}
+
+/// Live filesystem initialization status for `<data_dir>/hooks`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HookInitStatus {
+    pub dir_path: String,
+    pub dir_exists: bool,
+    pub dts_exists: bool,
+    pub dts_up_to_date: bool,
+    pub script_count: usize,
+}
+
+impl HookInitStatus {
+    /// Returns true when `<data_dir>/hooks` and an up-to-date `zniff-hook.d.ts` both exist.
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    pub fn is_initialized(&self) -> bool {
+        self.dir_exists && self.dts_exists && self.dts_up_to_date
+    }
+
+    /// Returns true when `hooks/` exists but `zniff-hook.d.ts` is missing or outdated.
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    pub fn needs_dts_sync(&self) -> bool {
+        self.dir_exists && !self.dts_up_to_date
+    }
+}
+
+/// Full script hook metadata plus script source used by Settings and `/api/hooks`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ScriptHookEntry {
+    pub id: String,
+    pub name: String,
+    pub file_name: String,
+    pub configured: bool,
+    pub has_file: bool,
+    pub stages: Vec<HookStage>,
+    pub timeout_ms: u64,
+    pub vars: BTreeMap<String, String>,
+    pub circuit_tripped: bool,
+    pub source: String,
+}
+
+/// Result of transpiling and smoke-checking a TSX hook script.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HookValidationResult {
+    pub ok: bool,
+    #[serde(default)]
+    pub exported_stages: Vec<HookStage>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Starter TSX script template generated when creating a new hook in the UI.
+pub fn default_script_hook_template(id: &str) -> String {
+    let label = id.trim();
+    let label = if label.is_empty() {
+        "custom-hook"
+    } else {
+        label
+    };
+    format!(
+        r#"import {{ Section, Badge, KeyValue }} from "zniff/hook";
+
+// Also supports: export function onResponse(ctx) / export function onRun(ctx)
+export function onRequest(ctx) {{
+  return {{
+    setHeaders: {{ "X-Zniff-Hook": "{label}" }},
+  }};
+}}
+
+export function onPreview(ctx) {{
+  if (ctx.side !== "response") return;
+  const payload = ctx.json<Record<string, unknown>>();
+  if (!payload) return;
+  return {{
+    view: (
+      <Section title="Hook Preview">
+        <Badge tone="ok">{label}</Badge>
+        <KeyValue label="Host" value={{ctx.host}} copyValue={{ctx.host}} />
+        <KeyValue label="Keys" value={{String(Object.keys(payload).length)}} />
+      </Section>
+    ),
+  }};
+}}
+"#
+    )
+}
+
+/// Parses `KEY=VALUE` lines (ignoring blanks and `#` comments) into bounded hook variables.
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+pub fn parse_hook_vars_text(raw: &str) -> Result<BTreeMap<String, String>, String> {
+    let mut vars = BTreeMap::new();
+    for (idx, line) in raw.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((raw_key, raw_val)) = line.split_once('=') else {
+            return Err(format!(
+                "Line {} must use KEY=VALUE syntax",
+                idx.saturating_add(1)
+            ));
+        };
+        let key = raw_key.trim();
+        let val = raw_val.trim();
+        if key.is_empty() || key.len() > MAX_VAR_KEY_BYTES {
+            return Err(format!(
+                "Variable key on line {} must be 1–{MAX_VAR_KEY_BYTES} bytes",
+                idx.saturating_add(1)
+            ));
+        }
+        if val.len() > MAX_VAR_VAL_BYTES {
+            return Err(format!(
+                "Variable `{key}` exceeds {MAX_VAR_VAL_BYTES} bytes"
+            ));
+        }
+        vars.insert(key.to_string(), val.to_string());
+        if vars.len() > MAX_HOOK_VARS {
+            return Err(format!("At most {MAX_HOOK_VARS} hook variables allowed"));
+        }
+    }
+    Ok(vars)
+}
+
+/// Formats hook variables as `KEY=VALUE` lines sorted by key.
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+pub fn format_hook_vars_text(vars: &BTreeMap<String, String>) -> String {
+    vars.iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Inserts or updates a `ScriptHookConfig`, replacing `prev_id` if renamed.
+pub fn upsert_script_hook_config(
+    configs: &[ScriptHookConfig],
+    next: ScriptHookConfig,
+    prev_id: Option<&str>,
+) -> Vec<ScriptHookConfig> {
+    let prev = prev_id.map(str::trim).filter(|s| !s.is_empty());
+    let mut list: Vec<ScriptHookConfig> = configs
+        .iter()
+        .filter(|cfg| {
+            !cfg.id.eq_ignore_ascii_case(&next.id)
+                || prev.is_some_and(|old| cfg.id.eq_ignore_ascii_case(old))
+        })
+        .cloned()
+        .collect();
+    if let Some(pos) = prev
+        .and_then(|old| list.iter().position(|c| c.id.eq_ignore_ascii_case(old)))
+        .or_else(|| {
+            list.iter()
+                .position(|c| c.id.eq_ignore_ascii_case(&next.id))
+        })
+    {
+        list[pos] = next;
+    } else {
+        list.push(next);
+    }
+    sanitize_script_hooks(list)
+}
+
+/// Removes any `ScriptHookConfig` matching `id` (case-insensitive).
+pub fn remove_script_hook_config(configs: &[ScriptHookConfig], id: &str) -> Vec<ScriptHookConfig> {
+    configs
+        .iter()
+        .filter(|cfg| !cfg.id.eq_ignore_ascii_case(id.trim()))
+        .cloned()
+        .collect()
+}
+
+/// Maps a script hook's configured stages to default Quick-Add `(is_response, option_text)`.
+pub fn default_hook_rule_options_for_stages(stages: &[HookStage]) -> (bool, &'static str) {
+    let has_req = stages.contains(&HookStage::Request);
+    let has_res = stages.contains(&HookStage::Response);
+    let has_preview = stages.contains(&HookStage::Preview);
+    match (has_req, has_res, has_preview) {
+        (false, false, true) => (true, "preview"),
+        (true, true, _) => (true, "both"),
+        (false, true, _) => (true, ""),
+        (true, false, _) => (false, ""),
+        (false, false, false) => (true, ""),
+    }
+}
+
+/// Reconciles configured hook stages with the stages actually exported by the script.
+/// When `exported` is non-empty, returns deduplicated `exported` stages in canonical order
+/// so saved metadata and Rules quick-pick defaults always reflect the real script exports.
+/// When `exported` is empty, preserves deduplicated `configured` stages.
+pub fn sync_stages_with_exports(
+    configured: &[HookStage],
+    exported: &[HookStage],
+) -> Vec<HookStage> {
+    let source = if exported.is_empty() {
+        configured
+    } else {
+        exported
+    };
+    let mut out = Vec::with_capacity(source.len());
+    for &stage in &[
+        HookStage::Request,
+        HookStage::Response,
+        HookStage::Preview,
+        HookStage::Run,
+    ] {
+        if source.contains(&stage) {
+            out.push(stage);
+        }
+    }
+    out
 }
 
 /// Validates and normalizes a hook ID (`[a-zA-Z0-9_-]`, 1–48 chars).
@@ -197,8 +389,6 @@ pub fn sanitize_script_hooks(items: Vec<ScriptHookConfig>) -> Vec<ScriptHookConf
             id,
             name: item.name.trim().to_string(),
             script,
-            enabled: item.enabled,
-            match_pattern: item.match_pattern.trim().to_string(),
             stages,
             timeout_ms: item
                 .timeout_ms
@@ -701,8 +891,6 @@ mod tests {
                 id: "biz-crypto".into(),
                 name: "  Decrypt API  ".into(),
                 script: "biz-crypto".into(),
-                enabled: true,
-                match_pattern: " api.vicanso.dev/v1 ".into(),
                 stages: vec![HookStage::Request, HookStage::Request, HookStage::Preview],
                 timeout_ms: 2,
                 vars: big_vars,
@@ -711,8 +899,6 @@ mod tests {
                 id: "BIZ-CRYPTO".into(),
                 name: "dup".into(),
                 script: "dup.tsx".into(),
-                enabled: false,
-                match_pattern: "*".into(),
                 stages: vec![],
                 timeout_ms: 99_999,
                 vars: BTreeMap::new(),
@@ -721,8 +907,6 @@ mod tests {
                 id: "../bad".into(),
                 name: "bad".into(),
                 script: "bad.tsx".into(),
-                enabled: true,
-                match_pattern: "*".into(),
                 stages: vec![],
                 timeout_ms: 80,
                 vars: BTreeMap::new(),
@@ -732,7 +916,6 @@ mod tests {
         assert_eq!(sanitized.len(), 1);
         assert_eq!(sanitized[0].name, "Decrypt API");
         assert_eq!(sanitized[0].script, "biz-crypto.tsx");
-        assert_eq!(sanitized[0].match_pattern, "api.vicanso.dev/v1");
         assert_eq!(
             sanitized[0].stages,
             vec![HookStage::Request, HookStage::Preview]
@@ -833,5 +1016,89 @@ export function onRun(ctx) {
         assert!(js.contains("__zniff_h(Badge"));
         assert!(js.contains("__zniff_h(KeyValue"));
         assert!(js.contains("__zniff_h(Code"));
+    }
+
+    #[test]
+    fn hook_vars_roundtrip_and_config_mutations_work() {
+        let vars = parse_hook_vars_text("# comment\nENV = qa\nTOKEN=a=b=c\n").unwrap();
+        assert_eq!(vars.get("ENV").map(String::as_str), Some("qa"));
+        assert_eq!(vars.get("TOKEN").map(String::as_str), Some("a=b=c"));
+        assert_eq!(format_hook_vars_text(&vars), "ENV=qa\nTOKEN=a=b=c");
+        assert!(parse_hook_vars_text("BAD_LINE").is_err());
+
+        let base = ScriptHookConfig {
+            id: "alpha".into(),
+            name: "Alpha".into(),
+            script: "alpha.tsx".into(),
+            stages: vec![HookStage::Request],
+            timeout_ms: 80,
+            vars,
+        };
+        let list = upsert_script_hook_config(&[], base.clone(), None);
+        assert_eq!(list.len(), 1);
+        let mut renamed = base;
+        renamed.id = "beta".into();
+        renamed.script = "beta.tsx".into();
+        let renamed_list = upsert_script_hook_config(&list, renamed, Some("alpha"));
+        assert_eq!(renamed_list.len(), 1);
+        assert_eq!(renamed_list[0].id, "beta");
+
+        let removed = remove_script_hook_config(&renamed_list, "BETA");
+        assert!(removed.is_empty());
+
+        assert_eq!(
+            default_hook_rule_options_for_stages(&[HookStage::Preview]),
+            (true, "preview")
+        );
+        assert_eq!(
+            default_hook_rule_options_for_stages(&[HookStage::Request, HookStage::Response]),
+            (true, "both")
+        );
+        assert_eq!(
+            default_hook_rule_options_for_stages(&[HookStage::Response]),
+            (true, "")
+        );
+        assert_eq!(
+            default_hook_rule_options_for_stages(&[HookStage::Request]),
+            (false, "")
+        );
+        assert_eq!(default_hook_rule_options_for_stages(&[]), (true, ""));
+
+        let synced_preview = sync_stages_with_exports(
+            &[HookStage::Request, HookStage::Preview],
+            &[HookStage::Preview],
+        );
+        assert_eq!(synced_preview, vec![HookStage::Preview]);
+        assert_eq!(
+            default_hook_rule_options_for_stages(&synced_preview),
+            (true, "preview")
+        );
+        assert_eq!(
+            sync_stages_with_exports(
+                &[HookStage::Request, HookStage::Preview],
+                &[HookStage::Run, HookStage::Response, HookStage::Run],
+            ),
+            vec![HookStage::Response, HookStage::Run]
+        );
+        assert_eq!(
+            sync_stages_with_exports(&[HookStage::Request, HookStage::Preview], &[]),
+            vec![HookStage::Request, HookStage::Preview]
+        );
+
+        let template_js = transpile_hook_tsx(&default_script_hook_template("demo")).unwrap();
+        assert!(template_js.contains("function onRequest"));
+        assert!(template_js.contains("function onPreview"));
+
+        let empty_init = HookInitStatus::default();
+        assert!(!empty_init.is_initialized());
+        assert!(!empty_init.needs_dts_sync());
+        let outdated = HookInitStatus {
+            dir_exists: true,
+            dts_exists: true,
+            dts_up_to_date: false,
+            ..HookInitStatus::default()
+        };
+        assert!(!outdated.is_initialized());
+        assert!(outdated.needs_dts_sync());
     }
 }

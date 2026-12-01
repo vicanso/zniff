@@ -461,7 +461,7 @@ impl<'a> TsxCompiler<'a> {
         self.copy_ws_and_comments(out)?;
         if self.peek() == Some(b':') {
             if allow_brace_body {
-                self.skip_type_until(TypeStop::Until(b"{="))?;
+                self.skip_type_until(TypeStop::FnReturn)?;
             } else {
                 self.skip_type_until(TypeStop::Arrow)?;
             }
@@ -1378,5 +1378,75 @@ export default (ctx: LayoutContext): LayoutSpec => {
         )
         .expect("eval layout with generics");
         assert_eq!(spec.name, "GenericTest");
+    }
+
+    #[test]
+    fn transpiles_function_inline_object_and_union_return_types() {
+        let src = r#"
+import type { PreviewHookContext } from "zniff/hook";
+
+function truncateUtf8(text: string, maxBytes: number): { text: string; truncated: boolean } {
+  if (text.length <= maxBytes) return { text, truncated: false };
+  return { text: text.slice(0, maxBytes), truncated: true };
+}
+
+function findCfg(ok: boolean): { flowId: number; cfg: { key: string } } | null {
+  return ok ? { flowId: 7, cfg: { key: "k" } } : null;
+}
+
+function listPairs(): { a: number }[] {
+  return [{ a: 1 }, { a: 2 }];
+}
+
+function merge(): { a: number } & { b: string } {
+  return { a: 1, b: "ok" };
+}
+
+function maker(): () => { ok: boolean } {
+  return () => ({ ok: true });
+}
+
+function isCfg(v: unknown): v is { key: string } {
+  return Boolean(v && typeof v === "object" && "key" in (v as Record<string, unknown>));
+}
+
+export function onPreview(_ctx: PreviewHookContext) {
+  const t = truncateUtf8("abcdef", 3);
+  const c = findCfg(true);
+  const p = listPairs();
+  const m = merge();
+  const f = maker()();
+  return { t, c, pLen: p.length, m, fOk: f.ok, isCfgOk: isCfg(c && c.cfg) };
+}
+"#;
+        let js = compile_tsx_program(src, TsxScriptKind::Hook).expect("transpile fn return types");
+        assert!(js.contains("function truncateUtf8(text, maxBytes)"));
+        assert!(js.contains("function findCfg(ok)"));
+        assert!(js.contains("function listPairs()"));
+        assert!(js.contains("function merge()"));
+        assert!(js.contains("function maker()"));
+        assert!(js.contains("function isCfg(v)"));
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = rquickjs::Runtime::new().expect("quickjs runtime");
+            let ctx = rquickjs::Context::full(&rt).expect("quickjs context");
+            let out: String = ctx.with(|cx| {
+                let runner =
+                    format!("(() => {{ {js}; return JSON.stringify(onPreview({{}})); }})()");
+                cx.eval::<String, _>(runner)
+                    .expect("evaluate fn return type JS")
+            });
+            let val: serde_json::Value = serde_json::from_str(&out).expect("parse result JSON");
+            assert_eq!(val["t"]["text"], "abc");
+            assert_eq!(val["t"]["truncated"], true);
+            assert_eq!(val["c"]["flowId"], 7);
+            assert_eq!(val["c"]["cfg"]["key"], "k");
+            assert_eq!(val["pLen"], 2);
+            assert_eq!(val["m"]["a"], 1);
+            assert_eq!(val["m"]["b"], "ok");
+            assert_eq!(val["fOk"], true);
+            assert_eq!(val["isCfgOk"], true);
+        }
     }
 }

@@ -541,10 +541,6 @@ fn response_cards(
     view()
         .w_full()
         .gap_3p5()
-        .child(hook_preview_cards_with_actions(
-            shown.res_hook_cards,
-            hook_view_ctx,
-        ))
         .child(when(
             move || {
                 shown.res_body_loading.get()
@@ -578,6 +574,10 @@ fn response_cards(
                 }
             },
         ))
+        .child(hook_preview_cards_with_actions(
+            shown.res_hook_cards,
+            hook_view_ctx,
+        ))
         .child(header_section(HeaderSectionProps {
             zh: "响应头",
             en: "Response headers",
@@ -602,10 +602,6 @@ fn request_cards(
     view()
         .w_full()
         .gap_3p5()
-        .child(hook_preview_cards_with_actions(
-            shown.req_hook_cards,
-            hook_view_ctx,
-        ))
         .child(when(
             move || {
                 shown.req_body_loading.get()
@@ -638,6 +634,10 @@ fn request_cards(
                     )
                 }
             },
+        ))
+        .child(hook_preview_cards_with_actions(
+            shown.req_hook_cards,
+            hook_view_ctx,
         ))
         .child(when(move || !shown.query.with(Vec::is_empty), {
             let controls = controls.clone();

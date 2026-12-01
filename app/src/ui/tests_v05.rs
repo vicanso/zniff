@@ -710,6 +710,11 @@ fn a2_settings_all_six_tabs_render_and_switch_cleanly_zh_en() {
         let expected_tab_content: &[(SettingsTab, &str, &str)] = &[
             (SettingsTab::General, "外观与语言", "Appearance & Language"),
             (
+                SettingsTab::Hooks,
+                "脚本目录与类型提示",
+                "Script Hooks Directory & Types",
+            ),
+            (
                 SettingsTab::Certificate,
                 "HTTPS 根证书",
                 "HTTPS Root Certificate",
@@ -2967,6 +2972,7 @@ fn switching_quick_rule_kind_clears_incompatible_action_inputs_and_preserves_tar
                 controls,
                 draft,
                 open,
+                None,
             ))
             .child(
                 view()
@@ -6666,12 +6672,13 @@ export function onPreview(ctx) {
             id: "dec".into(),
             name: "Decrypt".into(),
             script: "dec.tsx".into(),
-            enabled: true,
-            match_pattern: "api.vicanso.dev".into(),
             stages: vec![crate::hook_spec::HookStage::Preview],
             timeout_ms: 500,
             vars: std::collections::BTreeMap::new(),
         }]);
+    controls
+        .hub
+        .set_rules("hook api.vicanso.dev @dec res mode=preview");
     controls.hub.set_rules_enabled(true);
 
     let id_a = seed_http_flow(
@@ -6812,12 +6819,13 @@ export function onPreview(ctx) {
             id: "ins".into(),
             name: "Insert Preview".into(),
             script: "ins.tsx".into(),
-            enabled: true,
-            match_pattern: "api.vicanso.dev".into(),
             stages: vec![crate::hook_spec::HookStage::Preview],
             timeout_ms: 500,
             vars: std::collections::BTreeMap::new(),
         }]);
+    controls
+        .hub
+        .set_rules("hook api.vicanso.dev @ins both mode=preview");
     controls.hub.set_rules_enabled(true);
 
     let id_a = controls.hub.open(crate::session::FlowDraft {
@@ -8199,4 +8207,806 @@ async fn preview_completion_bumps_detail_stamp_and_republishes_without_reselecti
         )));
     }
     server.abort();
+}
+
+#[tokio::test]
+async fn script_hooks_init_status_tracks_missing_outdated_and_synced_in_ui_zh_en() {
+    struct TempCleanup(std::path::PathBuf);
+    impl Drop for TempCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    thread_local! {
+        static INIT_CONTROLS: RefCell<Option<(Arc<Controls>, ProfileSignals)>> = const { RefCell::new(None) };
+    }
+
+    #[component]
+    fn HooksInitSettingsHarness() -> impl IntoElement {
+        let lang = TEST_LANG.with(Cell::get);
+        provide_base_contexts(lang);
+        let controls = make_controls("hook-init-ui");
+        let profiles = make_profiles();
+        let hook_ui = init_hook_ui_state();
+        provide_context(hook_ui);
+        INIT_CONTROLS.with(|slot| *slot.borrow_mut() = Some((controls.clone(), profiles)));
+        let props = SettingsWindowProps {
+            profiles,
+            controls,
+            ca_ui: make_ca_signals(false),
+            running: signal(false),
+            listen: signal(String::new()),
+            proxy_on: signal(false),
+            port_text: signal("8877".into()),
+            listen_all: signal(false),
+            pretty: signal(true),
+            seq_builder: make_seq_builder(),
+            rows: signal(Vec::new()),
+            compose: make_compose(),
+            selected: signal(None),
+            shown_phase: signal(Phase::Empty),
+            update_state: signal(UpdateState::default()),
+            install_ca: Rc::new(|| {}),
+            remove_ca: Rc::new(|| {}),
+            toggle_proxy: Rc::new(|| {}),
+        };
+        view()
+            .w(px(780.0))
+            .h(px(680.0))
+            .child(settings_shell(props, false))
+    }
+
+    for lang in [Lang::Zh, Lang::En] {
+        TEST_LANG.set(lang);
+        let (mut core, mut tree) =
+            mount::<HooksInitSettingsHarness>(Size::new(px(780.0), px(680.0)));
+        let (controls, _profiles) = INIT_CONTROLS.with(|slot| slot.borrow().clone().unwrap());
+        let data_dir = controls.hub.ca.dir().to_path_buf();
+        let _cleanup = TempCleanup(data_dir.clone());
+
+        let (tab_zh, tab_en) = SettingsTab::Hooks.label();
+        assert!(tree.press_text(&mut core, t(lang, tab_zh, tab_en)));
+
+        // Starts uninitialized.
+        assert!(tree.has_text(t(lang, "未初始化", "Not initialized")));
+        assert!(tree.has_text(t(lang, "脚本文件 0 个", "0 script files")));
+        assert!(tree.has_text(t(lang, "初始化勾子目录", "Initialize hooks dir")));
+        assert!(!data_dir.join("hooks").join("zniff-hook.d.ts").exists());
+
+        // Click Init -> writes zniff-hook.d.ts and flips badge + action live.
+        assert!(tree.press_text(&mut core, t(lang, "初始化勾子目录", "Initialize hooks dir")));
+        assert!(data_dir.join("hooks").join("zniff-hook.d.ts").is_file());
+        assert!(tree.has_text(t(lang, "✓ 已初始化", "✓ Initialized")));
+        assert!(tree.has_text(t(lang, "重新同步类型", "Sync types")));
+
+        // Copy path button shows light confirmation feedback.
+        assert!(tree.press_text(&mut core, t(lang, "复制路径", "Copy path")));
+        assert!(tree.has_text(t(lang, "✓ 已复制", "✓ Copied")));
+
+        // Outdated d.ts + disk-only script -> Reload flips status to outdated & counts file.
+        std::fs::write(data_dir.join("hooks").join("zniff-hook.d.ts"), "// stale").unwrap();
+        std::fs::write(
+            data_dir.join("hooks").join("extra.tsx"),
+            crate::hook_spec::default_script_hook_template("extra"),
+        )
+        .unwrap();
+        assert!(tree.press_text(&mut core, t(lang, "刷新", "Reload")));
+        assert!(tree.has_text(t(lang, "类型定义需更新", "Types outdated")));
+        assert!(tree.has_text(t(lang, "脚本文件 1 个", "1 script files")));
+        assert!(tree.has_text(t(lang, "未配置", "File only")));
+        assert!(tree.has_text(t(lang, "更新类型定义", "Update types")));
+
+        // Click Update types -> restores initialized state.
+        assert!(tree.press_text(&mut core, t(lang, "更新类型定义", "Update types")));
+        assert!(tree.has_text(t(lang, "✓ 已初始化", "✓ Initialized")));
+        assert_eq!(
+            std::fs::read_to_string(data_dir.join("hooks").join("zniff-hook.d.ts")).unwrap(),
+            crate::hook_spec::ZNIFF_HOOK_DTS
+        );
+    }
+}
+
+#[tokio::test]
+async fn script_hooks_editor_dirty_switch_circuit_reset_and_entries_zh_en() {
+    struct TempCleanup(std::path::PathBuf);
+    impl Drop for TempCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn press_last_matching_text(
+        tree: &mut HeadlessTree,
+        core: &mut Core<ApproxTextEngine>,
+        needle: &str,
+    ) -> bool {
+        let matches: Vec<NodeId> = tree
+            .live_node_ids()
+            .into_iter()
+            .filter(|id| tree.texts.get(id).is_some_and(|s| s == needle))
+            .collect();
+        let Some(&target) = matches.last() else {
+            return false;
+        };
+        let mut cur = match tree.parent.get(&target).copied() {
+            Some(p) => p,
+            None => return false,
+        };
+        for _ in 0..3 {
+            core.component_event(
+                cur,
+                EventKind::Press,
+                &EventPayload::Press(PressEvent::default()),
+            );
+            if tree.pump(core) {
+                return true;
+            }
+            let Some(&next) = tree.parent.get(&cur) else {
+                break;
+            };
+            cur = next;
+        }
+        true
+    }
+
+    thread_local! {
+        static HOOK_TEST_CTX: RefCell<Option<(Arc<Controls>, HookUiState)>> = const { RefCell::new(None) };
+    }
+
+    #[component]
+    fn HookEditorHarness() -> impl IntoElement {
+        let lang = TEST_LANG.with(Cell::get);
+        provide_base_contexts(lang);
+        let controls = make_controls("hook-editor-ui");
+        let dir = controls.hub.ca.dir().to_path_buf();
+        crate::hook_store::save_script_hook_file(
+            &dir,
+            "alpha.tsx",
+            &crate::hook_spec::default_script_hook_template("alpha"),
+        )
+        .unwrap();
+        let circuit_key = format!("hook:{}", dir.join("hooks").join("alpha.tsx").display());
+        for _ in 0..3 {
+            crate::script_worker::record_hook_eval_outcome(&circuit_key, true);
+        }
+        controls
+            .hub
+            .set_script_hooks(&[crate::hook_spec::ScriptHookConfig {
+                id: "alpha".into(),
+                name: "Alpha Hook".into(),
+                script: "alpha.tsx".into(),
+                stages: vec![
+                    crate::hook_spec::HookStage::Request,
+                    crate::hook_spec::HookStage::Run,
+                ],
+                timeout_ms: 90,
+                vars: std::collections::BTreeMap::from([("env".into(), "staging".into())]),
+            }]);
+
+        let hook_ui = init_hook_ui_state();
+        provide_context(hook_ui);
+        HOOK_TEST_CTX.with(|slot| *slot.borrow_mut() = Some((controls.clone(), hook_ui)));
+
+        let profiles = make_profiles();
+        let props = SettingsWindowProps {
+            profiles,
+            controls: controls.clone(),
+            ca_ui: make_ca_signals(false),
+            running: signal(false),
+            listen: signal(String::new()),
+            proxy_on: signal(false),
+            port_text: signal("8877".into()),
+            listen_all: signal(false),
+            pretty: signal(true),
+            seq_builder: make_seq_builder(),
+            rows: signal(Vec::new()),
+            compose: make_compose(),
+            selected: signal(None),
+            shown_phase: signal(Phase::Empty),
+            update_state: signal(UpdateState::default()),
+            install_ca: Rc::new(|| {}),
+            remove_ca: Rc::new(|| {}),
+            toggle_proxy: Rc::new(|| {}),
+        };
+        view()
+            .w(px(780.0))
+            .h(px(900.0))
+            .flex_col()
+            .child(settings_hooks_tab(props))
+            .child(
+                ui_button(ButtonVariant::Ghost, ControlSize::Xs)
+                    .on_press(move || {
+                        hook_ui.draft_name.set("Alpha Dirty".into());
+                        hook_ui.draft_vars_text.set("BAD_LINE".into());
+                        hook_ui.draft_source.set("export function broken(".into());
+                    })
+                    .child(text("DIRTY_ALPHA")),
+            )
+            .child(text(move || {
+                format!(
+                    "HOOK_HUD|open={}|orig={:?}|id={}|name={}|err={}|val={}|del={}",
+                    hook_ui.editor_open.get(),
+                    hook_ui.editing_original_id.get(),
+                    hook_ui.draft_id.get(),
+                    hook_ui.draft_name.get(),
+                    hook_ui.action_error.with(Option::is_some),
+                    hook_ui.validation_status.with(Option::is_some),
+                    hook_ui.delete_confirm.with(Option::is_some),
+                )
+            }))
+    }
+
+    for lang in [Lang::Zh, Lang::En] {
+        TEST_LANG.set(lang);
+        let (mut core, mut tree) = mount::<HookEditorHarness>(Size::new(px(780.0), px(900.0)));
+        let (controls, _) = HOOK_TEST_CTX.with(|slot| slot.borrow().clone().unwrap());
+        let dir = controls.hub.ca.dir().to_path_buf();
+        let _cleanup = TempCleanup(dir.clone());
+
+        // Tripped circuit badge & reset button appear, and Reset clears tripped state.
+        assert!(tree.has_text(t(lang, "已熔断", "Circuit tripped")));
+        assert!(tree.has_text(t(lang, "试跑", "Run")));
+        assert!(tree.press_text(&mut core, t(lang, "重置熔断", "Reset")));
+        assert!(!tree.has_text(t(lang, "已熔断", "Circuit tripped")));
+
+        // Edit Alpha, dirty draft + trigger validation & save error + arm delete confirm.
+        assert!(tree.press_text(&mut core, t(lang, "编辑", "Edit")));
+        assert!(tree.has_text_containing(
+            "HOOK_HUD|open=true|orig=Some(\"alpha\")|id=alpha|name=Alpha Hook|"
+        ));
+        assert!(tree.press_text(&mut core, "DIRTY_ALPHA"));
+        assert!(tree.press_text(&mut core, t(lang, "校验", "Validate")));
+        assert!(tree.has_text_containing("|val=true|"));
+        assert!(tree.press_text(&mut core, t(lang, "保存脚本", "Save script")));
+        assert!(tree.has_text_containing("|err=true|"));
+        assert!(press_last_matching_text(
+            &mut tree,
+            &mut core,
+            t(lang, "删除", "Delete"),
+        ));
+        assert!(tree.has_text(t(lang, "再次点击确认删除", "Confirm delete")));
+        assert!(tree.has_text_containing("|del=true"));
+
+        // Switching A (dirty alpha) -> New hook must reset confirm, errors, validation, and draft.
+        assert!(tree.press_text(&mut core, t(lang, "新建脚本", "New hook")));
+        assert!(!tree.has_text(t(lang, "再次点击确认删除", "Confirm delete")));
+        assert!(tree.has_text(
+            "HOOK_HUD|open=true|orig=None|id=custom-hook|name=custom-hook|err=false|val=false|del=false"
+        ));
+
+        // Validate + Save starter custom-hook -> creates .tsx file and registers config.
+        assert!(tree.press_text(&mut core, t(lang, "校验", "Validate")));
+        assert!(tree.has_text_containing(t(lang, "✓ 编译通过", "✓ Compiled")));
+        assert!(tree.press_text(&mut core, t(lang, "保存脚本", "Save script")));
+        assert!(dir.join("hooks").join("custom-hook.tsx").is_file());
+        assert_eq!(controls.hub.script_hooks().len(), 2);
+
+        // Two-click delete inside editor removes custom-hook cleanly and closes editor.
+        assert!(press_last_matching_text(
+            &mut tree,
+            &mut core,
+            t(lang, "删除", "Delete"),
+        ));
+        assert!(tree.has_text(t(lang, "再次点击确认删除", "Confirm delete")));
+        assert!(tree.press_text(&mut core, t(lang, "再次点击确认删除", "Confirm delete")));
+        assert!(!dir.join("hooks").join("custom-hook.tsx").exists());
+        assert_eq!(controls.hub.script_hooks().len(), 1);
+        assert!(tree.has_text_containing("HOOK_HUD|open=false|"));
+    }
+
+    // Verify clickable entry points in Rules popover and More menu open SettingsTab::Hooks.
+    thread_local! {
+        static ENTRY_DIR: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
+    }
+
+    #[component]
+    fn EntryButtonsHarness() -> impl IntoElement {
+        let lang = TEST_LANG.with(Cell::get);
+        provide_base_contexts(lang);
+        let controls = make_controls("hook-entries");
+        ENTRY_DIR.with(|slot| *slot.borrow_mut() = Some(controls.hub.ca.dir().to_path_buf()));
+        let profiles = make_profiles();
+        let hook_ui = init_hook_ui_state();
+        provide_context(hook_ui);
+        view()
+            .w(px(780.0))
+            .h(px(800.0))
+            .flex_col()
+            .child(rules_panel(profiles, controls.clone(), make_rule_draft()))
+            .child(more_menu(
+                signal(true),
+                || {},
+                || {},
+                || {},
+                controls,
+                signal(Vec::new()),
+                profiles.filter,
+                signal(Phase::Empty),
+                signal(String::new()),
+                profiles,
+                make_compose(),
+                make_seq_builder(),
+                signal(None),
+                signal(UpdateState::default()),
+            ))
+            .child(
+                ui_button(ButtonVariant::Ghost, ControlSize::Xs)
+                    .on_press(move || {
+                        profiles.panel_open.set(true);
+                        profiles.settings_open.set(false);
+                        profiles.settings_tab.set(SettingsTab::General);
+                    })
+                    .child(text("RESET_ENTRIES")),
+            )
+            .child(text(move || {
+                format!(
+                    "ENTRY_HUD|panel={}|open={}|tab={:?}",
+                    profiles.panel_open.get(),
+                    profiles.settings_open.get(),
+                    profiles.settings_tab.get()
+                )
+            }))
+    }
+
+    for lang in [Lang::Zh, Lang::En] {
+        TEST_LANG.set(lang);
+        let (mut core, mut tree) = mount::<EntryButtonsHarness>(Size::new(px(780.0), px(800.0)));
+        let _cleanup = TempCleanup(ENTRY_DIR.with(|slot| slot.borrow().clone().unwrap()));
+
+        assert!(tree.press_text(&mut core, "RESET_ENTRIES"));
+        assert!(tree.press_text(&mut core, t(lang, "脚本勾子", "Hooks")));
+        assert!(tree.has_text("ENTRY_HUD|panel=false|open=true|tab=Hooks"));
+
+        assert!(tree.press_text(&mut core, "RESET_ENTRIES"));
+        assert!(tree.press_text(&mut core, t(lang, "脚本勾子…", "Script Hooks…")));
+        assert!(tree.has_text("ENTRY_HUD|panel=true|open=true|tab=Hooks"));
+    }
+}
+
+#[tokio::test]
+async fn rules_quick_add_hook_picker_selects_script_and_preserves_host_zh_en() {
+    struct TempCleanup(std::path::PathBuf);
+    impl Drop for TempCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    thread_local! {
+        static PICKER_DIR: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
+    }
+
+    #[component]
+    fn HookPickerHarness() -> impl IntoElement {
+        let lang = TEST_LANG.with(Cell::get);
+        provide_base_contexts(lang);
+        let controls = make_controls("rules-hook-picker");
+        PICKER_DIR.with(|slot| *slot.borrow_mut() = Some(controls.hub.ca.dir().to_path_buf()));
+
+        let hook_ui = init_hook_ui_state();
+        hook_ui.loaded.set(true);
+        hook_ui.hooks.set(vec![
+            crate::hook_spec::ScriptHookEntry {
+                id: "jose-decrypt".into(),
+                name: "JOSE Decrypt".into(),
+                file_name: "jose-decrypt.tsx".into(),
+                configured: true,
+                has_file: true,
+                stages: vec![crate::hook_spec::HookStage::Preview],
+                timeout_ms: 80,
+                ..Default::default()
+            },
+            crate::hook_spec::ScriptHookEntry {
+                id: "req-mutator".into(),
+                name: "Request Mutator".into(),
+                file_name: "req-mutator.tsx".into(),
+                configured: true,
+                has_file: true,
+                stages: vec![crate::hook_spec::HookStage::Request],
+                timeout_ms: 80,
+                ..Default::default()
+            },
+        ]);
+        provide_context(hook_ui);
+
+        let profiles = make_profiles();
+        let draft = make_rule_draft();
+        draft.kind.set(15);
+        let quick_open = signal(true);
+
+        view()
+            .w(px(760.0))
+            .h(px(720.0))
+            .flex_col()
+            .child(quick_add_section(
+                RuleEditTarget::from_profiles(profiles),
+                controls,
+                draft,
+                quick_open,
+                Some(profiles),
+            ))
+            .child(
+                ui_button(ButtonVariant::Ghost, ControlSize::Xs)
+                    .on_press(move || {
+                        draft.host.set("api.vicanso.dev".into());
+                        quick_open.set(true);
+                    })
+                    .child(text("PREP_DIRTY_HOST")),
+            )
+            .child(
+                ui_button(ButtonVariant::Ghost, ControlSize::Xs)
+                    .on_press(move || switch_quick_kind(draft, 0))
+                    .child(text("SWITCH_TO_REPLACE")),
+            )
+            .child(text(move || {
+                format!(
+                    "PICKER_HUD|kind={}|host={}|from={}|to={}|res={}|rules={}",
+                    draft.kind.get(),
+                    draft.host.get(),
+                    draft.from.get(),
+                    draft.to.get(),
+                    draft.modes.req_res.get(),
+                    profiles.rules.get().replace('\n', ";"),
+                )
+            }))
+    }
+
+    for lang in [Lang::Zh, Lang::En] {
+        TEST_LANG.set(lang);
+        let (mut core, mut tree) = mount::<HookPickerHarness>(Size::new(px(760.0), px(720.0)));
+        let _cleanup = TempCleanup(PICKER_DIR.with(|slot| slot.borrow().clone().unwrap()));
+
+        // 1. Open script picker with empty host -> picking @jose-decrypt fills host=*, res=true, to=preview.
+        assert!(tree.press_text(&mut core, t(lang, "选择脚本", "Scripts")));
+        assert!(tree.press_text(&mut core, "@jose-decrypt"));
+        assert!(tree.has_text_containing(
+            "PICKER_HUD|kind=15|host=*|from=@jose-decrypt|to=preview|res=true|"
+        ));
+        assert!(tree.press_text(&mut core, t(lang, "确认添加", "Add")));
+        assert!(
+            tree.has_text_containing("rules=hook * @jose-decrypt.tsx res mode=preview;"),
+            "after Add in {lang:?}, texts={:?}",
+            tree.all_live_texts()
+        );
+
+        // 2. Dirty host=api.vicanso.dev preserved when picking @req-mutator -> req=false, to="", adds rule.
+        assert!(tree.press_text(&mut core, "PREP_DIRTY_HOST"));
+        assert!(tree.press_text(&mut core, t(lang, "选择脚本", "Scripts")));
+        assert!(tree.press_text(&mut core, "@req-mutator"));
+        assert!(tree.has_text_containing(
+            "PICKER_HUD|kind=15|host=api.vicanso.dev|from=@req-mutator|to=|res=false|"
+        ));
+        assert!(tree.press_text(&mut core, t(lang, "确认添加", "Add")));
+        assert!(
+            tree.has_text_containing(
+                "rules=hook * @jose-decrypt.tsx res mode=preview;hook api.vicanso.dev @req-mutator.tsx req;"
+            ),
+            "after second Add in {lang:?}, texts={:?}",
+            tree.all_live_texts()
+        );
+
+        // 3. Re-prepare dirty fields and switch Hook -> Replace: host stays, hook action fields clear.
+        assert!(tree.press_text(&mut core, "PREP_DIRTY_HOST"));
+        assert!(tree.press_text(&mut core, t(lang, "选择脚本", "Scripts")));
+        assert!(tree.press_text(&mut core, "@jose-decrypt"));
+        assert!(tree.press_text(&mut core, "SWITCH_TO_REPLACE"));
+        assert!(tree.has_text_containing("PICKER_HUD|kind=0|host=api.vicanso.dev|from=|to=|"));
+    }
+}
+
+#[tokio::test]
+async fn preview_only_script_auto_syncs_stages_and_renders_jose_card_below_body() {
+    struct TempCleanup(std::path::PathBuf);
+    impl Drop for TempCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn press_last_text(
+        tree: &mut HeadlessTree,
+        core: &mut Core<ApproxTextEngine>,
+        exact: &str,
+    ) -> bool {
+        let matches: Vec<NodeId> = tree
+            .live_node_ids()
+            .into_iter()
+            .filter(|id| tree.texts.get(id).is_some_and(|s| s == exact))
+            .collect();
+        let Some(&target) = matches.last() else {
+            return false;
+        };
+        let mut cur = match tree.parent.get(&target).copied() {
+            Some(p) => p,
+            None => return false,
+        };
+        for _ in 0..3 {
+            core.component_event(
+                cur,
+                EventKind::Press,
+                &EventPayload::Press(PressEvent::default()),
+            );
+            if tree.pump(core) {
+                return true;
+            }
+            let Some(&next) = tree.parent.get(&cur) else {
+                break;
+            };
+            cur = next;
+        }
+        true
+    }
+
+    thread_local! {
+        static SYNC_PREVIEW_CTX: RefCell<Option<Arc<Controls>>> = const { RefCell::new(None) };
+    }
+
+    const PREVIEW_ONLY_JOSE_TSX: &str = r#"import type { HeaderPair, PreviewHookContext } from "zniff/hook";
+import { Badge, Code, Section } from "zniff/hook";
+
+function getHeader(headers: HeaderPair[], name: string): string | null {
+  const target = name.toLowerCase();
+  for (const [k, v] of headers) {
+    if (k.toLowerCase() === target) return v;
+  }
+  return null;
+}
+
+export function onPreview(ctx: PreviewHookContext) {
+  if (ctx.side !== "response") return;
+  const enc = getHeader(ctx.res.headers, "x-content-encrypted");
+  if (!enc || enc.trim().toLowerCase() !== "true") return;
+  const raw = JSON.parse(ctx.res.text());
+  const plain = JSON.stringify({ decoded: true, protected: raw.protected, host: ctx.host }, null, 2);
+  return {
+    res: {
+      view: (
+        <Section title="JOSE 解密明文">
+          <Badge tone="ok">A256GCM</Badge>
+          <Code language="json">{plain}</Code>
+        </Section>
+      ),
+    },
+  };
+}
+"#;
+
+    #[component]
+    fn PreviewSyncHarness() -> impl IntoElement {
+        let lang = TEST_LANG.with(Cell::get);
+        provide_base_contexts(lang);
+        let controls = make_controls("preview-only-sync");
+        // Distinct rules_rev + response body lengths avoid process-wide preview_cache collisions across iterations/parallel tests.
+        let extra_revs = if lang == Lang::En { 41 } else { 40 };
+        for _ in 0..extra_revs {
+            controls.hub.set_rules("");
+        }
+        controls.hub.set_rules_enabled(true);
+        let flow_id = controls.hub.open(crate::session::FlowDraft {
+            protocol: crate::session::Protocol::Http11,
+            method: "GET".into(),
+            host: "t1.vicanso.dev".into(),
+            path: "/v1/profile/me".into(),
+            url: "https://t1.vicanso.dev/v1/profile/me".into(),
+            request_headers: vec![],
+        });
+        controls.hub.set_response_for_test(
+            flow_id,
+            200,
+            vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("x-content-encrypted".into(), "true".into()),
+            ],
+        );
+        let wire_body: &[u8] = if lang == Lang::En {
+            br#"{"protected":"HDR_B64_EN_2","iv":"IV","ciphertext":"CT","tag":"TAG"}"#
+        } else {
+            br#"{"protected":"HDR_B64_ZH","iv":"IV","ciphertext":"CT","tag":"TAG"}"#
+        };
+        controls.hub.append_body_bytes_for_test(
+            flow_id,
+            crate::session::Direction::Response,
+            wire_body,
+        );
+        controls.hub.mark_finished(flow_id);
+
+        let hook_ui = init_hook_ui_state();
+        provide_context(hook_ui);
+        SYNC_PREVIEW_CTX.with(|slot| {
+            *slot.borrow_mut() = Some(controls.clone());
+        });
+
+        let profiles = make_profiles();
+        let draft = make_rule_draft();
+        draft.kind.set(15);
+        let quick_open = signal(true);
+        let shown = make_shown("", Some(200), "");
+        let selected = signal(Some(flow_id));
+        let hook_view_ctx = HookViewActionCtx::for_inspector(
+            selected,
+            profiles.filter,
+            Some(profiles.filter_enabled),
+        );
+
+        let settings_props = SettingsWindowProps {
+            profiles,
+            controls: controls.clone(),
+            ca_ui: make_ca_signals(false),
+            running: signal(false),
+            listen: signal(String::new()),
+            proxy_on: signal(false),
+            port_text: signal("8877".into()),
+            listen_all: signal(false),
+            pretty: signal(true),
+            seq_builder: make_seq_builder(),
+            rows: signal(Vec::new()),
+            compose: make_compose(),
+            selected,
+            shown_phase: signal(Phase::Ready),
+            update_state: signal(UpdateState::default()),
+            install_ca: Rc::new(|| {}),
+            remove_ca: Rc::new(|| {}),
+            toggle_proxy: Rc::new(|| {}),
+        };
+        let pub_controls = controls.clone();
+        let pub_shown = shown;
+
+        view()
+            .w(px(900.0))
+            .h(px(1100.0))
+            .flex_col()
+            .child(settings_hooks_tab(settings_props))
+            .child(quick_add_section(
+                RuleEditTarget::from_profiles(profiles),
+                controls,
+                draft,
+                quick_open,
+                Some(profiles),
+            ))
+            .child(
+                ui_button(ButtonVariant::Ghost, ControlSize::Xs)
+                    .on_press(move || {
+                        hook_ui.draft_id.set("jose-decrypt".into());
+                        hook_ui.draft_name.set("JOSE Decrypt".into());
+                        hook_ui.draft_source.set(PREVIEW_ONLY_JOSE_TSX.into());
+                    })
+                    .child(text("PASTE_JOSE_PREVIEW")),
+            )
+            .child(
+                ui_button(ButtonVariant::Ghost, ControlSize::Xs)
+                    .on_press(move || {
+                        draft.host.set("*.vicanso.dev".into());
+                        quick_open.set(true);
+                    })
+                    .child(text("PREP_WILDCARD_HOST")),
+            )
+            .child(
+                ui_button(ButtonVariant::Ghost, ControlSize::Xs)
+                    .on_press(move || {
+                        publish_detail_for_controls(&pub_shown, &pub_controls, Some(flow_id), lang, None);
+                    })
+                    .child(text("PUBLISH_FLOW")),
+            )
+            .child(hook_preview_cards_with_actions(
+                shown.res_hook_cards,
+                hook_view_ctx,
+            ))
+            .child(text(move || {
+                format!(
+                    "SYNC_HUD|req={}|res={}|preview={}|run={}|picker_res={}|picker_to={}|cards={}|rules={}|orig_has_ct={}",
+                    hook_ui.draft_stage_req.get(),
+                    hook_ui.draft_stage_res.get(),
+                    hook_ui.draft_stage_preview.get(),
+                    hook_ui.draft_stage_run.get(),
+                    draft.modes.req_res.get(),
+                    draft.to.get(),
+                    shown.res_hook_cards.with(Vec::len),
+                    profiles.rules.get().replace('\n', ";"),
+                    shown.response_body.get().contains("\"CT\""),
+                )
+            }))
+    }
+
+    for lang in [Lang::Zh, Lang::En] {
+        TEST_LANG.set(lang);
+        let (mut core, mut tree) = mount::<PreviewSyncHarness>(Size::new(px(900.0), px(1100.0)));
+        let controls = SYNC_PREVIEW_CTX.with(|slot| slot.borrow().clone().unwrap());
+        let _cleanup = TempCleanup(controls.hub.ca.dir().to_path_buf());
+
+        // 1. Open New hook -> starter defaults start with req=true, preview=true.
+        assert!(tree.press_text(&mut core, t(lang, "新建脚本", "New hook")));
+        assert!(tree.has_text_containing("SYNC_HUD|req=true|res=false|preview=true|run=false|"));
+
+        // 2. Paste preview-only script WITHOUT manually touching stage checkboxes.
+        assert!(tree.press_text(&mut core, "PASTE_JOSE_PREVIEW"));
+        if lang == Lang::En {
+            // Validate syncs draft checkboxes before Save too.
+            assert!(tree.press_text(&mut core, "Validate"));
+            assert!(
+                tree.has_text_containing("SYNC_HUD|req=false|res=false|preview=true|run=false|")
+            );
+        }
+        // In Zh, Save script directly without clicking Validate first -> Save still auto-syncs stages.
+        assert!(tree.press_text(&mut core, t(lang, "保存脚本", "Save script")));
+        assert!(tree.has_text_containing("SYNC_HUD|req=false|res=false|preview=true|run=false|"));
+        let saved_hooks = controls.hub.script_hooks();
+        assert_eq!(saved_hooks.len(), 1);
+        assert_eq!(
+            saved_hooks[0].stages,
+            vec![crate::hook_spec::HookStage::Preview]
+        );
+
+        // 3. Configure wildcard host in Rules Quick-Add Hook, pick @jose-decrypt, and add rule.
+        assert!(tree.press_text(&mut core, "PREP_WILDCARD_HOST"));
+        assert!(tree.press_text(&mut core, t(lang, "选择脚本", "Scripts")));
+        assert!(press_last_text(&mut tree, &mut core, "@jose-decrypt"));
+        assert!(tree.has_text_containing(
+            "SYNC_HUD|req=false|res=false|preview=true|run=false|picker_res=true|picker_to=preview|"
+        ));
+        assert!(tree.press_text(&mut core, t(lang, "确认添加", "Add")));
+        assert!(
+            tree.has_text_containing(
+                "rules=hook *.vicanso.dev @jose-decrypt.tsx res mode=preview;"
+            )
+        );
+        assert!(!tree.has_text_containing("@jose-decrypt.tsx req;"));
+
+        // 4. Publish detail on t1.vicanso.dev flow -> preview resolves -> res_hook_cards renders without mutating response_body.
+        let rev_before = controls.hub.preview_rev();
+        assert!(tree.press_text(&mut core, "PUBLISH_FLOW"));
+        wait_preview_rev_gt(&controls, rev_before).await;
+        assert!(tree.press_text(&mut core, "PUBLISH_FLOW"));
+        if !tree.has_text("JOSE 解密明文") {
+            let rev_retry = controls.hub.preview_rev();
+            wait_preview_rev_gt(&controls, rev_retry).await;
+            assert!(tree.press_text(&mut core, "PUBLISH_FLOW"));
+        }
+        assert!(
+            tree.has_text_containing("cards=1|") && tree.has_text_containing("orig_has_ct=true"),
+            "detail should render 1 res hook card and keep original body in {lang:?}: {:?}",
+            tree.all_live_texts()
+        );
+        assert!(tree.has_text("JOSE 解密明文"));
+        assert!(tree.has_text("json"));
+        assert!(tree.has_text(t(lang, "高亮", "Code")));
+        assert!(tree.has_text(t(lang, "树形", "Tree")));
+        assert!(
+            tree.kinds.values().any(|k| *k == ViewKind::Canvas),
+            "highlighted Hook <Code> should mount an editor canvas in {lang:?}"
+        );
+
+        let tree_hint = t(
+            lang,
+            "双击或按 Enter 复制节点值",
+            "Double-click or press Enter to copy value",
+        );
+        assert!(tree.press_text(&mut core, t(lang, "树形", "Tree")));
+        assert!(tree.has_text(tree_hint));
+        assert!(
+            tree.has_text_containing("decoded") && tree.has_text_containing("t1.vicanso.dev"),
+            "JSON tree mode should display parsed JSON fields in {lang:?}: {:?}",
+            tree.all_live_texts()
+        );
+
+        assert!(tree.press_text(&mut core, t(lang, "高亮", "Code")));
+        assert!(!tree.has_text(tree_hint));
+        assert!(tree.kinds.values().any(|k| *k == ViewKind::Canvas));
+    }
+
+    assert_eq!(
+        resolve_code_editor_language(Some("json"), "{}"),
+        Some("json".to_string())
+    );
+    assert_eq!(
+        resolve_code_editor_language(Some("JSONC"), "{}"),
+        Some("json".to_string())
+    );
+    assert_eq!(resolve_code_editor_language(Some("text"), "{}"), None);
+    assert_eq!(resolve_code_editor_language(Some("plaintext"), "{}"), None);
+    assert_eq!(
+        resolve_code_editor_language(None, r#"{"ok":true}"#),
+        Some("json".to_string())
+    );
+    assert_eq!(resolve_code_editor_language(None, "plain log line"), None);
 }

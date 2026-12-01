@@ -49,6 +49,46 @@ async fn send_proxy_request(proxy_addr: std::net::SocketAddr, req: &str) -> Stri
     String::from_utf8_lossy(&buf).into_owned()
 }
 
+/// Reads a complete HTTP/1.x request head and `Content-Length` body across TCP splits.
+async fn read_http_request(sock: &mut TcpStream) -> String {
+    const MAX_BYTES: usize = 1024 * 1024;
+    let mut buf = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    let mut expected_total: Option<usize> = None;
+
+    while buf.len() < MAX_BYTES && expected_total.is_none_or(|total| buf.len() < total) {
+        let Ok(n) = sock.read(&mut chunk).await else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if expected_total.is_some() {
+            continue;
+        }
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head_end = pos + 4;
+            let content_len = std::str::from_utf8(&buf[..head_end])
+                .ok()
+                .and_then(|head| {
+                    head.lines().find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        if name.trim().eq_ignore_ascii_case("content-length") {
+                            value.trim().parse::<usize>().ok()
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .unwrap_or(0);
+            expected_total = Some(head_end.saturating_add(content_len));
+        }
+    }
+
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
 #[tokio::test]
 async fn live_proxy_hook_correlates_prior_flow_mutates_and_short_circuits_with_zero_unmatched_cost()
 {
@@ -68,9 +108,7 @@ async fn live_proxy_hook_correlates_prior_flow_mutates_and_short_circuits_with_z
             let hits = Arc::clone(&origin_hits_bg);
             let seen = Arc::clone(&last_origin_bg);
             tokio::spawn(async move {
-                let mut buf = [0_u8; 8192];
-                let n = sock.read(&mut buf).await.unwrap_or(0);
-                let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let raw = read_http_request(&mut sock).await;
                 hits.fetch_add(1, Ordering::Relaxed);
                 *seen.lock().unwrap() = raw.clone();
 
@@ -141,23 +179,18 @@ export function onResponse(ctx) {
     hub.set_rules(&format!(
         "resolve login.vicanso.dev {origin_addr}\n\
          resolve api.vicanso.dev {origin_addr}\n\
-         resolve cdn.vicanso.dev {origin_addr}\n"
+         resolve cdn.vicanso.dev {origin_addr}\n\
+         hook api.vicanso.dev/v1 @biz both timeout=500ms\n"
     ));
     let hook_cfg = ScriptHookConfig {
         id: "biz".into(),
         name: "Biz".into(),
         script: "biz.tsx".into(),
-        enabled: true,
-        match_pattern: "api.vicanso.dev/v1".into(),
         stages: vec![HookStage::Request, HookStage::Response],
         timeout_ms: 500,
         vars: BTreeMap::from([("env".into(), "qa".into())]),
     };
-    let compiled_hook_rules: Vec<_> =
-        crate::rules::compile_script_hook_rules(std::slice::from_ref(&hook_cfg))
-            .into_iter()
-            .map(|entry| entry.rule)
-            .collect();
+    let compiled_hook_rules = crate::rules::parse_rules(&hub.rules_text());
     assert!(!crate::rules::has_request_hooks(
         &compiled_hook_rules,
         "cdn.vicanso.dev",
@@ -297,8 +330,6 @@ export function onRun(ctx) {
         id: "audit".into(),
         name: "Audit API".into(),
         script: "audit.tsx".into(),
-        enabled: true,
-        match_pattern: String::new(),
         stages: vec![HookStage::Run],
         timeout_ms: 500,
         vars: BTreeMap::new(),
@@ -379,9 +410,7 @@ async fn live_proxy_param_mutations_stage_views_and_web_flow_detail_sync() {
         while let Ok((mut sock, _)) = origin.accept().await {
             let seen = Arc::clone(&origin_seen_bg);
             tokio::spawn(async move {
-                let mut buf = [0_u8; 8192];
-                let n = sock.read(&mut buf).await.unwrap_or(0);
-                *seen.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
+                *seen.lock().unwrap() = read_http_request(&mut sock).await;
                 let resp_body = r#"{"upstream":"ok","tag":"vicanso"}"#;
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
@@ -440,8 +469,6 @@ export function onPreview() {
         id: "live-mut".into(),
         name: "Live Mut".into(),
         script: "live-mut.tsx".into(),
-        enabled: true,
-        match_pattern: String::new(),
         stages: vec![HookStage::Request, HookStage::Response, HookStage::Preview],
         timeout_ms: 500,
         vars: BTreeMap::new(),

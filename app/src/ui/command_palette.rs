@@ -180,7 +180,7 @@ pub(crate) fn build_command_items(state: CommandPaletteState) -> Vec<CommandItem
             .keywords(["hook", "script", "tsx", "dts", "脚本", "勾子"]),
         );
         for hook in &run_hooks {
-            if hook.enabled && hook.stages.contains(&crate::hook_spec::HookStage::Run) {
+            if hook.stages.contains(&crate::hook_spec::HookStage::Run) {
                 let title = if hook.name.is_empty() {
                     hook.id.as_str()
                 } else {
@@ -592,6 +592,14 @@ pub(crate) fn build_command_items(state: CommandPaletteState) -> Vec<CommandItem
     );
     items.push(
         CommandItem::new(
+            "open_script_hooks",
+            t(lang, "管理脚本勾子…", "Manage script hooks…"),
+        )
+        .group(g_view)
+        .keywords(["hook", "script", "tsx", "dts", "脚本", "勾子"]),
+    );
+    items.push(
+        CommandItem::new(
             "open_shortcuts",
             t(lang, "快捷键速查", "Keyboard shortcuts"),
         )
@@ -945,80 +953,47 @@ pub(crate) fn command_palette_modal(
                         "zoom_out" => step_ui_zoom(&controls, -(config::UI_ZOOM_STEP as i16)),
                         "zoom_reset" => reset_ui_zoom(&controls),
                         "open_settings" => open_settings_tab(profiles, SettingsTab::General),
+                        "open_script_hooks" => open_settings_tab(profiles, SettingsTab::Hooks),
                         "open_shortcuts" => shortcuts_open.set(true),
                         "add_marker" => profiles.marker_modal_open.set(true),
                         "open_watch" => profiles.watch_open.set(true),
                         "open_about" => profiles.about_open.set(true),
                         #[cfg(not(target_arch = "wasm32"))]
                         "init_script_hooks" => {
-                            let dir = controls.hub.ca.dir().to_path_buf();
-                            match crate::hook_runtime::ensure_hook_types(&dir) {
-                                Ok(dts) => {
-                                    let hooks_path = dts
-                                        .parent()
-                                        .map(|p| p.display().to_string())
-                                        .unwrap_or_else(|| dts.display().to_string());
-                                    set_clipboard(hooks_path.clone());
-                                    set_status(
-                                        &controls,
-                                        StatusMsg::ScriptHooksInitialized { path: hooks_path },
-                                    );
-                                }
-                                Err(err) => {
-                                    set_status(
-                                        &controls,
-                                        StatusMsg::ScriptHookFailed(err.to_string()),
-                                    );
+                            if let Some(hook_ui) = use_context::<HookUiState>() {
+                                initialize_hooks_dir_action(hook_ui, controls.clone());
+                            } else {
+                                let dir = controls.hub.ca.dir().to_path_buf();
+                                match crate::hook_runtime::ensure_hook_types(&dir) {
+                                    Ok(dts) => {
+                                        let hooks_path = dts
+                                            .parent()
+                                            .map(|p| p.display().to_string())
+                                            .unwrap_or_else(|| dts.display().to_string());
+                                        set_clipboard(hooks_path.clone());
+                                        set_status(
+                                            &controls,
+                                            StatusMsg::ScriptHooksInitialized { path: hooks_path },
+                                        );
+                                    }
+                                    Err(err) => {
+                                        set_status(
+                                            &controls,
+                                            StatusMsg::ScriptHookFailed(err.to_string()),
+                                        );
+                                    }
                                 }
                             }
                         }
                         other => {
                             #[cfg(not(target_arch = "wasm32"))]
                             if let Some(hook_id) = other.strip_prefix("run_script_hook:") {
-                                let controls_run = controls.clone();
-                                let id_owned = hook_id.to_string();
-                                let cur_filter = filter.get_untracked();
-                                let cur_selected = selected.get_untracked();
-                                std::thread::spawn(move || {
-                                    let configured = controls_run.hub.script_hooks();
-                                    let res = crate::hook_runtime::eval_run_hook_blocking(
-                                        controls_run.hub.ca.dir(),
-                                        &configured,
-                                        controls_run.hub.hook_session_host(),
-                                        &id_owned,
-                                        &cur_filter,
-                                        cur_selected,
-                                    );
-                                    match res {
-                                        Ok(report) => {
-                                            if !report.cards.is_empty() {
-                                                *controls_run
-                                                    .pending_hook_run
-                                                    .lock()
-                                                    .unwrap_or_else(|err| err.into_inner()) =
-                                                    Some(HookRunModalData {
-                                                        hook_id: report.hook_id.clone(),
-                                                        summary: report.summary.clone(),
-                                                        cards: report.cards,
-                                                        duration_ms: report.duration_ms,
-                                                    });
-                                            }
-                                            set_status(
-                                                &controls_run,
-                                                StatusMsg::ScriptHookCompleted {
-                                                    id: report.hook_id,
-                                                    summary: report.summary,
-                                                },
-                                            );
-                                        }
-                                        Err(err) => {
-                                            set_status(
-                                                &controls_run,
-                                                StatusMsg::ScriptHookFailed(err),
-                                            );
-                                        }
-                                    }
-                                });
+                                launch_run_script_hook(
+                                    controls.clone(),
+                                    hook_id.to_string(),
+                                    filter.get_untracked(),
+                                    selected.get_untracked(),
+                                );
                                 return;
                             }
                             if let Some(preset) = NetworkPreset::from_command_id(other) {

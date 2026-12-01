@@ -614,13 +614,7 @@ impl Hub {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .clone();
-        let script_hooks = self
-            .script_hooks
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone();
-        let mut attributed = rules::parse_rules_attributed(&groups, &workspace);
-        attributed.extend(rules::compile_script_hook_rules(&script_hooks));
+        let attributed = rules::parse_rules_attributed(&groups, &workspace);
         let next_rules: Vec<Rule> = attributed.iter().map(|entry| entry.rule.clone()).collect();
         let origin_rules_changed = {
             let mut guard = self.rules.lock().unwrap_or_else(|err| err.into_inner());
@@ -669,7 +663,8 @@ impl Hub {
             .lock()
             .unwrap_or_else(|err| err.into_inner()) =
             crate::hook_spec::sanitize_script_hooks(hooks.to_vec());
-        self.rebuild_rules();
+        self.rules_rev.fetch_add(1, Ordering::Relaxed);
+        self.preview_rev.fetch_add(1, Ordering::AcqRel);
     }
 
     pub fn script_hooks(&self) -> Vec<crate::hook_spec::ScriptHookConfig> {

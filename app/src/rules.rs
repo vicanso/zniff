@@ -2939,79 +2939,6 @@ pub fn parse_hook_target(raw: &str) -> Option<HookTarget> {
     parse_loopback_hook_url(raw).map(HookTarget::Http)
 }
 
-/// Compiles enabled `[[script_hooks]]` with non-empty `match` patterns into
-/// attributed rules evaluated alongside workspace rules.
-pub fn compile_script_hook_rules(
-    hooks: &[crate::hook_spec::ScriptHookConfig],
-) -> Vec<AttributedRule> {
-    use crate::hook_spec::{DEFAULT_HOOK_TIMEOUT_MS, HookStage, MAX_LIVE_HOOK_TIMEOUT_MS};
-    let mut out = Vec::new();
-    for hook in hooks {
-        if !hook.enabled {
-            continue;
-        }
-        let pat = hook.match_pattern.trim();
-        if pat.is_empty() {
-            continue;
-        }
-        let (host, path_prefix) = split_pattern(pat);
-        if host.is_empty() {
-            continue;
-        }
-        let has_req = hook.stages.contains(&HookStage::Request);
-        let has_res = hook.stages.contains(&HookStage::Response);
-        let has_preview = hook.stages.contains(&HookStage::Preview);
-        let target = HookTarget::Script {
-            id_or_file: hook.id.clone(),
-            vars: hook.vars.clone(),
-        };
-        let group_name = Some(format!("hook:{}", hook.id));
-        if has_req || has_res {
-            let phase = match (has_req, has_res) {
-                (true, true) => HookPhase::Both,
-                (true, false) => HookPhase::Request,
-                (false, true) => HookPhase::Response,
-                (false, false) => unreachable!(),
-            };
-            let live_ms = if hook.timeout_ms == 0 {
-                DEFAULT_HOOK_TIMEOUT_MS
-            } else {
-                hook.timeout_ms.min(MAX_LIVE_HOOK_TIMEOUT_MS)
-            };
-            out.push(AttributedRule {
-                group_name: group_name.clone(),
-                line_no: 0,
-                rule: Rule::Hook {
-                    host: host.clone(),
-                    path_prefix: path_prefix.clone(),
-                    target: target.clone(),
-                    phase,
-                    mode: HookMode::Mutate,
-                    timeout: Duration::from_millis(live_ms),
-                    op: None,
-                },
-            });
-        }
-        if has_preview {
-            let preview_ms = hook.timeout_ms.clamp(200, 5_000).max(2_000);
-            out.push(AttributedRule {
-                group_name,
-                line_no: 0,
-                rule: Rule::Hook {
-                    host,
-                    path_prefix,
-                    target,
-                    phase: HookPhase::Both,
-                    mode: HookMode::Preview,
-                    timeout: Duration::from_millis(preview_ms),
-                    op: None,
-                },
-            });
-        }
-    }
-    out
-}
-
 fn parse_hook_options(
     tokens: &[String],
     is_script: bool,
@@ -5147,25 +5074,6 @@ resolve a.com *
             }
         );
         assert!(parse_rules("hook api.vicanso.dev/v1 @../evil").is_empty());
-
-        let compiled_hooks = compile_script_hook_rules(&[crate::hook_spec::ScriptHookConfig {
-            id: "biz-crypto".into(),
-            name: "Decrypt".into(),
-            script: "biz-crypto.tsx".into(),
-            enabled: true,
-            match_pattern: "api.vicanso.dev/v1".into(),
-            stages: vec![
-                crate::hook_spec::HookStage::Request,
-                crate::hook_spec::HookStage::Preview,
-            ],
-            timeout_ms: 75,
-            vars: BTreeMap::from([("key".into(), "k1".into())]),
-        }]);
-        assert_eq!(compiled_hooks.len(), 2);
-        assert_eq!(
-            compiled_hooks[0].group_name.as_deref(),
-            Some("hook:biz-crypto")
-        );
 
         let preview_rules = parse_rules(
             "hook api.vicanso.dev/v1/enc http://127.0.0.1:9300/dec res mode=preview timeout=1500ms",

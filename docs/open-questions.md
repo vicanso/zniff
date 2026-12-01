@@ -213,13 +213,11 @@
 
 ## 五、下一版本规划待办
 
-### 24. 脚本勾子（`Script Hooks`）界面点击入口与内置 TSX 编辑面板 — 📋 已记录待下一版本实现
+### 24. 脚本勾子（`Script Hooks`）界面点击入口与内置 TSX 编辑面板 — ✅ 已落地（`hook_settings.rs`、`web_hooks_api.rs`）
 
-- **关联模块**：`app/src/hook_spec.rs`、`app/src/hook_runtime.rs`、`app/src/ui/command_palette.rs`、`app/src/ui/hook_run_modal.rs`、`app/src/ui/rules_panel.rs`、`app/src/ui/more_menu.rs`（交互与编辑器可复用现有自定义详情布局管理面板 `app/src/ui/layout_settings.rs`、`app/src/ui/layout_settings_editor.rs`）
-- **当前现状**：
-  - 脚本文件存放在 `<data_dir>/hooks/<id>.tsx`（或 `.ts`），目前依赖外部编辑器编写；
-  - 初始化示例脚本（`init_script_hooks`）与触发 `onRun` 主动勾子（`run_script_hook`）仅提供 `Cmd/Ctrl+Shift+P` 全局命令面板入口，顶栏「更多」菜单与「规则」弹出层暂无鼠标点击入口，也尚未提供应用内 TSX 代码与 `[[script_hooks]]` 可视化管理编辑面板。
-- **下一版本规划方案**：
-  1. **可点击界面入口**：在顶栏「规则」弹出层（新增「脚本勾子 / Hooks」管理入口或页签）及「更多 → 工具」菜单补齐鼠标可点击入口（同时在「更多 → 工具」补上打开全局命令面板 `Cmd/Ctrl+Shift+P` 的菜单项）。
-  2. **内置 TSX 编辑与配置管理面板**：复用 `nsh_base::editor()` 与 `zniff-script-worker` 编译/导出校验能力（对齐 `layout_settings_editor.rs` 体验），支持在应用内直接新建/重命名/编辑/删除 `<data_dir>/hooks/*.tsx`，可视化勾选 `stages`（`request` / `response` / `preview` / `run`）、配置 `match` 匹配模式、`timeout_ms`、`vars` 键值变量与 `enabled` 开关，展示熔断状态并支持一键重置熔断与试跑 `onRun`。
-  3. **Web 操作台对齐**：在 `zniff --web`（`web.rs` / `hub_web.rs`）同步评估补齐受 `web_auth` 保护的脚本列表与编辑接口，或显式维持服务端只读安全边界。
+- **关联模块**：`app/src/hook_spec.rs`、`app/src/hook_store.rs`、`app/src/web_hooks_api.rs`、`app/src/ui/hook_settings.rs`、`app/src/ui/hook_settings_view.rs`、`app/src/ui/hook_settings_editor.rs`、`app/src/ui/settings_window.rs`、`app/src/ui/rules_panel.rs`、`app/src/ui/more_menu.rs`、`app/src/ui/command_palette.rs`
+- **已实现方案**：
+  1. **可点击界面入口**：新增「设置 → 脚本勾子（`Script Hooks`）」独立页签（纯脚本库与编辑器），并在顶栏「规则」弹出层（「脚本勾子」按钮及快速添加 `Hook` 内「选择脚本」原生下拉菜单）、「更多 → 帮助」（「脚本勾子…」菜单项）与全局命令面板（`open_script_hooks`）补齐鼠标点击入口；脚本仅通过规则 `hook <host[/path]> @<id>` 匹配与启用。
+  2. **目录初始化与状态显隐**：界面展示 `<data_dir>/hooks` 路径、脚本计数与 `未初始化` / `类型定义需更新` / `✓ 已初始化` 实时状态徽章，提供一键初始化/更新/同步 `zniff-hook.d.ts`、复制路径与打开目录操作。
+  3. **内置 TSX 编辑与管理面板**：支持在应用内新建/重命名/编辑/校验（QuickJS 编译与导出阶段检测）/保存/两步确认删除 `.tsx` 与 `[[script_hooks]]`（`stages`、`timeout_ms`、`vars`），显示「已熔断」状态并支持一键重置熔断与试跑 `onRun`。
+  4. **Web 操作台对齐**：在 `zniff --web` 补齐受 `web_auth` 保护的 `/api/hooks` 接口与 `wasm32` 全功能管理对齐。
