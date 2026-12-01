@@ -28,8 +28,6 @@ pub struct Hub {
     pub(super) rules_text: Mutex<String>,
     pub(super) rule_groups: Mutex<Vec<crate::config::RuleGroup>>,
     pub(super) scripts: Mutex<Vec<crate::script_spec::ScriptConfig>>,
-    // TEMP(M1->M2/M3/M4 bridge)
-    pub(super) script_hooks: Mutex<Vec<crate::hook_spec::ScriptHookConfig>>,
     pub(super) rules_rev: AtomicU64,
     /// Session-only. Off skips every rule without rewriting the text.
     pub(super) apply_rules: AtomicBool,
@@ -192,7 +190,6 @@ impl Hub {
             rules_text: Mutex::new(String::new()),
             rule_groups: Mutex::new(Vec::new()),
             scripts: Mutex::new(Vec::new()),
-            script_hooks: Mutex::new(Vec::new()),
             rules_rev: AtomicU64::new(0),
             apply_rules: AtomicBool::new(true),
             apply_breaks: AtomicBool::new(true),
@@ -672,24 +669,6 @@ impl Hub {
 
     pub fn scripts(&self) -> Vec<crate::script_spec::ScriptConfig> {
         self.scripts
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone()
-    }
-
-    // TEMP(M1->M2/M3/M4 bridge)
-    pub fn set_script_hooks(&self, hooks: &[crate::hook_spec::ScriptHookConfig]) {
-        *self
-            .script_hooks
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) =
-            crate::hook_spec::sanitize_script_hooks(hooks.to_vec());
-        self.rules_rev.fetch_add(1, Ordering::Relaxed);
-        self.preview_rev.fetch_add(1, Ordering::AcqRel);
-    }
-
-    pub fn script_hooks(&self) -> Vec<crate::hook_spec::ScriptHookConfig> {
-        self.script_hooks
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .clone()

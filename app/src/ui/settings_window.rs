@@ -7,7 +7,6 @@ use super::*;
 pub(crate) enum SettingsTab {
     #[default]
     General,
-    Hooks,
     Certificate,
     Network,
     Security,
@@ -16,9 +15,8 @@ pub(crate) enum SettingsTab {
 }
 
 impl SettingsTab {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::General,
-        Self::Hooks,
         Self::Certificate,
         Self::Network,
         Self::Security,
@@ -29,7 +27,6 @@ impl SettingsTab {
     pub(crate) fn label(self) -> (&'static str, &'static str) {
         match self {
             Self::General => ("通用", "General"),
-            Self::Hooks => ("脚本勾子", "Script Hooks"),
             Self::Certificate => ("证书", "Certificate"),
             Self::Network => ("网络与上游", "Network & Upstream"),
             Self::Security => ("安全", "Security"),
@@ -41,7 +38,6 @@ impl SettingsTab {
     pub(crate) fn glyph(self) -> Glyph {
         match self {
             Self::General => Glyph::Sliders,
-            Self::Hooks => Glyph::RuleRewrite,
             Self::Certificate => Glyph::Badge,
             Self::Network => Glyph::Globe,
             Self::Security => Glyph::Shield,
@@ -240,9 +236,6 @@ pub(crate) fn settings_shell(props: SettingsWindowProps, is_modal: bool) -> impl
                                         match tab.get() {
                                             SettingsTab::General => {
                                                 Some(settings_general_tab(p).into_element())
-                                            }
-                                            SettingsTab::Hooks => {
-                                                Some(settings_hooks_tab(p).into_element())
                                             }
                                             SettingsTab::Certificate => {
                                                 Some(settings_certificate_tab(p).into_element())
@@ -629,12 +622,12 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn settings_tabs_cover_seven_unique_sections() {
-        assert_eq!(SettingsTab::ALL.len(), 7);
+    fn settings_tabs_cover_six_unique_sections() {
+        assert_eq!(SettingsTab::ALL.len(), 6);
         let zh: HashSet<&str> = SettingsTab::ALL.iter().map(|t| t.label().0).collect();
         let en: HashSet<&str> = SettingsTab::ALL.iter().map(|t| t.label().1).collect();
-        assert_eq!(zh.len(), 7);
-        assert_eq!(en.len(), 7);
+        assert_eq!(zh.len(), 6);
+        assert_eq!(en.len(), 6);
         assert_eq!(SettingsTab::default(), SettingsTab::General);
     }
 }

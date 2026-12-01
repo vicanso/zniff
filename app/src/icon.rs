@@ -41,6 +41,7 @@ pub enum Glyph {
     Star,
     StarFilled,
     Replay,
+    Code,
 }
 
 pub fn glyph(
@@ -239,5 +240,9 @@ fn paint_glyph(painter: Painter, kind: Glyph) -> Painter {
         Glyph::Replay => painter
             .stroke_svg("M12.4 7.4 A4.6 4.6 0 1 0 11.2 11.6")
             .stroke_svg("M10.4 4.8 H13.2 V7.6"),
+        Glyph::Code => painter
+            .stroke_svg("M5.6 4.8 L2.6 8 L5.6 11.2")
+            .stroke_svg("M10.4 4.8 L13.4 8 L10.4 11.2")
+            .stroke_svg("M9.0 3.6 L7.0 12.4"),
     }
 }

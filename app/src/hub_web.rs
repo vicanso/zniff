@@ -59,8 +59,6 @@ pub struct Hub {
     rule_groups: Mutex<Vec<crate::config::RuleGroup>>,
     scripts: Mutex<Vec<crate::script_spec::ScriptConfig>>,
     script_summaries: Mutex<Vec<crate::script_spec::ScriptSummary>>,
-    // TEMP(M1->M3/M4 bridge)
-    script_hooks: Mutex<Vec<crate::hook_spec::ScriptHookConfig>>,
     inspect_results: Mutex<HashMap<u64, crate::script_spec::ScriptInspectResult>>,
     rules_rev: AtomicU64,
     upstream_text: Mutex<String>,
@@ -91,7 +89,6 @@ impl Hub {
             rule_groups: Mutex::new(Vec::new()),
             scripts: Mutex::new(Vec::new()),
             script_summaries: Mutex::new(Vec::new()),
-            script_hooks: Mutex::new(Vec::new()),
             inspect_results: Mutex::new(HashMap::new()),
             rules_rev: AtomicU64::new(0),
             upstream_text: Mutex::new(String::new()),
@@ -524,24 +521,6 @@ impl Hub {
             .collect();
         self.set_scripts(&configs);
         self.set_script_summaries(&summaries);
-    }
-
-    // TEMP(M1->M3/M4 bridge)
-    pub fn set_script_hooks(&self, hooks: &[crate::hook_spec::ScriptHookConfig]) {
-        *self
-            .script_hooks
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) =
-            crate::hook_spec::sanitize_script_hooks(hooks.to_vec());
-        self.rules_rev.fetch_add(1, Ordering::Relaxed);
-        self.preview_rev.fetch_add(1, Ordering::AcqRel);
-    }
-
-    pub fn script_hooks(&self) -> Vec<crate::hook_spec::ScriptHookConfig> {
-        self.script_hooks
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone()
     }
 
     fn clear_cached_detail_views(&self) -> bool {

@@ -10,7 +10,6 @@ use rquickjs::{Array, Ctx, Exception, Function, Object, Result as JsResult, Valu
 use tokio::sync::watch;
 
 use crate::hook_codec_crypto::{build_codec_object, build_crypto_object, to_uint8_array};
-use crate::hook_spec::HookStage;
 use crate::script_spec::ScriptRole;
 use crate::session::{Direction, Session};
 
@@ -79,15 +78,6 @@ pub(crate) struct HookQuota {
 }
 
 impl HookQuota {
-    pub(crate) fn for_stage(stage: HookStage) -> Self {
-        match stage {
-            HookStage::Request | HookStage::Response => {
-                Self::for_script_role(ScriptRole::Interceptor)
-            }
-            HookStage::Preview | HookStage::Run => Self::for_script_role(ScriptRole::Action),
-        }
-    }
-
     pub(crate) fn for_script_role(role: ScriptRole) -> Self {
         match role {
             ScriptRole::Interceptor => Self {
@@ -121,10 +111,6 @@ thread_local! {
 pub(crate) struct HookCallGuard;
 
 impl HookCallGuard {
-    pub(crate) fn enter(host: Option<HookSessionHost>, stage: HookStage) -> Self {
-        Self::enter_with_quota(host, HookQuota::for_stage(stage))
-    }
-
     pub(crate) fn enter_script(host: Option<HookSessionHost>, role: ScriptRole) -> Self {
         Self::enter_with_quota(host, HookQuota::for_script_role(role))
     }
@@ -214,7 +200,7 @@ fn build_flows_object<'js>(cx: &Ctx<'js>) -> JsResult<Object<'js>> {
                 let host = require_host(&cx)?;
                 let quota = ACTIVE_HOOK_CALL
                     .with(|c| c.borrow().as_ref().map(|a| a.quota))
-                    .unwrap_or_else(|| HookQuota::for_stage(HookStage::Request));
+                    .unwrap_or_else(|| HookQuota::for_script_role(ScriptRole::Interceptor));
                 let lim = match limit.0 {
                     Some(n) if n <= 0 => return Ok(Vec::<f64>::new()),
                     Some(n) => (n as usize).clamp(1, quota.max_ids_limit),

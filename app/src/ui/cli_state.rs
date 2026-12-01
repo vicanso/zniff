@@ -254,8 +254,8 @@ pub(crate) struct Controls {
     pub(crate) config_path: Mutex<String>,
     /// Pending `(source_id, replayed_id)` pair for automatic post-replay diffing (E2).
     pub(crate) pending_replay_diff: Mutex<Option<(u64, u64)>>,
-    /// Pending `onRun` report waiting for modal presentation in the UI frame tick.
-    pub(crate) pending_hook_run: Mutex<Option<HookRunModalData>>,
+    /// Pending `onAction` report waiting for modal presentation in the UI frame tick.
+    pub(crate) pending_action_run: Mutex<Option<ActionRunModalData>>,
     /// Session tabs (Live + read-only imported `.har`/`.chlsj` tabs) and cross-tab baseline (E10).
     pub(crate) session_tabs: Mutex<SessionTabsStore>,
 }
@@ -370,6 +370,7 @@ pub(crate) struct ProfileSignals {
     pub(crate) machine_settings_open: Signal<bool>,
     pub(crate) settings_open: Signal<bool>,
     pub(crate) settings_tab: Signal<SettingsTab>,
+    pub(crate) scripts_open: Signal<bool>,
     pub(crate) shortcuts_open: Signal<bool>,
     pub(crate) marker_modal_open: Signal<bool>,
     pub(crate) watch_open: Signal<bool>,

@@ -298,8 +298,7 @@ pub(crate) fn resolve_headers_update<'js>(
     }
 }
 
-pub(crate) struct ParsedShortCircuit<'js> {
-    pub rw_obj: Object<'js>,
+pub(crate) struct ParsedShortCircuit {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
@@ -308,7 +307,7 @@ pub(crate) struct ParsedShortCircuit<'js> {
 pub(crate) fn parse_short_circuit_core<'js>(
     cx: &Ctx<'js>,
     obj: &Object<'js>,
-) -> Result<Option<ParsedShortCircuit<'js>>, String> {
+) -> Result<Option<ParsedShortCircuit>, String> {
     let rw_val: Value<'js> = obj.get("respondWith").map_err(|e| format_js_err(cx, e))?;
     if rw_val.is_undefined() || rw_val.is_null() {
         return Ok(None);
@@ -325,7 +324,6 @@ pub(crate) fn parse_short_circuit_core<'js>(
     let headers = resolve_headers_update(cx, &rw, &[], extracted.as_ref())?.unwrap_or_default();
     let body = extracted.map_or_else(Vec::new, |b| b.bytes);
     Ok(Some(ParsedShortCircuit {
-        rw_obj: rw,
         status,
         headers,
         body,

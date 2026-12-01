@@ -1726,6 +1726,7 @@ fn auto_height_popover_scroll_containers_never_use_flex_1() {
     }
 
     let ui_sources: &[&str] = &[
+        include_str!("action_run_modal.rs"),
         include_str!("app_shell.rs"),
         include_str!("access_popover.rs"),
         include_str!("break_bar.rs"),
@@ -1748,9 +1749,6 @@ fn auto_height_popover_scroll_containers_never_use_flex_1() {
         include_str!("flow_cells.rs"),
         include_str!("flow_table.rs"),
         include_str!("footer_qr.rs"),
-        include_str!("hook_settings.rs"),
-        include_str!("hook_settings_editor.rs"),
-        include_str!("hook_settings_view.rs"),
         include_str!("json_tree.rs"),
         include_str!("lan_qr.rs"),
         include_str!("layout_render.rs"),
@@ -1771,6 +1769,10 @@ fn auto_height_popover_scroll_containers_never_use_flex_1() {
         include_str!("reverse_settings.rs"),
         include_str!("row_projection.rs"),
         include_str!("rules_panel.rs"),
+        include_str!("scripts_editor.rs"),
+        include_str!("scripts_list.rs"),
+        include_str!("scripts_state.rs"),
+        include_str!("scripts_window.rs"),
         include_str!("seq_dep_waterfall.rs"),
         include_str!("seq_panel.rs"),
         include_str!("seq_swimlane.rs"),
@@ -3080,7 +3082,7 @@ fn toolbar_start_stop_clears_right_and_left_title_bar_controls() {
             config_error: Mutex::new(None),
             config_path: Mutex::new(String::new()),
             pending_replay_diff: Mutex::new(None),
-            pending_hook_run: Mutex::new(None),
+            pending_action_run: Mutex::new(None),
             session_tabs: Mutex::new(SessionTabsStore::new()),
         });
 
@@ -3141,6 +3143,7 @@ fn toolbar_start_stop_clears_right_and_left_title_bar_controls() {
             machine_settings_open: signal(false),
             settings_open: signal(false),
             settings_tab: signal(super::SettingsTab::General),
+            scripts_open: signal(false),
             shortcuts_open: signal(false),
             marker_modal_open: signal(false),
             watch_open: signal(false),
@@ -5338,7 +5341,7 @@ fn make_test_controls(tag: &str) -> Arc<Controls> {
         config_error: Mutex::new(None),
         config_path: Mutex::new(String::new()),
         pending_replay_diff: Mutex::new(None),
-        pending_hook_run: Mutex::new(None),
+        pending_action_run: Mutex::new(None),
         session_tabs: Mutex::new(SessionTabsStore::new()),
     })
 }

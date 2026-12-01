@@ -8,7 +8,7 @@ use super::*;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use crate::hook_spec::{
+use crate::script_spec::{
     HookViewAction, HookViewTabItem, PreviewCardNode, PreviewTone, TextSizeTier,
 };
 

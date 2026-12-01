@@ -17,7 +17,7 @@ pub(crate) struct CommandPaletteState {
     pub(crate) adb_count: usize,
     pub(crate) network_preset: Option<NetworkPreset>,
     pub(crate) theme_mode: config::ThemeMode,
-    pub(crate) run_hooks: Vec<crate::hook_spec::ScriptHookConfig>,
+    pub(crate) action_scripts: Vec<crate::script_spec::ScriptSummary>,
 }
 
 pub(crate) fn build_command_items(state: CommandPaletteState) -> Vec<CommandItem> {
@@ -35,7 +35,7 @@ pub(crate) fn build_command_items(state: CommandPaletteState) -> Vec<CommandItem
         adb_count,
         network_preset,
         theme_mode,
-        run_hooks,
+        action_scripts,
     } = state;
     let g_capture = t(lang, "抓包", "Capture");
     let g_network = t(lang, "网络条件", "Network");
@@ -169,43 +169,45 @@ pub(crate) fn build_command_items(state: CommandPaletteState) -> Vec<CommandItem
         );
         items.push(
             CommandItem::new(
-                "init_script_hooks",
+                "init_scripts",
                 t(
                     lang,
-                    "初始化脚本勾子目录（zniff-hook.d.ts）",
-                    "Initialize script hooks dir (zniff-hook.d.ts)",
+                    "初始化脚本目录（zniff-script.d.ts）",
+                    "Initialize scripts dir (zniff-script.d.ts)",
                 ),
             )
             .group(g_export)
-            .keywords(["hook", "script", "tsx", "dts", "脚本", "勾子"]),
+            .keywords(["script", "tsx", "dts", "init", "脚本"]),
         );
-        for hook in &run_hooks {
-            if hook.stages.contains(&crate::hook_spec::HookStage::Run) {
-                let title = if hook.name.is_empty() {
-                    hook.id.as_str()
-                } else {
-                    hook.name.as_str()
-                };
-                items.push(
-                    CommandItem::new(
-                        format!("run_script_hook:{}", hook.id),
-                        format!("{}: {title}", t(lang, "执行脚本勾子", "Run script hook")),
-                    )
-                    .group(g_export)
-                    .keywords([
-                        SharedString::from("hook"),
-                        SharedString::from("script"),
-                        SharedString::from("run"),
-                        SharedString::from(hook.id.clone()),
-                        SharedString::from("脚本"),
-                        SharedString::from("勾子"),
-                    ]),
-                );
-            }
-        }
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = (proxy_on, adb_count, run_hooks);
+    let _ = (proxy_on, adb_count);
+    for script in &action_scripts {
+        if script.exports.on_action {
+            let title = script
+                .meta
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(script.id.as_str());
+            items.push(
+                CommandItem::new(
+                    format!("run_script:{}", script.id),
+                    format!("{}: {title}", t(lang, "执行动作脚本", "Run action script")),
+                )
+                .group(g_export)
+                .keywords([
+                    SharedString::from("script"),
+                    SharedString::from("action"),
+                    SharedString::from("run"),
+                    SharedString::from(script.id.clone()),
+                    SharedString::from("脚本"),
+                    SharedString::from("动作"),
+                ]),
+            );
+        }
+    }
 
     for &preset in NetworkPreset::ALL {
         let label = format!("{}: {}", t(lang, "网络条件", "Network"), preset.label(lang));
@@ -591,12 +593,16 @@ pub(crate) fn build_command_items(state: CommandPaletteState) -> Vec<CommandItem
             ]),
     );
     items.push(
-        CommandItem::new(
-            "open_script_hooks",
-            t(lang, "管理脚本勾子…", "Manage script hooks…"),
-        )
-        .group(g_view)
-        .keywords(["hook", "script", "tsx", "dts", "脚本", "勾子"]),
+        CommandItem::new("open_scripts", t(lang, "脚本管理…", "Scripts…"))
+            .group(g_view)
+            .keywords([
+                "script",
+                "tsx",
+                "interceptor",
+                "inspector",
+                "action",
+                "脚本",
+            ]),
     );
     items.push(
         CommandItem::new(
@@ -651,8 +657,8 @@ pub(crate) fn command_palette_modal(
         move || open.get(),
         move || {
             let langs = ui_langs();
+            let scripts_ui = use_context::<ScriptsUiState>();
             let exec_controls = controls.clone();
-            #[cfg(not(target_arch = "wasm32"))]
             let items_controls = controls.clone();
             let backdrop = ui_modal_backdrop(move || open.set(false));
 
@@ -675,9 +681,12 @@ pub(crate) fn command_palette_modal(
                         .map(|p| p.theme_mode.get())
                         .unwrap_or(config::ThemeMode::System);
                     #[cfg(not(target_arch = "wasm32"))]
-                    let run_hooks = items_controls.hub.script_hooks();
+                    let action_scripts = crate::script_store::list_script_summaries(
+                        items_controls.hub.ca.dir(),
+                        &items_controls.hub.scripts(),
+                    );
                     #[cfg(target_arch = "wasm32")]
-                    let run_hooks = Vec::new();
+                    let action_scripts = items_controls.hub.script_summaries();
                     build_command_items(CommandPaletteState {
                         lang,
                         running: running.get(),
@@ -692,7 +701,7 @@ pub(crate) fn command_palette_modal(
                         adb_count,
                         network_preset,
                         theme_mode,
-                        run_hooks,
+                        action_scripts,
                     })
                 })
                 .placeholder(move || {
@@ -953,44 +962,43 @@ pub(crate) fn command_palette_modal(
                         "zoom_out" => step_ui_zoom(&controls, -(config::UI_ZOOM_STEP as i16)),
                         "zoom_reset" => reset_ui_zoom(&controls),
                         "open_settings" => open_settings_tab(profiles, SettingsTab::General),
-                        "open_script_hooks" => open_settings_tab(profiles, SettingsTab::Hooks),
+                        "open_scripts" => open_scripts_window(profiles, scripts_ui, &controls),
                         "open_shortcuts" => shortcuts_open.set(true),
                         "add_marker" => profiles.marker_modal_open.set(true),
                         "open_watch" => profiles.watch_open.set(true),
                         "open_about" => profiles.about_open.set(true),
                         #[cfg(not(target_arch = "wasm32"))]
-                        "init_script_hooks" => {
-                            if let Some(hook_ui) = use_context::<HookUiState>() {
-                                initialize_hooks_dir_action(hook_ui, controls.clone());
+                        "init_scripts" => {
+                            if let Some(ui) = scripts_ui {
+                                initialize_scripts_dir_action(ui, controls.clone());
                             } else {
                                 let dir = controls.hub.ca.dir().to_path_buf();
-                                match crate::hook_runtime::ensure_hook_types(&dir) {
+                                match crate::script_store::ensure_script_types(&dir) {
                                     Ok(dts) => {
-                                        let hooks_path = dts
+                                        let scripts_path = dts
                                             .parent()
                                             .map(|p| p.display().to_string())
                                             .unwrap_or_else(|| dts.display().to_string());
-                                        set_clipboard(hooks_path.clone());
+                                        set_clipboard(scripts_path.clone());
                                         set_status(
                                             &controls,
-                                            StatusMsg::ScriptHooksInitialized { path: hooks_path },
+                                            StatusMsg::ScriptsInitialized { path: scripts_path },
                                         );
                                     }
                                     Err(err) => {
                                         set_status(
                                             &controls,
-                                            StatusMsg::ScriptHookFailed(err.to_string()),
+                                            StatusMsg::ScriptActionFailed(err.to_string()),
                                         );
                                     }
                                 }
                             }
                         }
                         other => {
-                            #[cfg(not(target_arch = "wasm32"))]
-                            if let Some(hook_id) = other.strip_prefix("run_script_hook:") {
-                                launch_run_script_hook(
+                            if let Some(script_id) = other.strip_prefix("run_script:") {
+                                launch_run_script(
                                     controls.clone(),
-                                    hook_id.to_string(),
+                                    script_id.to_string(),
                                     filter.get_untracked(),
                                     selected.get_untracked(),
                                 );
@@ -1049,7 +1057,14 @@ mod tests {
             adb_count: 2,
             network_preset: Some(NetworkPreset::Slow3g),
             theme_mode: config::ThemeMode::Dark,
-            run_hooks: Vec::new(),
+            action_scripts: vec![crate::script_spec::ScriptSummary {
+                id: "audit-vicanso".into(),
+                exports: crate::script_spec::ScriptExports {
+                    on_action: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
         });
         let ids: HashSet<&str> = items.iter().map(|it| it.id.as_str()).collect();
         assert!(
@@ -1084,6 +1099,9 @@ mod tests {
         assert!(ids.contains("export_postman"));
         assert!(ids.contains("export_bruno"));
         assert!(ids.contains("export_http"));
+        assert!(ids.contains("open_scripts"));
+        assert!(ids.contains("run_script:audit-vicanso"));
+        assert!(!ids.iter().any(|id| id.contains("hook")));
         assert!(ids.contains("toggle_layout"));
         assert!(ids.contains("open_shortcuts"));
         assert!(ids.contains("focus_filter"));

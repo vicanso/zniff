@@ -15,9 +15,6 @@ pub(crate) use crate::hook_codec::build_codec_object;
 pub(crate) use crate::hook_crypto::build_crypto_object;
 
 #[cfg(test)]
-pub(crate) use crate::hook_codec::gzip_compress;
-
-#[cfg(test)]
 pub(crate) fn aes_gcm_encrypt(
     algo: &'static ring::aead::Algorithm,
     key_bytes: &[u8],

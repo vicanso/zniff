@@ -446,6 +446,7 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
         machine_settings_open: signal(false),
         settings_open: rt.settings_open,
         settings_tab: signal(SettingsTab::General),
+        scripts_open: rt.scripts_open,
         shortcuts_open: signal(false),
         marker_modal_open: signal(false),
         watch_open: signal(false),
@@ -492,8 +493,8 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
         shown_tree_effect.res_json_tree.set(active);
     });
     let config_broken_dismissed = signal(false);
-    let hook_run_open = signal(None::<HookRunModalData>);
-    let hook_run_open_tick = hook_run_open;
+    let action_run_open = signal(None::<ActionRunModalData>);
+    let action_run_open_tick = action_run_open;
     let update_state = signal(lock_update_state(&controls));
     status.set(lock_status(&controls));
     running.set(lock_bool(&controls.running));
@@ -684,7 +685,7 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
         profile_signals.layout_mode.get_untracked(),
         rt.cached_active_layout.get().as_ref(),
     );
-    let hook_ui = init_hook_ui_state();
+    let scripts_ui = init_scripts_ui_state();
     let reverse_ui = init_reverse_ui_state();
     let rt_layout_cache = rt.clone();
     effect(move || {
@@ -1132,12 +1133,12 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
             }
         }
         if let Some(modal) = controls_tick
-            .pending_hook_run
+            .pending_action_run
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .take()
         {
-            hook_run_open_tick.set(Some(modal));
+            action_run_open_tick.set(Some(modal));
         }
         let selected_now = selected_tick.get();
         let lang_now = ui_lang(langs);
@@ -1595,7 +1596,7 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
 
     provide_context(profile_signals);
     provide_context(layout_ui);
-    provide_context(hook_ui);
+    provide_context(scripts_ui);
     provide_context(reverse_ui);
 
     view()
@@ -2042,8 +2043,15 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
             baseline,
             shown,
         ))
+        .child(scripts_window(ScriptsWindowProps {
+            profiles: profile_signals,
+            state: scripts_ui,
+            controls: controls.clone(),
+            filter: effective_filter,
+            selected,
+        }))
         .child(shortcuts_modal(shortcuts_open))
-        .child(hook_run_modal(hook_run_open, selected, profile_signals))
+        .child(action_run_modal(action_run_open, selected, profile_signals))
         .child(marker_modal(
             profile_signals.marker_modal_open,
             controls.clone(),

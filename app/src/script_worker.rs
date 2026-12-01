@@ -638,8 +638,8 @@ impl WarmLayoutVm {
         f: impl FnOnce(&Context) -> Result<R, String>,
     ) -> (Result<R, String>, bool) {
         let clamped_ms = timeout_ms.clamp(
-            crate::hook_spec::MIN_HOOK_TIMEOUT_MS,
-            crate::hook_spec::MAX_HOOK_TIMEOUT_MS,
+            crate::script_spec::MIN_SCRIPT_TIMEOUT_MS,
+            crate::script_spec::MAX_SCRIPT_TIMEOUT_MS,
         );
         self.rt.set_memory_limit(mem_limit);
         let timeout_ns = clamped_ms.saturating_mul(1_000_000);

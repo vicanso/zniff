@@ -7,7 +7,11 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::hook_view_spec::{PreviewCardNode, estimate_view_nodes_bytes};
+use crate::hook_view_spec::estimate_view_nodes_bytes;
+#[allow(unused_imports)]
+pub use crate::hook_view_spec::{
+    HookViewAction, HookViewTabItem, PreviewCardNode, PreviewTone, TextSizeTier,
+};
 use crate::layout_tsx::{CompiledScriptProgram, MAX_LAYOUT_SCRIPT_BYTES, compile_script_program};
 #[allow(unused_imports)]
 pub use crate::script_dts::{ZNIFF_SCRIPT_DTS, default_script_template};

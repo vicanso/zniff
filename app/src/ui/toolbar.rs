@@ -193,6 +193,7 @@ pub(crate) fn toolbar(
     let network_controls = import_controls.clone();
     let layout_controls = import_controls.clone();
     let sidebar_controls = import_controls.clone();
+    let scripts_controls = import_controls.clone();
     let shared_rule_draft = QuickRuleDraftSignals {
         kind: signal(0_u8),
         host: signal(String::new()),
@@ -583,6 +584,7 @@ pub(crate) fn toolbar(
         rules_controls,
         shared_rule_draft,
     ))
+    .child(toolbar_scripts_button(profiles, scripts_controls))
     .child(toolbar_menu(
         ca_ui,
         use_system_proxy,

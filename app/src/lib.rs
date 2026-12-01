@@ -29,8 +29,6 @@ mod external_ca;
 #[cfg(not(target_arch = "wasm32"))]
 mod har;
 #[cfg(not(target_arch = "wasm32"))]
-mod hook_action;
-#[cfg(not(target_arch = "wasm32"))]
 mod hook_bridge;
 #[cfg(not(target_arch = "wasm32"))]
 mod hook_codec;
@@ -44,13 +42,6 @@ mod hook_crypto_algs;
 mod hook_e2e_tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod hook_params;
-#[cfg(not(target_arch = "wasm32"))]
-mod hook_runtime;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod hook_sdk_tests;
-mod hook_spec;
-#[cfg(not(target_arch = "wasm32"))]
-mod hook_store;
 mod hook_view_spec;
 mod i18n;
 mod icon;
@@ -104,6 +95,8 @@ mod script_dts;
 mod script_inspect;
 #[cfg(not(target_arch = "wasm32"))]
 mod script_runtime;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod script_sdk_tests;
 mod script_spec;
 #[cfg(not(target_arch = "wasm32"))]
 mod script_store;

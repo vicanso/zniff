@@ -308,17 +308,14 @@ pub enum StatusMsg {
     TransparentProxyFailed(String),
     TransparentProxyNeedsApplications,
     TransparentProxyNeedsTargets,
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    ScriptHooksInitialized {
+    ScriptsInitialized {
         path: String,
     },
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    ScriptHookCompleted {
+    ScriptActionCompleted {
         id: String,
         summary: String,
     },
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    ScriptHookFailed(String),
+    ScriptActionFailed(String),
 }
 
 fn port_in_use(err: &str) -> bool {
@@ -1104,23 +1101,23 @@ impl StatusMsg {
                 "Select at least one target app or switch to All Apps before starting Transparent Proxy",
             )
             .into(),
-            Self::ScriptHooksInitialized { path } => match lang {
-                Lang::Zh => format!("已初始化脚本勾子目录并复制路径 · {path}"),
-                Lang::En => format!("Initialized hooks dir & copied path · {path}"),
+            Self::ScriptsInitialized { path } => match lang {
+                Lang::Zh => format!("已初始化脚本目录并复制路径 · {path}"),
+                Lang::En => format!("Initialized scripts dir & copied path · {path}"),
             },
-            Self::ScriptHookCompleted { id, summary } => {
+            Self::ScriptActionCompleted { id, summary } => {
                 if summary.trim().is_empty() {
                     match lang {
-                        Lang::Zh => format!("脚本勾子 @{id} 执行完成"),
-                        Lang::En => format!("Script hook @{id} completed"),
+                        Lang::Zh => format!("脚本 @{id} 执行完成"),
+                        Lang::En => format!("Script @{id} completed"),
                     }
                 } else {
                     format!("@{id} · {summary}")
                 }
             }
-            Self::ScriptHookFailed(err) => match lang {
-                Lang::Zh => format!("脚本勾子执行失败: {err}"),
-                Lang::En => format!("Script hook failed: {err}"),
+            Self::ScriptActionFailed(err) => match lang {
+                Lang::Zh => format!("脚本执行失败: {err}"),
+                Lang::En => format!("Script failed: {err}"),
             },
         }
     }
@@ -1208,8 +1205,8 @@ impl StatusMsg {
             | Self::UpdateOpenedInstaller(_)
             | Self::TransparentProxyStarted
             | Self::TransparentProxyStopped
-            | Self::ScriptHooksInitialized { .. }
-            | Self::ScriptHookCompleted { .. } => Some(false),
+            | Self::ScriptsInitialized { .. }
+            | Self::ScriptActionCompleted { .. } => Some(false),
             Self::ExportFailed(_)
             | Self::ImportFailed(_)
             | Self::SaveFailed(_)
@@ -1264,7 +1261,7 @@ impl StatusMsg {
             | Self::RuleGroupLimitReached(_)
             | Self::RuleGroupMissing(_)
             | Self::TemplateRuleAlreadyPresent(_)
-            | Self::ScriptHookFailed(_) => Some(true),
+            | Self::ScriptActionFailed(_) => Some(true),
             _ => None,
         }
     }
@@ -1352,7 +1349,7 @@ impl StatusMsg {
             | Self::UpdateFailed { .. }
             | Self::TransparentProxyFailed(_)
             | Self::WebOpFailed(_)
-            | Self::ScriptHookFailed(_) => t(lang, "操作失败", "Action Failed"),
+            | Self::ScriptActionFailed(_) => t(lang, "操作失败", "Action Failed"),
             Self::ConfigBroken { .. } => t(lang, "配置错误", "Configuration Error"),
             _ if self.toast_kind() == Some(true) => t(lang, "操作提示", "Notice"),
             _ => t(lang, "操作成功", "Action Completed"),

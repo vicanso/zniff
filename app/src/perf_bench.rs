@@ -400,30 +400,24 @@ pub fn run_script_benchmark(iterations: usize) -> ScriptBenchReport {
         request_headers: vec![],
     });
     hub.mark_finished(seed_id);
-    let hooks_dir = crate::hook_runtime::hooks_dir(&tmp_dir);
-    let _ = std::fs::create_dir_all(&hooks_dir);
-    let _ = std::fs::write(
-        hooks_dir.join("bench-hook.tsx"),
+    let _ = crate::script_store::save_script_file(
+        &tmp_dir,
+        "bench-hook.tsx",
         r#"
+export const meta = { match: "api.vicanso.dev", timeoutMs: 80 };
 export function onRequest(ctx) {
   const ids = zniff.flows.ids("host:api.vicanso.dev", 5);
   return { headers: [...ctx.headers, ["x-seen", String(ids.length)]] };
 }
 "#,
     );
-    let resolved_hook = crate::hook_runtime::resolve_script_hook(
-        &tmp_dir,
-        &[],
-        "bench-hook",
-        &std::collections::BTreeMap::new(),
-        80,
-    )
-    .expect("resolve bench hook");
+    let resolved_hook = crate::script_store::resolve_script_by_id(&tmp_dir, &[], "bench-hook")
+        .expect("resolve bench script");
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("bench tokio rt");
-    let hook_in = crate::hook_runtime::HookRequestInputOwned {
+    let hook_in = crate::script_action::ScriptRequestInput {
         flow_id: 99,
         method: "GET".into(),
         scheme: "https".into(),
@@ -433,18 +427,18 @@ export function onRequest(ctx) {
         headers: vec![("Accept".into(), "application/json".into())],
         body: Vec::new(),
     };
-    let _ = rt.block_on(crate::hook_runtime::eval_request_hook_async(
+    let _ = rt.block_on(crate::script_runtime::eval_request_script_async(
         hub.hook_session_host(),
         resolved_hook.clone(),
         hook_in.clone(),
     ));
     let (hook_warm_ms, _) = measure_median(iters, || {
-        rt.block_on(crate::hook_runtime::eval_request_hook_async(
+        rt.block_on(crate::script_runtime::eval_request_script_async(
             hub.hook_session_host(),
             resolved_hook.clone(),
             hook_in.clone(),
         ))
-        .expect("bench warm hook")
+        .expect("bench warm script")
     });
     let qjs_hook_warm_us = hook_warm_ms * 1000.0;
 

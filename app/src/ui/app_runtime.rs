@@ -28,6 +28,7 @@ pub(crate) struct AppRuntime {
     pub(crate) use_system_proxy: Signal<bool>,
     pub(crate) about_open: Signal<bool>,
     pub(crate) settings_open: Signal<bool>,
+    pub(crate) scripts_open: Signal<bool>,
     pub(crate) watch_rules: Signal<Vec<config::WatchRule>>,
     pub(crate) watch_eval: Signal<crate::watch::WatchEvaluation>,
     pub(crate) watch_tracker: Stored<crate::watch::WatchTracker>,
@@ -127,6 +128,7 @@ pub(crate) fn init_app_runtime(initial_cfg: &config::Config) -> AppRuntime {
         use_system_proxy,
         about_open: signal(false),
         settings_open: signal(false),
+        scripts_open: signal(false),
         watch_rules: signal(ui_cfg.watch_rules),
         watch_eval: signal(crate::watch::WatchEvaluation::default()),
         watch_tracker: stored(crate::watch::WatchTracker::default()),
@@ -508,6 +510,7 @@ pub(crate) fn close_main_window_to_tray(rt: &AppRuntime) {
     }
     remember_filter(&rt.controls, &rt.filter.get_untracked());
     rt.settings_open.set(false);
+    rt.scripts_open.set(false);
     rt.about_open.set(false);
     rt.main_win.set(None);
     rt.main_open.set(false);
@@ -521,6 +524,7 @@ pub(crate) fn on_main_window_open_change(rt: &AppRuntime, open: bool) {
     if !open {
         remember_filter(&rt.controls, &rt.filter.get_untracked());
         rt.settings_open.set(false);
+        rt.scripts_open.set(false);
         rt.about_open.set(false);
         rt.main_win.set(None);
         crate::script_worker::shutdown_script_worker();

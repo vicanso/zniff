@@ -336,7 +336,7 @@ fn make_controls(tag: &str) -> Arc<Controls> {
         config_error: Mutex::new(None),
         config_path: Mutex::new(String::new()),
         pending_replay_diff: Mutex::new(None),
-        pending_hook_run: Mutex::new(None),
+        pending_action_run: Mutex::new(None),
         session_tabs: Mutex::new(SessionTabsStore::new()),
     })
 }
@@ -381,6 +381,7 @@ fn make_profiles() -> ProfileSignals {
         machine_settings_open: signal(false),
         settings_open: signal(false),
         settings_tab: signal(SettingsTab::General),
+        scripts_open: signal(false),
         shortcuts_open: signal(false),
         marker_modal_open: signal(false),
         watch_open: signal(false),
@@ -725,11 +726,6 @@ fn a2_settings_all_six_tabs_render_and_switch_cleanly_zh_en() {
         let expected_tab_content: &[(SettingsTab, &str, &str)] = &[
             (SettingsTab::General, "外观与语言", "Appearance & Language"),
             (
-                SettingsTab::Hooks,
-                "脚本目录与类型提示",
-                "Script Hooks Directory & Types",
-            ),
-            (
                 SettingsTab::Certificate,
                 "HTTPS 根证书",
                 "HTTPS Root Certificate",
@@ -739,6 +735,7 @@ fn a2_settings_all_six_tabs_render_and_switch_cleanly_zh_en() {
             (SettingsTab::Relay, "中继", "Relay"),
             (SettingsTab::Updates, "版本", "Version"),
         ];
+        assert!(!tree.has_text(t(lang, "脚本勾子", "Script Hooks")));
 
         for &(tab, zh_marker, en_marker) in expected_tab_content {
             let (zh_lbl, en_lbl) = tab.label();
@@ -4869,6 +4866,7 @@ fn tray_close_destroys_workspace_and_reopen_restores_session_and_live_state() {
             use_system_proxy: signal(false),
             about_open: signal(false),
             settings_open: signal(false),
+            scripts_open: signal(false),
             watch_rules: signal(Vec::new()),
             watch_eval: signal(crate::watch::WatchEvaluation::default()),
             watch_tracker: stored(crate::watch::WatchTracker::default()),
@@ -6083,6 +6081,7 @@ fn tray_close_reopen_restores_real_flow_table_and_dirty_filter_state() {
             use_system_proxy: signal(false),
             about_open: signal(false),
             settings_open: signal(false),
+            scripts_open: signal(false),
             watch_rules: signal(Vec::new()),
             watch_eval: signal(crate::watch::WatchEvaluation::default()),
             watch_tracker: stored(crate::watch::WatchTracker::default()),
@@ -6799,7 +6798,7 @@ export function inspect(ctx: InspectContext) {
 
 #[test]
 fn inspect_pure_insertion_components_actions_and_modal_transitions() {
-    use crate::hook_spec::{HookViewAction, PreviewCardNode, PreviewTone};
+    use crate::script_spec::{HookViewAction, PreviewCardNode, PreviewTone};
 
     struct TempCleanup(std::path::PathBuf);
     impl Drop for TempCleanup {
@@ -6930,7 +6929,7 @@ export function inspect(ctx: InspectContext) {{
         let st = PURE_INSERT_ST.with(|slot| slot.borrow().as_ref().unwrap().clone());
         let profiles = make_profiles();
         let selected = signal(None::<u64>);
-        let modal_open = signal(None::<HookRunModalData>);
+        let modal_open = signal(None::<ActionRunModalData>);
         let shown = make_shown("", Some(200), "");
         let ctx = InspectActionCtx::for_inspector(
             selected,
@@ -6964,10 +6963,10 @@ export function inspect(ctx: InspectContext) {{
             .child(
                 button()
                     .on_press(move |_: &()| {
-                        modal_open.set(Some(HookRunModalData {
-                            hook_id: "audit".into(),
+                        modal_open.set(Some(ActionRunModalData {
+                            script_id: "audit".into(),
                             summary: "Modal summary ok".into(),
-                            cards: vec![PreviewCardNode::Badge {
+                            view: vec![PreviewCardNode::Badge {
                                 tone: PreviewTone::Ok,
                                 text: "MODAL_BADGE".into(),
                                 action: HookViewAction::default(),
@@ -7006,7 +7005,7 @@ export function inspect(ctx: InspectContext) {{
                     shown.inspect_res_cards.with(Vec::len),
                 )
             }))
-            .child(hook_run_modal(modal_open, selected, profiles))
+            .child(action_run_modal(modal_open, selected, profiles))
     }
 
     let (mut core, mut tree) = mount::<PureInsertHarness>(Size::new(px(960.0), px(760.0)));
@@ -8197,7 +8196,7 @@ async fn inspect_completion_bumps_detail_stamp_and_republishes_without_reselecti
 }
 
 #[tokio::test]
-async fn script_hooks_init_status_tracks_missing_outdated_and_synced_in_ui_zh_en() {
+async fn scripts_dir_init_outdated_legacy_banner_and_synced_in_ui_zh_en() {
     struct TempCleanup(std::path::PathBuf);
     impl Drop for TempCleanup {
         fn drop(&mut self) {
@@ -8206,96 +8205,83 @@ async fn script_hooks_init_status_tracks_missing_outdated_and_synced_in_ui_zh_en
     }
 
     thread_local! {
-        static INIT_CONTROLS: RefCell<Option<(Arc<Controls>, ProfileSignals)>> = const { RefCell::new(None) };
+        static INIT_CONTROLS: RefCell<Option<Arc<Controls>>> = const { RefCell::new(None) };
     }
 
     #[component]
-    fn HooksInitSettingsHarness() -> impl IntoElement {
+    fn ScriptsInitHarness() -> impl IntoElement {
         let lang = TEST_LANG.with(Cell::get);
         provide_base_contexts(lang);
-        let controls = make_controls("hook-init-ui");
-        let profiles = make_profiles();
-        let hook_ui = init_hook_ui_state();
-        provide_context(hook_ui);
-        INIT_CONTROLS.with(|slot| *slot.borrow_mut() = Some((controls.clone(), profiles)));
-        let props = SettingsWindowProps {
-            profiles,
-            controls,
-            ca_ui: make_ca_signals(false),
-            running: signal(false),
-            listen: signal(String::new()),
-            proxy_on: signal(false),
-            port_text: signal("8877".into()),
-            listen_all: signal(false),
-            pretty: signal(true),
-            seq_builder: make_seq_builder(),
-            rows: signal(Vec::new()),
-            compose: make_compose(),
-            selected: signal(None),
-            shown_phase: signal(Phase::Empty),
-            update_state: signal(UpdateState::default()),
-            install_ca: Rc::new(|| {}),
-            remove_ca: Rc::new(|| {}),
-            toggle_proxy: Rc::new(|| {}),
-        };
+        let controls = make_controls("scripts-init-ui");
+        let hooks_dir = controls.hub.ca.dir().join("hooks");
+        std::fs::create_dir_all(&hooks_dir).unwrap();
+        std::fs::write(hooks_dir.join("legacy.tsx"), "// legacy hook file").unwrap();
+
+        let scripts_ui = init_scripts_ui_state();
+        provide_context(scripts_ui);
+        INIT_CONTROLS.with(|slot| *slot.borrow_mut() = Some(controls.clone()));
         view()
-            .w(px(780.0))
-            .h(px(680.0))
-            .child(settings_shell(props, false))
+            .w(px(400.0))
+            .h(px(720.0))
+            .child(scripts_list_pane(scripts_ui, controls))
     }
 
     for lang in [Lang::Zh, Lang::En] {
         TEST_LANG.set(lang);
-        let (mut core, mut tree) =
-            mount::<HooksInitSettingsHarness>(Size::new(px(780.0), px(680.0)));
-        let (controls, _profiles) = INIT_CONTROLS.with(|slot| slot.borrow().clone().unwrap());
+        let (mut core, mut tree) = mount::<ScriptsInitHarness>(Size::new(px(400.0), px(720.0)));
+        let controls = INIT_CONTROLS.with(|slot| slot.borrow().clone().unwrap());
         let data_dir = controls.hub.ca.dir().to_path_buf();
         let _cleanup = TempCleanup(data_dir.clone());
 
-        let (tab_zh, tab_en) = SettingsTab::Hooks.label();
-        assert!(tree.press_text(&mut core, t(lang, tab_zh, tab_en)));
-
-        // Starts uninitialized.
+        // Starts uninitialized AND displays non-blocking legacy hooks/ migration banner.
         assert!(tree.has_text(t(lang, "未初始化", "Not initialized")));
-        assert!(tree.has_text(t(lang, "脚本文件 0 个", "0 script files")));
-        assert!(tree.has_text(t(lang, "初始化勾子目录", "Initialize hooks dir")));
-        assert!(!data_dir.join("hooks").join("zniff-hook.d.ts").exists());
+        assert!(tree.has_text(t(lang, "0 个脚本", "0 scripts")));
+        assert!(tree.has_text(t(lang, "初始化目录", "Init dir")));
+        assert!(tree.has_text(t(
+            lang,
+            "检测到旧版 hooks/ 目录（已忽略）",
+            "Legacy hooks/ directory detected (ignored)",
+        )));
+        assert!(!data_dir.join("scripts").join("zniff-script.d.ts").exists());
 
-        // Click Init -> writes zniff-hook.d.ts and flips badge + action live.
-        assert!(tree.press_text(&mut core, t(lang, "初始化勾子目录", "Initialize hooks dir")));
-        assert!(data_dir.join("hooks").join("zniff-hook.d.ts").is_file());
+        // Click Init dir -> writes zniff-script.d.ts and flips badge + action live.
+        assert!(tree.press_text(&mut core, t(lang, "初始化目录", "Init dir")));
+        assert!(data_dir.join("scripts").join("zniff-script.d.ts").is_file());
         assert!(tree.has_text(t(lang, "✓ 已初始化", "✓ Initialized")));
-        assert!(tree.has_text(t(lang, "重新同步类型", "Sync types")));
+        assert!(tree.has_text(t(lang, "同步类型", "Sync types")));
 
         // Copy path button shows light confirmation feedback.
         assert!(tree.press_text(&mut core, t(lang, "复制路径", "Copy path")));
         assert!(tree.has_text(t(lang, "✓ 已复制", "✓ Copied")));
 
-        // Outdated d.ts + disk-only script -> Reload flips status to outdated & counts file.
-        std::fs::write(data_dir.join("hooks").join("zniff-hook.d.ts"), "// stale").unwrap();
+        // Outdated d.ts + disk-only script -> Reload flips status to outdated & shows inferred role.
         std::fs::write(
-            data_dir.join("hooks").join("extra.tsx"),
-            crate::hook_spec::default_script_hook_template("extra"),
+            data_dir.join("scripts").join("zniff-script.d.ts"),
+            "// stale",
+        )
+        .unwrap();
+        std::fs::write(
+            data_dir.join("scripts").join("extra.tsx"),
+            crate::script_spec::default_script_template("extra"),
         )
         .unwrap();
         assert!(tree.press_text(&mut core, t(lang, "刷新", "Reload")));
-        assert!(tree.has_text(t(lang, "类型定义需更新", "Types outdated")));
-        assert!(tree.has_text(t(lang, "脚本文件 1 个", "1 script files")));
-        assert!(tree.has_text(t(lang, "未配置", "File only")));
-        assert!(tree.has_text(t(lang, "更新类型定义", "Update types")));
+        assert!(tree.has_text(t(lang, "类型需更新", "Types outdated")));
+        assert!(tree.has_text(t(lang, "1 个脚本", "1 scripts")));
+        assert!(tree.has_text(t(lang, "更新类型", "Update types")));
 
-        // Click Update types -> restores initialized state.
-        assert!(tree.press_text(&mut core, t(lang, "更新类型定义", "Update types")));
+        // Click Update types -> restores initialized state with ZNIFF_SCRIPT_DTS.
+        assert!(tree.press_text(&mut core, t(lang, "更新类型", "Update types")));
         assert!(tree.has_text(t(lang, "✓ 已初始化", "✓ Initialized")));
         assert_eq!(
-            std::fs::read_to_string(data_dir.join("hooks").join("zniff-hook.d.ts")).unwrap(),
-            crate::hook_spec::ZNIFF_HOOK_DTS
+            std::fs::read_to_string(data_dir.join("scripts").join("zniff-script.d.ts")).unwrap(),
+            crate::script_dts::ZNIFF_SCRIPT_DTS
         );
     }
 }
 
 #[tokio::test]
-async fn script_hooks_editor_dirty_switch_circuit_reset_and_entries_zh_en() {
+async fn scripts_window_dirty_a_to_b_a_to_a_prime_toggle_circuit_and_delete_zh_en() {
     struct TempCleanup(std::path::PathBuf);
     impl Drop for TempCleanup {
         fn drop(&mut self) {
@@ -8337,115 +8323,194 @@ async fn script_hooks_editor_dirty_switch_circuit_reset_and_entries_zh_en() {
         true
     }
 
+    const ALPHA_TSX: &str = r#"import type { RequestContext, ActionContext } from "zniff/script";
+export const meta = {
+  name: "Alpha Script",
+  match: "api.vicanso.dev",
+  timeoutMs: 90,
+};
+export function onRequest(ctx: RequestContext) {
+  return { comment: "alpha" };
+}
+export function onAction(ctx: ActionContext) {
+  return { summary: "alpha ran" };
+}
+"#;
+
+    const BETA_TSX: &str = r#"import type { InspectContext } from "zniff/script";
+import { Badge } from "zniff/script";
+export const meta = {
+  name: "Beta Inspector",
+  match: "*.vicanso.dev",
+};
+export function inspect(ctx: InspectContext) {
+  return { overview: { view: <Badge tone="ok">BETA</Badge> } };
+}
+"#;
+
     thread_local! {
-        static HOOK_TEST_CTX: RefCell<Option<(Arc<Controls>, HookUiState)>> = const { RefCell::new(None) };
+        static SCRIPTS_TEST_CTX: RefCell<Option<(Arc<Controls>, ScriptsUiState)>> = const { RefCell::new(None) };
     }
 
     #[component]
-    fn HookEditorHarness() -> impl IntoElement {
+    fn ScriptsSplitHarness() -> impl IntoElement {
         let lang = TEST_LANG.with(Cell::get);
         provide_base_contexts(lang);
-        let controls = make_controls("hook-editor-ui");
+        provide_mono_font(false);
+        let controls = make_controls("scripts-split-ui");
         let dir = controls.hub.ca.dir().to_path_buf();
-        crate::hook_store::save_script_hook_file(
-            &dir,
-            "alpha.tsx",
-            &crate::hook_spec::default_script_hook_template("alpha"),
-        )
-        .unwrap();
-        let circuit_key = format!("hook:{}", dir.join("hooks").join("alpha.tsx").display());
+        crate::script_store::save_script_file(&dir, "alpha.tsx", ALPHA_TSX).unwrap();
+        crate::script_store::save_script_file(&dir, "beta.tsx", BETA_TSX).unwrap();
+
+        let circuit_key = crate::script_store::script_circuit_key(
+            &crate::script_store::scripts_dir(&dir).join("alpha.tsx"),
+        );
         for _ in 0..3 {
             crate::script_worker::record_hook_eval_outcome(&circuit_key, true);
         }
-        controls
-            .hub
-            .set_script_hooks(&[crate::hook_spec::ScriptHookConfig {
+        controls.hub.set_scripts(&[
+            crate::script_spec::ScriptConfig {
                 id: "alpha".into(),
-                name: "Alpha Hook".into(),
-                script: "alpha.tsx".into(),
-                stages: vec![
-                    crate::hook_spec::HookStage::Request,
-                    crate::hook_spec::HookStage::Run,
-                ],
-                timeout_ms: 90,
+                enabled: true,
                 vars: std::collections::BTreeMap::from([("env".into(), "staging".into())]),
-            }]);
+            },
+            crate::script_spec::ScriptConfig {
+                id: "beta".into(),
+                enabled: true,
+                vars: std::collections::BTreeMap::new(),
+            },
+        ]);
 
-        let hook_ui = init_hook_ui_state();
-        provide_context(hook_ui);
-        HOOK_TEST_CTX.with(|slot| *slot.borrow_mut() = Some((controls.clone(), hook_ui)));
+        let scripts_ui = init_scripts_ui_state();
+        provide_context(scripts_ui);
+        SCRIPTS_TEST_CTX.with(|slot| *slot.borrow_mut() = Some((controls.clone(), scripts_ui)));
 
         let profiles = make_profiles();
-        let props = SettingsWindowProps {
-            profiles,
+        let editor_ctx = ScriptsEditorCtx {
+            state: scripts_ui,
             controls: controls.clone(),
-            ca_ui: make_ca_signals(false),
-            running: signal(false),
-            listen: signal(String::new()),
-            proxy_on: signal(false),
-            port_text: signal("8877".into()),
-            listen_all: signal(false),
-            pretty: signal(true),
-            seq_builder: make_seq_builder(),
-            rows: signal(Vec::new()),
-            compose: make_compose(),
-            selected: signal(None),
-            shown_phase: signal(Phase::Empty),
-            update_state: signal(UpdateState::default()),
-            install_ca: Rc::new(|| {}),
-            remove_ca: Rc::new(|| {}),
-            toggle_proxy: Rc::new(|| {}),
+            filter: profiles.filter,
+            selected_flow: signal(None),
+            narrow_web: false,
         };
+        let toggle_controls = controls.clone();
         view()
-            .w(px(780.0))
-            .h(px(900.0))
+            .w(px(1040.0))
+            .h(px(720.0))
             .flex_col()
-            .child(settings_hooks_tab(props))
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .flex_row()
+                    .child(view().w(px(336.0)).h_full().child(scripts_list_pane(
+                        scripts_ui,
+                        controls,
+                    )))
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .h_full()
+                            .child(scripts_editor_pane(editor_ctx)),
+                    ),
+            )
             .child(
                 ui_button(ButtonVariant::Ghost, ControlSize::Xs)
                     .on_press(move || {
-                        hook_ui.draft_name.set("Alpha Dirty".into());
-                        hook_ui.draft_vars_text.set("BAD_LINE".into());
-                        hook_ui.draft_source.set("export function broken(".into());
+                        scripts_ui.draft_id.set("alpha-dirty".into());
+                        scripts_ui.draft_vars_text.set("BAD_LINE".into());
+                        scripts_ui.draft_source.set("export function broken(".into());
                     })
                     .child(text("DIRTY_ALPHA")),
             )
+            .child(
+                ui_button(ButtonVariant::Ghost, ControlSize::Xs)
+                    .on_press(move || {
+                        scripts_ui
+                            .draft_source
+                            .update(|src| src.push_str("\n// reactive edit\n"));
+                    })
+                    .child(text("DIRTY_VALID_SOURCE")),
+            )
+            .child(
+                ui_button(ButtonVariant::Ghost, ControlSize::Xs)
+                    .on_press(move || {
+                        let next_enabled = !scripts_ui.draft_enabled.get_untracked();
+                        toggle_script_enabled_action(
+                            scripts_ui,
+                            toggle_controls.clone(),
+                            "alpha".into(),
+                            next_enabled,
+                        );
+                    })
+                    .child(text("TOGGLE_ALPHA_SWITCH")),
+            )
             .child(text(move || {
                 format!(
-                    "HOOK_HUD|open={}|orig={:?}|id={}|name={}|err={}|val={}|del={}",
-                    hook_ui.editor_open.get(),
-                    hook_ui.editing_original_id.get(),
-                    hook_ui.draft_id.get(),
-                    hook_ui.draft_name.get(),
-                    hook_ui.action_error.with(Option::is_some),
-                    hook_ui.validation_status.with(Option::is_some),
-                    hook_ui.delete_confirm.with(Option::is_some),
+                    "SCRIPTS_HUD|sel={:?}|orig={:?}|id={}|enabled={}|vars_open={}|rev={}|err={}|val={}|del={}|src_dirty={}|roles={}",
+                    scripts_ui.selected.get(),
+                    scripts_ui.editing_original_id.get(),
+                    scripts_ui.draft_id.get(),
+                    scripts_ui.draft_enabled.get(),
+                    scripts_ui.vars_open.get(),
+                    scripts_ui.editor_reset_rev.get(),
+                    scripts_ui.action_error.with(Option::is_some),
+                    scripts_ui.validation_status.with(Option::is_some),
+                    scripts_ui.delete_confirm.with(Option::is_some),
+                    scripts_ui.draft_source.with(|s| s.contains("broken(")),
+                    scripts_ui.inferred_roles.with(Vec::len),
                 )
             }))
     }
 
     for lang in [Lang::Zh, Lang::En] {
         TEST_LANG.set(lang);
-        let (mut core, mut tree) = mount::<HookEditorHarness>(Size::new(px(780.0), px(900.0)));
-        let (controls, _) = HOOK_TEST_CTX.with(|slot| slot.borrow().clone().unwrap());
+        let (mut core, mut tree) = mount::<ScriptsSplitHarness>(Size::new(px(1040.0), px(720.0)));
+        let (controls, _) = SCRIPTS_TEST_CTX.with(|slot| slot.borrow().clone().unwrap());
         let dir = controls.hub.ca.dir().to_path_buf();
         let _cleanup = TempCleanup(dir.clone());
 
-        // Tripped circuit badge & reset button appear, and Reset clears tripped state.
+        // 1. Inferred roles, match preview, and circuit breaker appear without manual stage checkboxes.
+        assert!(tree.has_text(t(lang, "改包器", "Interceptor")));
+        assert!(tree.has_text(t(lang, "动作", "Action")));
+        assert!(tree.has_text(t(lang, "解析器", "Inspector")));
         assert!(tree.has_text(t(lang, "已熔断", "Circuit tripped")));
-        assert!(tree.has_text(t(lang, "试跑", "Run")));
-        assert!(tree.press_text(&mut core, t(lang, "重置熔断", "Reset")));
+        assert!(tree.has_text(t(lang, "运行", "Run Action")));
+
+        // Reset circuit clears tripped state on alpha.
+        assert!(tree.press_text(&mut core, t(lang, "重置", "Reset")));
         assert!(!tree.has_text(t(lang, "已熔断", "Circuit tripped")));
 
-        // Edit Alpha, dirty draft + trigger validation & save error + arm delete confirm.
-        assert!(tree.press_text(&mut core, t(lang, "编辑", "Edit")));
-        assert!(tree.has_text_containing(
-            "HOOK_HUD|open=true|orig=Some(\"alpha\")|id=alpha|name=Alpha Hook|"
-        ));
+        // 2. Vars section starts collapsed; expand it, dirty Alpha, and trigger validation/save errors + delete confirm.
+        assert!(!tree.has_text(t(lang, "未保存", "Unsaved")));
+        assert!(
+            tree.has_text_containing(
+                "|orig=Some(\"alpha\")|id=alpha|enabled=true|vars_open=false|"
+            )
+        );
+        assert!(tree.press_text(&mut core, t(lang, "环境变量（Vars）", "Variables (Vars)")));
+        assert!(tree.has_text_containing("|vars_open=true|"));
         assert!(tree.press_text(&mut core, "DIRTY_ALPHA"));
+        assert!(tree.has_text(t(lang, "未保存", "Unsaved")));
+
+        // A -> A' same-object toggle & Reload MUST preserve unsaved source, vars_open, and editor_reset_rev!
+        let rev_before_refresh = controls.hub.scripts().len();
+        assert_eq!(rev_before_refresh, 2);
+        assert!(tree.press_text(&mut core, "TOGGLE_ALPHA_SWITCH"));
+        assert!(tree.has_text(t(lang, "已停用", "Disabled")));
+        assert!(tree.has_text_containing("|id=alpha-dirty|enabled=false|vars_open=true|rev=1|"));
+        assert!(tree.has_text_containing("|src_dirty=true|"));
+
+        assert!(tree.press_text(&mut core, t(lang, "刷新", "Reload")));
+        assert!(tree.has_text_containing("|id=alpha-dirty|enabled=false|vars_open=true|rev=1|"));
+        assert!(tree.has_text_containing("|src_dirty=true|"));
+
+        // Trigger validation + save error + arm 2-step delete on dirty Alpha.
         assert!(tree.press_text(&mut core, t(lang, "校验", "Validate")));
         assert!(tree.has_text_containing("|val=true|"));
-        assert!(tree.press_text(&mut core, t(lang, "保存脚本", "Save script")));
+        assert!(tree.press_text(&mut core, t(lang, "保存", "Save")));
         assert!(tree.has_text_containing("|err=true|"));
         assert!(press_last_matching_text(
             &mut tree,
@@ -8453,23 +8518,31 @@ async fn script_hooks_editor_dirty_switch_circuit_reset_and_entries_zh_en() {
             t(lang, "删除", "Delete"),
         ));
         assert!(tree.has_text(t(lang, "再次点击确认删除", "Confirm delete")));
-        assert!(tree.has_text_containing("|del=true"));
+        assert!(tree.has_text_containing("|del=true|"));
 
-        // Switching A (dirty alpha) -> New hook must reset confirm, errors, validation, and draft.
-        assert!(tree.press_text(&mut core, t(lang, "新建脚本", "New hook")));
+        // 3. A -> B transition (clicking Beta Inspector row): resets dirty draft, vars_open, errors, delete_confirm, bumps rev!
+        assert!(tree.press_text(&mut core, "Beta Inspector"));
+        assert!(!tree.has_text(t(lang, "未保存", "Unsaved")));
         assert!(!tree.has_text(t(lang, "再次点击确认删除", "Confirm delete")));
-        assert!(tree.has_text(
-            "HOOK_HUD|open=true|orig=None|id=custom-hook|name=custom-hook|err=false|val=false|del=false"
+        assert!(tree.has_text_containing(
+            "|orig=Some(\"beta\")|id=beta|enabled=true|vars_open=false|rev=2|err=false|val=false|del=false|src_dirty=false|roles=1"
         ));
 
-        // Validate + Save starter custom-hook -> creates .tsx file and registers config.
+        // 4. B -> + New Script -> Validate -> edit source -> reactive Unsaved -> Save clears Unsaved -> 2-step Delete cleanly removes created script.
+        assert!(tree.press_text(&mut core, t(lang, "+ 新建脚本", "+ New Script")));
+        assert!(!tree.has_text(t(lang, "未保存", "Unsaved")));
+        assert!(tree.has_text_containing(
+            "|orig=None|id=custom-script|enabled=true|vars_open=false|rev=3|err=false|val=false|del=false|"
+        ));
+        assert!(tree.press_text(&mut core, "DIRTY_VALID_SOURCE"));
+        assert!(tree.has_text(t(lang, "未保存", "Unsaved")));
         assert!(tree.press_text(&mut core, t(lang, "校验", "Validate")));
         assert!(tree.has_text_containing(t(lang, "✓ 编译通过", "✓ Compiled")));
-        assert!(tree.press_text(&mut core, t(lang, "保存脚本", "Save script")));
-        assert!(dir.join("hooks").join("custom-hook.tsx").is_file());
-        assert_eq!(controls.hub.script_hooks().len(), 2);
+        assert!(tree.press_text(&mut core, t(lang, "保存", "Save")));
+        assert!(!tree.has_text(t(lang, "未保存", "Unsaved")));
+        assert!(dir.join("scripts").join("custom-script.tsx").is_file());
+        assert_eq!(controls.hub.scripts().len(), 3);
 
-        // Two-click delete inside editor removes custom-hook cleanly and closes editor.
         assert!(press_last_matching_text(
             &mut tree,
             &mut core,
@@ -8477,29 +8550,45 @@ async fn script_hooks_editor_dirty_switch_circuit_reset_and_entries_zh_en() {
         ));
         assert!(tree.has_text(t(lang, "再次点击确认删除", "Confirm delete")));
         assert!(tree.press_text(&mut core, t(lang, "再次点击确认删除", "Confirm delete")));
-        assert!(!dir.join("hooks").join("custom-hook.tsx").exists());
-        assert_eq!(controls.hub.script_hooks().len(), 1);
-        assert!(tree.has_text_containing("HOOK_HUD|open=false|"));
+        assert!(!dir.join("scripts").join("custom-script.tsx").exists());
+        assert_eq!(controls.hub.scripts().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn scripts_entries_and_escape_close_sync_without_rules_button_zh_en() {
+    struct TempCleanup(std::path::PathBuf);
+    impl Drop for TempCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
-    // Verify clickable entry points in Rules popover and More menu open SettingsTab::Hooks.
     thread_local! {
         static ENTRY_DIR: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
     }
 
     #[component]
-    fn EntryButtonsHarness() -> impl IntoElement {
+    fn ScriptsEntryHarness() -> impl IntoElement {
         let lang = TEST_LANG.with(Cell::get);
         provide_base_contexts(lang);
-        let controls = make_controls("hook-entries");
+        let controls = make_controls("scripts-entries");
         ENTRY_DIR.with(|slot| *slot.borrow_mut() = Some(controls.hub.ca.dir().to_path_buf()));
         let profiles = make_profiles();
-        let hook_ui = init_hook_ui_state();
-        provide_context(hook_ui);
+        let scripts_ui = init_scripts_ui_state();
+        provide_context(scripts_ui);
+
+        bind_escape_while(
+            move || profiles.scripts_open.get(),
+            nsh_core::keymap::When::Auto,
+            move || close_scripts_window(scripts_ui, profiles),
+        );
+
         view()
             .w(px(780.0))
             .h(px(800.0))
             .flex_col()
+            .child(toolbar_scripts_button(profiles, controls.clone()))
             .child(rules_panel(profiles, controls.clone(), make_rule_draft()))
             .child(more_menu(
                 signal(true),
@@ -8517,34 +8606,50 @@ async fn script_hooks_editor_dirty_switch_circuit_reset_and_entries_zh_en() {
                 signal(None),
                 signal(UpdateState::default()),
             ))
-            .child(
-                ui_button(ButtonVariant::Ghost, ControlSize::Xs)
-                    .on_press(move || {
-                        profiles.panel_open.set(true);
-                        profiles.settings_open.set(false);
-                        profiles.settings_tab.set(SettingsTab::General);
-                    })
-                    .child(text("RESET_ENTRIES")),
-            )
+            .child(when(
+                move || profiles.scripts_open.get(),
+                move || {
+                    dialog()
+                        .animation(nsh_core::ModalAnimation::None)
+                        .close_on_escape(false)
+                        .child(
+                            ui_modal_card()
+                                .child(ui_modal_close_button(move || {
+                                    close_scripts_window(scripts_ui, profiles);
+                                }))
+                                .child(text("SCRIPTS_DIALOG_ACTIVE")),
+                        )
+                },
+            ))
             .child(text(move || {
                 format!(
-                    "ENTRY_HUD|panel={}|open={}|tab={:?}",
-                    profiles.panel_open.get(),
+                    "ENTRY_HUD|scripts_open={}|settings_open={}",
+                    profiles.scripts_open.get(),
                     profiles.settings_open.get(),
-                    profiles.settings_tab.get()
                 )
             }))
     }
 
     for lang in [Lang::Zh, Lang::En] {
         TEST_LANG.set(lang);
-        let (mut core, mut tree) = mount::<EntryButtonsHarness>(Size::new(px(780.0), px(800.0)));
+        let (mut core, mut tree) = mount::<ScriptsEntryHarness>(Size::new(px(1040.0), px(800.0)));
         let _cleanup = TempCleanup(ENTRY_DIR.with(|slot| slot.borrow().clone().unwrap()));
 
-        assert!(tree.press_text(&mut core, "RESET_ENTRIES"));
+        // Rules popover has no Scripts/Hooks jump button.
         assert!(!tree.has_text(t(lang, "脚本勾子", "Hooks")));
-        assert!(tree.press_text(&mut core, t(lang, "脚本勾子…", "Script Hooks…")));
-        assert!(tree.has_text("ENTRY_HUD|panel=true|open=true|tab=Hooks"));
+        assert!(!tree.has_text(t(lang, "脚本勾子…", "Script Hooks…")));
+
+        // Toolbar Scripts button opens Scripts and Esc closes cleanly via bind_escape_while.
+        assert!(tree.press_text(&mut core, t(lang, "脚本", "Scripts")));
+        assert!(tree.has_text("ENTRY_HUD|scripts_open=true|settings_open=false"));
+        assert!(tree.has_text("SCRIPTS_DIALOG_ACTIVE"));
+        assert!(tree.press_escape(&mut core, false));
+        assert!(tree.has_text("ENTRY_HUD|scripts_open=false|settings_open=false"));
+        assert!(!tree.has_text("SCRIPTS_DIALOG_ACTIVE"));
+
+        // More menu Scripts… item also opens Scripts cleanly (not Settings).
+        assert!(tree.press_text(&mut core, t(lang, "脚本…", "Scripts…")));
+        assert!(tree.has_text("ENTRY_HUD|scripts_open=true|settings_open=false"));
     }
 }
 
@@ -8800,7 +8905,7 @@ export function inspect(ctx: InspectContext) {
         let _cleanup = TempCleanup(controls.hub.ca.dir().to_path_buf());
 
         // Publish detail on t1.vicanso.dev flow (with rules_enabled=false) -> inspect resolves -> inspect_res_cards renders without mutating response_body.
-        for _ in 0..8 {
+        for _ in 0..32 {
             let rev_before = controls.hub.preview_rev();
             assert!(tree.press_text(&mut core, "PUBLISH_FLOW"));
             if tree.has_text("JOSE 解密明文") {
