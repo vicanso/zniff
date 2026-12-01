@@ -469,35 +469,33 @@ fn update_hover_card(
                             .with(|st| st.notes.as_deref().is_some_and(|s| !s.trim().is_empty()))
                     },
                     move || {
-                        view()
-                            .w(px(436.0))
-                            .max_h(px(360.0))
-                            .pt_2()
-                            .border_t_1()
-                            .border_t_color(border_subtle())
-                            .child(
-                                scroll().w_full().max_h(px(348.0)).pr_2().child(
-                                    nsh_base::text_view::text_view()
-                                        .document(move || {
-                                            format_update_notes_markdown(&update_state.get()).map(
-                                                |md| {
-                                                    nsh_base::text_view::Parser::new().markdown(&md)
-                                                },
-                                            )
-                                        })
-                                        .selectable(true)
-                                        .render_image(|img: &nsh_base::text_view::Image| {
-                                            let label = if img.alt.is_empty() {
-                                                format!("[img: {}]", img.src)
-                                            } else {
-                                                format!("[img: {}]", img.alt)
-                                            };
-                                            mono(label)
-                                                .text_size(px(TEXT_XS))
-                                                .text_color(fg_muted())
-                                        }),
-                                ),
-                            )
+                        dismiss_keyboard_on_touch(
+                            view()
+                                .w(px(436.0))
+                                .max_h(px(360.0))
+                                .pt_2()
+                                .border_t_1()
+                                .border_t_color(border_subtle()),
+                        )
+                        .child(
+                            scroll().w_full().max_h(px(348.0)).pr_2().child(
+                                nsh_base::text_view::text_view()
+                                    .document(move || {
+                                        format_update_notes_markdown(&update_state.get()).map(
+                                            |md| nsh_base::text_view::Parser::new().markdown(&md),
+                                        )
+                                    })
+                                    .selectable(true)
+                                    .render_image(|img: &nsh_base::text_view::Image| {
+                                        let label = if img.alt.is_empty() {
+                                            format!("[img: {}]", img.src)
+                                        } else {
+                                            format!("[img: {}]", img.alt)
+                                        };
+                                        mono(label).text_size(px(TEXT_XS)).text_color(fg_muted())
+                                    }),
+                            ),
+                        )
                     },
                 )),
         )

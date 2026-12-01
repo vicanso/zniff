@@ -37,7 +37,7 @@ pub(crate) fn config_broken_bar(
                     || Glyph::Alert,
                     || color(status_warn_fg()),
                 ))
-                .child(
+                .child(ui_selectable_text(
                     text(move || -> SharedString {
                         let err = config_broken.get().unwrap_or_default();
                         let cfg_path = lock_string(&msg_controls.config_path);
@@ -59,13 +59,12 @@ pub(crate) fn config_broken_bar(
                     })
                     .flex_1()
                     .min_w(px(0.0))
-                    .selectable(true)
                     .number_of_lines(2)
                     .text_overflow(EllipsizeMode::Tail)
                     .text_size(px(TEXT_SM))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(status_warn_fg()),
-                ),
+                )),
         )
         .child(
             view()

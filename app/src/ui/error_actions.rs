@@ -463,7 +463,7 @@ pub(crate) fn error_summary_banner(
                     status_err_fg()
                 }
             })
-            .child(
+            .child(ui_selectable_text(
                 text(move || -> SharedString {
                     let lang = ui_lang(langs);
                     let err = shown.error.get();
@@ -478,8 +478,6 @@ pub(crate) fn error_summary_banner(
                         .into()
                     }
                 })
-                .selectable(true)
-                .on_press_up(dismiss_keyboard)
                 .text_size(px(TEXT_SM))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || {
@@ -489,7 +487,7 @@ pub(crate) fn error_summary_banner(
                         status_err_fg()
                     }
                 }),
-            )
+            ))
             .child(when(
                 move || !actions.with(Vec::is_empty),
                 move || {

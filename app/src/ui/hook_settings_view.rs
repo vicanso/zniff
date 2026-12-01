@@ -113,7 +113,7 @@ fn hooks_init_card(state: HookUiState, controls: Arc<Controls>) -> impl IntoElem
         .border_1()
         .border_color(border_subtle())
         .bg(bg_code())
-        .child(
+        .child(ui_selectable_text(
             mono(move || -> SharedString {
                 let p = state.init_status.with(|s| s.dir_path.clone());
                 if p.is_empty() {
@@ -122,10 +122,9 @@ fn hooks_init_card(state: HookUiState, controls: Arc<Controls>) -> impl IntoElem
                     p.into()
                 }
             })
-            .selectable(true)
             .text_size(move || scaled_px(TEXT_XS))
             .text_color(fg_primary()),
-        );
+        ));
 
     let detail_note = text(move || -> SharedString {
         let st = state.init_status.get();

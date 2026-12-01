@@ -754,12 +754,11 @@ fn render_code_node(
         box_view = box_view.child(attach_action_row(header, &action, ctx));
     }
     box_view
-        .child(
+        .child(ui_selectable_text(
             mono(code)
-                .selectable(true)
                 .text_size(scaled_px(TEXT_XS))
                 .text_color(fg_primary()),
-        )
+        ))
         .into_element()
 }
 
@@ -847,12 +846,11 @@ fn render_callout_node(
         );
     }
     if !body_text.is_empty() {
-        box_view = box_view.child(
+        box_view = box_view.child(ui_selectable_text(
             text(body_text)
-                .selectable(true)
                 .text_size(scaled_px(TEXT_XS))
                 .text_color(fg_primary()),
-        );
+        ));
     }
     for child in children {
         box_view = box_view.child(render_card_node(child, ctx));
@@ -879,15 +877,16 @@ fn render_text_node(
     } else {
         FontWeight::NORMAL
     };
-    let el = if is_mono {
-        mono(content)
-    } else {
-        text(content)
-    }
-    .selectable(true)
-    .text_size(font_sz)
-    .font_weight(weight)
-    .text_color(tone_fg(tone));
+    let el = ui_selectable_text(
+        if is_mono {
+            mono(content)
+        } else {
+            text(content)
+        }
+        .text_size(font_sz)
+        .font_weight(weight)
+        .text_color(tone_fg(tone)),
+    );
     attach_action_row(view().child(el), &action, ctx).into_element()
 }
 
@@ -915,14 +914,13 @@ pub(crate) fn render_card_node(node: PreviewCardNode, ctx: &HookViewActionCtx) -
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(fg_secondary()),
                 )
-                .child(
+                .child(ui_selectable_text(
                     mono(value)
                         .flex_1()
                         .min_w(px(0.0))
-                        .selectable(true)
                         .text_size(scaled_px(TEXT_XS))
                         .text_color(fg_primary()),
-                ),
+                )),
             &action,
             ctx,
         )

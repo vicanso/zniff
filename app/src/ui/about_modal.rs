@@ -596,7 +596,7 @@ pub(crate) fn about_modal(
                                     .text_size(px(TEXT_XS))
                                     .text_color(fg_muted()),
                             )
-                            .child(
+                            .child(ui_selectable_text(
                                 mono(move || -> SharedString {
                                     if is_gpu {
                                         gpu_label.get().into()
@@ -605,10 +605,9 @@ pub(crate) fn about_modal(
                                     }
                                 })
                                 .flex_1()
-                                .selectable(true)
                                 .text_size(px(TEXT_XS))
                                 .text_color(fg_primary()),
-                            ),
+                            )),
                     )
                 },
             );

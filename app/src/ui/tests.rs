@@ -1895,6 +1895,68 @@ fn auto_height_popover_scroll_containers_never_use_flex_1() {
     }
 }
 
+#[test]
+fn leaf_text_never_calls_selectable_view_or_on_press_up_dismiss_keyboard() {
+    fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .expect("read ui dir")
+            .filter_map(|e| e.ok())
+            .collect();
+        entries.sort_by_key(|e| e.path());
+        for entry in entries {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_rs_files(&path, out);
+                continue;
+            }
+            if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+                continue;
+            }
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if name.starts_with("tests") {
+                continue;
+            }
+            out.push(path);
+        }
+    }
+
+    let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+    let mut files = Vec::new();
+    collect_rs_files(&ui_dir, &mut files);
+    assert!(!files.is_empty(), "expected ui source files");
+
+    for path in files {
+        let raw = std::fs::read_to_string(&path).expect("read ui source");
+        let norm = raw.replace("\r\n", "\n");
+        let prod = norm
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap_or(&norm);
+        let rel = path
+            .strip_prefix(&ui_dir)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+
+        assert!(
+            !prod.contains(".on_press_up(dismiss_keyboard)"),
+            "{rel} must use dismiss_keyboard_on_touch / ui_selectable_text / ui_selectable_area instead of .on_press_up(dismiss_keyboard)"
+        );
+
+        for (idx, _) in prod.match_indices(".selectable(true)") {
+            let start = prod.floor_char_boundary(idx.saturating_sub(450));
+            let before = &prod[start..idx];
+            let allowed_container = (rel == "kit/surface.rs"
+                && before.contains("pub(crate) fn ui_selectable_area(v: View)"))
+                || before.contains("text_view()");
+            assert!(
+                allowed_container,
+                "{rel}: leaf Text/mono must use .select_text() or ui_selectable_text(...) instead of .selectable(true) (breaks Windows 11 selection): {before}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn nested_scroll_widgets_emit_scroll_content_under_content_culling() {
     use nsh_base::{DiffLayout, diff_view, editor};

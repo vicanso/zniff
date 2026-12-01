@@ -87,12 +87,11 @@ pub(crate) fn hook_run_modal(
                         .border_1()
                         .border_color(border_subtle())
                         .bg(bg_code())
-                        .child(
+                        .child(ui_selectable_text(
                             text(current.summary)
-                                .selectable(true)
                                 .text_size(scaled_px(TEXT_SM))
                                 .text_color(fg_primary()),
-                        ),
+                        )),
                 );
             }
             for node in current.cards {

@@ -992,17 +992,18 @@ fn summary_url_box(
     compact: bool,
 ) -> impl IntoElement {
     let hovered = signal(false);
-    let url_text = mono(move || shown.url.get())
-        .selectable(true)
-        .style_with(move |s| {
-            if compact {
-                s.number_of_lines(1).text_overflow(EllipsizeMode::Middle)
-            } else {
-                s
-            }
-        })
-        .text_size(move || scaled_px(TEXT_SM))
-        .text_color(fg_primary());
+    let url_text = ui_selectable_text(
+        mono(move || shown.url.get())
+            .style_with(move |s| {
+                if compact {
+                    s.number_of_lines(1).text_overflow(EllipsizeMode::Middle)
+                } else {
+                    s
+                }
+            })
+            .text_size(move || scaled_px(TEXT_SM))
+            .text_color(fg_primary()),
+    );
     let url_slot = if compact {
         view()
             .flex_1()
@@ -1018,61 +1019,62 @@ fn summary_url_box(
     } else {
         view().flex_1().min_w(px(0.0)).child(url_text)
     };
-    view()
-        .w_full()
-        .overflow_hidden()
-        .px_2p5()
-        .py(if compact { px(5.0) } else { px(8.0) })
-        .rounded(px(RADIUS_MD))
-        .bg(bg_code())
-        .border_1()
-        .border_color(border_subtle())
-        .flex_row()
-        .items_center()
-        .gap_1p5()
-        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
-        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
-        .on_press_up(dismiss_keyboard)
-        .child(url_slot)
-        .child(
-            view()
-                .w(px(ControlSize::Xs.height()))
-                .h(px(ControlSize::Xs.height()))
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .opacity(move || {
-                    if compact || hovered.get() {
-                        1.0_f32
-                    } else {
-                        0.0_f32
-                    }
-                })
-                .transition_opacity()
-                .duration(move || motion_ms(MOTION_INSTANT_MS))
-                .ease_out()
-                .child({
-                    let copy_controls = controls.clone();
-                    row_copy_button(
-                        "复制 URL",
-                        "Copy URL",
-                        "复制完整 URL",
-                        "Copy full URL",
-                        move || {
-                            copy_part(&copy_controls, selected.get(), CopyPart::Url);
-                        },
-                    )
-                }),
-        )
+    dismiss_keyboard_on_touch(
+        view()
+            .w_full()
+            .overflow_hidden()
+            .px_2p5()
+            .py(if compact { px(5.0) } else { px(8.0) })
+            .rounded(px(RADIUS_MD))
+            .bg(bg_code())
+            .border_1()
+            .border_color(border_subtle())
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+            .on_mouse_leave(move |_: &MouseEvent| hovered.set(false)),
+    )
+    .child(url_slot)
+    .child(
+        view()
+            .w(px(ControlSize::Xs.height()))
+            .h(px(ControlSize::Xs.height()))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .opacity(move || {
+                if compact || hovered.get() {
+                    1.0_f32
+                } else {
+                    0.0_f32
+                }
+            })
+            .transition_opacity()
+            .duration(move || motion_ms(MOTION_INSTANT_MS))
+            .ease_out()
+            .child({
+                let copy_controls = controls.clone();
+                row_copy_button(
+                    "复制 URL",
+                    "Copy URL",
+                    "复制完整 URL",
+                    "Copy full URL",
+                    move || {
+                        copy_part(&copy_controls, selected.get(), CopyPart::Url);
+                    },
+                )
+            }),
+    )
 }
 
 fn summary_metrics_text(shown: Shown) -> impl IntoElement {
-    mono(move || shown.metrics.get())
-        .tabular_nums()
-        .selectable(true)
-        .on_press_up(dismiss_keyboard)
-        .number_of_lines(1)
-        .text_overflow(EllipsizeMode::Tail)
-        .text_size(move || scaled_px(TEXT_XS))
-        .text_color(fg_muted())
+    ui_selectable_text(
+        mono(move || shown.metrics.get())
+            .tabular_nums()
+            .number_of_lines(1)
+            .text_overflow(EllipsizeMode::Tail)
+            .text_size(move || scaled_px(TEXT_XS))
+            .text_color(fg_muted()),
+    )
 }

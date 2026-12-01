@@ -383,3 +383,38 @@ pub(crate) fn bind_popover_dismiss(open: Signal<bool>) {
         move || open.set(false),
     );
 }
+
+/// Releases keyboard focus from any active `editor()` or native `input()` on
+/// pointer-down (`TouchPhase::Start`) without installing a `Press` handler
+/// (keeping text drag-selection slop at 3px and preserving the I-beam cursor).
+///
+/// Never wrap an `editor()` or `input()` inside this helper.
+pub(crate) fn dismiss_keyboard_on_touch<T: Interactive>(el: T) -> T {
+    el.on_touch(|e: &nsh_core::TouchEvent| {
+        if e.phase == nsh_core::TouchPhase::Start {
+            dismiss_keyboard();
+        }
+    })
+}
+
+/// Standalone selectable leaf `Text` (`select_text()` for cross-platform
+/// selection including Windows 11, plus pointer-down keyboard dismissal so
+/// focused `editor()` carets/shortcuts never hijack `Cmd+C`/`Ctrl+C`).
+pub(crate) fn ui_selectable_text(t: Text) -> Text {
+    dismiss_keyboard_on_touch(t.select_text())
+}
+
+/// Multi-text selectable container `View` with cross-line browser-like selection
+/// and pointer-down / selection-change keyboard dismissal.
+///
+/// Put `.select_text()` on leaf `Text` children inside it; never wrap `editor()`,
+/// `input()`, or action buttons inside it.
+pub(crate) fn ui_selectable_area(v: View) -> View {
+    dismiss_keyboard_on_touch(v.selectable(true)).on_text_selection_change(
+        |e: &TextSelectionEvent| {
+            if !e.text.is_empty() {
+                dismiss_keyboard();
+            }
+        },
+    )
+}

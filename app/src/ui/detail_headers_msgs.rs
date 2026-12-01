@@ -94,7 +94,7 @@ pub(crate) fn kv_value_cell(line: ReadSignal<HeaderLine>) -> impl IntoElement {
         .gap_1()
         .child(
             mono(move || line.with(|line| line.value.clone()))
-                .selectable(true)
+                .select_text()
                 .text_size(move || scaled_px(TEXT_SM))
                 .text_color(fg_primary()),
         )
@@ -110,7 +110,7 @@ pub(crate) fn kv_value_cell(line: ReadSignal<HeaderLine>) -> impl IntoElement {
                     .border_color(border_subtle())
                     .child(
                         mono(move || line.with(|line| line.hint.clone().unwrap_or_default()))
-                            .selectable(true)
+                            .select_text()
                             .text_size(move || scaled_px(TEXT_XS))
                             .text_color(fg_secondary()),
                     )
@@ -341,39 +341,35 @@ pub(crate) fn header_section(props: HeaderSectionProps) -> impl IntoElement {
         .border_color(border_strong())
         .bg(bg_card())
         .overflow_hidden()
-        .content(
-            view()
-                .w_full()
-                .child(
-                    when(move || loading.get(), detail_loading_row).otherwise(move || {
-                        when(
-                            move || lines.with(Vec::is_empty),
-                            || view().px_3p5().py_2p5().child(muted_line(tr("无", "None"))),
-                        )
-                        .otherwise(move || {
-                            each(
-                                lines,
-                                |line| line.key,
-                                move |line, index| {
-                                    hoverable_kv_row(index)
-                                        .child(
-                                            mono(move || line.with(|line| line.name.clone()))
-                                                .w(move || px(kv_key_width(pane_width.get())))
-                                                .flex_shrink_0()
-                                                .selectable(true)
-                                                .number_of_lines(1)
-                                                .text_overflow(EllipsizeMode::Tail)
-                                                .text_size(move || scaled_px(TEXT_SM))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(fg_muted()),
-                                        )
-                                        .child(kv_value_cell(line))
-                                },
-                            )
-                        })
-                    }),
-                ),
-        )
+        .content(ui_selectable_area(view().w_full()).child(
+            when(move || loading.get(), detail_loading_row).otherwise(move || {
+                when(
+                    move || lines.with(Vec::is_empty),
+                    || view().px_3p5().py_2p5().child(muted_line(tr("无", "None"))),
+                )
+                .otherwise(move || {
+                    each(
+                        lines,
+                        |line| line.key,
+                        move |line, index| {
+                            hoverable_kv_row(index)
+                                .child(
+                                    mono(move || line.with(|line| line.name.clone()))
+                                        .w(move || px(kv_key_width(pane_width.get())))
+                                        .flex_shrink_0()
+                                        .select_text()
+                                        .number_of_lines(1)
+                                        .text_overflow(EllipsizeMode::Tail)
+                                        .text_size(move || scaled_px(TEXT_SM))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(fg_muted()),
+                                )
+                                .child(kv_value_cell(line))
+                        },
+                    )
+                })
+            }),
+        ))
         .child(
             view()
                 .flex_shrink_0()
@@ -694,7 +690,7 @@ pub(crate) fn messages_section(
                                 || view().px_3p5().py_2p5().child(muted_line(tr("无", "None"))),
                             )
                             .otherwise(move || {
-                                each(
+                                ui_selectable_area(view().w_full()).child(each(
                                     filtered,
                                     |line| line.key,
                                     move |line, index| {
@@ -703,7 +699,7 @@ pub(crate) fn messages_section(
                                                 mono(move || line.with(|line| line.name.clone()))
                                                     .w(move || px(kv_key_width(pane_width.get())))
                                                     .flex_shrink_0()
-                                                    .selectable(true)
+                                                    .select_text()
                                                     .number_of_lines(1)
                                                     .text_overflow(EllipsizeMode::Tail)
                                                     .text_size(move || scaled_px(TEXT_SM))
@@ -714,12 +710,12 @@ pub(crate) fn messages_section(
                                                 mono(move || line.with(|line| line.value.clone()))
                                                     .flex_1()
                                                     .min_w(px(0.0))
-                                                    .selectable(true)
+                                                    .select_text()
                                                     .text_size(move || scaled_px(TEXT_SM))
                                                     .text_color(fg_primary()),
                                             )
                                     },
-                                )
+                                ))
                             })
                         })
                     },

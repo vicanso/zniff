@@ -114,16 +114,15 @@ pub(crate) fn summary_timing_bar(timing: Signal<present::TimingBreakdown>) -> im
                                                 .text_color(fg_primary()),
                                         )),
                                     )
-                                    .child(
+                                    .child(ui_selectable_text(
                                         mono(move || {
                                             let path = timing.with(|tb| tb.client_cert.clone());
                                             format!("mTLS {}", cert_display_name(&path))
                                         })
-                                        .selectable(true)
                                         .text_size(px(TEXT_XS))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(accent_blue_text()),
-                                    )
+                                    ))
                             },
                         ))
                         .child(when(
@@ -134,7 +133,7 @@ pub(crate) fn summary_timing_bar(timing: Signal<present::TimingBreakdown>) -> im
                                     .py(px(1.5))
                                     .rounded(px(RADIUS_SM))
                                     .bg(bg_control())
-                                    .child(
+                                    .child(ui_selectable_text(
                                         mono({
                                             let langs = ui_langs();
                                             move || {
@@ -145,10 +144,9 @@ pub(crate) fn summary_timing_bar(timing: Signal<present::TimingBreakdown>) -> im
                                                 )
                                             }
                                         })
-                                        .selectable(true)
                                         .text_size(px(TEXT_XS))
                                         .text_color(fg_muted()),
-                                    )
+                                    ))
                             },
                         )),
                 )

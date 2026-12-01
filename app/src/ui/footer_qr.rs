@@ -380,14 +380,13 @@ pub(crate) fn qr_panel(
                                             .bg(bg_code())
                                             .border_1()
                                             .border_color(border_strong())
-                                            .child(
+                                            .child(ui_selectable_text(
                                                 mono(move || lan_url.get())
-                                                    .selectable(true)
                                                     .number_of_lines(1)
                                                     .text_overflow(EllipsizeMode::Middle)
                                                     .text_size(px(TEXT_SM))
                                                     .text_color(fg_primary()),
-                                            ),
+                                            )),
                                     )
                                     .child(
                                         view()

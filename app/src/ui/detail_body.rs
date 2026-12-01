@@ -441,22 +441,22 @@ pub(crate) fn body_section(
                         .border_t_color(border_subtle())
                         .child(
                             scroll().element_ref(&plain_scroll).size_full().child(
-                                mono(move || {
-                                    let bytes = hex.with(|bytes| bytes.clone());
-                                    filtered_plain_body(
-                                        &body.get(),
-                                        &bytes,
-                                        shown.pane_width.get(),
-                                        &search.get(),
-                                    )
-                                })
-                                .pl_3p5()
-                                .pr_5()
-                                .py_2()
-                                .selectable(true)
-                                .on_press_up(dismiss_keyboard)
-                                .text_size(move || scaled_px(TEXT_SM))
-                                .text_color(fg_primary()),
+                                ui_selectable_text(
+                                    mono(move || {
+                                        let bytes = hex.with(|bytes| bytes.clone());
+                                        filtered_plain_body(
+                                            &body.get(),
+                                            &bytes,
+                                            shown.pane_width.get(),
+                                            &search.get(),
+                                        )
+                                    })
+                                    .pl_3p5()
+                                    .pr_5()
+                                    .py_2()
+                                    .text_size(move || scaled_px(TEXT_SM))
+                                    .text_color(fg_primary()),
+                                ),
                             ),
                         )
                 })
@@ -500,7 +500,7 @@ pub(crate) fn body_section(
                     !q.trim().is_empty() && filtered_form_lines(&form.get(), &q).is_empty()
                 };
                 when(no_match, move || body_search_empty_state(search)).otherwise(move || {
-                    each(
+                    ui_selectable_area(view().w_full()).child(each(
                         move || filtered_form_lines(&form.get(), &search.get()),
                         |line| line.key,
                         move |line, index| {
@@ -518,12 +518,11 @@ pub(crate) fn body_section(
                                 })
                                 .border_t(move || if index.get() > 0 { px(1.0) } else { px(0.0) })
                                 .border_t_color(border_subtle())
-                                .on_press_up(dismiss_keyboard)
                                 .child(
                                     mono(move || line.with(|line| line.name.clone()))
                                         .w(move || px(kv_key_width(pane_width.get())))
                                         .flex_shrink_0()
-                                        .selectable(true)
+                                        .select_text()
                                         .number_of_lines(1)
                                         .text_overflow(EllipsizeMode::Tail)
                                         .text_size(move || scaled_px(TEXT_SM))
@@ -532,7 +531,7 @@ pub(crate) fn body_section(
                                 )
                                 .child(kv_value_cell(line))
                         },
-                    )
+                    ))
                 })
             },
         ))
@@ -758,17 +757,19 @@ pub(crate) fn code_body_with_ref(
 }
 
 pub(crate) fn doc_body(doc: Signal<Option<nsh_base::text_view::Document>>) -> impl IntoElement {
-    nsh_base::text_view::text_view()
-        .document(move || doc.get())
-        .selectable(true)
-        .render_image(|img: &nsh_base::text_view::Image| {
-            let label = if img.alt.is_empty() {
-                format!("[img: {}]", img.src)
-            } else {
-                format!("[img: {} ({})]", img.alt, img.src)
-            };
-            mono(label).text_size(px(TEXT_XS)).text_color(fg_muted())
-        })
+    dismiss_keyboard_on_touch(view().w_full()).child(
+        nsh_base::text_view::text_view()
+            .document(move || doc.get())
+            .selectable(true)
+            .render_image(|img: &nsh_base::text_view::Image| {
+                let label = if img.alt.is_empty() {
+                    format!("[img: {}]", img.src)
+                } else {
+                    format!("[img: {} ({})]", img.alt, img.src)
+                };
+                mono(label).text_size(px(TEXT_XS)).text_color(fg_muted())
+            }),
+    )
 }
 
 pub(crate) fn doc_preview_chip(preview: Signal<bool>) -> impl IntoElement {

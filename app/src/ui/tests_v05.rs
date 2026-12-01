@@ -25,12 +25,15 @@ struct HeadlessTree {
     parent: HashMap<NodeId, NodeId>,
     children: HashMap<NodeId, Vec<NodeId>>,
     texts: HashMap<NodeId, String>,
+    text_selectable: HashMap<NodeId, Option<bool>>,
     placeholders: HashMap<NodeId, String>,
     pressed: HashMap<NodeId, Option<nsh_core::Checked>>,
     roles: HashMap<NodeId, AccessibilityRole>,
     labels: HashMap<NodeId, Option<String>>,
     elements_hidden: HashMap<NodeId, bool>,
     focusable: HashMap<NodeId, Option<bool>>,
+    selectable_views: HashMap<NodeId, bool>,
+    blur_commands: Vec<NodeId>,
     keymap: Option<Arc<nsh_core::keymap::Keymap>>,
 }
 
@@ -82,15 +85,18 @@ impl HeadlessTree {
                             self.children.remove(id);
                             self.kinds.remove(id);
                             self.texts.remove(id);
+                            self.text_selectable.remove(id);
                             self.placeholders.remove(id);
                             self.pressed.remove(id);
                             self.roles.remove(id);
                             self.labels.remove(id);
                             self.elements_hidden.remove(id);
                             self.focusable.remove(id);
+                            self.selectable_views.remove(id);
                         }
                         MountItem::Text { id, text, .. } => {
                             self.texts.insert(*id, text.text.clone());
+                            self.text_selectable.insert(*id, text.selectable);
                         }
                         MountItem::Input { id, config } => {
                             self.placeholders.insert(*id, config.placeholder.clone());
@@ -104,12 +110,19 @@ impl HeadlessTree {
                             );
                             self.elements_hidden.insert(*id, props.accessibility.hidden);
                             self.focusable.insert(*id, props.focusable);
+                            self.selectable_views.insert(*id, props.selectable_view);
                         }
                         MountItem::Command {
                             id,
                             command: nsh_core::Command::ScrollTo { x, y, .. },
                         } => {
                             scroll_echoes.push((*id, Point { x: *x, y: *y }));
+                        }
+                        MountItem::Command {
+                            id,
+                            command: nsh_core::Command::Blur,
+                        } => {
+                            self.blur_commands.push(*id);
                         }
                         MountItem::Keymap(km) => {
                             self.keymap = Some(km.clone());
@@ -8955,14 +8968,15 @@ export function onPreview(ctx: PreviewHookContext) {
         assert!(!tree.has_text_containing("@jose-decrypt.tsx req;"));
 
         // 4. Publish detail on t1.vicanso.dev flow -> preview resolves -> res_hook_cards renders without mutating response_body.
-        let rev_before = controls.hub.preview_rev();
-        assert!(tree.press_text(&mut core, "PUBLISH_FLOW"));
-        wait_preview_rev_gt(&controls, rev_before).await;
-        assert!(tree.press_text(&mut core, "PUBLISH_FLOW"));
-        if !tree.has_text("JOSE 解密明文") {
-            let rev_retry = controls.hub.preview_rev();
-            wait_preview_rev_gt(&controls, rev_retry).await;
+        // Loop up to 8 rounds because parallel tests calling `clear_script_caches()` may evict
+        // the process-wide preview cache between `wait_preview_rev_gt` and `PUBLISH_FLOW`.
+        for _ in 0..8 {
+            let rev_before = controls.hub.preview_rev();
             assert!(tree.press_text(&mut core, "PUBLISH_FLOW"));
+            if tree.has_text("JOSE 解密明文") {
+                break;
+            }
+            wait_preview_rev_gt(&controls, rev_before).await;
         }
         assert!(
             tree.has_text_containing("cards=1|") && tree.has_text_containing("orig_has_ct=true"),
@@ -9182,5 +9196,303 @@ fn reverse_proxy_settings_save_start_restart_stop_zh_en() {
         assert!(tree.press_text(&mut core, t(lang, "停止", "Stop")));
         assert!(controls.reverse_capture.lock().unwrap().is_none());
         assert!(tree.has_text(t(lang, "未启动", "Stopped")));
+    }
+}
+
+#[tokio::test]
+async fn detail_headers_and_body_selection_cross_platform_and_editor_blur() {
+    use nsh_core::{TouchEvent, TouchPhase, TouchPoint};
+
+    #[derive(Clone)]
+    struct DetailSelState {
+        controls: Arc<Controls>,
+        flow_id: u64,
+    }
+
+    thread_local! {
+        static DETAIL_SEL_ST: std::cell::RefCell<Option<DetailSelState>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    #[component]
+    fn DetailSelectionHarness() -> impl IntoElement {
+        let lang = TEST_LANG.with(Cell::get);
+        provide_base_contexts(lang);
+        let st = DETAIL_SEL_ST.with(|slot| slot.borrow().as_ref().unwrap().clone());
+        let profiles = make_profiles();
+        let selected = signal(Some(st.flow_id));
+        let paused = signal(None::<(u64, crate::proxy::BreakSide)>);
+        let compose = make_compose();
+        let baseline = signal(None::<u64>);
+        let folded = signal(0_u8);
+        let shown = make_shown(
+            "https://api.vicanso.dev/v1/session?token=qs_vicanso_77",
+            Some(200),
+            "",
+        );
+        publish_detail_for_controls(&shown, &st.controls, Some(st.flow_id), lang, None);
+        shown.messages.set(vec![HeaderLine {
+            key: 0,
+            name: "↑ text".into(),
+            value: "ws-msg-vicanso".into(),
+            hint: None,
+        }]);
+        view()
+            .w(px(900.0))
+            .h(px(860.0))
+            .flex_col()
+            .child(scroll().w_full().flex_1().child(ready_detail(
+                shown,
+                st.controls,
+                selected,
+                paused,
+                compose,
+                profiles.filter,
+                baseline,
+                folded,
+                profiles,
+            )))
+    }
+
+    let controls = make_controls("detail-selection-blur");
+    let flow_id = controls.hub.with_session(|s| {
+        let id = s.open(session::FlowDraft {
+            protocol: session::Protocol::Http11,
+            method: "POST".into(),
+            host: "api.vicanso.dev".into(),
+            path: "/v1/session?token=qs_vicanso_77".into(),
+            url: "https://api.vicanso.dev/v1/session?token=qs_vicanso_77".into(),
+            request_headers: vec![
+                ("content-type".into(), "application/json".into()),
+                ("x-req-id".into(), "req-vicanso-101".into()),
+            ],
+        });
+        s.append_body(
+            id,
+            session::Direction::Request,
+            b"{\n  \"user\": \"vicanso\",\n  \"scope\": \"admin\"\n}",
+        );
+        s.set_response(
+            id,
+            200,
+            vec![
+                ("content-type".into(), "application/json".into()),
+                (
+                    "authorization".into(),
+                    "Bearer tok_vicanso_secret_99".into(),
+                ),
+                ("x-trace-id".into(), "trace-vicanso-01".into()),
+            ],
+            None,
+        );
+        s.append_body(id, session::Direction::Response, b"{\"ok\":true}");
+        s.mark_finished(id);
+        id
+    });
+
+    fn ancestors_of(tree: &HeadlessTree, mut id: NodeId) -> Vec<NodeId> {
+        let mut chain = vec![id];
+        while let Some(&p) = tree.parent.get(&id) {
+            chain.push(p);
+            id = p;
+        }
+        chain
+    }
+
+    fn touch_start_at(tree: &mut HeadlessTree, core: &mut Core<ApproxTextEngine>, target: NodeId) {
+        let path = ancestors_of(tree, target);
+        core.component_event(
+            ROOT_ID,
+            EventKind::Touch,
+            &EventPayload::Touch(Box::new(TouchEvent {
+                phase: TouchPhase::Start,
+                timestamp: 10.0,
+                points: vec![TouchPoint {
+                    id: 1,
+                    target,
+                    path,
+                    page: Point::new(px(120.0), px(220.0)),
+                    location: Point::new(px(12.0), px(8.0)),
+                    changed: true,
+                    pointer_type: PointerType::Mouse,
+                    pressure: 0.5,
+                    tilt_x: 0.0,
+                    tilt_y: 0.0,
+                }],
+                activated: None,
+                modifiers: Default::default(),
+            })),
+        );
+        tree.pump(core);
+    }
+
+    fn subtree_has_text(tree: &HeadlessTree, root: NodeId, exact: &str) -> bool {
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            if tree.texts.get(&id).is_some_and(|s| s == exact) {
+                return true;
+            }
+            if let Some(kids) = tree.children.get(&id) {
+                stack.extend(kids);
+            }
+        }
+        false
+    }
+
+    for lang in [Lang::Zh, Lang::En] {
+        reset_test_config();
+        TEST_LANG.set(lang);
+        DETAIL_SEL_ST.with(|slot| {
+            *slot.borrow_mut() = Some(DetailSelState {
+                controls: controls.clone(),
+                flow_id,
+            });
+        });
+
+        let (mut core, mut tree) = mount::<DetailSelectionHarness>(Size::new(px(900.0), px(860.0)));
+        tree.pump(&mut core);
+
+        let text_id = |needle: &str| -> NodeId {
+            tree.texts
+                .iter()
+                .find_map(|(&id, txt)| (txt == needle).then_some(id))
+                .unwrap_or_else(|| panic!("expected text node `{needle}`"))
+        };
+
+        // 1. Windows 11 & cross-platform selection contract:
+        //    Every leaf Text in URL, query, headers, and messages MUST set
+        //    `text.selectable == Some(true)` (`.select_text()`), NOT
+        //    `ViewProps::selectable_view = true` on the leaf `Text` itself.
+        let url_id = text_id("https://api.vicanso.dev/v1/session?token=qs_vicanso_77");
+        let auth_key_id = text_id("authorization");
+        let auth_val_id = text_id("Bearer tok_vicanso_secret_99");
+        let req_hdr_val_id = text_id("req-vicanso-101");
+        let qs_val_id = text_id("qs_vicanso_77");
+        let ws_val_id = text_id("ws-msg-vicanso");
+
+        for (label, id) in [
+            ("summary_url", url_id),
+            ("res_hdr_key", auth_key_id),
+            ("res_hdr_val", auth_val_id),
+            ("req_hdr_val", req_hdr_val_id),
+            ("query_val", qs_val_id),
+            ("ws_val", ws_val_id),
+        ] {
+            assert_eq!(
+                tree.text_selectable.get(&id).copied().flatten(),
+                Some(true),
+                "{label} leaf text must have AttributedText::selectable == Some(true) for Windows 11"
+            );
+            assert_ne!(
+                tree.selectable_views.get(&id).copied(),
+                Some(true),
+                "{label} leaf text must NOT set ViewProps::selectable_view"
+            );
+        }
+
+        // Container `View` wrapping multi-row header/message items MUST set
+        // `ViewProps::selectable_view == true` so Windows `Texts::of(area)` collects children.
+        let res_hdr_area = ancestors_of(&tree, auth_val_id)
+            .into_iter()
+            .skip(1)
+            .find(|&id| tree.selectable_views.get(&id) == Some(&true))
+            .expect("response headers must have an ancestor selectable_view container");
+        let ws_area = ancestors_of(&tree, ws_val_id)
+            .into_iter()
+            .skip(1)
+            .find(|&id| tree.selectable_views.get(&id) == Some(&true))
+            .expect("messages section must have an ancestor selectable_view container");
+        assert_ne!(res_hdr_area, ws_area);
+
+        // 2. Dirty-state focus/blur A -> B transition (macOS cursor-stuck copy bug):
+        //    Focus Request Body's hidden `editor()` `Input` (leaving a blinking caret & `mod+c` keybinding).
+        let req_body_title = t(lang, "请求正文", "Request body");
+        let res_body_title = t(lang, "响应正文", "Response body");
+        let req_editor_input = tree
+            .kinds
+            .iter()
+            .filter_map(|(&id, &kind)| {
+                (kind == ViewKind::Input
+                    && tree.placeholders.get(&id).is_some_and(String::is_empty))
+                .then_some(id)
+            })
+            .find(|&input_id| {
+                ancestors_of(&tree, input_id).into_iter().any(|anc| {
+                    subtree_has_text(&tree, anc, req_body_title)
+                        && !subtree_has_text(&tree, anc, res_body_title)
+                })
+            })
+            .expect("Request body editor hidden Input");
+
+        core.component_event(req_editor_input, EventKind::Focus, &EventPayload::None);
+        tree.pump(&mut core);
+
+        let mod_c = nsh_core::keymap::Keystroke::parse_with(
+            "mod+c",
+            cfg!(any(target_os = "macos", target_os = "ios")),
+        )
+        .unwrap();
+        let copy_bound_while_focused = tree.keymap.as_ref().is_some_and(|km| {
+            !matches!(
+                km.find_at(ROOT_ID, mod_c, false, false, false),
+                nsh_core::keymap::KeyMatch::None
+            )
+        });
+        assert!(
+            copy_bound_while_focused,
+            "Request Body editor() must bind mod+c while focused (reproduces copy hijack precondition)"
+        );
+
+        // Touch/click on Response Header value (or drag-selecting inside it):
+        // must immediately emit Command::Blur on ROOT_ID BEFORE releasing mouse / inside drag!
+        tree.blur_commands.clear();
+        touch_start_at(&mut tree, &mut core, auth_val_id);
+        assert!(
+            tree.blur_commands.contains(&ROOT_ID),
+            "Clicking Response Header while Request Body editor() is focused must emit Command::Blur on ROOT_ID"
+        );
+
+        // Platform executes Command::Blur -> Request Body Input blurs -> editor drops `mod+c` trap.
+        core.component_event(req_editor_input, EventKind::Blur, &EventPayload::None);
+        tree.pump(&mut core);
+        let copy_bound_after_blur = tree.keymap.as_ref().is_some_and(|km| {
+            !matches!(
+                km.find_at(ROOT_ID, mod_c, false, false, false),
+                nsh_core::keymap::KeyMatch::None
+            )
+        });
+        assert!(
+            !copy_bound_after_blur,
+            "Blurred Request Body editor() must release mod+c so OS Copy copies Response Header selection"
+        );
+
+        // Fallback path: right-click -> Select All (`EventKind::SelectionChange` with non-empty text)
+        // on Response Header container must also dismiss any lingering editor focus.
+        core.component_event(req_editor_input, EventKind::Focus, &EventPayload::None);
+        tree.pump(&mut core);
+        tree.blur_commands.clear();
+        core.component_event(
+            res_hdr_area,
+            EventKind::SelectionChange,
+            &EventPayload::Map(vec![(
+                "text",
+                nsh_core::PayloadValue::Str("Bearer tok_vicanso_secret_99".into()),
+            )]),
+        );
+        tree.pump(&mut core);
+        assert!(
+            tree.blur_commands.contains(&ROOT_ID),
+            "Non-empty SelectionChange on Response Headers must emit Command::Blur on ROOT_ID"
+        );
+
+        // Negative guard (A -> A'): clicking inside Request Body editor()'s own subtree
+        // must NOT emit Command::Blur (otherwise Request Body cannot keep focus).
+        tree.blur_commands.clear();
+        touch_start_at(&mut tree, &mut core, req_editor_input);
+        assert!(
+            tree.blur_commands.is_empty(),
+            "Touching inside Request Body editor() must not self-blur: {:?}",
+            tree.blur_commands
+        );
     }
 }

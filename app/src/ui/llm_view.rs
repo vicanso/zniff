@@ -209,7 +209,7 @@ fn llm_thinking_card(
             view().w_full().child(ui_divider()).child(
                 guard_culled_pointer_events(view()).w_full().child(
                     scroll().w_full().max_h(px(260.0)).child(
-                        view().w_full().p_2p5().child(
+                        ui_selectable_area(view().w_full().p_2p5()).child(
                             mono(move || -> SharedString {
                                 summary
                                     .with(|opt| {
@@ -217,7 +217,7 @@ fn llm_thinking_card(
                                     })
                                     .into()
                             })
-                            .selectable(true)
+                            .select_text()
                             .text_size(move || scaled_px(12.0))
                             .line_height(move || scaled_px(18.0))
                             .text_color(fg_muted()),
@@ -326,7 +326,7 @@ fn llm_output_card(
         .child(
             guard_culled_pointer_events(view()).w_full().child(
                 scroll().w_full().max_h(px(260.0)).child(
-                    view().w_full().p_2p5().child(
+                    ui_selectable_area(view().w_full().p_2p5()).child(
                         mono(move || -> SharedString {
                             let body = summary.with(|opt| {
                                 opt.as_ref().map(|s| s.content.clone()).unwrap_or_default()
@@ -337,7 +337,7 @@ fn llm_output_card(
                                 body.into()
                             }
                         })
-                        .selectable(true)
+                        .select_text()
                         .text_size(move || scaled_px(12.0))
                         .line_height(move || scaled_px(18.0))
                         .text_color(move || {
@@ -434,9 +434,9 @@ fn llm_tool_calls_card(
                 .child(
                     guard_culled_pointer_events(view()).w_full().child(
                         scroll().w_full().max_h(px(260.0)).child(
-                            view().w_full().p_2p5().child(
+                            ui_selectable_area(view().w_full().p_2p5()).child(
                                 mono(move || -> SharedString { formatted().into() })
-                                    .selectable(true)
+                                    .select_text()
                                     .text_size(move || scaled_px(12.0))
                                     .line_height(move || scaled_px(18.0))
                                     .text_color(fg_primary()),
