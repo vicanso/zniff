@@ -702,7 +702,7 @@ function __zniff_enrich_ctx(ctx) {
     __zniff_enrich_body_target(ctx.res);
     Object.freeze(ctx.res);
   }
-  if (ctx.body !== undefined) {
+  if (ctx.body !== undefined || Array.isArray(ctx.headers)) {
     __zniff_enrich_body_target(ctx);
   }
   return ctx;

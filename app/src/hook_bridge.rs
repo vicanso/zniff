@@ -11,6 +11,7 @@ use tokio::sync::watch;
 
 use crate::hook_codec_crypto::{build_codec_object, build_crypto_object, to_uint8_array};
 use crate::hook_spec::HookStage;
+use crate::script_spec::ScriptRole;
 use crate::session::{Direction, Session};
 
 const LIVE_DEFAULT_IDS_LIMIT: usize = 200;
@@ -80,13 +81,22 @@ pub(crate) struct HookQuota {
 impl HookQuota {
     pub(crate) fn for_stage(stage: HookStage) -> Self {
         match stage {
-            HookStage::Request | HookStage::Response => Self {
+            HookStage::Request | HookStage::Response => {
+                Self::for_script_role(ScriptRole::Interceptor)
+            }
+            HookStage::Preview | HookStage::Run => Self::for_script_role(ScriptRole::Action),
+        }
+    }
+
+    pub(crate) fn for_script_role(role: ScriptRole) -> Self {
+        match role {
+            ScriptRole::Interceptor => Self {
                 default_ids_limit: LIVE_DEFAULT_IDS_LIMIT,
                 max_ids_limit: LIVE_MAX_IDS_LIMIT,
                 max_body_reads: LIVE_MAX_BODY_READS,
                 max_body_bytes: LIVE_MAX_BODY_BYTES,
             },
-            HookStage::Preview | HookStage::Run => Self {
+            ScriptRole::Inspector | ScriptRole::Action => Self {
                 default_ids_limit: OFFLINE_DEFAULT_IDS_LIMIT,
                 max_ids_limit: OFFLINE_MAX_IDS_LIMIT,
                 max_body_reads: OFFLINE_MAX_BODY_READS,
@@ -112,10 +122,18 @@ pub(crate) struct HookCallGuard;
 
 impl HookCallGuard {
     pub(crate) fn enter(host: Option<HookSessionHost>, stage: HookStage) -> Self {
+        Self::enter_with_quota(host, HookQuota::for_stage(stage))
+    }
+
+    pub(crate) fn enter_script(host: Option<HookSessionHost>, role: ScriptRole) -> Self {
+        Self::enter_with_quota(host, HookQuota::for_script_role(role))
+    }
+
+    fn enter_with_quota(host: Option<HookSessionHost>, quota: HookQuota) -> Self {
         ACTIVE_HOOK_CALL.with(|cell| {
             *cell.borrow_mut() = Some(ActiveHookCall {
                 host,
-                quota: HookQuota::for_stage(stage),
+                quota,
                 body_reads_used: 0,
                 body_bytes_used: 0,
             });

@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::hook_view_spec::{PreviewCardNode, estimate_view_nodes_bytes};
+use crate::hook_view_store::merge_view_nodes;
 use crate::layout_tsx::{CompiledScriptProgram, MAX_LAYOUT_SCRIPT_BYTES, compile_script_program};
 #[allow(unused_imports)]
 pub use crate::script_dts::{ZNIFF_SCRIPT_DTS, default_script_template};
@@ -351,6 +353,63 @@ pub struct ScriptValidationResult {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+}
+
+/// Whole-flow visual inspection slots returned by single-pass `inspect(ctx)`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptInspectResult {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overview: Vec<PreviewCardNode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub request: Vec<PreviewCardNode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub response: Vec<PreviewCardNode>,
+}
+
+impl ScriptInspectResult {
+    pub fn is_empty(&self) -> bool {
+        self.overview.is_empty() && self.request.is_empty() && self.response.is_empty()
+    }
+
+    pub fn estimated_bytes(&self) -> usize {
+        let mut total = 64usize;
+        if !self.overview.is_empty() {
+            total = total.saturating_add(estimate_view_nodes_bytes(&self.overview));
+        }
+        if !self.request.is_empty() {
+            total = total.saturating_add(estimate_view_nodes_bytes(&self.request));
+        }
+        if !self.response.is_empty() {
+            total = total.saturating_add(estimate_view_nodes_bytes(&self.response));
+        }
+        total
+    }
+
+    pub fn merge_from(&mut self, other: Self) {
+        if !other.overview.is_empty() {
+            self.overview = merge_view_nodes(&self.overview, &other.overview);
+        }
+        if !other.request.is_empty() {
+            self.request = merge_view_nodes(&self.request, &other.request);
+        }
+        if !other.response.is_empty() {
+            self.response = merge_view_nodes(&self.response, &other.response);
+        }
+    }
+}
+
+/// Result produced by invoking an on-demand `Action` script (`onAction(ctx)`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptActionReport {
+    pub script_id: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub view: Vec<PreviewCardNode>,
+    #[serde(default)]
+    pub duration_ms: u64,
 }
 
 /// Validates and normalizes a single `host[/path]` match pattern using `rules.rs` syntax.
@@ -839,5 +898,38 @@ export function onAction(ctx: ActionContext) {
 
         let bad_import = r#"import { Section } from "zniff/hook"; export function inspect() {}"#;
         assert!(transpile_script_tsx(bad_import).is_err());
+    }
+
+    #[test]
+    fn inspect_result_and_action_report_roundtrip_and_merge_slots() {
+        let mut combined = ScriptInspectResult::default();
+        assert!(combined.is_empty());
+        let first = ScriptInspectResult {
+            overview: vec![PreviewCardNode::Divider],
+            request: vec![PreviewCardNode::Divider],
+            response: Vec::new(),
+        };
+        let second = ScriptInspectResult {
+            overview: vec![PreviewCardNode::Divider],
+            request: Vec::new(),
+            response: vec![PreviewCardNode::Divider],
+        };
+        combined.merge_from(first);
+        combined.merge_from(second);
+        assert!(!combined.is_empty());
+        assert_eq!(combined.overview.len(), 1);
+        assert_eq!(combined.request.len(), 1);
+        assert_eq!(combined.response.len(), 1);
+        assert!(combined.estimated_bytes() > 64);
+
+        let report = ScriptActionReport {
+            script_id: "orders".into(),
+            summary: "ok".into(),
+            view: vec![PreviewCardNode::Divider],
+            duration_ms: 12,
+        };
+        let encoded = serde_json::to_string(&report).unwrap();
+        assert!(!encoded.contains("cards"));
+        assert!(encoded.contains("\"scriptId\":\"orders\""));
     }
 }

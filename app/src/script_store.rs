@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use serde::Deserialize;
@@ -15,7 +15,7 @@ use crate::layout_tsx::{CompiledScriptProgram, MAX_LAYOUT_SCRIPT_BYTES};
 use crate::script_spec::{
     ScriptConfig, ScriptEntry, ScriptExports, ScriptInitStatus, ScriptMeta, ScriptRole,
     ScriptSummary, ScriptValidationResult, ZNIFF_SCRIPT_DTS, sanitize_script_file,
-    transpile_script_tsx,
+    sanitize_script_id, transpile_script_tsx,
 };
 use crate::script_worker::{
     ByteBoundedLru, PACKET_MEM_LIMIT_BYTES, WarmLayoutVm, format_js_err, is_circuit_tripped,
@@ -25,6 +25,8 @@ use crate::script_worker::{
 const VALIDATION_TIMEOUT_MS: u64 = 200;
 const METADATA_CACHE_MAX_BYTES: usize = 512 * 1024;
 const METADATA_CACHE_MAX_ENTRIES: usize = 64;
+const COMPILED_CACHE_MAX_BYTES: usize = 1024 * 1024;
+const COMPILED_CACHE_MAX_ENTRIES: usize = 32;
 
 #[derive(Clone)]
 struct CachedScriptMeta {
@@ -36,6 +38,8 @@ struct CachedScriptMeta {
 
 static SCRIPT_META_CACHE: OnceLock<Mutex<ByteBoundedLru<String, CachedScriptMeta>>> =
     OnceLock::new();
+static SCRIPT_COMPILED_CACHE: OnceLock<Mutex<ByteBoundedLru<String, Arc<CompiledScriptProgram>>>> =
+    OnceLock::new();
 
 fn metadata_cache() -> &'static Mutex<ByteBoundedLru<String, CachedScriptMeta>> {
     SCRIPT_META_CACHE.get_or_init(|| {
@@ -46,8 +50,21 @@ fn metadata_cache() -> &'static Mutex<ByteBoundedLru<String, CachedScriptMeta>> 
     })
 }
 
+fn compiled_cache() -> &'static Mutex<ByteBoundedLru<String, Arc<CompiledScriptProgram>>> {
+    SCRIPT_COMPILED_CACHE.get_or_init(|| {
+        Mutex::new(ByteBoundedLru::new(
+            COMPILED_CACHE_MAX_BYTES,
+            COMPILED_CACHE_MAX_ENTRIES,
+        ))
+    })
+}
+
 pub(crate) fn clear_script_metadata_cache() {
     metadata_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    compiled_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
@@ -341,6 +358,160 @@ fn disk_cache_key(path: &Path) -> Option<String> {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     Some(format!("{}:{}:{mtime_nanos}", path.display(), meta.len()))
+}
+
+/// Resolved script target ready for runtime execution.
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedScript {
+    pub circuit_key: String,
+    pub script_id: String,
+    pub script_path: PathBuf,
+    pub meta: ScriptMeta,
+    pub exports: ScriptExports,
+    pub vars: BTreeMap<String, String>,
+}
+
+/// Loads and transpiles a `<data_dir>/scripts/*.tsx|*.ts` file, reusing a bounded compile cache.
+pub(crate) fn load_and_compile_script_cached(
+    path: &Path,
+) -> Result<Arc<CompiledScriptProgram>, String> {
+    let cache_key = disk_cache_key(path);
+    if let Some(key) = cache_key.as_ref()
+        && let Some(hit) = compiled_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned()
+    {
+        return Ok(hit);
+    }
+    let source = read_bounded_script_source(path)?;
+    let arc = Arc::new(transpile_script_tsx(&source)?);
+    if let Some(key) = cache_key {
+        let approx_bytes = key.len().saturating_add(arc.js.len());
+        compiled_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, Arc::clone(&arc), approx_bytes);
+    }
+    Ok(arc)
+}
+
+/// Resolves a single `<data_dir>/scripts/*.tsx|*.ts` script by ID or filename (`@id` / `id.tsx`).
+pub(crate) fn resolve_script_by_id(
+    data_dir: &Path,
+    configured: &[ScriptConfig],
+    id_or_file: &str,
+) -> Result<ResolvedScript, String> {
+    let dir = scripts_dir(data_dir);
+    let trimmed = id_or_file
+        .trim()
+        .strip_prefix('@')
+        .unwrap_or(id_or_file.trim());
+    let clean_id = sanitize_script_id(trimmed)?;
+    let matched = configured
+        .iter()
+        .find(|cfg| cfg.id.eq_ignore_ascii_case(&clean_id));
+    let target_id = matched.map_or(clean_id.as_str(), |cfg| cfg.id.as_str());
+    let file_name = if trimmed.ends_with(".tsx") || trimmed.ends_with(".ts") {
+        sanitize_script_file(trimmed)?
+    } else {
+        resolve_file_for_id(&dir, target_id)
+    };
+    let path = dir.join(&file_name);
+    if !path.is_file() {
+        return Err(format!("script `{target_id}` not found in scripts/"));
+    }
+    let disk = read_and_inspect_disk_script(&path, true, false);
+    if let Some(err) = disk.error {
+        return Err(err);
+    }
+    Ok(ResolvedScript {
+        circuit_key: script_circuit_key(&path),
+        script_id: target_id.to_string(),
+        script_path: path,
+        meta: disk.meta,
+        exports: disk.exports,
+        vars: matched.map(|cfg| cfg.vars.clone()).unwrap_or_default(),
+    })
+}
+
+/// Returns enabled `<data_dir>/scripts` scripts exporting `role` whose `meta.match` matches `(host, path)`.
+/// Performs zero QuickJS VM calls when `scripts/` is missing/empty or entries are disabled.
+pub(crate) fn matching_scripts(
+    data_dir: &Path,
+    configured: &[ScriptConfig],
+    role: ScriptRole,
+    host: &str,
+    path: &str,
+) -> Vec<ResolvedScript> {
+    let dir = scripts_dir(data_dir);
+    let disk_files = scan_disk_script_files(&dir);
+    if disk_files.is_empty() {
+        return Vec::new();
+    }
+
+    let mut seen_ids: Vec<String> = Vec::with_capacity(configured.len());
+    let mut out = Vec::new();
+    let mut push_if_matches = |id: &str, file_name: &str, vars: BTreeMap<String, String>| {
+        let script_path = dir.join(file_name);
+        if !script_path.is_file() {
+            return;
+        }
+        let disk = read_and_inspect_disk_script(&script_path, true, false);
+        if disk.error.is_none()
+            && disk.roles.contains(&role)
+            && disk.meta.matches_location(host, path)
+        {
+            out.push(ResolvedScript {
+                circuit_key: script_circuit_key(&script_path),
+                script_id: id.to_string(),
+                script_path,
+                meta: disk.meta,
+                exports: disk.exports,
+                vars,
+            });
+        }
+    };
+
+    for cfg in configured {
+        seen_ids.push(cfg.id.clone());
+        if !cfg.enabled {
+            continue;
+        }
+        let file_name = resolve_file_for_id(&dir, &cfg.id);
+        push_if_matches(&cfg.id, &file_name, cfg.vars.clone());
+    }
+    for file in disk_files {
+        let id = file
+            .strip_suffix(".tsx")
+            .or_else(|| file.strip_suffix(".ts"))
+            .unwrap_or(&file);
+        if seen_ids.iter().any(|seen| seen.eq_ignore_ascii_case(id)) {
+            continue;
+        }
+        push_if_matches(id, &file, BTreeMap::new());
+    }
+    out
+}
+
+/// Fast-path check for whether live proxy traffic needs body buffering for `onRequest` / `onResponse`.
+pub(crate) fn has_matching_interceptors(
+    data_dir: &Path,
+    configured: &[ScriptConfig],
+    host: &str,
+    path: &str,
+    is_response: bool,
+) -> bool {
+    matching_scripts(data_dir, configured, ScriptRole::Interceptor, host, path)
+        .into_iter()
+        .any(|script| {
+            if is_response {
+                script.exports.on_response
+            } else {
+                script.exports.on_request
+            }
+        })
 }
 
 /// Writes `<data_dir>/scripts/<file_name>`, syncing `zniff-script.d.ts` and clearing circuit/cache.
@@ -643,7 +814,7 @@ mod tests {
         let res = validate_script_source(&starter);
         assert!(res.ok, "{:?}", res.error);
         assert_eq!(res.meta.name.as_deref(), Some("orders"));
-        assert_eq!(res.meta.match_patterns, vec!["*.example.com"]);
+        assert_eq!(res.meta.match_patterns, vec!["*.vicanso.dev"]);
         assert_eq!(res.meta.timeout_ms, Some(80));
         assert_eq!(
             res.roles,
@@ -800,5 +971,102 @@ export function inspect(ctx: InspectContext) {
                 .unwrap();
             assert_eq!(out, r#"["abc-123","application/json",null]"#);
         });
+    }
+
+    #[test]
+    fn matching_scripts_respects_enabled_and_roles_without_waking_vm_on_empty() {
+        let _gate = crate::script_worker::test_gate::write_permit();
+        let dir = TempScriptsDir::new("matching");
+        let init_before = crate::script_worker::vm_init_count();
+        assert!(
+            matching_scripts(
+                &dir.path,
+                &[],
+                ScriptRole::Interceptor,
+                "api.vicanso.dev",
+                "/v1/orders"
+            )
+            .is_empty()
+        );
+        assert!(!has_matching_interceptors(
+            &dir.path,
+            &[],
+            "api.vicanso.dev",
+            "/v1/orders",
+            false
+        ));
+        assert_eq!(crate::script_worker::vm_init_count(), init_before);
+
+        save_script_file(&dir.path, "orders.tsx", &default_script_template("orders")).unwrap();
+        let enabled_cfg = vec![ScriptConfig {
+            id: "orders".into(),
+            enabled: true,
+            vars: BTreeMap::from([("env".into(), "staging".into())]),
+        }];
+        let req_hits = matching_scripts(
+            &dir.path,
+            &enabled_cfg,
+            ScriptRole::Interceptor,
+            "api.vicanso.dev",
+            "/v1/orders",
+        );
+        assert_eq!(req_hits.len(), 1);
+        assert_eq!(
+            req_hits[0].vars.get("env").map(String::as_str),
+            Some("staging")
+        );
+        assert!(has_matching_interceptors(
+            &dir.path,
+            &enabled_cfg,
+            "api.vicanso.dev",
+            "/v1/orders",
+            false
+        ));
+        assert!(!has_matching_interceptors(
+            &dir.path,
+            &enabled_cfg,
+            "api.vicanso.dev",
+            "/v1/orders",
+            true
+        ));
+        assert!(
+            matching_scripts(
+                &dir.path,
+                &enabled_cfg,
+                ScriptRole::Interceptor,
+                "cdn.other.test",
+                "/v1/orders"
+            )
+            .is_empty()
+        );
+
+        let disabled_cfg = vec![ScriptConfig {
+            id: "orders".into(),
+            enabled: false,
+            vars: BTreeMap::new(),
+        }];
+        assert!(
+            matching_scripts(
+                &dir.path,
+                &disabled_cfg,
+                ScriptRole::Interceptor,
+                "api.vicanso.dev",
+                "/v1/orders"
+            )
+            .is_empty()
+        );
+        assert!(
+            matching_scripts(
+                &dir.path,
+                &disabled_cfg,
+                ScriptRole::Inspector,
+                "api.vicanso.dev",
+                "/v1/orders"
+            )
+            .is_empty()
+        );
+        let resolved = resolve_script_by_id(&dir.path, &enabled_cfg, "orders").unwrap();
+        assert_eq!(resolved.script_id, "orders");
+        assert!(load_and_compile_script_cached(&resolved.script_path).is_ok());
     }
 }

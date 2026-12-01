@@ -3,8 +3,8 @@
 
 use rquickjs::{Array, ArrayBuffer, Ctx, Object, Result as JsResult, TypedArray, Value};
 
-use crate::hook_action::{MAX_HOOK_HEADERS, extract_hook_body};
 use crate::hook_codec::{encode_form_pairs, extract_form_entries, parse_query_pairs_str};
+use crate::script_action::{MAX_SCRIPT_HEADERS, extract_script_body};
 use crate::script_worker::format_js_err;
 use crate::session::BODY_CAP;
 
@@ -87,8 +87,8 @@ pub(crate) fn apply_query_mutation<'js>(
 
     let pairs: Vec<(String, String)> = if val.is_array() {
         let arr = Array::from_value(val).map_err(|e| format_js_err(cx, e))?;
-        let mut next = Vec::with_capacity(arr.len().min(MAX_HOOK_HEADERS));
-        for item in arr.iter::<Value<'js>>().take(MAX_HOOK_HEADERS) {
+        let mut next = Vec::with_capacity(arr.len().min(MAX_SCRIPT_HEADERS));
+        for item in arr.iter::<Value<'js>>().take(MAX_SCRIPT_HEADERS) {
             let item = item.map_err(|e| format_js_err(cx, e))?;
             let pair = Array::from_value(item)
                 .map_err(|_| "query entry must be [key, value]".to_string())?;
@@ -111,7 +111,7 @@ pub(crate) fn apply_query_mutation<'js>(
             .into_object()
             .ok_or_else(|| "query must be object or array".to_string())?;
         let mut next = path_query_pairs(before_frag);
-        for prop in obj.props::<String, Value<'js>>().take(MAX_HOOK_HEADERS) {
+        for prop in obj.props::<String, Value<'js>>().take(MAX_SCRIPT_HEADERS) {
             let (k, v) = prop.map_err(|e| format_js_err(cx, e))?;
             if k.is_empty() {
                 continue;
@@ -154,7 +154,7 @@ pub(crate) fn apply_set_headers<'js>(
         .ok_or_else(|| "setHeaders must be an object".to_string())?;
     let mut out = current.to_vec();
     let mut touched_ct = false;
-    for prop in obj.props::<String, Value<'js>>().take(MAX_HOOK_HEADERS) {
+    for prop in obj.props::<String, Value<'js>>().take(MAX_SCRIPT_HEADERS) {
         let (k, v) = prop.map_err(|e| format_js_err(cx, e))?;
         if k.trim().is_empty() {
             continue;
@@ -268,7 +268,7 @@ pub(crate) fn extract_body_or_structured<'js>(
         }));
     }
     if has_body {
-        let (bytes, is_json) = extract_hook_body(cx, body_val, allow_json_obj_in_body)?;
+        let (bytes, is_json) = extract_script_body(cx, body_val, allow_json_obj_in_body)?;
         return Ok(Some(ExtractedHookBody {
             bytes,
             default_content_type: is_json.then_some("application/json; charset=utf-8"),

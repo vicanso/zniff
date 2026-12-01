@@ -1,13 +1,8 @@
 use super::*;
 use crate::layout_spec::{LayoutTarget, LayoutTopology};
-use std::sync::Mutex;
 
-static TEST_LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
-
-fn lock_lifecycle_tests() -> std::sync::MutexGuard<'static, ()> {
-    TEST_LIFECYCLE_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+fn lock_lifecycle_tests() -> test_gate::WritePermit {
+    test_gate::write_permit()
 }
 
 const SAMPLE_TSX: &str = r#"

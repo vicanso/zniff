@@ -1,17 +1,16 @@
-//! Owned hook stage payloads and QuickJS boundary conversion helpers.
+//! Owned hook stage payloads and legacy M2->M3/M4 bridge adapters (delegating
+//! core QuickJS boundary conversions to [`crate::script_action`]).
 
-use rquickjs::{Ctx, FromJs, Object, Result as JsResult, Value};
+use rquickjs::{Ctx, Object, Value};
 
-use crate::hook_codec_crypto::extract_bytes_arg;
-use crate::hook_params::{
-    ExtractedHookBody, apply_query_mutation, apply_set_headers, ensure_default_content_type,
-    extract_body_or_structured,
-};
+use crate::hook_params::extract_body_or_structured;
 use crate::hook_spec::{PreviewCardNode, validate_preview_cards};
-use crate::script_worker::{PACKET_MAX_OUTPUT_BYTES, format_js_err};
-use crate::session::BODY_CAP;
-
-pub(crate) const MAX_HOOK_HEADERS: usize = 512;
+pub(crate) use crate::script_action::headers_to_js;
+use crate::script_action::{
+    clean_nonempty, optional_str_prop, parse_request_mutation_core, parse_response_mutation_core,
+    parse_short_circuit_core, parse_view_prop,
+};
+use crate::script_worker::format_js_err;
 
 #[derive(Debug, Clone)]
 pub(crate) struct HookRequestInputOwned {
@@ -107,143 +106,6 @@ pub(crate) struct ScriptRunReport {
     pub duration_ms: u64,
 }
 
-pub(crate) fn headers_to_js<'js>(
-    cx: &Ctx<'js>,
-    headers: &[(String, String)],
-) -> JsResult<rquickjs::Array<'js>> {
-    let arr = rquickjs::Array::new(cx.clone())?;
-    for (idx, (k, v)) in headers.iter().enumerate() {
-        let pair = rquickjs::Array::new(cx.clone())?;
-        pair.set(0, k.as_str())?;
-        pair.set(1, v.as_str())?;
-        arr.set(idx, pair)?;
-    }
-    Ok(arr)
-}
-
-pub(crate) fn js_to_headers<'js>(
-    cx: &Ctx<'js>,
-    val: Value<'js>,
-) -> Result<Vec<(String, String)>, String> {
-    if val.is_array() {
-        let arr = rquickjs::Array::from_value(val).map_err(|e| format_js_err(cx, e))?;
-        let mut out = Vec::with_capacity(arr.len().min(MAX_HOOK_HEADERS));
-        for item in arr.iter::<Value<'js>>().take(MAX_HOOK_HEADERS) {
-            let item = item.map_err(|e| format_js_err(cx, e))?;
-            let pair = rquickjs::Array::from_value(item)
-                .map_err(|_| "header entry must be [name, value]".to_string())?;
-            let name = pair
-                .get::<String>(0)
-                .map_err(|_| "header name must be string".to_string())?;
-            let value = pair
-                .get::<String>(1)
-                .map_err(|_| "header value must be string".to_string())?;
-            if !name.trim().is_empty() {
-                out.push((name, value));
-            }
-        }
-        return Ok(out);
-    }
-    if let Some(obj) = val.as_object() {
-        let mut out = Vec::new();
-        for prop in obj.props::<String, Value<'js>>().take(MAX_HOOK_HEADERS) {
-            let (name, v) = prop.map_err(|e| format_js_err(cx, e))?;
-            if v.is_null() || v.is_undefined() {
-                continue;
-            }
-            let text = if let Some(s) = v.as_string() {
-                s.to_string().map_err(|e| format_js_err(cx, e))?
-            } else {
-                String::from_js(cx, v).map_err(|e| format_js_err(cx, e))?
-            };
-            if !name.trim().is_empty() {
-                out.push((name, text));
-            }
-        }
-        return Ok(out);
-    }
-    Err("headers must be [[name, value]] array or object".to_string())
-}
-
-pub(crate) fn extract_hook_body<'js>(
-    cx: &Ctx<'js>,
-    val: Value<'js>,
-    allow_json_obj: bool,
-) -> Result<(Vec<u8>, bool), String> {
-    if let Some(s) = val.as_string() {
-        let text = s.to_string().map_err(|e| format_js_err(cx, e))?;
-        if text.len() > BODY_CAP {
-            return Err("hook body exceeds 1 MB limit".to_string());
-        }
-        return Ok((text.into_bytes(), false));
-    }
-    if val.is_object() {
-        if let Ok(bytes) = extract_bytes_arg(cx, val.clone()) {
-            if bytes.len() > BODY_CAP {
-                return Err("hook binary body exceeds 1 MB limit".to_string());
-            }
-            return Ok((bytes, false));
-        }
-        if allow_json_obj {
-            let json = cx
-                .json_stringify(val)
-                .map_err(|e| format_js_err(cx, e))?
-                .map(|s| s.to_string())
-                .transpose()
-                .map_err(|e| format_js_err(cx, e))?
-                .ok_or_else(|| "cannot JSON-serialize hook body".to_string())?;
-            if json.len() > BODY_CAP {
-                return Err("hook JSON body exceeds 1 MB limit".to_string());
-            }
-            return Ok((json.into_bytes(), true));
-        }
-    }
-    Err("hook body must be Uint8Array, ArrayBuffer, or string".to_string())
-}
-
-fn optional_str_prop<'js>(
-    cx: &Ctx<'js>,
-    obj: &Object<'js>,
-    key: &str,
-) -> Result<Option<String>, String> {
-    let val: Value<'js> = obj.get(key).map_err(|e| format_js_err(cx, e))?;
-    if val.is_undefined() || val.is_null() {
-        return Ok(None);
-    }
-    let s = String::from_js(cx, val).map_err(|e| format_js_err(cx, e))?;
-    Ok(Some(s))
-}
-
-fn parse_view_prop<'js>(
-    cx: &Ctx<'js>,
-    obj: &Object<'js>,
-    key: &str,
-) -> Result<Vec<PreviewCardNode>, String> {
-    let val: Value<'js> = obj.get(key).map_err(|e| format_js_err(cx, e))?;
-    if val.is_undefined() || val.is_null() {
-        return Ok(Vec::new());
-    }
-    let Some(json_str) = cx
-        .json_stringify(val)
-        .map_err(|e| format_js_err(cx, e))?
-        .map(|s| s.to_string())
-        .transpose()
-        .map_err(|e| format_js_err(cx, e))?
-    else {
-        return Ok(Vec::new());
-    };
-    if json_str.len() > PACKET_MAX_OUTPUT_BYTES {
-        return Err("hook preview cards exceed IR size budget".to_string());
-    }
-    if json_str.trim_start().starts_with('[') {
-        serde_json::from_str(&json_str).map_err(|e| format!("invalid preview cards IR: {e}"))
-    } else {
-        Ok(vec![
-            serde_json::from_str(&json_str).map_err(|e| format!("invalid preview card IR: {e}"))?,
-        ])
-    }
-}
-
 fn parse_preview_cards<'js>(
     cx: &Ctx<'js>,
     obj: &Object<'js>,
@@ -258,52 +120,6 @@ fn parse_preview_cards<'js>(
         validate_preview_cards(&nodes)?;
     }
     Ok(nodes)
-}
-
-fn resolve_headers_update<'js>(
-    cx: &Ctx<'js>,
-    obj: &Object<'js>,
-    base_headers: &[(String, String)],
-    structured: Option<&ExtractedHookBody>,
-) -> Result<Option<Vec<(String, String)>>, String> {
-    let hdr_val: Value<'js> = obj.get("headers").map_err(|e| format_js_err(cx, e))?;
-    let has_headers = !hdr_val.is_undefined() && !hdr_val.is_null();
-    let mut next = if has_headers {
-        js_to_headers(cx, hdr_val)?
-    } else {
-        base_headers.to_vec()
-    };
-    let explicit_hdr_ct = has_headers
-        && next
-            .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
-
-    let set_val: Value<'js> = obj.get("setHeaders").map_err(|e| format_js_err(cx, e))?;
-    let has_set_headers = !set_val.is_undefined() && !set_val.is_null();
-    let explicit_set_ct = if has_set_headers {
-        let (patched, touched_ct) = apply_set_headers(cx, &next, set_val)?;
-        next = patched;
-        touched_ct
-    } else {
-        false
-    };
-
-    if let Some(ExtractedHookBody {
-        default_content_type: Some(ct),
-        expected_ct_prefix: Some(prefix),
-        ..
-    }) = structured
-        && !explicit_hdr_ct
-        && !explicit_set_ct
-    {
-        ensure_default_content_type(&mut next, ct, prefix);
-    }
-
-    if has_headers || (has_set_headers && next != base_headers) || next != base_headers {
-        Ok(Some(next))
-    } else {
-        Ok(None)
-    }
 }
 
 pub(crate) fn parse_request_action<'js>(
@@ -323,56 +139,26 @@ pub(crate) fn parse_request_action<'js>(
     };
     let comment = optional_str_prop(cx, &obj, "comment")?.and_then(clean_nonempty);
     let view = parse_preview_cards(cx, &obj)?;
-    let rw_val: Value<'js> = obj.get("respondWith").map_err(|e| format_js_err(cx, e))?;
-    if !rw_val.is_undefined() && !rw_val.is_null() {
-        let Some(rw) = rw_val.into_object() else {
-            return Err("respondWith must be an object".to_string());
-        };
-        let status_opt: Option<u32> = rw.get("status").ok();
-        let status = status_opt
-            .and_then(|s| u16::try_from(s).ok())
-            .filter(|s| (100..600).contains(s))
-            .ok_or_else(|| "respondWith.status must be 100..599".to_string())?;
-        let extracted = extract_body_or_structured(cx, &rw, true)?;
-        let headers = resolve_headers_update(cx, &rw, &[], extracted.as_ref())?.unwrap_or_default();
-        let body = extracted.map_or_else(Vec::new, |b| b.bytes);
-        let res_view = parse_preview_cards(cx, &rw)?;
+    if let Some(sc) = parse_short_circuit_core(cx, &obj)? {
+        let res_view = parse_preview_cards(cx, &sc.rw_obj)?;
         return Ok(ScriptRequestAction::RespondWith {
-            status,
-            headers,
-            body,
+            status: sc.status,
+            headers: sc.headers,
+            body: sc.body,
             comment,
             view,
             res_view,
         });
     }
-
-    let method = optional_str_prop(cx, &obj, "method")?.and_then(|m| {
-        let trimmed = m.trim().to_ascii_uppercase();
-        (!trimmed.is_empty()).then_some(trimmed)
-    });
-    let mut next_path = optional_str_prop(cx, &obj, "path")?.filter(|p| p.starts_with('/'));
-    let query_val: Value<'js> = obj.get("query").map_err(|e| format_js_err(cx, e))?;
-    if !query_val.is_undefined() && !query_val.is_null() {
-        let base = next_path.as_deref().unwrap_or(input_path);
-        let patched = apply_query_mutation(cx, base, query_val)?;
-        if patched != input_path {
-            next_path = Some(patched);
-        }
-    }
-
-    let extracted = extract_body_or_structured(cx, &obj, false)?;
-    let headers = resolve_headers_update(cx, &obj, input_headers, extracted.as_ref())?;
-    let body = extracted.map(|b| b.bytes);
-
-    if method.is_none() && next_path.is_none() && headers.is_none() && body.is_none() {
+    let m = parse_request_mutation_core(cx, &obj, input_path, input_headers)?;
+    if m.method.is_none() && m.path.is_none() && m.headers.is_none() && m.body.is_none() {
         Ok(ScriptRequestAction::Pass { comment, view })
     } else {
         Ok(ScriptRequestAction::Mutate {
-            method,
-            path: next_path,
-            headers,
-            body,
+            method: m.method,
+            path: m.path,
+            headers: m.headers,
+            body: m.body,
             comment,
             view,
         })
@@ -396,26 +182,13 @@ pub(crate) fn parse_response_action<'js>(
     let Some(obj) = val.into_object() else {
         return Err("onResponse must return an object or void".to_string());
     };
-    let status_val: Value<'js> = obj.get("status").map_err(|e| format_js_err(cx, e))?;
-    let status = if status_val.is_undefined() || status_val.is_null() {
-        None
-    } else {
-        let code = u32::from_js(cx, status_val).map_err(|e| format_js_err(cx, e))?;
-        let parsed = u16::try_from(code)
-            .ok()
-            .filter(|s| (100..600).contains(s))
-            .ok_or_else(|| "response status must be 100..599".to_string())?;
-        Some(parsed)
-    };
-    let extracted = extract_body_or_structured(cx, &obj, false)?;
-    let headers = resolve_headers_update(cx, &obj, input_headers, extracted.as_ref())?;
-    let body = extracted.map(|b| b.bytes);
+    let m = parse_response_mutation_core(cx, &obj, input_headers)?;
     let comment = optional_str_prop(cx, &obj, "comment")?.and_then(clean_nonempty);
     let view = parse_preview_cards(cx, &obj)?;
     Ok(ScriptResponseAction {
-        status,
-        headers,
-        body,
+        status: m.status,
+        headers: m.headers,
+        body: m.body,
         comment,
         view,
     })
@@ -509,9 +282,4 @@ pub(crate) fn parse_run_report<'js>(
         cards,
         duration_ms,
     })
-}
-
-fn clean_nonempty(s: String) -> Option<String> {
-    let t = s.trim();
-    (!t.is_empty()).then(|| t.to_string())
 }

@@ -23,7 +23,7 @@ import {{ Section, Badge, KeyValue }} from "zniff/script";
 
 export const meta: ScriptMeta = {{
   name: {escaped},
-  match: "*.example.com",
+  match: "*.vicanso.dev",
   timeoutMs: 80,
 }};
 

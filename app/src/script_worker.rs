@@ -956,12 +956,91 @@ pub(crate) fn take_draft_layout_result() -> Option<DraftEvalResult> {
         .take()
 }
 
+#[cfg(test)]
+pub(crate) mod test_gate {
+    use std::sync::{Condvar, Mutex, OnceLock};
+    use std::thread::ThreadId;
+
+    struct GateState {
+        readers: usize,
+        writer: Option<ThreadId>,
+    }
+
+    static GATE: OnceLock<(Mutex<GateState>, Condvar)> = OnceLock::new();
+
+    fn gate() -> &'static (Mutex<GateState>, Condvar) {
+        GATE.get_or_init(|| {
+            (
+                Mutex::new(GateState {
+                    readers: 0,
+                    writer: None,
+                }),
+                Condvar::new(),
+            )
+        })
+    }
+
+    pub(crate) struct ReadPermit(bool);
+
+    impl Drop for ReadPermit {
+        fn drop(&mut self) {
+            if !self.0 {
+                return;
+            }
+            let (m, cv) = gate();
+            let mut st = m.lock().unwrap_or_else(|e| e.into_inner());
+            st.readers = st.readers.saturating_sub(1);
+            if st.readers == 0 {
+                cv.notify_all();
+            }
+        }
+    }
+
+    pub(crate) fn read_permit() -> ReadPermit {
+        let me = std::thread::current().id();
+        let (m, cv) = gate();
+        let mut st = m.lock().unwrap_or_else(|e| e.into_inner());
+        if st.writer == Some(me) {
+            return ReadPermit(false);
+        }
+        while st.writer.is_some() {
+            st = cv.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+        st.readers += 1;
+        ReadPermit(true)
+    }
+
+    pub(crate) struct WritePermit;
+
+    impl Drop for WritePermit {
+        fn drop(&mut self) {
+            let (m, cv) = gate();
+            let mut st = m.lock().unwrap_or_else(|e| e.into_inner());
+            st.writer = None;
+            cv.notify_all();
+        }
+    }
+
+    pub(crate) fn write_permit() -> WritePermit {
+        let me = std::thread::current().id();
+        let (m, cv) = gate();
+        let mut st = m.lock().unwrap_or_else(|e| e.into_inner());
+        while st.writer.is_some() || st.readers > 0 {
+            st = cv.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+        st.writer = Some(me);
+        WritePermit
+    }
+}
+
 /// Evaluates a layout script via the lazy background worker, returning the full report.
 pub fn eval_layout_report_blocking(
     script_id: Option<&str>,
     source: &str,
     ctx: LayoutContext,
 ) -> LayoutEvalReport {
+    #[cfg(test)]
+    let _permit = test_gate::read_permit();
     if let Some(id) = script_id.map(str::trim).filter(|id| !id.is_empty())
         && is_circuit_tripped(id)
     {
@@ -1023,6 +1102,8 @@ pub async fn eval_layout_async(
     source: String,
     ctx: LayoutContext,
 ) -> Result<LayoutSpec, String> {
+    #[cfg(test)]
+    let _permit = test_gate::read_permit();
     if let Some(id) = script_id
         .as_deref()
         .map(str::trim)
@@ -1070,6 +1151,8 @@ where
         + 'static,
     R: Send + 'static,
 {
+    #[cfg(test)]
+    let _permit = test_gate::read_permit();
     let tx = ensure_worker_sender()?;
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
     let cmd = WorkerCmd::CustomJob(Box::new(move |vm, cache| {
@@ -1097,6 +1180,8 @@ where
         + 'static,
     R: Send + 'static,
 {
+    #[cfg(test)]
+    let _permit = test_gate::read_permit();
     let tx = ensure_worker_sender()?;
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
     let cmd = WorkerCmd::CustomJob(Box::new(move |vm, cache| {
