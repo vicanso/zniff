@@ -96,23 +96,23 @@ pub(crate) fn extra_tool_schemas() -> Vec<Value> {
             }
         }),
         json!({
-            "name": "list_script_hooks",
-            "description": "List configured [[script_hooks]] entries and <data_dir>/hooks/*.tsx|*.ts scripts (also initializes zniff-hook.d.ts TypeScript definitions) along with stage bindings and circuit-breaker states.",
+            "name": "list_scripts",
+            "description": "List configured [[scripts]] entries and <data_dir>/scripts/*.tsx|*.ts scripts (syncing zniff-script.d.ts without altering legacy <data_dir>/hooks/) along with inferred roles (interceptor, inspector, action), declarative meta (name, match, timeout_ms), and circuit-breaker states.",
             "inputSchema": {
                 "type": "object",
                 "properties": {}
             }
         }),
         json!({
-            "name": "run_script_hook",
-            "description": "Execute an <data_dir>/hooks/*.tsx script's `onRun(ctx)` entrypoint on captured flows using `$.flows.*` / `$.codec.*` / `$.crypto.*` (`$` alias of `zniff`).",
+            "name": "run_script",
+            "description": "Execute an <data_dir>/scripts/*.tsx|*.ts Action script's exported `onAction(ctx)` function on captured flows using `zniff.flows.*` / `zniff.codec.*` / `zniff.crypto.*` (`$` alias of `zniff`). Refuses scripts that do not export `onAction`.",
             "inputSchema": {
                 "type": "object",
                 "required": ["id"],
                 "properties": {
                     "id": {
                         "type": "string",
-                        "description": "Configured hook ID or filename in <data_dir>/hooks/ (with or without leading `@`)."
+                        "description": "Script ID or filename in <data_dir>/scripts/ (with or without leading `@`)."
                     },
                     "filter": {
                         "type": "string",
@@ -121,6 +121,16 @@ pub(crate) fn extra_tool_schemas() -> Vec<Value> {
                     "selected_id": {
                         "type": "integer",
                         "description": "Optional focused flow ID passed as `ctx.selectedId`."
+                    },
+                    "flow_ids": {
+                        "type": "array",
+                        "items": { "type": "integer" },
+                        "description": "Optional target flow ID list passed as `ctx.flowIds` (defaults `ctx.selectedId` to the first ID when `selected_id` is omitted)."
+                    },
+                    "vars": {
+                        "type": "object",
+                        "additionalProperties": { "type": "string" },
+                        "description": "Optional string key-value overrides merged into `ctx.vars` for this run."
                     }
                 }
             }
@@ -698,18 +708,40 @@ pub(crate) fn format_body_preview(
     obj
 }
 
-pub(crate) fn tool_list_script_hooks(hub: &Hub) -> Value {
+pub(crate) fn tool_list_scripts(hub: &Hub) -> Value {
     let data_dir = hub.ca.dir();
-    let dts_error = crate::hook_runtime::ensure_hook_types(data_dir)
+    let dts_error = crate::script_store::ensure_script_types(data_dir)
         .err()
         .map(|err| err.to_string());
-    let configured = hub.script_hooks();
-    let hooks = crate::hook_runtime::list_script_hooks(data_dir, &configured);
+    let init_status = crate::script_store::inspect_script_init_status(data_dir);
+    let configured = hub.scripts();
+    let summaries = crate::script_store::list_script_summaries(data_dir, &configured);
+    let scripts: Vec<Value> = summaries
+        .into_iter()
+        .map(|s| {
+            json!({
+                "id": s.id,
+                "name": s.meta.name.clone().unwrap_or_else(|| s.id.clone()),
+                "file_name": s.file_name,
+                "configured": s.configured,
+                "enabled": s.enabled,
+                "has_file": s.has_file,
+                "roles": s.roles,
+                "exports": s.exports,
+                "match": s.meta.match_patterns,
+                "timeout_ms": s.meta.timeout_ms,
+                "circuit_tripped": s.circuit_tripped,
+                "meta_error": s.meta_error,
+            })
+        })
+        .collect();
+    let scripts_dir = crate::script_store::scripts_dir(data_dir);
     let mut out = json!({
-        "hooks_dir": crate::hook_runtime::hooks_dir(data_dir).display().to_string(),
-        "dts_file": crate::hook_runtime::hooks_dir(data_dir).join("zniff-hook.d.ts").display().to_string(),
-        "count": hooks.len(),
-        "hooks": hooks,
+        "scripts_dir": scripts_dir.display().to_string(),
+        "dts_file": scripts_dir.join("zniff-script.d.ts").display().to_string(),
+        "legacy_hooks_present": init_status.legacy_hooks_present,
+        "count": scripts.len(),
+        "scripts": scripts,
     });
     if let Some(err) = dts_error {
         out["warning"] = json!(err);
@@ -717,7 +749,7 @@ pub(crate) fn tool_list_script_hooks(hub: &Hub) -> Value {
     tool_json(&out)
 }
 
-pub(crate) async fn tool_run_script_hook(hub: Arc<Hub>, args: &Value) -> Value {
+pub(crate) async fn tool_run_script(hub: Arc<Hub>, args: &Value) -> Value {
     let Some(id) = args
         .get("id")
         .and_then(Value::as_str)
@@ -728,23 +760,34 @@ pub(crate) async fn tool_run_script_hook(hub: Arc<Hub>, args: &Value) -> Value {
     };
     let filter = args.get("filter").and_then(Value::as_str).unwrap_or("");
     let selected_id = args.get("selected_id").and_then(Value::as_u64);
-    let configured = hub.script_hooks();
-    match crate::hook_runtime::eval_run_hook_async(
+    let flow_ids = match crate::script_spec::parse_flow_ids_json(args.get("flow_ids")) {
+        Ok(ids) => ids,
+        Err(err) => return tool_error(err),
+    };
+    let vars = match crate::script_spec::parse_script_vars_json(args.get("vars")) {
+        Ok(v) => v,
+        Err(err) => return tool_error(err),
+    };
+    let configured = hub.scripts();
+    match crate::script_runtime::eval_action_script_with_opts_async(
         hub.ca.dir(),
         &configured,
         hub.hook_session_host(),
         id,
-        filter,
-        selected_id,
+        crate::script_runtime::ScriptActionRunOpts {
+            filter,
+            selected_id,
+            vars: vars.as_ref(),
+            flow_ids: flow_ids.as_deref(),
+        },
     )
     .await
     {
         Ok(report) => tool_json(&json!({
             "ok": true,
-            "id": report.hook_id,
+            "script_id": report.script_id,
             "summary": report.summary,
-            "view": report.cards,
-            "cards": report.cards,
+            "view": report.view,
             "duration_ms": report.duration_ms,
         })),
         Err(err) => tool_error(err),

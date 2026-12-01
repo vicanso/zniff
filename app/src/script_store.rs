@@ -162,19 +162,8 @@ pub fn inspect_script_init_status(data_dir: &Path) -> ScriptInitStatus {
 /// Lists configured `[[scripts]]` merged with discovered `<data_dir>/scripts/*.tsx|*.ts`.
 pub fn list_script_summaries(data_dir: &Path, configured: &[ScriptConfig]) -> Vec<ScriptSummary> {
     collect_script_records(data_dir, configured, false)
-        .into_iter()
-        .map(|entry| ScriptSummary {
-            id: entry.id,
-            file_name: entry.file_name,
-            configured: entry.configured,
-            enabled: entry.enabled,
-            has_file: entry.has_file,
-            meta: entry.meta,
-            roles: entry.roles,
-            exports: entry.exports,
-            circuit_tripped: entry.circuit_tripped,
-            meta_error: entry.meta_error,
-        })
+        .iter()
+        .map(ScriptEntry::to_summary)
         .collect()
 }
 

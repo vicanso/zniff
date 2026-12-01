@@ -23,7 +23,7 @@ use crate::script_action::{
 };
 use crate::script_spec::{
     DEFAULT_OFFLINE_SCRIPT_TIMEOUT_MS, DEFAULT_SCRIPT_TIMEOUT_MS, ScriptActionReport, ScriptConfig,
-    ScriptInspectResult, ScriptRole,
+    ScriptInspectResult, ScriptRole, sanitize_script_vars_map,
 };
 use crate::script_store::{
     ResolvedScript, load_and_compile_script_cached, matching_scripts, resolve_script_by_id,
@@ -561,11 +561,21 @@ pub(crate) async fn run_response_interceptors(
     state
 }
 
+/// Optional parameters passed to an on-demand `onAction(ctx)` execution.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ScriptActionRunOpts<'a> {
+    pub filter: &'a str,
+    pub selected_id: Option<u64>,
+    pub vars: Option<&'a BTreeMap<String, String>>,
+    pub flow_ids: Option<&'a [u64]>,
+}
+
 struct ActionJobArgs {
     host: HookSessionHost,
     resolved: ResolvedScript,
     filter: String,
     selected_id: Option<u64>,
+    flow_ids: Option<Vec<u64>>,
     timeout_ms: u64,
 }
 
@@ -574,24 +584,37 @@ fn prepare_action_job(
     configured: &[ScriptConfig],
     host: HookSessionHost,
     id_or_file: &str,
-    filter: &str,
-    selected_id: Option<u64>,
+    opts: ScriptActionRunOpts<'_>,
 ) -> Result<ActionJobArgs, String> {
-    let resolved = resolve_script_by_id(data_dir, configured, id_or_file)?;
+    let mut resolved = resolve_script_by_id(data_dir, configured, id_or_file)?;
     if !resolved.exports.on_action {
         return Err(format!(
-            "script `{}` does not export `onAction`",
+            "script `{}` does not export `onAction` (only Interceptor/Inspector roles found)",
             resolved.script_id
         ));
     }
+    if let Some(extra_vars) = opts.vars {
+        for (k, v) in extra_vars {
+            resolved.vars.insert(k.clone(), v.clone());
+        }
+        resolved.vars = sanitize_script_vars_map(resolved.vars);
+    }
+    let flow_ids = opts
+        .flow_ids
+        .filter(|ids| !ids.is_empty())
+        .map(|ids| ids.to_vec());
+    let selected_id = opts
+        .selected_id
+        .or_else(|| flow_ids.as_ref().and_then(|ids| ids.first().copied()));
     let timeout_ms = resolved
         .meta
         .effective_timeout_ms(DEFAULT_OFFLINE_SCRIPT_TIMEOUT_MS);
     Ok(ActionJobArgs {
         host,
         resolved,
-        filter: filter.to_string(),
+        filter: opts.filter.to_string(),
         selected_id,
+        flow_ids,
         timeout_ms,
     })
 }
@@ -618,6 +641,10 @@ fn execute_action_job(
                     |_, obj| {
                         obj.set("filter", args.filter.as_str())?;
                         obj.set("selectedId", args.selected_id.map(|id| id as f64))?;
+                        if let Some(flow_ids) = args.flow_ids.as_ref() {
+                            let js_ids: Vec<f64> = flow_ids.iter().map(|&id| id as f64).collect();
+                            obj.set("flowIds", js_ids)?;
+                        }
                         Ok(())
                     },
                     |cx, val| parse_script_action_report(cx, val, script_id.clone(), 0),
@@ -627,6 +654,19 @@ fn execute_action_job(
     )?;
     report.duration_ms = started.elapsed().as_millis() as u64;
     Ok(report)
+}
+
+/// Evaluates an `Action` script's `onAction(ctx)` export asynchronously with optional overrides.
+pub(crate) async fn eval_action_script_with_opts_async(
+    data_dir: &Path,
+    configured: &[ScriptConfig],
+    host: HookSessionHost,
+    id_or_file: &str,
+    opts: ScriptActionRunOpts<'_>,
+) -> Result<ScriptActionReport, String> {
+    let args = prepare_action_job(data_dir, configured, host, id_or_file, opts)?;
+    let wait_ms = args.timeout_ms;
+    run_vm_task_async(wait_ms, move |vm_slot, _| execute_action_job(vm_slot, args)).await
 }
 
 /// Evaluates an `Action` script's `onAction(ctx)` export asynchronously without blocking Tokio.
@@ -639,9 +679,19 @@ pub(crate) async fn eval_action_script_async(
     filter: &str,
     selected_id: Option<u64>,
 ) -> Result<ScriptActionReport, String> {
-    let args = prepare_action_job(data_dir, configured, host, id_or_file, filter, selected_id)?;
-    let wait_ms = args.timeout_ms;
-    run_vm_task_async(wait_ms, move |vm_slot, _| execute_action_job(vm_slot, args)).await
+    eval_action_script_with_opts_async(
+        data_dir,
+        configured,
+        host,
+        id_or_file,
+        ScriptActionRunOpts {
+            filter,
+            selected_id,
+            vars: None,
+            flow_ids: None,
+        },
+    )
+    .await
 }
 
 /// Synchronous wrapper around `onAction(ctx)` for desktop UI command/action threads.
@@ -654,7 +704,18 @@ pub(crate) fn eval_action_script_blocking(
     filter: &str,
     selected_id: Option<u64>,
 ) -> Result<ScriptActionReport, String> {
-    let args = prepare_action_job(data_dir, configured, host, id_or_file, filter, selected_id)?;
+    let args = prepare_action_job(
+        data_dir,
+        configured,
+        host,
+        id_or_file,
+        ScriptActionRunOpts {
+            filter,
+            selected_id,
+            vars: None,
+            flow_ids: None,
+        },
+    )?;
     let wait_ms = args.timeout_ms;
     run_vm_task_blocking(wait_ms, move |vm_slot, _| execute_action_job(vm_slot, args))
 }

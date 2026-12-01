@@ -241,6 +241,7 @@ export interface InspectResult {
 export interface ActionContext {
   readonly filter: string;
   readonly selectedId: number | null;
+  readonly flowIds?: readonly number[];
   readonly vars: Readonly<Record<string, string>>;
 }
 

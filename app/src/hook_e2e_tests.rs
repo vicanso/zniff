@@ -13,7 +13,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::ca::Ca;
-use crate::hook_spec::{HookStage, ScriptHookConfig};
 use crate::mcp;
 use crate::proxy::{self, Hub};
 use crate::script_spec::{ScriptConfig, ScriptInspectLookup};
@@ -273,36 +272,61 @@ export function onResponse(ctx) {
 }
 
 #[tokio::test]
-async fn mcp_list_and_run_script_hooks_annotates_flows() {
+async fn mcp_list_and_run_scripts_annotates_flows() {
+    let _gate = crate::script_worker::test_gate::read_permit();
     let dir = ScratchDir::new("mcp");
     let ca = Arc::new(Ca::open(&dir.path).unwrap());
     let hub = Arc::new(Hub::new(ca).unwrap());
 
-    let hooks_dir = dir.path.join("hooks");
-    std::fs::create_dir_all(&hooks_dir).unwrap();
-    std::fs::write(
-        hooks_dir.join("audit.tsx"),
+    // Leave legacy hooks/ untouched to confirm legacy_hooks_present detection.
+    let legacy_dir = dir.path.join("hooks");
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+    std::fs::write(legacy_dir.join("legacy.tsx"), "// legacy").unwrap();
+
+    save_script_file(
+        &dir.path,
+        "audit.tsx",
         r#"
-export function onRun(ctx) {
+import type { ActionContext, ScriptMeta } from "zniff/script";
+import { Section, Badge, KeyValue } from "zniff/script";
+
+export const meta: ScriptMeta = {
+  name: "Audit API",
+  match: "api.vicanso.dev/v1",
+  timeoutMs: 500,
+};
+
+export function onAction(ctx: ActionContext) {
   const ids = zniff.flows.ids(ctx.filter);
   for (const id of ids) {
-    zniff.flows.setComment(id, "mcp-audited");
+    zniff.flows.setComment(id, `mcp-audited:${ctx.vars.tag ?? "default"}`);
   }
   return {
     summary: `audited ${ids.length}`,
-    cards: <Section title="MCP Audit"><Badge tone="ok">{String(ids.length)}</Badge></Section>,
+    view: (
+      <Section title="MCP Audit">
+        <Badge tone="ok">{String(ids.length)}</Badge>
+        <KeyValue label="First" value={String(ctx.flowIds?.[0] ?? ctx.selectedId ?? 0)} />
+      </Section>
+    ),
   };
 }
 "#,
     )
     .unwrap();
-    hub.set_script_hooks(&[ScriptHookConfig {
+    save_script_file(
+        &dir.path,
+        "passive-only.tsx",
+        r#"
+export const meta = { name: "Passive", match: "*.vicanso.dev" };
+export function inspect() { return {}; }
+"#,
+    )
+    .unwrap();
+    hub.set_scripts(&[ScriptConfig {
         id: "audit".into(),
-        name: "Audit API".into(),
-        script: "audit.tsx".into(),
-        stages: vec![HookStage::Run],
-        timeout_ms: 500,
-        vars: BTreeMap::new(),
+        enabled: true,
+        vars: BTreeMap::from([("tag".into(), "init".into())]),
     }]);
 
     let flow_id = hub.open(crate::session::FlowDraft {
@@ -319,7 +343,7 @@ export function onRun(ctx) {
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
-        "params": { "name": "list_script_hooks", "arguments": {} }
+        "params": { "name": "list_scripts", "arguments": {} }
     }))
     .unwrap();
     let list_raw = mcp::handle_http_jsonrpc(Arc::clone(&hub), &list_req)
@@ -328,17 +352,37 @@ export function onRun(ctx) {
     let list_json: Value = serde_json::from_slice(&list_raw).unwrap();
     let list_text = list_json["result"]["content"][0]["text"].as_str().unwrap();
     let list_payload: Value = serde_json::from_str(list_text).unwrap();
-    assert_eq!(list_payload["count"], 1);
-    assert_eq!(list_payload["hooks"][0]["id"], "audit");
-    assert!(hooks_dir.join("zniff-hook.d.ts").is_file());
+    assert_eq!(list_payload["count"], 2);
+    assert_eq!(list_payload["legacy_hooks_present"], true);
+    assert!(
+        list_payload["dts_file"]
+            .as_str()
+            .unwrap()
+            .ends_with("zniff-script.d.ts")
+    );
+    assert_eq!(list_payload["scripts"][0]["id"], "audit");
+    assert_eq!(list_payload["scripts"][0]["name"], "Audit API");
+    assert_eq!(list_payload["scripts"][0]["roles"], json!(["action"]));
+    assert_eq!(
+        list_payload["scripts"][0]["match"],
+        json!(["api.vicanso.dev/v1"])
+    );
+    assert_eq!(list_payload["scripts"][0]["timeout_ms"], 500);
+    assert!(dir.path.join("scripts/zniff-script.d.ts").is_file());
+    assert!(legacy_dir.join("legacy.tsx").is_file());
 
     let run_bytes = serde_json::to_vec(&json!({
         "jsonrpc": "2.0",
         "id": 2,
         "method": "tools/call",
         "params": {
-            "name": "run_script_hook",
-            "arguments": { "id": "audit", "filter": "host:api.vicanso.dev" }
+            "name": "run_script",
+            "arguments": {
+                "id": "audit",
+                "filter": "host:api.vicanso.dev",
+                "flow_ids": [flow_id],
+                "vars": { "tag": "live" }
+            }
         }
     }))
     .unwrap();
@@ -349,12 +393,37 @@ export function onRun(ctx) {
     let run_text = run_json["result"]["content"][0]["text"].as_str().unwrap();
     let run_payload: Value = serde_json::from_str(run_text).unwrap();
     assert_eq!(run_payload["ok"], true);
+    assert_eq!(run_payload["script_id"], "audit");
     assert_eq!(run_payload["summary"], "audited 1");
-    assert_eq!(run_payload["cards"][0]["title"], "MCP Audit");
+    assert_eq!(run_payload["view"][0]["title"], "MCP Audit");
+    assert!(run_payload.get("cards").is_none());
 
     hub.with_session(|s| {
-        assert_eq!(s.get(flow_id).unwrap().comment, "mcp-audited");
+        assert_eq!(s.get(flow_id).unwrap().comment, "mcp-audited:live");
     });
+
+    // Running a non-Action script returns an explicit error.
+    let err_bytes = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+            "name": "run_script",
+            "arguments": { "id": "passive-only" }
+        }
+    }))
+    .unwrap();
+    let err_raw = mcp::handle_http_jsonrpc(Arc::clone(&hub), &err_bytes)
+        .await
+        .unwrap();
+    let err_json: Value = serde_json::from_slice(&err_raw).unwrap();
+    assert_eq!(err_json["result"]["isError"], true);
+    assert!(
+        err_json["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("onAction")
+    );
 }
 
 #[tokio::test]

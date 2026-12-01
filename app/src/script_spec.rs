@@ -338,6 +338,24 @@ pub struct ScriptEntry {
     pub source: String,
 }
 
+impl ScriptEntry {
+    /// Converts a full [`ScriptEntry`] into a lightweight [`ScriptSummary`] without script source.
+    pub fn to_summary(&self) -> ScriptSummary {
+        ScriptSummary {
+            id: self.id.clone(),
+            file_name: self.file_name.clone(),
+            configured: self.configured,
+            enabled: self.enabled,
+            has_file: self.has_file,
+            meta: self.meta.clone(),
+            roles: self.roles.clone(),
+            exports: self.exports,
+            circuit_tripped: self.circuit_tripped,
+            meta_error: self.meta_error.clone(),
+        }
+    }
+}
+
 /// Result of transpiling and validating a script's metadata and exported roles.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ScriptValidationResult {
@@ -609,6 +627,82 @@ pub fn sanitize_script_file(raw: &str) -> Result<String, String> {
     Ok(format!("{stem}.{ext}"))
 }
 
+/// Parses optional JSON object `{ key: "value" }` into bounded script variables.
+pub fn parse_script_vars_json(
+    val: Option<&serde_json::Value>,
+) -> Result<Option<BTreeMap<String, String>>, String> {
+    let Some(val) = val else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(map) = val.as_object() else {
+        return Err("`vars` must be a JSON object of string values".to_string());
+    };
+    let mut vars = BTreeMap::new();
+    for (raw_key, raw_val) in map {
+        let key = raw_key.trim();
+        if key.is_empty() || key.len() > MAX_VAR_KEY_BYTES {
+            return Err(format!(
+                "Variable key `{raw_key}` must be 1–{MAX_VAR_KEY_BYTES} bytes"
+            ));
+        }
+        let Some(text) = raw_val.as_str() else {
+            return Err(format!("Variable `{key}` must be a string value"));
+        };
+        if text.len() > MAX_VAR_VAL_BYTES {
+            return Err(format!(
+                "Variable `{key}` exceeds {MAX_VAR_VAL_BYTES} bytes"
+            ));
+        }
+        vars.insert(key.to_string(), text.to_string());
+        if vars.len() > MAX_SCRIPT_VARS {
+            return Err(format!(
+                "At most {MAX_SCRIPT_VARS} script variables allowed"
+            ));
+        }
+    }
+    Ok(Some(vars))
+}
+
+/// Parses optional JSON array of integer flow IDs (`flow_ids`) for `onAction(ctx)`.
+pub fn parse_flow_ids_json(val: Option<&serde_json::Value>) -> Result<Option<Vec<u64>>, String> {
+    let Some(val) = val else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(arr) = val.as_array() else {
+        return Err("`flow_ids` must be an array of flow IDs".to_string());
+    };
+    let mut ids = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(id) = item.as_u64() else {
+            return Err("`flow_ids` entries must be non-negative integers".to_string());
+        };
+        ids.push(id);
+    }
+    Ok(Some(ids))
+}
+
+/// Sanitizes and bounds a key-value map for script `vars`.
+pub(crate) fn sanitize_script_vars_map(raw: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut vars = BTreeMap::new();
+    for (k, v) in raw {
+        let key = k.trim();
+        if key.is_empty() || key.len() > MAX_VAR_KEY_BYTES || v.len() > MAX_VAR_VAL_BYTES {
+            continue;
+        }
+        vars.insert(key.to_string(), v);
+        if vars.len() >= MAX_SCRIPT_VARS {
+            break;
+        }
+    }
+    vars
+}
+
 /// Clamps and sanitizes a `[[scripts]]` list (caps count, deduplicates IDs, cleans `vars`).
 pub fn sanitize_scripts(items: Vec<ScriptConfig>) -> Vec<ScriptConfig> {
     let mut out: Vec<ScriptConfig> = Vec::new();
@@ -619,21 +713,10 @@ pub fn sanitize_scripts(items: Vec<ScriptConfig>) -> Vec<ScriptConfig> {
         if out.iter().any(|seen| seen.id.eq_ignore_ascii_case(&id)) {
             continue;
         }
-        let mut vars = BTreeMap::new();
-        for (k, v) in item.vars {
-            let key = k.trim();
-            if key.is_empty() || key.len() > MAX_VAR_KEY_BYTES || v.len() > MAX_VAR_VAL_BYTES {
-                continue;
-            }
-            vars.insert(key.to_string(), v);
-            if vars.len() >= MAX_SCRIPT_VARS {
-                break;
-            }
-        }
         out.push(ScriptConfig {
             id,
             enabled: item.enabled,
-            vars,
+            vars: sanitize_script_vars_map(item.vars),
         });
         if out.len() >= SCRIPT_CAP {
             break;

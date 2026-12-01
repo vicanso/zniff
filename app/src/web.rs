@@ -803,6 +803,8 @@ struct PrefsBody {
     rules: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rule_groups: Vec<crate::config::RuleGroup>,
+    scripts: Vec<crate::script_spec::ScriptConfig>,
+    script_summaries: Vec<crate::script_spec::ScriptSummary>,
     upstream: String,
     proxy_auth: String,
     allow_hosts: String,
@@ -1166,8 +1168,9 @@ async fn route(
         if path == "/api/layouts" {
             return (web_layouts_get(slot), clean_nobody);
         }
-        if path == "/api/hooks" {
-            let (status, reason, value) = crate::web_hooks_api::web_hooks_get(web_hooks_ctx(slot));
+        if path == "/api/scripts" {
+            let (status, reason, value) =
+                crate::web_scripts_api::web_scripts_get(web_scripts_ctx(slot));
             return (json_reply(status, reason, &value), clean_nobody);
         }
         if path == "/api/reverse" {
@@ -1185,7 +1188,7 @@ async fn route(
     if method.eq_ignore_ascii_case("POST") {
         let cap = if path == "/api/hub"
             || path == "/api/layouts"
-            || path == "/api/hooks"
+            || path == "/api/scripts"
             || path == "/api/reverse"
         {
             HUB_BODY_CAP
@@ -1243,14 +1246,29 @@ async fn route(
             };
             return (web_layouts_post(slot, value).await, true);
         }
-        if path == "/api/hooks" {
+        if path == "/api/scripts" {
             let value = match serde_json::from_slice::<Value>(&body) {
                 Ok(value) => value,
                 Err(_) => return (text(400, "Bad Request", "need JSON"), true),
             };
-            let ctx = web_hooks_ctx(slot);
+            let op_name = value
+                .get("op")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let ctx = web_scripts_ctx(slot);
             let (status, reason, reply_val) =
-                crate::web_hooks_api::web_hooks_post(ctx, value).await;
+                crate::web_scripts_api::web_scripts_post(ctx, value).await;
+            if status == 200
+                && matches!(
+                    op_name.as_str(),
+                    "save" | "toggle" | "delete" | "reset_circuit"
+                )
+            {
+                let mut guard = lock(slot);
+                guard.prefs_rev = guard.prefs_rev.wrapping_add(1);
+                guard.hub.touch();
+            }
             return (json_reply(status, reason, &reply_val), true);
         }
         if path == "/api/reverse" {
@@ -1419,12 +1437,21 @@ fn config_status(slot: &Slot) -> (Option<String>, String) {
 
 fn state_of(slot: &Slot) -> StateBody {
     let (config_error, config_path) = config_status(slot);
+    let scripts = slot.hub.scripts();
+    let scripts_dir_root = slot
+        .prefs
+        .config_dir
+        .clone()
+        .unwrap_or_else(|| slot.hub.ca.dir().to_path_buf());
+    let script_summaries = crate::script_store::list_script_summaries(&scripts_dir_root, &scripts);
     StateBody {
         runtime: state_runtime(slot),
         prefs: PrefsBody {
             bypass: slot.hub.bypass_text(),
             rules: slot.hub.rules_text(),
             rule_groups: slot.hub.rule_groups(),
+            scripts,
+            script_summaries,
             upstream: slot.hub.upstream_text(),
             proxy_auth: slot.hub.proxy_auth_text(),
             allow_hosts: slot.hub.allow_hosts_text(),
@@ -1882,14 +1909,14 @@ fn web_layouts_data_dir(slot: &Mutex<Slot>) -> PathBuf {
         .unwrap_or_else(crate::ca::data_dir)
 }
 
-fn web_hooks_ctx(slot: &Mutex<Slot>) -> crate::web_hooks_api::WebHooksCtx {
+fn web_scripts_ctx(slot: &Mutex<Slot>) -> crate::web_scripts_api::WebScriptsCtx {
     let guard = lock(slot);
     let dir = guard
         .prefs
         .config_dir
         .clone()
         .unwrap_or_else(|| guard.hub.ca.dir().to_path_buf());
-    crate::web_hooks_api::WebHooksCtx {
+    crate::web_scripts_api::WebScriptsCtx {
         dir,
         hub: Arc::clone(&guard.hub),
         config_dir: guard.prefs.config_dir.clone(),

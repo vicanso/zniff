@@ -510,6 +510,7 @@ pub(crate) async fn eval_preview_hook_async(
 }
 
 /// Evaluates `onRun(ctx)` asynchronously against live captured flows (`zniff.flows.*`).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn eval_run_hook_async(
     data_dir: &Path,
     configured: &[ScriptHookConfig],

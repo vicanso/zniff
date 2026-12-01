@@ -128,9 +128,9 @@ mod watch;
 #[cfg(not(target_arch = "wasm32"))]
 mod web;
 #[cfg(not(target_arch = "wasm32"))]
-mod web_hooks_api;
-#[cfg(not(target_arch = "wasm32"))]
 mod web_reverse_api;
+#[cfg(not(target_arch = "wasm32"))]
+mod web_scripts_api;
 #[cfg(not(target_arch = "wasm32"))]
 mod webhook;
 #[cfg(not(target_arch = "wasm32"))]

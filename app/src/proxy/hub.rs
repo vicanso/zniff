@@ -711,6 +711,11 @@ impl Hub {
         self.preview_rev.load(Ordering::Acquire)
     }
 
+    pub fn bump_preview_rev(&self) {
+        self.preview_rev.fetch_add(1, Ordering::AcqRel);
+        self.touch();
+    }
+
     pub fn rules_text(&self) -> String {
         self.rules_text
             .lock()

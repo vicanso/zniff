@@ -58,6 +58,7 @@ pub struct Hub {
     rules_text: Mutex<String>,
     rule_groups: Mutex<Vec<crate::config::RuleGroup>>,
     scripts: Mutex<Vec<crate::script_spec::ScriptConfig>>,
+    script_summaries: Mutex<Vec<crate::script_spec::ScriptSummary>>,
     // TEMP(M1->M3/M4 bridge)
     script_hooks: Mutex<Vec<crate::hook_spec::ScriptHookConfig>>,
     inspect_results: Mutex<HashMap<u64, crate::script_spec::ScriptInspectResult>>,
@@ -89,6 +90,7 @@ impl Hub {
             rules_text: Mutex::new(String::new()),
             rule_groups: Mutex::new(Vec::new()),
             scripts: Mutex::new(Vec::new()),
+            script_summaries: Mutex::new(Vec::new()),
             script_hooks: Mutex::new(Vec::new()),
             inspect_results: Mutex::new(HashMap::new()),
             rules_rev: AtomicU64::new(0),
@@ -204,6 +206,36 @@ impl Hub {
             if *guard != next {
                 *guard = next;
                 self.rules_rev.fetch_add(1, Ordering::Relaxed);
+                self.preview_rev.fetch_add(1, Ordering::AcqRel);
+                changed = true;
+            }
+        }
+        if let Some(raw_scripts) = value.get("prefs").and_then(|prefs| prefs.get("scripts"))
+            && let Ok(parsed) =
+                serde_json::from_value::<Vec<crate::script_spec::ScriptConfig>>(raw_scripts.clone())
+        {
+            let next = crate::script_spec::sanitize_scripts(parsed);
+            let mut guard = self.scripts.lock().unwrap_or_else(|err| err.into_inner());
+            if *guard != next {
+                *guard = next;
+                self.rules_rev.fetch_add(1, Ordering::Relaxed);
+                self.preview_rev.fetch_add(1, Ordering::AcqRel);
+                changed = true;
+            }
+        }
+        if let Some(raw_summaries) = value
+            .get("prefs")
+            .and_then(|prefs| prefs.get("script_summaries"))
+            && let Ok(next) = serde_json::from_value::<Vec<crate::script_spec::ScriptSummary>>(
+                raw_summaries.clone(),
+            )
+        {
+            let mut guard = self
+                .script_summaries
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if *guard != next {
+                *guard = next;
                 self.preview_rev.fetch_add(1, Ordering::AcqRel);
                 changed = true;
             }
@@ -442,6 +474,56 @@ impl Hub {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .clone()
+    }
+
+    #[allow(dead_code)]
+    pub fn set_script_summaries(&self, summaries: &[crate::script_spec::ScriptSummary]) {
+        let mut guard = self
+            .script_summaries
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if *guard != summaries {
+            *guard = summaries.to_vec();
+            drop(guard);
+            self.preview_rev.fetch_add(1, Ordering::AcqRel);
+            self.bump();
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn script_summaries(&self) -> Vec<crate::script_spec::ScriptSummary> {
+        self.script_summaries
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+    }
+
+    /// Updates cached `scripts` and `script_summaries` immediately from `/api/scripts` JSON (`wasm32`).
+    #[allow(dead_code)]
+    pub fn apply_scripts_snapshot(&self, value: &Value) {
+        let Some(raw_scripts) = value.get("scripts") else {
+            return;
+        };
+        let Ok(entries) =
+            serde_json::from_value::<Vec<crate::script_spec::ScriptEntry>>(raw_scripts.clone())
+        else {
+            return;
+        };
+        let configs: Vec<crate::script_spec::ScriptConfig> = entries
+            .iter()
+            .filter(|entry| entry.configured)
+            .map(|entry| crate::script_spec::ScriptConfig {
+                id: entry.id.clone(),
+                enabled: entry.enabled,
+                vars: entry.vars.clone(),
+            })
+            .collect();
+        let summaries: Vec<crate::script_spec::ScriptSummary> = entries
+            .iter()
+            .map(crate::script_spec::ScriptEntry::to_summary)
+            .collect();
+        self.set_scripts(&configs);
+        self.set_script_summaries(&summaries);
     }
 
     // TEMP(M1->M3/M4 bridge)
