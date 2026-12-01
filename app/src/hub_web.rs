@@ -92,6 +92,8 @@ pub struct Hub {
     bypass_text: Mutex<String>,
     rules_text: Mutex<String>,
     rule_groups: Mutex<Vec<crate::config::RuleGroup>>,
+    scripts: Mutex<Vec<crate::script_spec::ScriptConfig>>,
+    // TEMP(M1->M3/M4 bridge)
     script_hooks: Mutex<Vec<crate::hook_spec::ScriptHookConfig>>,
     hook_views: crate::hook_view_store::HookViewStore,
     preview_overrides: Mutex<HashMap<u64, WebPreviewOverrides>>,
@@ -122,6 +124,7 @@ impl Hub {
             bypass_text: Mutex::new(String::new()),
             rules_text: Mutex::new(String::new()),
             rule_groups: Mutex::new(Vec::new()),
+            scripts: Mutex::new(Vec::new()),
             script_hooks: Mutex::new(Vec::new()),
             hook_views: crate::hook_view_store::HookViewStore::new(),
             preview_overrides: Mutex::new(HashMap::new()),
@@ -470,6 +473,21 @@ impl Hub {
             .clone()
     }
 
+    pub fn set_scripts(&self, scripts: &[crate::script_spec::ScriptConfig]) {
+        *self.scripts.lock().unwrap_or_else(|err| err.into_inner()) =
+            crate::script_spec::sanitize_scripts(scripts.to_vec());
+        self.rules_rev.fetch_add(1, Ordering::Relaxed);
+        self.preview_rev.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub fn scripts(&self) -> Vec<crate::script_spec::ScriptConfig> {
+        self.scripts
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+    }
+
+    // TEMP(M1->M3/M4 bridge)
     pub fn set_script_hooks(&self, hooks: &[crate::hook_spec::ScriptHookConfig]) {
         *self
             .script_hooks

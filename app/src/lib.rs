@@ -98,6 +98,10 @@ mod reverse_proxy;
 mod rule_vars;
 mod rules;
 mod sample_har;
+mod script_dts;
+mod script_spec;
+#[cfg(not(target_arch = "wasm32"))]
+mod script_store;
 #[cfg(not(target_arch = "wasm32"))]
 mod script_worker;
 mod session;

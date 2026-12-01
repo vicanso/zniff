@@ -27,10 +27,12 @@ pub(crate) struct WebHooksCtx {
     pub(crate) dev_mode: bool,
 }
 
+// TEMP(M1->M4 bridge): persist into `[[scripts]]` until `/api/scripts` lands in M4.
 fn persist_script_hooks(ctx: &WebHooksCtx, next: Vec<ScriptHookConfig>) {
+    let scripts = crate::hook_spec::to_script_configs(&next);
     if let Some(dir) = ctx.config_dir.as_ref()
         && let Err(err) = crate::config::update_mode(dir, ctx.dev_mode, move |cfg| {
-            cfg.script_hooks = next;
+            cfg.scripts = scripts;
         })
     {
         eprintln!("zniff: config save failed: {err}");

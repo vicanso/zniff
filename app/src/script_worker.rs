@@ -181,6 +181,9 @@ const SANDBOX_PRELUDE_LOCKDOWN: &str = r#"
   defineSlot("__zniff_hook_default");
   defineSlot("__zniff_hook_exports");
   defineSlot("__zniff_hook_input");
+  defineSlot("__zniff_script_default");
+  defineSlot("__zniff_script_exports");
+  defineSlot("__zniff_script_input");
   if (globalThis.zniff && typeof globalThis.zniff === "object") {
     Object.freeze(globalThis.zniff.flows);
     Object.freeze(globalThis.zniff.codec);
@@ -461,6 +464,7 @@ pub fn packet_cache_stats() -> (usize, usize) {
 /// Clears packet transform caches and, if the worker is alive, clears its transpiler cache.
 pub fn clear_script_caches() {
     crate::webhook::clear_preview_cache();
+    crate::script_store::clear_script_metadata_cache();
     packet_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())

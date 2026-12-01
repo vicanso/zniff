@@ -369,6 +369,33 @@ impl<'a> TsxCompiler<'a> {
         Some(idx)
     }
 
+    pub(super) fn peek_exported_decl_name(&self) -> Option<String> {
+        let mut idx = self.skip_ws_and_comments_from(self.pos, false)?;
+        let kw_end = scan_ident_end(self.bytes, idx);
+        let mut kw = self.src.get(idx..kw_end)?;
+        if kw == "async" {
+            idx = self.skip_ws_and_comments_from(kw_end, false)?;
+            let next_end = scan_ident_end(self.bytes, idx);
+            kw = self.src.get(idx..next_end)?;
+            idx = next_end;
+        } else {
+            idx = kw_end;
+        }
+        if !matches!(kw, "function" | "const" | "let" | "var") {
+            return None;
+        }
+        idx = self.skip_ws_and_comments_from(idx, false)?;
+        if kw == "function" && self.bytes.get(idx) == Some(&b'*') {
+            idx = self.skip_ws_and_comments_from(idx + 1, false)?;
+        }
+        let b = *self.bytes.get(idx)?;
+        if !is_ident_start(b) {
+            return None;
+        }
+        let end = scan_ident_end(self.bytes, idx);
+        Some(self.src[idx..end].to_string())
+    }
+
     pub(super) fn skip_angle_generics(&mut self) -> Result<(), String> {
         let mut depth = 0usize;
         while !self.is_eof() {

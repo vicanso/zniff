@@ -672,6 +672,20 @@ function __zniff_enrich_body_target(obj) {
     if (!raw) return [];
     return globalThis.zniff.codec.formUrlDecode(raw);
   };
+  if (Array.isArray(obj.headers)) {
+    obj.header = (name) => {
+      if (typeof name !== "string") return null;
+      const target = name.trim().toLowerCase();
+      if (!target) return null;
+      for (let i = 0; i < obj.headers.length; i++) {
+        const pair = obj.headers[i];
+        if (Array.isArray(pair) && typeof pair[0] === "string" && pair[0].toLowerCase() === target) {
+          return pair[1] === undefined || pair[1] === null ? "" : String(pair[1]);
+        }
+      }
+      return null;
+    };
+  }
   return obj;
 }
 function __zniff_enrich_ctx(ctx) {

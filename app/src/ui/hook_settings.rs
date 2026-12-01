@@ -407,9 +407,10 @@ pub(crate) fn save_draft_hook(state: HookUiState, controls: Arc<Controls>) {
             let _ = crate::hook_store::delete_script_hook_file(&dir, &prev_file);
         }
         controls.hub.set_script_hooks(&next);
-        let for_cfg = next;
+        // TEMP(M1->M5 bridge): persist into `[[scripts]]` until M5 Scripts window replaces `hook_settings`.
+        let for_cfg = crate::hook_spec::to_script_configs(&next);
         save_config_or_notify(&controls, PrefName::Rules, move |c| {
-            c.script_hooks = for_cfg;
+            c.scripts = for_cfg;
         });
         state.editing_original_id.set(Some(cfg.id));
         state.editing_original_file.set(Some(cfg.script));
@@ -489,9 +490,10 @@ pub(crate) fn trigger_delete_hook(
             return;
         }
         controls.hub.set_script_hooks(&next);
-        let for_cfg = next;
+        // TEMP(M1->M5 bridge): persist into `[[scripts]]` until M5 Scripts window replaces `hook_settings`.
+        let for_cfg = crate::hook_spec::to_script_configs(&next);
         save_config_or_notify(&controls, PrefName::Rules, move |c| {
-            c.script_hooks = for_cfg;
+            c.scripts = for_cfg;
         });
         if editing_this {
             close_hook_editor(state);

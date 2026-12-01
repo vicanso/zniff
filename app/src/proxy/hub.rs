@@ -27,6 +27,8 @@ pub struct Hub {
     pub(super) attributed_rules: Mutex<Vec<rules::AttributedRule>>,
     pub(super) rules_text: Mutex<String>,
     pub(super) rule_groups: Mutex<Vec<crate::config::RuleGroup>>,
+    pub(super) scripts: Mutex<Vec<crate::script_spec::ScriptConfig>>,
+    // TEMP(M1->M2/M3/M4 bridge)
     pub(super) script_hooks: Mutex<Vec<crate::hook_spec::ScriptHookConfig>>,
     pub(super) hook_views: crate::hook_view_store::HookViewStore,
     pub(super) rules_rev: AtomicU64,
@@ -190,6 +192,7 @@ impl Hub {
             attributed_rules: Mutex::new(Vec::new()),
             rules_text: Mutex::new(String::new()),
             rule_groups: Mutex::new(Vec::new()),
+            scripts: Mutex::new(Vec::new()),
             script_hooks: Mutex::new(Vec::new()),
             hook_views: crate::hook_view_store::HookViewStore::new(),
             rules_rev: AtomicU64::new(0),
@@ -661,6 +664,22 @@ impl Hub {
             .clone()
     }
 
+    pub fn set_scripts(&self, scripts: &[crate::script_spec::ScriptConfig]) {
+        *self.scripts.lock().unwrap_or_else(|err| err.into_inner()) =
+            crate::script_spec::sanitize_scripts(scripts.to_vec());
+        self.rules_rev.fetch_add(1, Ordering::Relaxed);
+        self.preview_rev.fetch_add(1, Ordering::AcqRel);
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn scripts(&self) -> Vec<crate::script_spec::ScriptConfig> {
+        self.scripts
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+    }
+
+    // TEMP(M1->M2/M3/M4 bridge)
     pub fn set_script_hooks(&self, hooks: &[crate::hook_spec::ScriptHookConfig]) {
         *self
             .script_hooks

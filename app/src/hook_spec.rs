@@ -180,46 +180,28 @@ export function onPreview(ctx) {{
 /// Parses `KEY=VALUE` lines (ignoring blanks and `#` comments) into bounded hook variables.
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub fn parse_hook_vars_text(raw: &str) -> Result<BTreeMap<String, String>, String> {
-    let mut vars = BTreeMap::new();
-    for (idx, line) in raw.lines().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let Some((raw_key, raw_val)) = line.split_once('=') else {
-            return Err(format!(
-                "Line {} must use KEY=VALUE syntax",
-                idx.saturating_add(1)
-            ));
-        };
-        let key = raw_key.trim();
-        let val = raw_val.trim();
-        if key.is_empty() || key.len() > MAX_VAR_KEY_BYTES {
-            return Err(format!(
-                "Variable key on line {} must be 1–{MAX_VAR_KEY_BYTES} bytes",
-                idx.saturating_add(1)
-            ));
-        }
-        if val.len() > MAX_VAR_VAL_BYTES {
-            return Err(format!(
-                "Variable `{key}` exceeds {MAX_VAR_VAL_BYTES} bytes"
-            ));
-        }
-        vars.insert(key.to_string(), val.to_string());
-        if vars.len() > MAX_HOOK_VARS {
-            return Err(format!("At most {MAX_HOOK_VARS} hook variables allowed"));
-        }
-    }
-    Ok(vars)
+    crate::script_spec::parse_script_vars_text(raw)
 }
 
 /// Formats hook variables as `KEY=VALUE` lines sorted by key.
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub fn format_hook_vars_text(vars: &BTreeMap<String, String>) -> String {
-    vars.iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect::<Vec<_>>()
-        .join("\n")
+    crate::script_spec::format_script_vars_text(vars)
+}
+
+/// TEMP(M1->M4/M5 bridge): converts legacy `ScriptHookConfig` entries to `[[scripts]]` (`ScriptConfig`).
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+pub fn to_script_configs(items: &[ScriptHookConfig]) -> Vec<crate::script_spec::ScriptConfig> {
+    crate::script_spec::sanitize_scripts(
+        items
+            .iter()
+            .map(|item| crate::script_spec::ScriptConfig {
+                id: item.id.clone(),
+                enabled: true,
+                vars: item.vars.clone(),
+            })
+            .collect(),
+    )
 }
 
 /// Inserts or updates a `ScriptHookConfig`, replacing `prev_id` if renamed.
@@ -1100,5 +1082,18 @@ export function onRun(ctx) {
         };
         assert!(!outdated.is_initialized());
         assert!(outdated.needs_dts_sync());
+
+        let bridged = to_script_configs(&[ScriptHookConfig {
+            id: "orders".into(),
+            name: "Orders".into(),
+            script: "orders.tsx".into(),
+            stages: vec![HookStage::Request],
+            timeout_ms: 80,
+            vars: BTreeMap::from([("env".into(), "qa".into())]),
+        }]);
+        assert_eq!(bridged.len(), 1);
+        assert_eq!(bridged[0].id, "orders");
+        assert!(bridged[0].enabled);
+        assert_eq!(bridged[0].vars.get("env").map(String::as_str), Some("qa"));
     }
 }

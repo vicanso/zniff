@@ -926,8 +926,8 @@ pub struct Config {
     pub profile_history: Vec<SavedProfile>,
     /// Named rule groups stacked alongside workspace `rules`.
     pub rule_groups: Vec<RuleGroup>,
-    /// Configured NSH/TSX script hooks (`[[script_hooks]]`).
-    pub script_hooks: Vec<crate::hook_spec::ScriptHookConfig>,
+    /// Configured ADR-0001 scripts (`[[scripts]]`: `id`, `enabled`, `vars`).
+    pub scripts: Vec<crate::script_spec::ScriptConfig>,
     /// Saved filter expressions watched for live hit counts and toast alerts (E6).
     pub watch_rules: Vec<WatchRule>,
     /// Persisted recent Compose requests (up to [`COMPOSE_HISTORY_CAP`], newest first).
@@ -1155,7 +1155,7 @@ struct RawConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rule_groups: Vec<RuleGroup>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    script_hooks: Vec<crate::hook_spec::ScriptHookConfig>,
+    scripts: Vec<crate::script_spec::ScriptConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     watch_rules: Vec<WatchRule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1173,7 +1173,7 @@ impl From<RawConfig> for Config {
         let mut saved_profiles = raw.saved_profiles;
         let mut profile_history = raw.profile_history;
         let rule_groups = sanitize_rule_groups(raw.rule_groups);
-        let script_hooks = crate::hook_spec::sanitize_script_hooks(raw.script_hooks);
+        let scripts = crate::script_spec::sanitize_scripts(raw.scripts);
         let watch_rules = sanitize_watch_rules(raw.watch_rules);
         let compose_history = sanitize_compose_history(raw.compose_history);
         clamp_saved_filters(&mut saved_filters);
@@ -1347,7 +1347,7 @@ impl From<RawConfig> for Config {
             saved_profiles,
             profile_history,
             rule_groups,
-            script_hooks,
+            scripts,
             watch_rules,
             compose_history,
             column_widths: raw.column_widths,
@@ -1498,7 +1498,7 @@ impl From<Config> for RawConfig {
             saved_profiles: config.saved_profiles,
             profile_history: config.profile_history,
             rule_groups: sanitize_rule_groups(config.rule_groups),
-            script_hooks: crate::hook_spec::sanitize_script_hooks(config.script_hooks),
+            scripts: crate::script_spec::sanitize_scripts(config.scripts),
             watch_rules: sanitize_watch_rules(config.watch_rules),
             compose_history: sanitize_compose_history(config.compose_history),
             column_widths: config.column_widths,
@@ -1567,7 +1567,7 @@ impl Default for Config {
             saved_profiles: Vec::new(),
             profile_history: Vec::new(),
             rule_groups: Vec::new(),
-            script_hooks: Vec::new(),
+            scripts: Vec::new(),
             watch_rules: Vec::new(),
             compose_history: Vec::new(),
             column_widths: HashMap::new(),
@@ -3637,33 +3637,82 @@ mod tests {
     }
 
     #[test]
-    fn script_hooks_roundtrip_and_sanitize_in_toml() {
+    fn scripts_roundtrip_and_legacy_script_hooks_ignored_in_toml() {
         let dir = Scratch::new();
-        assert!(load(dir.path()).script_hooks.is_empty());
+        assert!(load(dir.path()).scripts.is_empty());
 
         update(dir.path(), |cfg| {
-            cfg.script_hooks = vec![crate::hook_spec::ScriptHookConfig {
-                id: "biz-crypto".into(),
-                name: "API Decrypt".into(),
-                script: "biz-crypto".into(),
-                stages: vec![
-                    crate::hook_spec::HookStage::Request,
-                    crate::hook_spec::HookStage::Response,
-                    crate::hook_spec::HookStage::Preview,
-                    crate::hook_spec::HookStage::Run,
-                ],
-                timeout_ms: 80,
-                vars: BTreeMap::from([("env".into(), "staging".into())]),
-            }];
+            cfg.scripts = vec![
+                crate::script_spec::ScriptConfig {
+                    id: "biz-crypto".into(),
+                    enabled: true,
+                    vars: BTreeMap::from([("env".into(), "staging".into())]),
+                },
+                crate::script_spec::ScriptConfig {
+                    id: "paused-script".into(),
+                    enabled: false,
+                    vars: BTreeMap::new(),
+                },
+            ];
         })
         .unwrap();
 
+        let saved_toml = fs::read_to_string(config_path_for(dir.path(), false)).unwrap();
+        assert!(saved_toml.contains("[[scripts]]"));
+        assert!(!saved_toml.contains("script_hooks"));
+        assert!(!saved_toml.contains("stages"));
+        assert!(!saved_toml.contains("match ="));
+
         let reloaded = load(dir.path());
-        assert_eq!(reloaded.script_hooks.len(), 1);
-        let hook = &reloaded.script_hooks[0];
-        assert_eq!(hook.id, "biz-crypto");
-        assert_eq!(hook.script, "biz-crypto.tsx");
-        assert_eq!(hook.timeout_ms, 80);
-        assert_eq!(hook.vars.get("env").map(String::as_str), Some("staging"));
+        assert_eq!(reloaded.scripts.len(), 2);
+        assert_eq!(reloaded.scripts[0].id, "biz-crypto");
+        assert!(reloaded.scripts[0].enabled);
+        assert_eq!(
+            reloaded.scripts[0].vars.get("env").map(String::as_str),
+            Some("staging")
+        );
+        assert_eq!(reloaded.scripts[1].id, "paused-script");
+        assert!(!reloaded.scripts[1].enabled);
+
+        // Legacy `[[script_hooks]]` and deprecated `match`/`stages` inside `[[scripts]]`
+        // must be silently ignored on read and never re-serialized on write.
+        let legacy_toml = r#"
+listen_port = 8877
+
+[[script_hooks]]
+id = "old-hook"
+name = "Old Hook"
+script = "old-hook.tsx"
+stages = ["request", "preview"]
+timeout_ms = 120
+
+[[scripts]]
+id = "api-inspector"
+match = "api.vicanso.dev/v1"
+stages = ["preview"]
+
+[scripts.vars]
+region = "cn"
+"#;
+        let legacy_dir = Scratch::new();
+        fs::write(config_path_for(legacy_dir.path(), false), legacy_toml).unwrap();
+        let (legacy_loaded, load_err) = load_mode_ext(legacy_dir.path(), false);
+        assert!(load_err.is_none(), "{load_err:?}");
+        assert_eq!(legacy_loaded.scripts.len(), 1);
+        assert_eq!(legacy_loaded.scripts[0].id, "api-inspector");
+        assert!(legacy_loaded.scripts[0].enabled);
+        assert_eq!(
+            legacy_loaded.scripts[0]
+                .vars
+                .get("region")
+                .map(String::as_str),
+            Some("cn")
+        );
+
+        update_mode(legacy_dir.path(), false, |_| {}).unwrap();
+        let rewritten = fs::read_to_string(config_path_for(legacy_dir.path(), false)).unwrap();
+        assert!(!rewritten.contains("script_hooks"));
+        assert!(!rewritten.contains("stages"));
+        assert!(!rewritten.contains("match"));
     }
 }

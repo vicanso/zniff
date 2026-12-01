@@ -4,6 +4,8 @@
 //! TypeScript layout scripts into plain JavaScript evaluated inside a sandboxed
 //! QuickJS runtime (`crate::layout_runtime`).
 
+use std::collections::BTreeSet;
+
 use crate::layout_jsx::parse_jsx_element;
 
 #[path = "layout_tsx_generics.rs"]
@@ -96,6 +98,15 @@ declare module "zniff/layout" {
 pub(crate) enum TsxScriptKind {
     Layout,
     Hook,
+    Script,
+}
+
+/// Output of transpiling an ADR-0001 script (`<data_dir>/scripts/*.tsx|*.ts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CompiledScriptProgram {
+    pub js: String,
+    pub exported_names: BTreeSet<String>,
+    pub has_default_export: bool,
 }
 
 /// Transpiles a user TSX/TS layout script into plain JavaScript assigning
@@ -120,14 +131,24 @@ pub(crate) fn compile_tsx_program(source: &str, kind: TsxScriptKind) -> Result<S
     TsxCompiler::new(source, kind).compile_program()
 }
 
+pub(crate) fn compile_script_program(source: &str) -> Result<CompiledScriptProgram, String> {
+    let mut compiler = TsxCompiler::new(source, TsxScriptKind::Script);
+    let js = compiler.compile_program()?;
+    Ok(CompiledScriptProgram {
+        js,
+        exported_names: compiler.exported_names,
+        has_default_export: compiler.has_default_export,
+    })
+}
+
 pub(crate) fn transpile_expr(source: &str) -> Result<String, String> {
     TsxCompiler::new(source, TsxScriptKind::Hook).compile_program()
 }
 
 pub(crate) struct TsxCompiler<'a> {
-    bytes: &'a [u8],
-    src: &'a str,
-    pos: usize,
+    pub(super) bytes: &'a [u8],
+    pub(super) src: &'a str,
+    pub(super) pos: usize,
     kind: TsxScriptKind,
     expect_expr: bool,
     stmt_boundary: bool,
@@ -135,6 +156,8 @@ pub(crate) struct TsxCompiler<'a> {
     after_decl_keyword: bool,
     decl_saw_binding: bool,
     can_call_generic: bool,
+    exported_names: BTreeSet<String>,
+    has_default_export: bool,
 }
 
 impl<'a> TsxCompiler<'a> {
@@ -150,6 +173,8 @@ impl<'a> TsxCompiler<'a> {
             after_decl_keyword: false,
             decl_saw_binding: false,
             can_call_generic: false,
+            exported_names: BTreeSet::new(),
+            has_default_export: false,
         }
     }
 
@@ -547,11 +572,13 @@ impl<'a> TsxCompiler<'a> {
             let allowed = match self.kind {
                 TsxScriptKind::Layout => spec == "zniff/layout",
                 TsxScriptKind::Hook => spec == "zniff/hook",
+                TsxScriptKind::Script => spec == "zniff/script",
             };
             if !allowed {
                 let expected = match self.kind {
                     TsxScriptKind::Layout => "\"zniff/layout\"",
                     TsxScriptKind::Hook => "\"zniff/hook\"",
+                    TsxScriptKind::Script => "\"zniff/script\"",
                 };
                 return Err(format!(
                     "unsupported import `{spec}`: only `{expected}` is available"
@@ -574,9 +601,11 @@ impl<'a> TsxCompiler<'a> {
         match self.peek_ident() {
             Some("default") => {
                 let _ = self.read_ident();
+                self.has_default_export = true;
                 let target = match self.kind {
                     TsxScriptKind::Layout => "globalThis.__zniff_layout_export =",
                     TsxScriptKind::Hook => "globalThis.__zniff_hook_default =",
+                    TsxScriptKind::Script => "globalThis.__zniff_script_default =",
                 };
                 out.push_str(target);
                 self.after_decl_keyword = false;
@@ -602,25 +631,31 @@ impl<'a> TsxCompiler<'a> {
                 if self.peek() == Some(b';') {
                     self.pos += 1;
                 }
-                if self.kind == TsxScriptKind::Hook {
-                    out.push_str(
-                        "(globalThis.__zniff_hook_exports = globalThis.__zniff_hook_exports || {}",
-                    );
+                if matches!(self.kind, TsxScriptKind::Hook | TsxScriptKind::Script) {
+                    let slot = if self.kind == TsxScriptKind::Script {
+                        "__zniff_script_exports"
+                    } else {
+                        "__zniff_hook_exports"
+                    };
+                    out.push_str(&format!("(globalThis.{slot} = globalThis.{slot} || {{}}"));
                     for part in inner.split(',') {
                         let clean = part.trim();
-                        if clean.is_empty() {
+                        if clean.is_empty()
+                            || clean.starts_with("type ")
+                            || clean.starts_with("type{")
+                        {
                             continue;
                         }
                         if let Some((local, alias)) = clean.split_once(" as ") {
+                            let alias = alias.trim();
+                            self.exported_names.insert(alias.to_string());
                             out.push_str(&format!(
-                                ", globalThis.__zniff_hook_exports[{:?}] = {}",
-                                alias.trim(),
+                                ", globalThis.{slot}[{alias:?}] = {}",
                                 local.trim()
                             ));
                         } else {
-                            out.push_str(&format!(
-                                ", globalThis.__zniff_hook_exports[{clean:?}] = {clean}"
-                            ));
+                            self.exported_names.insert(clean.to_string());
+                            out.push_str(&format!(", globalThis.{slot}[{clean:?}] = {clean}"));
                         }
                     }
                     out.push_str(");");
@@ -628,6 +663,11 @@ impl<'a> TsxCompiler<'a> {
                 self.stmt_boundary = true;
             }
             _ => {
+                if self.kind == TsxScriptKind::Script
+                    && let Some(name) = self.peek_exported_decl_name()
+                {
+                    self.exported_names.insert(name);
+                }
                 self.stmt_boundary = true;
             }
         }

@@ -920,7 +920,7 @@ pub(crate) fn apply_saved_prefs(hub: &Hub) {
     hub.set_bypass(&saved.bypass_hosts);
     hub.set_rules(&saved.rules);
     hub.set_rule_groups(&saved.rule_groups);
-    hub.set_script_hooks(&saved.script_hooks);
+    hub.set_scripts(&saved.scripts);
     #[cfg(not(target_arch = "wasm32"))]
     hub.set_reverse_routes(&saved.reverse_proxy.routes);
     hub.set_upstream(&saved.upstream_proxy);
