@@ -10,6 +10,10 @@ pub(crate) struct RuleLineItem {
     pub(crate) raw: String,
 }
 
+fn uncommented_rule(raw: &str) -> &str {
+    raw.trim().trim_start_matches('#').trim_start()
+}
+
 pub(crate) fn collect_rule_lines(rules: &str) -> Vec<RuleLineItem> {
     rules
         .lines()
@@ -20,18 +24,13 @@ pub(crate) fn collect_rule_lines(rules: &str) -> Vec<RuleLineItem> {
                 return None;
             }
             let commented = trimmed.starts_with('#');
-            let uncommented = trimmed.trim_start_matches('#').trim_start();
-            let valid = if commented {
-                !uncommented.is_empty() && crate::rules::parse_single_rule(uncommented).is_some()
+            let source = if commented {
+                uncommented_rule(raw_line)
             } else {
-                crate::rules::parse_single_rule(trimmed).is_some()
+                trimmed
             };
-            let source = if commented { uncommented } else { trimmed };
-            let preview = if source.is_empty() {
-                trimmed.to_string()
-            } else {
-                source.to_string()
-            };
+            let valid = !source.is_empty() && crate::rules::parse_single_rule(source).is_some();
+            let preview = if source.is_empty() { trimmed } else { source }.to_string();
             Some(RuleLineItem {
                 line_idx,
                 commented,
@@ -48,8 +47,7 @@ pub(crate) fn toggle_rule_line_comment(rules: &str, target_idx: usize) -> String
     let mut lines: Vec<String> = rules.lines().map(str::to_string).collect();
     if let Some(line) = lines.get_mut(target_idx) {
         let trimmed_start = line.trim_start();
-        let indent_len = line.len() - trimmed_start.len();
-        let indent = &line[..indent_len];
+        let indent = &line[..line.len() - trimmed_start.len()];
         if let Some(rest) = trimmed_start.strip_prefix("# ") {
             *line = format!("{indent}{rest}");
         } else if let Some(rest) = trimmed_start.strip_prefix('#') {
@@ -102,6 +100,261 @@ fn format_bps_for_input(bps: u64) -> String {
     }
 }
 
+struct RuleDraftParts {
+    kind: u8,
+    mode: Option<bool>,
+    host: String,
+    path: String,
+    op: String,
+    from: String,
+    to: String,
+}
+
+impl RuleDraftParts {
+    fn mode(mut self, m: bool) -> Self {
+        self.mode = Some(m);
+        self
+    }
+}
+
+fn dp(
+    kind: u8,
+    host: String,
+    path: &str,
+    op: Option<String>,
+    from: String,
+    to: String,
+) -> RuleDraftParts {
+    RuleDraftParts {
+        kind,
+        mode: None,
+        host,
+        path: clean_draft_path(path),
+        op: op.unwrap_or_default(),
+        from,
+        to,
+    }
+}
+
+fn path_str(p: Option<std::path::PathBuf>) -> String {
+    p.map(|v| v.display().to_string()).unwrap_or_default()
+}
+
+fn rm_val(remove: bool, value: String) -> String {
+    if remove { String::new() } else { value }
+}
+
+fn opt_u16(v: Option<u16>) -> String {
+    v.map_or(String::new(), |n| n.to_string())
+}
+
+fn json_val(remove: bool, value: &serde_json::Value) -> String {
+    if remove {
+        String::new()
+    } else {
+        serde_json::to_string(value).unwrap_or_default()
+    }
+}
+
+fn rewrite_rule_parts(rule: crate::rules::Rule) -> Option<RuleDraftParts> {
+    use crate::rules::Rule;
+    Some(match rule {
+        Rule::Replace {
+            host,
+            path_prefix: p,
+            response,
+            from,
+            to,
+            op,
+        } => dp(0, host, &p, op, from, to).mode(response),
+        Rule::MapRemote {
+            host,
+            path_prefix: p,
+            url,
+            op,
+        } => dp(1, host, &p, op, url, String::new()),
+        Rule::MapLocal {
+            host,
+            path_prefix: p,
+            file,
+            status,
+            op,
+            fallback,
+            ..
+        } => dp(2, host, &p, op, path_str(file), opt_u16(status)).mode(fallback),
+        Rule::Header {
+            host,
+            path_prefix: p,
+            response,
+            remove,
+            name,
+            value,
+            op,
+        } => dp(6, host, &p, op, name, rm_val(remove, value)).mode(response),
+        Rule::Query {
+            host,
+            path_prefix: p,
+            remove,
+            name,
+            value,
+            op,
+        } => dp(7, host, &p, op, name, rm_val(remove, value)),
+        Rule::Json {
+            host,
+            path_prefix: p,
+            response,
+            remove,
+            json_path,
+            value,
+            op,
+        } => dp(11, host, &p, op, json_path, json_val(remove, &value)).mode(response),
+        _ => return None,
+    })
+}
+
+fn break_parts(
+    kind: u8,
+    host: String,
+    path: &str,
+    op: Option<String>,
+    cond: crate::rules::BreakCondition,
+) -> RuleDraftParts {
+    dp(
+        kind,
+        host,
+        path,
+        op,
+        cond.format_header_spec(),
+        cond.body.unwrap_or_default(),
+    )
+}
+
+fn cert_parts(
+    mtls: bool,
+    host: String,
+    cert_path: std::path::PathBuf,
+    key_path: Option<std::path::PathBuf>,
+) -> RuleDraftParts {
+    dp(
+        10,
+        host,
+        "",
+        None,
+        cert_path.display().to_string(),
+        path_str(key_path),
+    )
+    .mode(mtls)
+}
+
+fn traffic_rule_parts(rule: crate::rules::Rule) -> Option<RuleDraftParts> {
+    use crate::rules::Rule;
+    Some(match rule {
+        Rule::Delay {
+            host,
+            path_prefix: p,
+            delay,
+            op,
+        } => dp(
+            3,
+            host,
+            &p,
+            op,
+            format!("{}ms", delay.as_millis()),
+            String::new(),
+        ),
+        Rule::Break {
+            host,
+            path_prefix: p,
+            op,
+            cond,
+        } => break_parts(4, host, &p, op, cond),
+        Rule::BreakResponse {
+            host,
+            path_prefix: p,
+            op,
+            cond,
+        } => break_parts(5, host, &p, op, cond),
+        Rule::Throttle {
+            host,
+            path_prefix: p,
+            down_bps,
+            up_bps,
+        } => dp(
+            9,
+            host,
+            &p,
+            None,
+            down_bps.map(format_bps_for_input).unwrap_or_default(),
+            up_bps.map(format_bps_for_input).unwrap_or_default(),
+        ),
+        Rule::Cert {
+            host,
+            cert_path,
+            key_path,
+        } => cert_parts(false, host, cert_path, key_path),
+        Rule::ClientCert {
+            host,
+            cert_path,
+            key_path,
+        } => cert_parts(true, host, cert_path, key_path),
+        _ => return None,
+    })
+}
+
+fn endpoint_rule_parts(rule: crate::rules::Rule) -> Option<RuleDraftParts> {
+    use crate::rules::{HookPhase, Rule};
+    Some(match rule {
+        Rule::Cors {
+            host,
+            path_prefix: p,
+        } => dp(8, host, &p, None, String::new(), String::new()),
+        Rule::NoCache {
+            host,
+            path_prefix: p,
+            op,
+        } => dp(12, host, &p, op, String::new(), String::new()),
+        Rule::Block {
+            host,
+            path_prefix: p,
+            drop_conn,
+            status,
+            op,
+        } => {
+            let from = if drop_conn {
+                String::new()
+            } else {
+                status.to_string()
+            };
+            dp(13, host, &p, op, from, String::new()).mode(drop_conn)
+        }
+        Rule::Resolve {
+            host,
+            target_host,
+            port,
+        } => dp(14, host, "", None, target_host, opt_u16(port)),
+        Rule::Hook {
+            host,
+            path_prefix: p,
+            target,
+            phase,
+            timeout,
+            op,
+            ..
+        } => {
+            let mut to = Vec::new();
+            if matches!(phase, HookPhase::Both) {
+                to.push("both".to_string());
+            }
+            if timeout.as_millis() != 2000 {
+                to.push(format!("{}ms", timeout.as_millis()));
+            }
+            dp(15, host, &p, op, target.display_target(), to.join(" "))
+                .mode(matches!(phase, HookPhase::Response))
+        }
+        _ => return None,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 /// Parses one rule line into the bottom 15-tab Quick Add Rule signals for quick editing.
 pub(crate) fn fill_draft_from_rule_line(
@@ -114,289 +367,57 @@ pub(crate) fn fill_draft_from_rule_line(
     draft_to: Signal<String>,
     draft_modes: QuickRuleModeSignals,
 ) -> bool {
-    let uncommented = raw_line.trim().trim_start_matches('#').trim_start();
-    let Some(rule) = crate::rules::parse_single_rule(uncommented) else {
+    use crate::rules::Rule;
+    let Some(rule) = crate::rules::parse_single_rule(uncommented_rule(raw_line)) else {
         return false;
     };
-    use crate::rules::Rule;
-    match rule {
-        Rule::Replace {
-            host,
-            path_prefix,
-            response,
-            from,
-            to,
-            op,
-        } => {
-            draft_kind.set(0);
-            draft_modes.req_res.set(response);
-            draft_host.set(host);
-            draft_path.set(clean_draft_path(&path_prefix));
-            draft_op.set(op.unwrap_or_default());
-            draft_from.set(from);
-            draft_to.set(to);
-        }
-        Rule::MapRemote {
-            host,
-            path_prefix,
-            url,
-            op,
-        } => {
-            draft_kind.set(1);
-            draft_host.set(host);
-            draft_path.set(clean_draft_path(&path_prefix));
-            draft_op.set(op.unwrap_or_default());
-            draft_from.set(url);
-            draft_to.set(String::new());
-        }
-        Rule::MapLocal {
-            host,
-            path_prefix,
-            file,
-            status,
-            op,
-            fallback,
-            ..
-        } => {
-            draft_kind.set(2);
-            draft_modes.local_fallback.set(fallback);
-            draft_host.set(host);
-            draft_path.set(clean_draft_path(&path_prefix));
-            draft_op.set(op.unwrap_or_default());
-            draft_from.set(file.map(|p| p.display().to_string()).unwrap_or_default());
-            draft_to.set(status.map(|s| s.to_string()).unwrap_or_default());
-        }
-        Rule::Delay {
-            host,
-            path_prefix,
-            delay,
-            op,
-        } => {
-            draft_kind.set(3);
-            draft_host.set(host);
-            draft_path.set(clean_draft_path(&path_prefix));
-            draft_op.set(op.unwrap_or_default());
-            draft_from.set(format!("{}ms", delay.as_millis()));
-            draft_to.set(String::new());
-        }
-        Rule::Break {
-            host,
-            path_prefix,
-            op,
-            cond,
-        } => {
-            draft_kind.set(4);
-            draft_host.set(host);
-            draft_path.set(clean_draft_path(&path_prefix));
-            draft_op.set(op.unwrap_or_default());
-            draft_from.set(cond.format_header_spec());
-            draft_to.set(cond.body.unwrap_or_default());
-        }
-        Rule::BreakResponse {
-            host,
-            path_prefix,
-            op,
-            cond,
-        } => {
-            draft_kind.set(5);
-            draft_host.set(host);
-            draft_path.set(clean_draft_path(&path_prefix));
-            draft_op.set(op.unwrap_or_default());
-            draft_from.set(cond.format_header_spec());
-            draft_to.set(cond.body.unwrap_or_default());
-        }
-        Rule::Header {
-            host,
-            path_prefix,
-            response,
-            remove,
-            name,
-            value,
-            op,
-        } => {
-            draft_kind.set(6);
-            draft_modes.req_res.set(response);
-            draft_host.set(host);
-            draft_path.set(clean_draft_path(&path_prefix));
-            draft_op.set(op.unwrap_or_default());
-            draft_from.set(name);
-            draft_to.set(if remove { String::new() } else { value });
-        }
-        Rule::Query {
-            host,
-            path_prefix,
-            remove,
-            name,
-            value,
-            op,
-        } => {
-            draft_kind.set(7);
-            draft_host.set(host);
-            draft_path.set(clean_draft_path(&path_prefix));
-            draft_op.set(op.unwrap_or_default());
-            draft_from.set(name);
-            draft_to.set(if remove { String::new() } else { value });
-        }
-        Rule::Cors { host, path_prefix } => {
-            draft_kind.set(8);
-            draft_host.set(host);
-            draft_path.set(clean_draft_path(&path_prefix));
-            draft_op.set(String::new());
-            draft_from.set(String::new());
-            draft_to.set(String::new());
-        }
-        Rule::Throttle {
-            host,
-            path_prefix,
-            down_bps,
-            up_bps,
-        } => {
-            draft_kind.set(9);
-            draft_host.set(host);
-            draft_path.set(clean_draft_path(&path_prefix));
-            draft_op.set(String::new());
-            draft_from.set(down_bps.map(format_bps_for_input).unwrap_or_default());
-            draft_to.set(up_bps.map(format_bps_for_input).unwrap_or_default());
-        }
-        Rule::Cert {
-            host,
-            cert_path,
-            key_path,
-        } => {
-            draft_kind.set(10);
-            draft_modes.mitm_mtls.set(false);
-            draft_host.set(host);
-            draft_path.set(String::new());
-            draft_op.set(String::new());
-            draft_from.set(cert_path.display().to_string());
-            draft_to.set(
-                key_path
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default(),
-            );
-        }
-        Rule::ClientCert {
-            host,
-            cert_path,
-            key_path,
-        } => {
-            draft_kind.set(10);
-            draft_modes.mitm_mtls.set(true);
-            draft_host.set(host);
-            draft_path.set(String::new());
-            draft_op.set(String::new());
-            draft_from.set(cert_path.display().to_string());
-            draft_to.set(
-                key_path
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default(),
-            );
-        }
-        Rule::Json {
-            host,
-            path_prefix,
-            response,
-            remove,
-            json_path,
-            value,
-            op,
-        } => {
-            draft_kind.set(11);
-            draft_modes.req_res.set(response);
-            draft_host.set(host);
-            draft_path.set(clean_draft_path(&path_prefix));
-            draft_op.set(op.unwrap_or_default());
-            draft_from.set(json_path);
-            draft_to.set(if remove {
-                String::new()
-            } else {
-                serde_json::to_string(&value).unwrap_or_default()
-            });
-        }
-        Rule::NoCache {
-            host,
-            path_prefix,
-            op,
-        } => {
-            draft_kind.set(12);
-            draft_host.set(host);
-            draft_path.set(clean_draft_path(&path_prefix));
-            draft_op.set(op.unwrap_or_default());
-            draft_from.set(String::new());
-            draft_to.set(String::new());
-        }
-        Rule::Block {
-            host,
-            path_prefix,
-            drop_conn,
-            status,
-            op,
-        } => {
-            draft_kind.set(13);
-            draft_modes.status_drop.set(drop_conn);
-            draft_host.set(host);
-            draft_path.set(clean_draft_path(&path_prefix));
-            draft_op.set(op.unwrap_or_default());
-            draft_from.set(if drop_conn {
-                String::new()
-            } else {
-                status.to_string()
-            });
-            draft_to.set(String::new());
-        }
-        Rule::Resolve {
-            host,
-            target_host,
-            port,
-        } => {
-            draft_kind.set(14);
-            draft_host.set(host);
-            draft_path.set(String::new());
-            draft_op.set(String::new());
-            draft_from.set(target_host);
-            draft_to.set(port.map(|p| p.to_string()).unwrap_or_default());
-        }
-        Rule::Hook {
-            host,
-            path_prefix,
-            target,
-            phase,
-            mode: _,
-            timeout,
-            op,
-        } => {
-            use crate::rules::HookPhase;
-            draft_kind.set(15);
-            draft_modes
-                .req_res
-                .set(matches!(phase, HookPhase::Response));
-            draft_host.set(host);
-            draft_path.set(clean_draft_path(&path_prefix));
-            draft_op.set(op.unwrap_or_default());
-            draft_from.set(target.display_target());
-            let mut to_parts = Vec::new();
-            if matches!(phase, HookPhase::Both) {
-                to_parts.push("both".to_string());
-            }
-            let ms = timeout.as_millis();
-            if ms != 2000 {
-                to_parts.push(format!("{ms}ms"));
-            }
-            draft_to.set(to_parts.join(" "));
-        }
-        Rule::Proto { .. } => return false,
+    let parts = match &rule {
+        Rule::Replace { .. }
+        | Rule::MapRemote { .. }
+        | Rule::MapLocal { .. }
+        | Rule::Header { .. }
+        | Rule::Query { .. }
+        | Rule::Json { .. } => rewrite_rule_parts(rule),
+        Rule::Delay { .. }
+        | Rule::Break { .. }
+        | Rule::BreakResponse { .. }
+        | Rule::Throttle { .. }
+        | Rule::Cert { .. }
+        | Rule::ClientCert { .. } => traffic_rule_parts(rule),
+        _ => endpoint_rule_parts(rule),
+    };
+    let Some(parts) = parts else {
+        return false;
+    };
+    draft_kind.set(parts.kind);
+    if let Some(mode) = parts.mode {
+        draft_modes.signal_for(parts.kind).set(mode);
     }
+    draft_host.set(parts.host);
+    draft_path.set(parts.path);
+    draft_op.set(parts.op);
+    draft_from.set(parts.from);
+    draft_to.set(parts.to);
     true
 }
 
 pub(crate) fn rule_filter_token_for_line(group_name: Option<&str>, line_no: usize) -> String {
     match group_name.map(str::trim).filter(|g| !g.is_empty()) {
         Some(group) if group.chars().any(char::is_whitespace) || group.contains('"') => {
-            let escaped = group.replace('"', "\\\"");
-            format!("rule:\"{escaped}\":{line_no}")
+            format!("rule:\"{}\":{line_no}", group.replace('"', "\\\""))
         }
         Some(group) => format!("rule:{group}:{line_no}"),
         None => format!("rule:{line_no}"),
+    }
+}
+
+fn push_count_suffix(out: &mut String, count: usize, lang: Lang, zh: &str, en: &str) {
+    if count > 0 {
+        let s = present::format_thousands(count as u64);
+        out.push_str(&match lang {
+            Lang::Zh => format!(" · {s} {zh}"),
+            Lang::En => format!(" · {s} {en}"),
+        });
     }
 }
 
@@ -406,10 +427,7 @@ fn format_rule_line_summary(
     catalog: &FilterSuggestionsCatalog,
     lang: Lang,
 ) -> (String, bool) {
-    let mut active = 0usize;
-    let mut commented = 0usize;
-    let mut invalid = 0usize;
-    let mut total_hits = 0usize;
+    let (mut active, mut commented, mut invalid, mut total_hits) = (0usize, 0usize, 0usize, 0usize);
     for item in items {
         if item.commented {
             commented += 1;
@@ -420,31 +438,29 @@ fn format_rule_line_summary(
             invalid += 1;
         }
     }
-    let active_s = present::format_thousands(active as u64);
-    let hits_s = present::format_thousands(total_hits as u64);
+    let (active_s, hits_s) = (
+        present::format_thousands(active as u64),
+        present::format_thousands(total_hits as u64),
+    );
     let mut text = match lang {
         Lang::Zh => format!("{active_s} 条规则 · 命中 {hits_s} 次"),
         Lang::En => {
-            let r_word = if active == 1 { "rule" } else { "rules" };
-            let h_word = if total_hits == 1 { "hit" } else { "hits" };
-            format!("{active_s} {r_word} · {hits_s} {h_word}")
+            let r = if active == 1 { "rule" } else { "rules" };
+            let h = if total_hits == 1 { "hit" } else { "hits" };
+            format!("{active_s} {r} · {hits_s} {h}")
         }
     };
-    if commented > 0 {
-        let com_s = present::format_thousands(commented as u64);
-        match lang {
-            Lang::Zh => text.push_str(&format!(" · {com_s} 条已注释")),
-            Lang::En => text.push_str(&format!(" · {com_s} disabled")),
-        }
-    }
-    if invalid > 0 {
-        let inv_s = present::format_thousands(invalid as u64);
-        match lang {
-            Lang::Zh => text.push_str(&format!(" · {inv_s} 条语法有误")),
-            Lang::En => text.push_str(&format!(" · {inv_s} invalid")),
-        }
-    }
+    push_count_suffix(&mut text, commented, lang, "条已注释", "disabled");
+    push_count_suffix(&mut text, invalid, lang, "条语法有误", "invalid");
     (text, invalid > 0)
+}
+
+#[derive(Clone)]
+struct StripCtx {
+    target: RuleEditTarget,
+    controls: Arc<Controls>,
+    draft: QuickRuleDraftSignals,
+    quick_add_open: Signal<bool>,
 }
 
 fn rule_line_summary_bar(
@@ -455,16 +471,11 @@ fn rule_line_summary_bar(
 ) -> impl IntoElement {
     let langs = ui_langs();
     let parsed_lines = computed(move || collect_rule_lines(&target.current_text()));
-    view()
-        .w_full()
+    ui_row_between()
         .h(px(22.0))
         .px_1()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_2()
         .child(
-            text(move || {
+            ui_xs(move || {
                 let group = target.editing.get();
                 let (summary, _) = parsed_lines.with(|items| {
                     catalog.with(|cat| {
@@ -476,33 +487,16 @@ fn rule_line_summary_bar(
             .number_of_lines(1)
             .text_overflow(EllipsizeMode::Tail)
             .tabular_nums()
-            .text_size(px(TEXT_XS))
             .text_color(move || {
                 let has_err =
                     parsed_lines.with(|items| items.iter().any(|it| !it.commented && !it.valid));
-                if has_err {
-                    status_warn_fg()
-                } else {
-                    fg_muted()
-                }
+                ui_pick(has_err, status_warn_fg(), fg_muted())
             }),
         )
         .child(
-            button()
-                .h(px(ControlSize::Xs.height()))
+            ui_button(ButtonVariant::Ghost, ControlSize::Xs)
                 .px_1p5()
-                .flex_shrink_0()
-                .flex_row()
-                .items_center()
                 .gap_1()
-                .rounded(px(RADIUS_SM))
-                .bg(AdaptiveColor::TRANSPARENT)
-                .hover(|s| s.bg(bg_control_hover()))
-                .active(|s| s.bg(bg_control_active()))
-                .transition_colors()
-                .duration(move || motion_ms(MOTION_INSTANT_MS))
-                .ease_out()
-                .focus_visible(apply_focus_ring)
                 .on_press(move |_: &()| {
                     if show_chips() {
                         manual_open.set(false);
@@ -512,38 +506,27 @@ fn rule_line_summary_bar(
                     }
                 })
                 .child(
-                    text(move || {
-                        if show_chips() {
-                            tr("收起", "Hide")()
-                        } else {
-                            tr("管理单条", "Manage")()
-                        }
+                    ui_xs(move || {
+                        ui_pick(
+                            show_chips(),
+                            tr("收起", "Hide")(),
+                            tr("管理单条", "Manage")(),
+                        )
                     })
                     .number_of_lines(1)
-                    .text_size(px(TEXT_XS))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg_secondary()),
                 )
-                .child(
-                    view()
-                        .flex_shrink_0()
-                        .items_center()
-                        .justify_center()
-                        .rotate(move || if show_chips() { deg(180.0) } else { deg(0.0) })
-                        .transition_transform()
-                        .duration(move || motion_ms(MOTION_INSTANT_MS))
-                        .ease_bezier(0.22, 1.0, 0.36, 1.0)
-                        .child(glyph_px(9.0, || Glyph::Chevron, || color(fg_muted()))),
-                ),
+                .child(ui_rotating_chevron(9.0, show_chips, || color(fg_muted()))),
         )
 }
 
 fn rule_chip_toggle_btn(
     item: ReadSignal<RuleLineItem>,
-    target: RuleEditTarget,
-    controls: Arc<Controls>,
+    ctx: &StripCtx,
     is_zero_hit: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
+    let (target, controls) = (ctx.target, ctx.controls.clone());
     view()
         .flex_shrink_0()
         .tooltip(label_tip(
@@ -562,7 +545,7 @@ fn rule_chip_toggle_btn(
                 .hover(|s| s.bg(bg_control_hover()))
                 .active(|s| s.bg(bg_control_active()))
                 .transition_colors()
-                .duration(MOTION_INSTANT_MS)
+                .duration(move || motion_ms(MOTION_INSTANT_MS))
                 .ease_out()
                 .focus_visible(apply_focus_ring)
                 .on_change(move |_: &bool| {
@@ -571,138 +554,91 @@ fn rule_chip_toggle_btn(
                     target.commit(&controls, next);
                 })
                 .child(
-                    mono(move || -> SharedString {
-                        if item.with(|it| it.commented) {
-                            "#".into()
-                        } else {
-                            "✓".into()
-                        }
+                    ui_mono_xs(move || {
+                        SharedString::from(ui_pick(item.with(|it| it.commented), "#", "✓"))
                     })
-                    .text_size(px(TEXT_XS))
                     .font_weight(FontWeight::BOLD)
                     .text_color(move || {
-                        if item.with(|it| it.commented) || is_zero_hit() {
-                            fg_muted()
-                        } else {
-                            accent_blue_text()
-                        }
+                        ui_pick(
+                            item.with(|it| it.commented) || is_zero_hit(),
+                            fg_muted(),
+                            accent_blue_text(),
+                        )
                     }),
                 ),
         )
 }
 
-fn fill_line_into_quick_editor(
-    raw: &str,
-    line_idx: usize,
-    target: RuleEditTarget,
-    draft: QuickRuleDraftSignals,
-    quick_add_open: Signal<bool>,
-    controls: &Controls,
-) {
-    target.focused_line.set(None);
-    let uncommented = raw.trim().trim_start_matches('#').trim_start();
-    if matches!(
-        crate::rules::parse_single_rule(uncommented),
+fn rule_is_proto(raw: &str) -> bool {
+    matches!(
+        crate::rules::parse_single_rule(uncommented_rule(raw)),
         Some(crate::rules::Rule::Proto { .. })
-    ) {
-        set_status(controls, StatusMsg::ProtoEditInEditor);
+    )
+}
+
+fn fill_line_into_quick_editor(raw: &str, line_idx: usize, ctx: &StripCtx) {
+    ctx.target.focused_line.set(None);
+    if rule_is_proto(raw) {
+        set_status(&ctx.controls, StatusMsg::ProtoEditInEditor);
         return;
     }
-    if fill_draft_from_rule_line(
-        raw,
-        draft.kind,
-        draft.host,
-        draft.path,
-        draft.op,
-        draft.from,
-        draft.to,
-        draft.modes,
-    ) {
-        draft.editing_line.set(Some(line_idx));
-        quick_add_open.set(true);
+    let d = ctx.draft;
+    if fill_draft_from_rule_line(raw, d.kind, d.host, d.path, d.op, d.from, d.to, d.modes) {
+        d.editing_line.set(Some(line_idx));
+        ctx.quick_add_open.set(true);
     }
 }
 
 fn rule_chip_label(
     item: ReadSignal<RuleLineItem>,
-    target: RuleEditTarget,
-    controls: Arc<Controls>,
-    draft: QuickRuleDraftSignals,
-    quick_add_open: Signal<bool>,
+    ctx: &StripCtx,
     is_zero_hit: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
-    let langs = ui_langs();
-    let is_proto = move || {
-        item.with(|it| {
-            let uncommented = it.raw.trim().trim_start_matches('#').trim_start();
-            matches!(
-                crate::rules::parse_single_rule(uncommented),
-                Some(crate::rules::Rule::Proto { .. })
-            )
-        })
-    };
+    let (langs, c) = (ui_langs(), ctx.clone());
     view()
         .flex_1()
         .min_w(px(0.0))
-        .tooltip(
-            tooltip().child(ui_tooltip_surface(
-                text(move || -> SharedString {
-                    let lang = ui_lang(langs);
-                    if item.with(|it| !it.commented && !it.valid) {
-                        t(
-                            lang,
-                            "语法有误，请在上方文本编辑器中修改",
-                            "Invalid syntax — edit in text editor above",
-                        )
-                    } else if is_proto() {
-                        t(
-                            lang,
-                            "请在上方纯文本编辑器中修改 proto 规则",
-                            "Edit proto rules in text editor above",
-                        )
-                    } else {
-                        t(
-                            lang,
-                            "点击回填到下方表单原地编辑此行",
-                            "Fill rule into quick editor to update this line",
-                        )
-                    }
-                    .into()
-                })
-                .text_size(px(TEXT_SM))
-                .text_color(fg_primary()),
-            )),
-        )
+        .tooltip(ui_tooltip(move || -> SharedString {
+            let lang = ui_lang(langs);
+            if item.with(|it| !it.commented && !it.valid) {
+                t(
+                    lang,
+                    "语法有误，请在上方文本编辑器中修改",
+                    "Invalid syntax — edit in text editor above",
+                )
+            } else if item.with(|it| rule_is_proto(&it.raw)) {
+                t(
+                    lang,
+                    "请在上方纯文本编辑器中修改 proto 规则",
+                    "Edit proto rules in text editor above",
+                )
+            } else {
+                t(
+                    lang,
+                    "点击回填到下方表单原地编辑此行",
+                    "Fill rule into quick editor to update this line",
+                )
+            }
+            .into()
+        }))
         .child(
-            button()
+            ui_button(ButtonVariant::Ghost, ControlSize::Xs)
                 .w_full()
                 .min_w(px(0.0))
-                .rounded(px(RADIUS_SM))
-                .hover(|s| s.bg(bg_control_hover()))
-                .active(|s| s.bg(bg_control_active()))
-                .transition_colors()
-                .duration(MOTION_INSTANT_MS)
-                .ease_out()
-                .focus_visible(apply_focus_ring)
+                .h(px(18.0))
+                .px_0p5()
+                .justify_start()
                 .on_press(move |_: &()| {
                     let (raw, line_idx) = item.with(|it| (it.raw.clone(), it.line_idx));
-                    fill_line_into_quick_editor(
-                        &raw,
-                        line_idx,
-                        target,
-                        draft,
-                        quick_add_open,
-                        &controls,
-                    );
+                    fill_line_into_quick_editor(&raw, line_idx, &c);
                 })
                 .child(
-                    mono(move || -> SharedString {
-                        item.with(|it| format!("#{} {}", it.line_idx + 1, it.preview))
-                            .into()
+                    ui_mono_xs(move || {
+                        SharedString::from(
+                            item.with(|it| format!("#{} {}", it.line_idx + 1, it.preview)),
+                        )
                     })
-                    .number_of_lines(1)
                     .text_overflow(EllipsizeMode::Tail)
-                    .text_size(px(TEXT_XS))
                     .text_color(move || {
                         if item.with(|it| it.commented) || is_zero_hit() {
                             fg_muted()
@@ -727,77 +663,49 @@ fn rule_chip_hit_badge(
         move || {
             view()
                 .flex_shrink_0()
-                .tooltip(
-                    tooltip().child(ui_tooltip_surface(
-                        text(move || -> SharedString {
-                            let lang = ui_lang(langs);
-                            if hit_count() > 0 {
-                                t(
-                                    lang,
-                                    "本会话命中次数（点击关闭面板并按此规则行过滤）",
-                                    "Session hits (click to filter by this rule line)",
-                                )
-                            } else {
-                                t(lang, "本会话暂无命中", "0 hits in current session")
-                            }
-                            .into()
-                        })
-                        .text_size(px(TEXT_SM))
-                        .text_color(fg_primary()),
-                    )),
-                )
+                .tooltip(ui_tooltip(move || -> SharedString {
+                    let lang = ui_lang(langs);
+                    if hit_count() > 0 {
+                        t(
+                            lang,
+                            "本会话命中次数（点击关闭面板并按此规则行过滤）",
+                            "Session hits (click to filter by this rule line)",
+                        )
+                    } else {
+                        t(lang, "本会话暂无命中", "0 hits in current session")
+                    }
+                    .into()
+                }))
                 .child(
-                    button()
+                    ui_button(ButtonVariant::Ghost, ControlSize::Xs)
                         .px_1()
                         .h(px(15.0))
-                        .rounded(px(RADIUS_SM))
-                        .items_center()
-                        .justify_center()
-                        .hover(|s| {
-                            s.bg(move || {
-                                if hit_count() > 0 {
-                                    bg_control_hover()
-                                } else {
-                                    AdaptiveColor::TRANSPARENT
-                                }
-                            })
-                        })
-                        .active(|s| s.bg(bg_control_active()))
-                        .transition_colors()
-                        .duration(MOTION_INSTANT_MS)
-                        .ease_out()
-                        .focus_visible(apply_focus_ring)
                         .disabled(move || hit_count() == 0)
-                        .disabled_style(|s| s.opacity(0.45))
                         .on_press(move |_: &()| {
                             if hit_count() == 0 {
                                 return;
                             }
                             let line_no = item.with(|it| it.line_idx + 1);
                             let group = target.editing.get_untracked();
-                            let token = rule_filter_token_for_line(group.as_deref(), line_no);
-                            target.filter.set(token);
+                            target
+                                .filter
+                                .set(rule_filter_token_for_line(group.as_deref(), line_no));
                             target.filter_enabled.set(true);
                             target.panel_open.set(false);
                         })
                         .child(
-                            mono(move || -> SharedString {
-                                let count = hit_count();
-                                if count > 0 {
-                                    format!("×{}", present::format_thousands(count as u64)).into()
+                            ui_mono_xs(move || -> SharedString {
+                                let c = hit_count();
+                                if c > 0 {
+                                    format!("×{}", present::format_thousands(c as u64)).into()
                                 } else {
                                     "0".into()
                                 }
                             })
                             .tabular_nums()
-                            .text_size(px(TEXT_XS))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(move || {
-                                if hit_count() > 0 {
-                                    accent_blue_text()
-                                } else {
-                                    fg_muted()
-                                }
+                                ui_pick(hit_count() > 0, accent_blue_text(), fg_muted())
                             }),
                         ),
                 )
@@ -805,13 +713,8 @@ fn rule_chip_hit_badge(
     )
 }
 
-fn rule_chip_remove_btn(
-    item: ReadSignal<RuleLineItem>,
-    target: RuleEditTarget,
-    controls: Arc<Controls>,
-) -> impl IntoElement {
-    let confirm = signal(false);
-    let reset_job = stored(None::<Spawned<()>>);
+fn rule_chip_remove_btn(item: ReadSignal<RuleLineItem>, ctx: &StripCtx) -> impl IntoElement {
+    let (target, controls) = (ctx.target, ctx.controls.clone());
     view()
         .flex_shrink_0()
         .tooltip(label_tip(
@@ -819,259 +722,126 @@ fn rule_chip_remove_btn(
             "Remove rule line (click twice)",
         ))
         .child(
-            button()
-                .h(px(18.0))
-                .min_w(px(18.0))
-                .px(move || if confirm.get() { px(4.0) } else { px(0.0) })
-                .rounded(px(RADIUS_SM))
-                .items_center()
-                .justify_center()
-                .bg(move || {
-                    if confirm.get() {
-                        status_err_bg()
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .hover(|s| {
-                    s.bg(move || {
-                        if confirm.get() {
-                            status_err_bg_hover()
-                        } else {
-                            bg_control_hover()
-                        }
-                    })
-                })
-                .active(|s| s.bg(bg_control_active()))
-                .transition_colors()
-                .duration(MOTION_INSTANT_MS)
-                .ease_out()
-                .focus_visible(apply_focus_ring)
-                .accessibility_label(move || -> Option<SharedString> {
-                    let langs = ui_langs();
-                    Some(
-                        if confirm.get() {
-                            t(
-                                ui_lang(langs),
-                                "再次点击确认删除规则行",
-                                "Click again to confirm rule removal",
-                            )
-                        } else {
-                            t(ui_lang(langs), "删除规则行", "Remove rule line")
-                        }
-                        .into(),
-                    )
-                })
-                .on_press(move |_: &()| {
-                    if confirm.get_untracked() {
-                        reset_job.replace(None);
-                        confirm.set(false);
-                        let idx = item.with(|it| it.line_idx);
-                        let next = remove_rule_line(&target.current_text_untracked(), idx);
-                        target.commit(&controls, next);
-                    } else {
-                        confirm.set(true);
-                        reset_job.replace(Some(set_timeout(
-                            Duration::from_millis(3500),
-                            move || {
-                                confirm.set(false);
-                            },
-                        )));
-                    }
-                })
-                .child(
-                    text(move || -> SharedString {
-                        let langs = ui_langs();
-                        if confirm.get() {
-                            t(ui_lang(langs), "删?", "Del?").into()
-                        } else {
-                            "×".into()
-                        }
-                    })
-                    .text_size(px(TEXT_XS))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(move || {
-                        if confirm.get() {
-                            status_err_fg()
-                        } else {
-                            fg_muted()
-                        }
-                    }),
-                ),
+            ui_timed_confirm_danger_button(ControlSize::Xs, "×", tr("删?", "Del?"), move || {
+                let idx = item.with(|it| it.line_idx);
+                let next = remove_rule_line(&target.current_text_untracked(), idx);
+                target.commit(&controls, next);
+            })
+            .h(px(18.0))
+            .min_w(px(18.0))
+            .px_1()
+            .accessibility_label(tr_opt("删除规则行", "Remove rule line")),
         )
 }
 
 fn rule_line_chip(
     item: ReadSignal<RuleLineItem>,
-    target: RuleEditTarget,
-    controls: Arc<Controls>,
-    draft: QuickRuleDraftSignals,
-    quick_add_open: Signal<bool>,
+    ctx: StripCtx,
     catalog: Signal<FilterSuggestionsCatalog>,
 ) -> impl IntoElement {
-    let tc = controls.clone();
-    let lc = controls.clone();
-    let rc = controls;
+    let target = ctx.target;
     let hit_count = move || {
         let line_no = item.with(|it| it.line_idx + 1);
         let group = target.editing.get();
         catalog.with(|cat| cat.hits_for_rule_line(group.as_deref(), line_no))
     };
     let is_zero_hit = move || item.with(|it| !it.commented && it.valid) && hit_count() == 0;
-    view()
+    let chip_colors = move || {
+        let line_no = item.with(|it| it.line_idx + 1);
+        if target.is_line_focused(line_no) {
+            (status_warn_fg(), status_warn_bg())
+        } else if item.with(|it| !it.commented && !it.valid) {
+            (status_err_fg(), status_err_bg())
+        } else if item.with(|it| it.commented) || is_zero_hit() {
+            (border_control(), bg_control())
+        } else {
+            (accent_blue_border(), accent_blue_soft())
+        }
+    };
+    ui_row()
         .h(px(ControlSize::Xs.height()))
         .max_w(px(300.0))
         .pl_1p5()
         .pr_1()
+        .gap_1()
         .rounded(px(RADIUS_SM))
         .border_1()
-        .border_color(move || {
-            let line_no = item.with(|it| it.line_idx + 1);
-            if target.is_line_focused(line_no) {
-                status_warn_fg()
-            } else if item.with(|it| !it.commented && !it.valid) {
-                status_err_fg()
-            } else if item.with(|it| it.commented) || is_zero_hit() {
-                border_control()
-            } else {
-                accent_blue_border()
-            }
-        })
-        .bg(move || {
-            let line_no = item.with(|it| it.line_idx + 1);
-            if target.is_line_focused(line_no) {
-                status_warn_bg()
-            } else if item.with(|it| it.commented) || is_zero_hit() {
-                bg_control()
-            } else if item.with(|it| !it.valid) {
-                status_err_bg()
-            } else {
-                accent_blue_soft()
-            }
-        })
-        .opacity(move || if is_zero_hit() { 0.72_f32 } else { 1.0_f32 })
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .child(rule_chip_toggle_btn(item, target, tc, is_zero_hit))
-        .child(rule_chip_label(
-            item,
-            target,
-            lc,
-            draft,
-            quick_add_open,
-            is_zero_hit,
-        ))
+        .border_color(move || chip_colors().0)
+        .bg(move || chip_colors().1)
+        .opacity(move || ui_pick(is_zero_hit(), 0.72_f32, 1.0_f32))
+        .child(rule_chip_toggle_btn(item, &ctx, is_zero_hit))
+        .child(rule_chip_label(item, &ctx, is_zero_hit))
         .child(rule_chip_hit_badge(item, target, hit_count))
-        .child(rule_chip_remove_btn(item, target, rc))
+        .child(rule_chip_remove_btn(item, &ctx))
 }
 
-fn rule_focused_banner(
-    target: RuleEditTarget,
-    controls: Arc<Controls>,
-    draft: QuickRuleDraftSignals,
-    quick_add_open: Signal<bool>,
-) -> impl IntoElement {
+fn rule_focused_banner(ctx: &StripCtx) -> impl IntoElement {
     let langs = ui_langs();
+    let target = ctx.target;
     let focused_entry = computed(move || {
         collect_rule_lines(&target.current_text())
             .into_iter()
             .find(|it| target.is_line_focused(it.line_idx + 1))
             .map(|it| (it.line_idx, it.raw))
     });
-    when(
-        move || focused_entry.with(Option::is_some),
+    when(move || focused_entry.with(Option::is_some), {
+        let c = ctx.clone();
         move || {
-            let edit_controls = controls.clone();
-            view()
-                .w_full()
-                .px_2()
-                .py_1()
-                .rounded(px(RADIUS_SM))
-                .border_1()
-                .border_color(status_warn_fg())
-                .bg(status_warn_bg())
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    text(move || -> SharedString {
-                        let n =
-                            focused_entry.with(|opt| opt.as_ref().map(|(i, _)| i + 1).unwrap_or(0));
-                        match ui_lang(langs) {
-                            Lang::Zh => format!("已定位到第 {n} 行（已在下方置顶高亮）"),
-                            Lang::En => format!("Focused rule line #{n} (pinned below)"),
-                        }
-                        .into()
-                    })
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .number_of_lines(1)
-                    .text_overflow(EllipsizeMode::Tail)
-                    .text_size(px(TEXT_XS))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(status_warn_fg()),
-                )
-                .child(
-                    view()
-                        .flex_shrink_0()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            button()
-                                .h(px(ControlSize::Xs.height()))
-                                .px_1p5()
-                                .rounded(px(RADIUS_SM))
-                                .hover(|s| s.bg(status_warn_bg_hover()))
-                                .active(|s| s.bg(bg_control_active()))
-                                .focus_visible(apply_focus_ring)
-                                .items_center()
-                                .justify_center()
-                                .on_press(move |_: &()| {
-                                    if let Some((idx, raw)) = focused_entry.get() {
-                                        fill_line_into_quick_editor(
-                                            &raw,
-                                            idx,
-                                            target,
-                                            draft,
-                                            quick_add_open,
-                                            &edit_controls,
-                                        );
-                                    }
-                                })
-                                .child(
-                                    text(tr("编辑此行", "Edit line"))
-                                        .text_size(px(TEXT_XS))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(status_warn_fg()),
-                                ),
-                        )
-                        .child(
-                            button()
-                                .w(px(ControlSize::Xs.height()))
-                                .h(px(ControlSize::Xs.height()))
-                                .rounded(px(RADIUS_SM))
-                                .hover(|s| s.bg(status_warn_bg_hover()))
-                                .active(|s| s.bg(bg_control_active()))
-                                .focus_visible(apply_focus_ring)
-                                .items_center()
-                                .justify_center()
-                                .accessibility_label(tr_opt(
-                                    "清除定位高亮",
-                                    "Clear focus highlight",
-                                ))
-                                .on_press(move |_: &()| target.focused_line.set(None))
-                                .child(
-                                    text("×")
-                                        .text_size(px(TEXT_XS))
-                                        .text_color(status_warn_fg()),
-                                ),
-                        ),
-                )
-        },
-    )
+            let edit_ctx = c.clone();
+            ui_banner(
+                BadgeTone::Warn,
+                ui_row_between()
+                    .child(
+                        ui_xs(move || -> SharedString {
+                            let n = focused_entry.with(|o| o.as_ref().map_or(0, |(i, _)| i + 1));
+                            match ui_lang(langs) {
+                                Lang::Zh => format!("已定位到第 {n} 行（已在下方置顶高亮）"),
+                                Lang::En => format!("Focused rule line #{n} (pinned below)"),
+                            }
+                            .into()
+                        })
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .number_of_lines(1)
+                        .text_overflow(EllipsizeMode::Tail)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(status_warn_fg()),
+                    )
+                    .child(
+                        ui_row()
+                            .flex_shrink_0()
+                            .gap_1()
+                            .child(
+                                ui_button(ButtonVariant::Ghost, ControlSize::Xs)
+                                    .px_1p5()
+                                    .hover(|s| s.bg(status_warn_bg_hover()))
+                                    .on_press(move |_: &()| {
+                                        if let Some((idx, raw)) = focused_entry.get() {
+                                            fill_line_into_quick_editor(&raw, idx, &edit_ctx);
+                                        }
+                                    })
+                                    .child(
+                                        ui_xs(tr("编辑此行", "Edit line"))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(status_warn_fg()),
+                                    ),
+                            )
+                            .child(
+                                ui_icon_button(ButtonVariant::Ghost, ControlSize::Xs)
+                                    .hover(|s| s.bg(status_warn_bg_hover()))
+                                    .accessibility_label(tr_opt(
+                                        "清除定位高亮",
+                                        "Clear focus highlight",
+                                    ))
+                                    .on_press(move |_: &()| target.focused_line.set(None))
+                                    .child(ui_xs("×").text_color(status_warn_fg())),
+                            ),
+                    ),
+            )
+            .px_2()
+            .py_1()
+        }
+    })
 }
 
 pub(crate) fn rule_line_strip(
@@ -1088,43 +858,33 @@ pub(crate) fn rule_line_strip(
         all.sort_by_key(|it| !target.is_line_focused(it.line_idx + 1));
         all
     };
+    let ctx = StripCtx {
+        target,
+        controls,
+        draft,
+        quick_add_open,
+    };
     when(
         move || !items().is_empty(),
         move || {
-            let banner_controls = controls.clone();
-            let strip_controls = controls.clone();
-            view()
+            let chips_ctx = ctx.clone();
+            ui_col()
                 .w_full()
                 .gap_1p5()
-                .flex_col()
                 .child(rule_line_summary_bar(
                     target,
                     catalog,
                     manual_open,
                     show_chips,
                 ))
-                .child(rule_focused_banner(
-                    target,
-                    banner_controls,
-                    draft,
-                    quick_add_open,
-                ))
+                .child(rule_focused_banner(&ctx))
                 .child(when(show_chips, move || {
-                    let item_controls = strip_controls.clone();
+                    let row_ctx = chips_ctx.clone();
                     scroll().w_full().max_h(px(76.0)).child(
                         view().w_full().flex_row().flex_wrap().gap_1().child(each(
                             items,
                             |item| item.line_idx,
-                            move |item, _| {
-                                rule_line_chip(
-                                    item,
-                                    target,
-                                    item_controls.clone(),
-                                    draft,
-                                    quick_add_open,
-                                    catalog,
-                                )
-                            },
+                            move |item, _| rule_line_chip(item, row_ctx.clone(), catalog),
                         )),
                     )
                 }))

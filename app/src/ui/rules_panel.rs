@@ -97,6 +97,111 @@ pub(crate) fn format_preset_pill_tooltip(
     }
 }
 
+fn warn_dot(shrink_0: bool) -> View {
+    let dot = view()
+        .w(px(6.0))
+        .h(px(6.0))
+        .rounded_full()
+        .bg(status_warn_fg());
+    if shrink_0 { dot.flex_shrink_0() } else { dot }
+}
+
+fn rules_trigger_badge(
+    muted: impl Fn() -> bool + Copy + 'static,
+    active_count: Memo<usize>,
+    groups_count: Memo<usize>,
+    langs: Signal<Option<Lang>>,
+) -> impl IntoElement {
+    view()
+        .h(px(16.0))
+        .max_w(px(120.0))
+        .px_1p5()
+        .rounded(px(RADIUS_SM))
+        .overflow_hidden()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .bg(move || ui_pick(!muted(), accent_blue_soft(), status_warn_bg()))
+        .child(
+            ui_mono_xs(move || {
+                SharedString::from(format_rules_indicator(
+                    active_count.get(),
+                    groups_count.get(),
+                    ui_lang(langs),
+                ))
+            })
+            .min_w(px(0.0))
+            .flex_shrink(1.0)
+            .text_overflow(EllipsizeMode::Tail)
+            .tabular_nums()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(move || ui_pick(!muted(), accent_blue_text(), status_warn_fg())),
+        )
+}
+
+fn rules_trigger_pill(
+    profiles: ProfileSignals,
+    active_count: Memo<usize>,
+    groups_count: Memo<usize>,
+    has_cfg: impl Fn() -> bool + Copy + 'static,
+    langs: Signal<Option<Lang>>,
+) -> impl IntoElement {
+    let (open, rules_on, breaks_on) = (profiles.panel_open, profiles.rules_on, profiles.breaks_on);
+    let muted = move || capture_muted(rules_on, breaks_on);
+    let tinted = move || open.get() || active_count.get() > 0;
+    ui_toolbar_trigger(tinted)
+        .h(px(CONTROL_H))
+        .border_color(move || {
+            if muted() {
+                status_warn_fg()
+            } else if open.get() || has_cfg() {
+                accent_blue_border()
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .tooltip(ui_tooltip_disabled(
+            move || open.get(),
+            move || -> SharedString {
+                format_rules_pill_tooltip(
+                    active_count.get(),
+                    groups_count.get(),
+                    rules_on.get(),
+                    breaks_on.get(),
+                    ui_lang(langs),
+                )
+                .into()
+            },
+        ))
+        .child(when(muted, move || warn_dot(false)))
+        .child(glyph_px(
+            ControlSize::Sm.icon_size(),
+            || Glyph::Sliders,
+            move || {
+                color(if muted() {
+                    status_warn_fg()
+                } else if tinted() || has_cfg() {
+                    accent_blue_text()
+                } else {
+                    fg_secondary()
+                })
+            },
+        ))
+        .child(control_text(tr("规则", "Rules")).text_color(move || {
+            if muted() {
+                status_warn_fg()
+            } else if tinted() {
+                accent_blue_text()
+            } else {
+                fg_primary()
+            }
+        }))
+        .child(when(
+            move || active_count.get() > 0 || groups_count.get() > 0,
+            move || rules_trigger_badge(muted, active_count, groups_count, langs),
+        ))
+}
+
 /// Top-bar `规则` / `Rules` popover entry hosting rule groups, editor, quick add, TLS bypass, and upstream.
 pub(crate) fn rules_menu_popover(
     profiles: ProfileSignals,
@@ -104,14 +209,13 @@ pub(crate) fn rules_menu_popover(
     draft: QuickRuleDraftSignals,
 ) -> impl IntoElement {
     let langs = ui_langs();
-    let bypass_text = profiles.bypass;
-    let rules_text = profiles.rules;
-    let rule_groups = profiles.rule_groups;
-    let upstream_text = profiles.upstream;
-    let rules_on = profiles.rules_on;
-    let breaks_on = profiles.breaks_on;
-    let open = profiles.panel_open;
-    bind_popover_dismiss(open);
+    let (bypass_text, rules_text, rule_groups, upstream_text, open) = (
+        profiles.bypass,
+        profiles.rules,
+        profiles.rule_groups,
+        profiles.upstream,
+        profiles.panel_open,
+    );
     let active_rules_count = computed(move || {
         let effective = effective_rules_text(&rules_text.get(), &rule_groups.get());
         crate::rules::parse_rules(&effective).len()
@@ -123,165 +227,48 @@ pub(crate) fn rules_menu_popover(
             || has_enabled_group_rules(&rule_groups.get())
             || enabled_groups_count.get() > 0
     };
-    let is_tinted = move || open.get() || active_rules_count.get() > 0;
-    popover()
-        .open(move || Some(open.get()))
-        .on_open_change(move |event: &nsh_base::PopoverEvent| {
-            if let nsh_base::PopoverEvent::OpenChange(next, _) = event {
-                if *next {
-                    profiles.filter_panel_open.set(false);
-                    profiles.preset_panel_open.set(false);
-                }
-                open.set(*next);
-            }
-        })
-        .placement(Placement::Bottom)
-        .align(Align::End)
-        .offset(px(6.0))
-        .margin(px(10.0))
-        .popup_style(ui_popup_style)
-        .popup_starting_style(ui_popup_starting_style)
-        .popup_ending_style(ui_popup_ending_style)
-        .trigger(
-            view()
-                .window_drag(false)
-                .role(AccessibilityRole::Button)
-                .h(px(CONTROL_H))
-                .px_2()
-                .flex_shrink_0()
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .rounded(px(RADIUS_MD))
-                .border_1()
-                .border_color(move || {
-                    if capture_muted(rules_on, breaks_on) {
-                        status_warn_fg()
-                    } else if open.get() || has_rules_config() {
-                        accent_blue_border()
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .bg(move || {
-                    if is_tinted() {
-                        accent_blue_soft()
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .hover(|style| {
-                    style.bg(move || {
-                        if is_tinted() {
-                            accent_blue_soft_hover()
-                        } else {
-                            bg_control_hover()
-                        }
-                    })
-                })
-                .active(|style| style.bg(bg_control_active()))
-                .transition_colors()
-                .duration(MOTION_INSTANT_MS)
-                .ease_out()
-                .focus_visible(apply_focus_ring)
-                .tooltip(
-                    tooltip()
-                        .disabled(move || open.get())
-                        .child(ui_tooltip_surface(
-                            text(move || -> SharedString {
-                                format_rules_pill_tooltip(
-                                    active_rules_count.get(),
-                                    enabled_groups_count.get(),
-                                    rules_on.get(),
-                                    breaks_on.get(),
-                                    ui_lang(langs),
-                                )
-                                .into()
-                            })
-                            .text_size(px(TEXT_SM))
-                            .text_color(fg_primary()),
-                        )),
-                )
-                .child(when(
-                    move || capture_muted(rules_on, breaks_on),
-                    move || {
-                        view()
-                            .w(px(6.0))
-                            .h(px(6.0))
-                            .rounded_full()
-                            .bg(status_warn_fg())
-                    },
-                ))
-                .child(glyph_px(
-                    ControlSize::Sm.icon_size(),
-                    || Glyph::Sliders,
-                    move || {
-                        color(if capture_muted(rules_on, breaks_on) {
-                            status_warn_fg()
-                        } else if is_tinted() || has_rules_config() {
-                            accent_blue_text()
-                        } else {
-                            fg_secondary()
-                        })
-                    },
-                ))
-                .child(control_text(tr("规则", "Rules")).text_color(move || {
-                    if capture_muted(rules_on, breaks_on) {
-                        status_warn_fg()
-                    } else if is_tinted() {
-                        accent_blue_text()
-                    } else {
-                        fg_primary()
-                    }
-                }))
-                .child(when(
-                    move || active_rules_count.get() > 0 || enabled_groups_count.get() > 0,
-                    move || {
-                        view()
-                            .h(px(16.0))
-                            .max_w(px(120.0))
-                            .px_1p5()
-                            .rounded(px(RADIUS_SM))
-                            .overflow_hidden()
-                            .flex_row()
-                            .items_center()
-                            .justify_center()
-                            .bg(move || {
-                                if !capture_muted(rules_on, breaks_on) {
-                                    accent_blue_soft()
-                                } else {
-                                    status_warn_bg()
-                                }
-                            })
-                            .child(
-                                mono(move || {
-                                    SharedString::from(format_rules_indicator(
-                                        active_rules_count.get(),
-                                        enabled_groups_count.get(),
-                                        ui_lang(langs),
-                                    ))
-                                })
-                                .min_w(px(0.0))
-                                .flex_shrink(1.0)
-                                .number_of_lines(1)
-                                .text_overflow(EllipsizeMode::Tail)
-                                .tabular_nums()
-                                .text_size(px(TEXT_XS))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || {
-                                    if !capture_muted(rules_on, breaks_on) {
-                                        accent_blue_text()
-                                    } else {
-                                        status_warn_fg()
-                                    }
-                                }),
-                            )
-                    },
-                )),
-        )
-        .child(rules_panel(profiles, controls, draft))
+    ui_popover_with(open, Placement::Bottom, Align::End, move |next| {
+        if next {
+            profiles.filter_panel_open.set(false);
+            profiles.preset_panel_open.set(false);
+        }
+    })
+    .offset(px(6.0))
+    .margin(px(10.0))
+    .trigger(rules_trigger_pill(
+        profiles,
+        active_rules_count,
+        enabled_groups_count,
+        has_rules_config,
+        langs,
+    ))
+    .child(rules_panel(profiles, controls, draft))
 }
 
+fn bind_rules_panel_effects(
+    profiles: ProfileSignals,
+    draft: QuickRuleDraftSignals,
+    active_tab: Signal<u8>,
+    quick_add_open: Signal<bool>,
+) {
+    let prefill = profiles.quick_rule_prefill;
+    effect(move || {
+        if let Some(next) = prefill.get() {
+            apply_quick_rule_prefill(next, draft);
+            active_tab.set(0);
+            quick_add_open.set(true);
+            prefill.set(None);
+        }
+    });
+    let focused = profiles.focused_rule_line;
+    effect(move || {
+        if focused.with(Option::is_some) {
+            active_tab.set(0);
+        }
+    });
+}
+
+/// Inner content panel shared by the rules popover and unit/headless UI tests.
 pub(crate) fn rules_panel(
     profiles: ProfileSignals,
     controls: Arc<Controls>,
@@ -298,35 +285,19 @@ pub(crate) fn rules_panel(
         computed(move || crate::rules::invalid_rule_lines(&rule_target.current_text()));
     let active_tab = profiles.rules_panel_tab;
     let quick_add_open = signal(false);
-
-    let prefill = profiles.quick_rule_prefill;
-    effect(move || {
-        if let Some(next) = prefill.get() {
-            apply_quick_rule_prefill(next, draft);
-            active_tab.set(0);
-            quick_add_open.set(true);
-            prefill.set(None);
-        }
-    });
-
-    let focused_rule_line = profiles.focused_rule_line;
-    effect(move || {
-        if focused_rule_line.with(Option::is_some) {
-            active_tab.set(0);
-        }
-    });
-
-    let top_controls = controls.clone();
-    let tab0_controls = controls.clone();
-    let tab1_controls = controls.clone();
-    let sync_controls = controls;
+    bind_rules_panel_effects(profiles, draft, active_tab, quick_add_open);
     let show_sync_bar = computed(move || live_preset_save_state(profiles, draft).show_bar());
+    let (top_c, tab0_c, tab1_c, sync_c) = (
+        controls.clone(),
+        controls.clone(),
+        controls.clone(),
+        controls,
+    );
 
-    view()
+    ui_col()
         .w(move || px((window().width.0 - 32.0).clamp(480.0, 680.0)))
         .max_w(move || px((window().width.0 - 16.0).max(280.0)))
         .max_h(move || px(adaptive_filter_panel_max_height(window().height.0)))
-        .flex_col()
         .overflow_hidden()
         .child(
             scroll()
@@ -343,16 +314,15 @@ pub(crate) fn rules_panel(
                     )
                 })
                 .child(
-                    uncull_nested_scroll(view())
+                    uncull_nested_scroll(ui_col())
                         .w_full()
                         .p_3()
                         .gap_2p5()
-                        .flex_col()
                         .child(rules_panel_top_bar(
                             profiles,
                             active_tab,
                             parsed_rules_count,
-                            top_controls,
+                            top_c,
                         ))
                         .child(when(
                             move || active_tab.get() == 0,
@@ -361,7 +331,7 @@ pub(crate) fn rules_panel(
                                     profiles,
                                     rule_target,
                                     invalid_lines,
-                                    tab0_controls.clone(),
+                                    tab0_c.clone(),
                                     draft,
                                     quick_add_open,
                                     langs,
@@ -370,11 +340,24 @@ pub(crate) fn rules_panel(
                         ))
                         .child(when(
                             move || active_tab.get() == 1,
-                            move || proxy_tab_body(profiles, tab1_controls.clone()),
+                            move || proxy_tab_body(profiles, tab1_c.clone()),
                         )),
                 ),
         )
-        .child(preset_sync_bar(profiles, draft, sync_controls))
+        .child(preset_sync_bar(profiles, draft, sync_c))
+}
+
+fn hub_pref_switch(
+    sig: Signal<bool>,
+    zh: &'static str,
+    en: &'static str,
+    controls: Arc<Controls>,
+    pref: PrefName,
+    apply: impl Fn(&Controls, &mut config::Config, bool) + 'static,
+) -> impl IntoElement {
+    mini_toggle_switch(sig, zh, en, move |on| {
+        ui_save_pref(&controls, pref, |cfg| apply(&controls, cfg, on));
+    })
 }
 
 fn rules_panel_top_bar(
@@ -383,29 +366,22 @@ fn rules_panel_top_bar(
     parsed_rules_count: Memo<usize>,
     controls: Arc<Controls>,
 ) -> impl IntoElement {
-    let rules_on = profiles.rules_on;
-    let breaks_on = profiles.breaks_on;
-    let bypass_text = profiles.bypass;
-    let upstream_text = profiles.upstream;
-    let show_tunnels = profiles.show_tunnels;
-    let rules_controls = controls.clone();
-    let breaks_controls = controls;
+    let (rules_on, breaks_on, bypass, upstream, show_tunnels) = (
+        profiles.rules_on,
+        profiles.breaks_on,
+        profiles.bypass,
+        profiles.upstream,
+        profiles.show_tunnels,
+    );
+    let (rules_c, breaks_c) = (controls.clone(), controls);
     let has_proxy_cfg = move || {
-        !bypass_text.get().trim().is_empty()
-            || !upstream_text.get().trim().is_empty()
-            || show_tunnels.get()
+        !bypass.get().trim().is_empty() || !upstream.get().trim().is_empty() || show_tunnels.get()
     };
-
-    view()
-        .w_full()
+    ui_row_between()
         .pb_2()
         .border_b_1()
         .border_b_color(border_subtle())
-        .flex_row()
         .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap_2()
         .child(
             tabs()
                 .flex_row()
@@ -435,30 +411,28 @@ fn rules_panel_top_bar(
                 )),
         )
         .child(
-            view()
-                .flex_row()
-                .items_center()
+            ui_row()
                 .gap_1p5()
-                .child(mini_toggle_switch(
+                .child(hub_pref_switch(
                     rules_on,
                     "启用",
                     "Enabled",
-                    move |enabled| {
-                        rules_controls.hub.set_rules_enabled(enabled);
-                        save_config_or_notify(&rules_controls, PrefName::Rules, |cfg| {
-                            cfg.rules_enabled = enabled;
-                        });
+                    rules_c,
+                    PrefName::Rules,
+                    |c, cfg, on| {
+                        c.hub.set_rules_enabled(on);
+                        cfg.rules_enabled = on;
                     },
                 ))
-                .child(mini_toggle_switch(
+                .child(hub_pref_switch(
                     breaks_on,
                     "断点",
                     "Breaks",
-                    move |enabled| {
-                        breaks_controls.hub.set_breaks_enabled(enabled);
-                        save_config_or_notify(&breaks_controls, PrefName::Rules, |cfg| {
-                            cfg.breaks_enabled = enabled;
-                        });
+                    breaks_c,
+                    PrefName::Rules,
+                    |c, cfg, on| {
+                        c.hub.set_breaks_enabled(on);
+                        cfg.breaks_enabled = on;
                     },
                 )),
         )
@@ -483,7 +457,7 @@ fn rules_panel_tab_button(
         .items_center()
         .gap_1p5()
         .transition_colors()
-        .duration(MOTION_INSTANT_MS)
+        .duration(move || motion_ms(MOTION_INSTANT_MS))
         .ease_out()
         .focus_visible(apply_focus_ring)
         .child(
@@ -491,7 +465,7 @@ fn rules_panel_tab_button(
                 .number_of_lines(1)
                 .text_size(px(TEXT_SM))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(move || if selected() { fg_primary() } else { fg_muted() }),
+                .text_color(move || ui_pick(selected(), fg_primary(), fg_muted())),
         )
         .child(when(
             move || badge_count() > 0,
@@ -504,9 +478,8 @@ fn rules_panel_tab_button(
                     .items_center()
                     .bg(bg_control())
                     .child(
-                        mono(move || present::format_thousands(badge_count() as u64))
+                        ui_mono_xs(move || present::format_thousands(badge_count() as u64))
                             .tabular_nums()
-                            .text_size(px(TEXT_XS))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(fg_secondary()),
                     )
@@ -521,6 +494,30 @@ fn rules_panel_tab_button(
         }))
 }
 
+fn live_dry_run_input(draft: QuickRuleDraftSignals, quick_add_open: Signal<bool>) -> DryRunInput {
+    if !quick_add_open.get() {
+        return DryRunInput::Existing;
+    }
+    let kind = draft.kind.get();
+    let line = draft_rules_with_op(
+        "",
+        &draft.host.get(),
+        &draft.path.get(),
+        &draft.op.get(),
+        &draft.from.get(),
+        &draft.to.get(),
+        draft.modes.mode_for(kind),
+        kind,
+    );
+    if !line.trim().is_empty() {
+        DryRunInput::Draft(line)
+    } else if quick_draft_has_input(draft) {
+        DryRunInput::IncompleteDraft
+    } else {
+        DryRunInput::Existing
+    }
+}
+
 fn rules_tab_body(
     profiles: ProfileSignals,
     rule_target: RuleEditTarget,
@@ -530,80 +527,132 @@ fn rules_tab_body(
     quick_add_open: Signal<bool>,
     langs: Signal<Option<Lang>>,
 ) -> impl IntoElement {
-    let groups_controls = controls.clone();
-    let toolbar_controls = controls.clone();
-    let editor_controls = controls.clone();
-    let strip_controls = controls.clone();
-    let dry_run_controls = controls.clone();
-    let quick_controls = controls;
-    view()
+    let (groups_c, toolbar_c, editor_c, strip_c, dry_c, quick_c) = (
+        controls.clone(),
+        controls.clone(),
+        controls.clone(),
+        controls.clone(),
+        controls.clone(),
+        controls,
+    );
+    ui_col()
         .w_full()
         .gap_2()
-        .flex_col()
         .child(
-            view()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
+            ui_row_between()
                 .child(
                     view()
                         .flex_1()
                         .min_w(px(0.0))
-                        .child(rule_groups_bar(rule_target, groups_controls)),
+                        .child(rule_groups_bar(rule_target, groups_c)),
                 )
                 .child(rules_editor_toolbar(
                     rule_target,
                     invalid_lines,
-                    toolbar_controls,
+                    toolbar_c,
                     draft,
                     quick_add_open,
                     langs,
                 )),
         )
-        .child(rules_editor(rule_target, editor_controls, quick_add_open))
-        .child(rule_line_strip(
-            rule_target,
-            strip_controls,
-            draft,
-            quick_add_open,
-        ))
+        .child(rules_editor(rule_target, editor_c, quick_add_open))
+        .child(rule_line_strip(rule_target, strip_c, draft, quick_add_open))
         .child(rule_dry_run_strip_live(
             rule_target,
             Some(profiles.rules_on),
-            dry_run_controls,
-            move || {
-                if !quick_add_open.get() {
-                    return DryRunInput::Existing;
-                }
-                let kind = draft.kind.get();
-                let response = draft.modes.mode_for(kind);
-                let line = draft_rules_with_op(
-                    "",
-                    &draft.host.get(),
-                    &draft.path.get(),
-                    &draft.op.get(),
-                    &draft.from.get(),
-                    &draft.to.get(),
-                    response,
-                    kind,
-                );
-                if !line.trim().is_empty() {
-                    DryRunInput::Draft(line)
-                } else if quick_draft_has_input(draft) {
-                    DryRunInput::IncompleteDraft
-                } else {
-                    DryRunInput::Existing
-                }
-            },
+            dry_c,
+            move || live_dry_run_input(draft, quick_add_open),
         ))
         .child(quick_add_section(
             rule_target,
-            quick_controls,
+            quick_c,
             draft,
             quick_add_open,
         ))
+}
+
+fn format_invalid_rules_msg(bad: &[usize], lang: Lang) -> String {
+    let preview = bad
+        .iter()
+        .take(2)
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    match (lang, bad.len()) {
+        (Lang::Zh, 0..=2) => format!("第 {preview} 行语法有误"),
+        (Lang::Zh, n) => format!("第 {preview} 等 {n} 行语法有误"),
+        (Lang::En, 0..=2) => format!("Syntax error on line {preview}"),
+        (Lang::En, n) => format!("Syntax errors on {preview} (+{})", n - 2),
+    }
+}
+
+fn invalid_rules_badge(
+    invalid_lines: Memo<Vec<usize>>,
+    langs: Signal<Option<Lang>>,
+) -> impl IntoElement {
+    ui_row()
+        .h(px(20.0))
+        .max_w(px(190.0))
+        .px_1p5()
+        .rounded(px(RADIUS_SM))
+        .overflow_hidden()
+        .bg(status_warn_bg())
+        .child(
+            ui_xs(move || invalid_lines.with(|bad| format_invalid_rules_msg(bad, ui_lang(langs))))
+                .number_of_lines(1)
+                .text_overflow(EllipsizeMode::Tail)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(status_warn_fg()),
+        )
+}
+
+fn clear_rules_confirm_btn(
+    rule_target: RuleEditTarget,
+    controls: Arc<Controls>,
+    langs: Signal<Option<Lang>>,
+) -> impl IntoElement {
+    let confirm_key = signal(None::<(Option<String>, String)>);
+    let current_key = move || (rule_target.editing.get(), rule_target.current_text());
+    let is_confirming = move || confirm_key.with(|k| k.as_ref() == Some(&current_key()));
+    view()
+        .flex_shrink_0()
+        .tooltip(label_tip(
+            "清空当前规则内容（点击两次确认）",
+            "Clear current rules (click twice to confirm)",
+        ))
+        .child(
+            ui_confirm_danger_button(
+                ControlSize::Xs,
+                is_confirming,
+                tr("清空", "Clear"),
+                tr("确认清空？", "Confirm clear?"),
+                move || {
+                    let key = current_key();
+                    if confirm_key.with_untracked(|k| k.as_ref() == Some(&key)) {
+                        confirm_key.set(None);
+                        rule_target.commit(&controls, String::new());
+                        set_status(&controls, StatusMsg::RulesCleared);
+                    } else {
+                        confirm_key.set(Some(key));
+                    }
+                },
+            )
+            .accessibility_label(move || -> Option<SharedString> {
+                let lang = ui_lang(langs);
+                Some(
+                    if is_confirming() {
+                        t(
+                            lang,
+                            "再次点击确认清空当前规则",
+                            "Click again to clear rules",
+                        )
+                    } else {
+                        t(lang, "清空", "Clear")
+                    }
+                    .into(),
+                )
+            }),
+        )
 }
 
 fn rules_editor_toolbar(
@@ -614,170 +663,69 @@ fn rules_editor_toolbar(
     quick_add_open: Signal<bool>,
     langs: Signal<Option<Lang>>,
 ) -> impl IntoElement {
-    let templates_controls = controls.clone();
-    let clear_controls = controls;
-    view()
+    let (templates_c, clear_c) = (controls.clone(), controls);
+    ui_row()
         .flex_shrink_0()
-        .flex_row()
-        .items_center()
         .gap_1p5()
         .child(when(
             move || !invalid_lines.with(Vec::is_empty),
-            move || {
-                view()
-                    .h(px(20.0))
-                    .max_w(px(190.0))
-                    .px_1p5()
-                    .rounded(px(RADIUS_SM))
-                    .overflow_hidden()
-                    .flex_row()
-                    .items_center()
-                    .bg(status_warn_bg())
-                    .child(
-                        text(move || {
-                            invalid_lines.with(|bad| {
-                                let preview = bad
-                                    .iter()
-                                    .take(2)
-                                    .map(usize::to_string)
-                                    .collect::<Vec<_>>()
-                                    .join(", ");
-                                match (ui_lang(langs), bad.len()) {
-                                    (Lang::Zh, 0..=2) => format!("第 {preview} 行语法有误"),
-                                    (Lang::Zh, n) => format!("第 {preview} 等 {n} 行语法有误"),
-                                    (Lang::En, 0..=2) => format!("Syntax error on line {preview}"),
-                                    (Lang::En, n) => {
-                                        format!("Syntax errors on {preview} (+{})", n - 2)
-                                    }
-                                }
-                            })
-                        })
-                        .number_of_lines(1)
-                        .text_overflow(EllipsizeMode::Tail)
-                        .text_size(px(TEXT_XS))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(status_warn_fg()),
-                    )
-            },
+            move || invalid_rules_badge(invalid_lines, langs),
         ))
         .child(rule_templates_menu(
             rule_target,
-            templates_controls,
+            templates_c,
             draft,
             quick_add_open,
         ))
         .child(when(
             move || !rule_target.current_text().trim().is_empty(),
-            move || {
-                let clear_controls = clear_controls.clone();
-                let confirm_key = signal(None::<(Option<String>, String)>);
-                let current_key = move || (rule_target.editing.get(), rule_target.current_text());
-                let is_confirming =
-                    move || confirm_key.with(|k| k.as_ref() == Some(&current_key()));
-                view()
-                    .flex_shrink_0()
-                    .tooltip(label_tip(
-                        "清空当前规则内容（点击两次确认）",
-                        "Clear current rules (click twice to confirm)",
-                    ))
-                    .child(
-                        button()
-                            .h(px(ControlSize::Xs.height()))
-                            .px_1p5()
-                            .flex_shrink_0()
-                            .rounded(px(RADIUS_SM))
-                            .bg(move || {
-                                if is_confirming() {
-                                    danger_button_bg()
-                                } else {
-                                    AdaptiveColor::TRANSPARENT
-                                }
-                            })
-                            .hover(|style| {
-                                style.bg(move || {
-                                    if is_confirming() {
-                                        danger_button_hover()
-                                    } else {
-                                        bg_control_hover()
-                                    }
-                                })
-                            })
-                            .active(|style| {
-                                style.bg(move || {
-                                    if is_confirming() {
-                                        danger_button_active()
-                                    } else {
-                                        bg_control_active()
-                                    }
-                                })
-                            })
-                            .transition_colors()
-                            .duration(MOTION_INSTANT_MS)
-                            .ease_out()
-                            .focus_visible(apply_focus_ring)
-                            .flex_row()
-                            .items_center()
-                            .accessibility_label(move || -> Option<SharedString> {
-                                let lang = ui_lang(langs);
-                                Some(
-                                    if is_confirming() {
-                                        t(
-                                            lang,
-                                            "再次点击确认清空当前规则",
-                                            "Click again to clear rules",
-                                        )
-                                    } else {
-                                        t(lang, "清空", "Clear")
-                                    }
-                                    .into(),
-                                )
-                            })
-                            .on_press(move |_: &()| {
-                                let key = current_key();
-                                if confirm_key.with_untracked(|k| k.as_ref() == Some(&key)) {
-                                    confirm_key.set(None);
-                                    rule_target.commit(&clear_controls, String::new());
-                                    set_status(&clear_controls, StatusMsg::RulesCleared);
-                                } else {
-                                    confirm_key.set(Some(key));
-                                }
-                            })
-                            .child(
-                                text(move || -> SharedString {
-                                    let lang = ui_lang(langs);
-                                    if is_confirming() {
-                                        t(lang, "确认清空？", "Confirm clear?").into()
-                                    } else {
-                                        t(lang, "清空", "Clear").into()
-                                    }
-                                })
-                                .number_of_lines(1)
-                                .text_size(px(TEXT_XS))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || {
-                                    if is_confirming() {
-                                        fg_on_accent()
-                                    } else {
-                                        fg_muted()
-                                    }
-                                }),
-                            ),
-                    )
+            move || clear_rules_confirm_btn(rule_target, clear_c.clone(), langs),
+        ))
+}
+
+fn proxy_tunnels_card(show_tunnels: Signal<bool>, controls: Arc<Controls>) -> impl IntoElement {
+    ui_row_between()
+        .px_2p5()
+        .py_2()
+        .gap_3()
+        .rounded(px(RADIUS_MD))
+        .bg(bg_canvas())
+        .child(
+            ui_col()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap_0p5()
+                .child(
+                    text(tr("显示隧道失败", "Show tunnel failures"))
+                        .text_size(px(TEXT_SM))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(fg_primary()),
+                )
+                .child(ui_muted_xs(tr(
+                    "在流量列表显示直通或源站 TLS 握手失败的隧道记录",
+                    "Show bypassed or failed TLS CONNECT tunnels in the flow list",
+                ))),
+        )
+        .child(hub_pref_switch(
+            show_tunnels,
+            "开启",
+            "On",
+            controls,
+            PrefName::Tunnel,
+            |c, cfg, on| {
+                c.hub.set_show_tunnel_failures(on);
+                cfg.show_tunnel_failures = on;
             },
         ))
 }
 
 fn proxy_tab_body(profiles: ProfileSignals, controls: Arc<Controls>) -> impl IntoElement {
-    let bypass_text = profiles.bypass;
-    let upstream_text = profiles.upstream;
-    let show_tunnels = profiles.show_tunnels;
-    let bypass_controls = controls.clone();
-    let upstream_controls = controls.clone();
-    let tunnel_controls = controls;
-    view()
+    let (bypass_text, upstream_text, show_tunnels) =
+        (profiles.bypass, profiles.upstream, profiles.show_tunnels);
+    let (bypass_c, upstream_c, tunnel_c) = (controls.clone(), controls.clone(), controls);
+    ui_col()
         .w_full()
         .gap_2p5()
-        .flex_col()
         .child(config_field(
             "直通名单（不解密）",
             "TLS Bypass (No MITM)",
@@ -791,8 +739,8 @@ fn proxy_tab_body(profiles: ProfileSignals, controls: Arc<Controls>) -> impl Int
                 true,
                 move |text| {
                     bypass_text.set(text.to_string());
-                    bypass_controls.hub.set_bypass(text);
-                    save_config_or_notify(&bypass_controls, PrefName::Bypass, |cfg| {
+                    bypass_c.hub.set_bypass(text);
+                    ui_save_pref(&bypass_c, PrefName::Bypass, |cfg| {
                         cfg.bypass_hosts = text.to_string();
                     });
                 },
@@ -811,52 +759,73 @@ fn proxy_tab_body(profiles: ProfileSignals, controls: Arc<Controls>) -> impl Int
                 false,
                 move |text| {
                     upstream_text.set(text.to_string());
-                    upstream_controls.hub.set_upstream(text);
-                    save_config_or_notify(&upstream_controls, PrefName::Upstream, |cfg| {
+                    upstream_c.hub.set_upstream(text);
+                    ui_save_pref(&upstream_c, PrefName::Upstream, |cfg| {
                         cfg.upstream_proxy = text.to_string();
                     });
                 },
             ),
         ))
-        .child(
-            view()
-                .w_full()
-                .px_2p5()
-                .py_2()
-                .rounded(px(RADIUS_MD))
-                .bg(bg_canvas())
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .gap_0p5()
-                        .flex_col()
-                        .child(
-                            text(tr("显示隧道失败", "Show tunnel failures"))
-                                .text_size(px(TEXT_SM))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(fg_primary()),
-                        )
-                        .child(
-                            text(tr(
-                                "在流量列表显示直通或源站 TLS 握手失败的隧道记录",
-                                "Show bypassed or failed TLS CONNECT tunnels in the flow list",
-                            ))
-                            .text_size(px(TEXT_XS))
-                            .text_color(fg_muted()),
-                        ),
+        .child(proxy_tunnels_card(show_tunnels, tunnel_c))
+}
+
+fn preset_trigger_pill(
+    open: Signal<bool>,
+    is_active: impl Fn() -> bool + Copy + 'static,
+    is_dirty: impl Fn() -> bool + Copy + 'static,
+    active_name: impl Fn() -> Option<String> + Copy + 'static,
+    langs: Signal<Option<Lang>>,
+) -> impl IntoElement {
+    ui_toolbar_trigger(is_active)
+        .h(px(CONTROL_H))
+        .max_w(px(140.0))
+        .min_w(px(0.0))
+        .flex_shrink(1.0)
+        .overflow_hidden()
+        .border_color(move || {
+            if is_dirty() && !open.get() {
+                status_warn_fg()
+            } else if is_active() {
+                accent_blue_border()
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .tooltip(ui_tooltip_disabled(
+            move || open.get(),
+            move || -> SharedString {
+                format_preset_pill_tooltip(active_name().as_deref(), is_dirty(), ui_lang(langs))
+                    .into()
+            },
+        ))
+        .child(when(is_dirty, move || warn_dot(true)))
+        .child(when(
+            move || !is_dirty(),
+            move || {
+                glyph_px(
+                    12.0,
+                    move || ui_pick(active_name().is_some(), Glyph::Check, Glyph::Badge),
+                    move || color(ui_pick(is_active(), accent_blue_text(), fg_muted())),
                 )
-                .child(mini_toggle_switch(show_tunnels, "开启", "On", move |on| {
-                    tunnel_controls.hub.set_show_tunnel_failures(on);
-                    save_config_or_notify(&tunnel_controls, PrefName::Tunnel, |cfg| {
-                        cfg.show_tunnel_failures = on;
-                    });
-                })),
+            },
+        ))
+        .child(
+            text(move || {
+                active_name().unwrap_or_else(|| t(ui_lang(langs), "预设", "Presets").to_string())
+            })
+            .min_w(px(0.0))
+            .flex_shrink(1.0)
+            .number_of_lines(1)
+            .text_overflow(EllipsizeMode::Tail)
+            .text_size(px(TEXT_SM))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(move || ui_pick(is_active(), accent_blue_text(), fg_secondary())),
         )
+        .child(glyph_px(
+            10.0,
+            || Glyph::Chevron,
+            move || color(ui_pick(is_active(), accent_blue_text(), fg_muted())),
+        ))
 }
 
 /// Unified top-bar Preset pill hosting `SavedProfile` switching, saving, new setup, and TOML import/export.
@@ -866,9 +835,7 @@ pub(crate) fn preset_pill_popover(
     draft: QuickRuleDraftSignals,
 ) -> impl IntoElement {
     let langs = ui_langs();
-    let open = profiles.preset_panel_open;
-    bind_popover_dismiss(open);
-    let import_open = profiles.import_open;
+    let (open, import_open) = (profiles.preset_panel_open, profiles.import_open);
     let active_name = move || {
         toolbar_active_profile_name(
             &profiles.saved.get(),
@@ -883,170 +850,33 @@ pub(crate) fn preset_pill_popover(
     let save_state = computed(move || live_preset_save_state(profiles, draft));
     let is_dirty = move || save_state.with(PresetSaveState::is_dirty);
 
-    popover()
-        .open(move || Some(open.get()))
-        .on_open_change(move |event: &nsh_base::PopoverEvent| {
-            if let nsh_base::PopoverEvent::OpenChange(next, _) = event {
-                if *next {
-                    profiles.filter_panel_open.set(false);
-                    profiles.panel_open.set(false);
-                }
-                open.set(*next);
-            }
-        })
-        .placement(Placement::Bottom)
-        .align(Align::Start)
-        .offset(px(6.0))
-        .margin(px(10.0))
-        .popup_style(ui_popup_style)
-        .popup_starting_style(ui_popup_starting_style)
-        .popup_ending_style(ui_popup_ending_style)
-        .trigger(
-            view()
-                .window_drag(false)
-                .role(AccessibilityRole::Button)
-                .h(px(CONTROL_H))
-                .max_w(px(140.0))
-                .min_w(px(0.0))
-                .px_2()
-                .gap_1p5()
-                .rounded(px(RADIUS_MD))
-                .overflow_hidden()
-                .flex_shrink(1.0)
-                .flex_row()
-                .items_center()
-                .border_1()
-                .border_color(move || {
-                    if is_dirty() && !open.get() {
-                        status_warn_fg()
-                    } else if is_active() {
-                        accent_blue_border()
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .bg(move || {
-                    if is_active() {
-                        accent_blue_soft()
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .hover(|style| {
-                    style.bg(move || {
-                        if is_active() {
-                            accent_blue_soft_hover()
-                        } else {
-                            bg_control_hover()
-                        }
-                    })
-                })
-                .active(|style| style.bg(bg_control_active()))
-                .transition_colors()
-                .duration(MOTION_INSTANT_MS)
-                .ease_out()
-                .focus_visible(apply_focus_ring)
-                .tooltip(
-                    tooltip().disabled(move || open.get()).child(ui_tooltip_surface(
-                        text(move || -> SharedString {
-                            format_preset_pill_tooltip(
-                                active_name().as_deref(),
-                                is_dirty(),
-                                ui_lang(langs),
-                            )
-                            .into()
-                        })
-                        .text_size(px(TEXT_SM))
-                        .text_color(fg_primary()),
-                    )),
-                )
-                .child(when(is_dirty, move || {
-                    view()
-                        .w(px(6.0))
-                        .h(px(6.0))
-                        .rounded_full()
-                        .flex_shrink_0()
-                        .bg(status_warn_fg())
-                }))
-                .child(when(
-                    move || !is_dirty(),
-                    move || {
-                        glyph_px(
-                            12.0,
-                            move || {
-                                if active_name().is_some() {
-                                    Glyph::Check
-                                } else {
-                                    Glyph::Badge
-                                }
-                            },
-                            move || {
-                                color(if is_active() {
-                                    accent_blue_text()
-                                } else {
-                                    fg_muted()
-                                })
-                            },
-                        )
-                    },
-                ))
-                .child(
-                    text(move || {
-                        active_name()
-                            .unwrap_or_else(|| t(ui_lang(langs), "预设", "Presets").to_string())
-                    })
-                    .min_w(px(0.0))
-                    .flex_shrink(1.0)
-                    .number_of_lines(1)
-                    .text_overflow(EllipsizeMode::Tail)
+    ui_popover_with(open, Placement::Bottom, Align::Start, move |next| {
+        if next {
+            profiles.filter_panel_open.set(false);
+            profiles.panel_open.set(false);
+        }
+    })
+    .offset(px(6.0))
+    .margin(px(10.0))
+    .trigger(preset_trigger_pill(open, is_active, is_dirty, active_name, langs))
+    .child(
+        ui_col()
+            .w(move || px((window().width.0 - 32.0).clamp(520.0, 680.0)))
+            .max_w(move || px((window().width.0 - 16.0).max(280.0)))
+            .overflow_hidden()
+            .child(
+                ui_row_between().px_3().py_2().child(
+                    text(tr(
+                        "预设（保存过滤、当前规则、直通与上游；规则分组全局共享）",
+                        "Presets (saves filter, workspace rules, bypass & upstream; groups stay global)",
+                    ))
                     .text_size(px(TEXT_SM))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(move || {
-                        if is_active() {
-                            accent_blue_text()
-                        } else {
-                            fg_secondary()
-                        }
-                    }),
-                )
-                .child(glyph_px(
-                    10.0,
-                    || Glyph::Chevron,
-                    move || {
-                        color(if is_active() {
-                            accent_blue_text()
-                        } else {
-                            fg_muted()
-                        })
-                    },
-                )),
-        )
-        .child(
-            view()
-                .w(move || px((window().width.0 - 32.0).clamp(520.0, 680.0)))
-                .max_w(move || px((window().width.0 - 16.0).max(280.0)))
-                .flex_col()
-                .overflow_hidden()
-                .child(
-                    view()
-                        .w_full()
-                        .px_3()
-                        .py_2()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            text(tr(
-                                "预设（保存过滤、当前规则、直通与上游；规则分组全局共享）",
-                                "Presets (saves filter, workspace rules, bypass & upstream; groups stay global)",
-                            ))
-                            .text_size(px(TEXT_SM))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg_secondary()),
-                        ),
-                )
-                .child(profile_dock(profiles, draft, import_open, controls)),
-        )
+                    .text_color(fg_secondary()),
+                ),
+            )
+            .child(profile_dock(profiles, draft, import_open, controls)),
+    )
 }
 
 #[cfg(test)]

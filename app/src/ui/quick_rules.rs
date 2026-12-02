@@ -1,6 +1,110 @@
 #[allow(unused_imports)]
 use super::*;
 
+const F_PATH: u8 = 1 << 0;
+const F_MODE: u8 = 1 << 1;
+const F_FROM: u8 = 1 << 2;
+const F_TO: u8 = 1 << 3;
+const F_VARS: u8 = 1 << 4;
+
+#[rustfmt::skip]
+const QUICK_FLAGS: [u8; 16] = [
+    F_PATH | F_MODE | F_FROM | F_TO | F_VARS, // 0 Replace
+    F_PATH | F_FROM,                          // 1 MapRemote
+    F_PATH | F_MODE | F_FROM | F_TO,          // 2 MapLocal
+    F_PATH | F_FROM,                          // 3 Delay
+    F_PATH | F_FROM | F_TO,                   // 4 Break
+    F_PATH | F_FROM | F_TO,                   // 5 BreakRes
+    F_PATH | F_MODE | F_FROM | F_TO | F_VARS, // 6 Header
+    F_PATH | F_FROM | F_TO | F_VARS,          // 7 Query
+    F_PATH,                                   // 8 Cors
+    F_PATH | F_FROM | F_TO,                   // 9 Throttle
+    F_MODE | F_FROM | F_TO,                   // 10 Cert
+    F_PATH | F_MODE | F_FROM | F_TO | F_VARS, // 11 Json
+    F_PATH,                                   // 12 NoCache
+    F_PATH | F_MODE | F_FROM,                 // 13 Block
+    F_FROM | F_TO,                            // 14 Resolve
+    F_PATH | F_MODE | F_FROM | F_TO,          // 15 Hook
+];
+
+const QUICK_FROM_PH: [&str; 16] = [
+    "",
+    "目标地址: https://other.test/v1|Target URL: https://other.test/v1",
+    "本地文件或目录路径（或留空仅填状态码）|Local file or directory (or empty for status)",
+    "延迟时长: 2000ms 或 2s|Delay duration: 2000ms or 2s",
+    "请求头条件（可选）: X-Debug:1|Header cond (optional): X-Debug:1",
+    "请求头条件（可选）: X-Debug:1|Header cond (optional): X-Debug:1",
+    "请求头名: X-Debug|Header name: X-Debug",
+    "参数名: env|Query param: env",
+    "",
+    "下行速率或预设: 3g / 256kbps|Down rate or preset: 3g / 256kbps",
+    "证书链文件（.crt / .pem）|Certificate chain (.crt / .pem)",
+    "JSON 路径: /data/enabled 或 items[0].price|JSON path: /data/enabled or items[0].price",
+    "",
+    "状态码（默认 403）: 403 / 404 / 503|Status (default 403): 403 / 404 / 503",
+    "目标 IP 或主机: 127.0.0.1 / ::1|Target IP or host: 127.0.0.1 / ::1",
+    "本机回环 URL: http://127.0.0.1:9000/webhook|Loopback URL: http://127.0.0.1:9000/webhook",
+];
+
+const QUICK_TO_PH: [&str; 16] = [
+    "",
+    "",
+    "状态码: 200（可选）|Status: 200 (optional)",
+    "",
+    "正文子串（可选）: error|Body substr (optional): error",
+    "正文子串（可选）: error|Body substr (optional): error",
+    "请求头值（留空删除）|Value (empty to delete)",
+    "参数值（留空删除）|Value (empty to delete)",
+    "",
+    "上行速率（可选）: 64kbps|Up rate (optional): 64kbps",
+    "私钥文件（.key，合并 PEM 可留空）|Private key (.key, optional if combined)",
+    "JSON 值: true / 42 / \"text\"（留空删除）|JSON value: true / 42 / \"text\" (empty to delete)",
+    "",
+    "",
+    "端口（可选）: 8080|Port (optional): 8080",
+    "方向/超时（可选）: both / 3000ms|Phase/timeout (optional): both / 3000ms",
+];
+
+const QUICK_ERRS: [&str; 16] = [
+    "",
+    "请输入以 http:// 或 https:// 开头的目标 URL|Enter a target URL starting with http:// or https://",
+    "请填写本地文件路径，或填写有效状态码（100-599）|Provide a local file path or valid status code (100-599)",
+    "请输入合法延迟时长（如 500ms 或 2s）|Enter a valid delay duration (e.g. 500ms or 2s)",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "请输入速率或预设（如 3g、slow-3g、256kbps）|Enter a bandwidth rate or preset (e.g. 3g or 256kbps)",
+    "请填写或选择证书文件（.crt / .pem）|Select or enter a certificate file (.crt / .pem)",
+    "",
+    "",
+    "",
+    "请输入合法目标 IP/主机名，且域名不能含路径或端口|Enter a valid target IP/host (source host without path/port)",
+    "请输入本机回环 Webhook URL（http://127.0.0.1 或 ::1）|Enter a local loopback Webhook URL (http://127.0.0.1 or ::1)",
+];
+
+fn kind_has(kind: u8, flag: u8) -> bool {
+    QUICK_FLAGS[(kind % 16) as usize] & flag != 0
+}
+
+fn show_from_input(kind: u8, status_drop: bool) -> bool {
+    kind_has(kind, F_FROM) && !(kind % 16 == 13 && status_drop)
+}
+
+fn kind_pair(
+    table: &[&'static str; 16],
+    kind: u8,
+    def_zh: &'static str,
+    def_en: &'static str,
+    lang: Lang,
+) -> &'static str {
+    let (zh, en) = table[(kind % 16) as usize]
+        .split_once('|')
+        .unwrap_or((def_zh, def_en));
+    t(lang, zh, en)
+}
+
 pub(crate) fn config_set(
     bypass: Signal<String>,
     rules: Signal<String>,
@@ -38,64 +142,41 @@ pub(crate) fn mini_toggle_switch(
     en: &'static str,
     apply: impl Fn(bool) + 'static,
 ) -> impl IntoElement {
-    switch()
-        .h(px(24.0))
-        .px_1p5()
-        .flex_shrink_0()
-        .flex_row()
-        .items_center()
-        .gap_1p5()
-        .rounded(px(RADIUS_MD))
-        .hover(|style| style.bg(bg_control_hover()))
-        .active(|style| style.bg(bg_control_active()))
-        .transition_colors()
-        .duration(move || motion_ms(MOTION_INSTANT_MS))
-        .ease_bezier(0.22, 1.0, 0.36, 1.0)
-        .focus_visible(apply_focus_ring)
-        .checked(move || on.get())
-        .on_change(move |next: &bool| {
-            on.set(*next);
-            apply(*next);
-        })
-        .track_style(|s| {
-            s.w(px(26.0))
-                .h(px(14.0))
-                .p(px(2.0))
-                .flex_row()
-                .items_center()
-                .rounded_full()
-                .bg(switch_track_off())
-                .checked(|c| c.bg(accent_blue()))
-                .transition_colors()
-                .duration(move || motion_ms(MOTION_INSTANT_MS))
-                .ease_bezier(0.22, 1.0, 0.36, 1.0)
-        })
-        .thumb_style(|s| {
-            s.w(px(10.0))
-                .h(px(10.0))
-                .rounded_full()
-                .bg(switch_thumb())
-                .checked(|c| c.translate_x(px(12.0)))
-                .transition_transform()
-                .duration(move || motion_ms(MOTION_INSTANT_MS))
-                .ease_bezier(0.22, 1.0, 0.36, 1.0)
-        })
-        .child(
-            text(tr(zh, en))
-                .number_of_lines(1)
-                .text_size(px(TEXT_XS))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || if on.get() { fg_primary() } else { fg_muted() }),
-        )
+    ui_compact_switch(
+        move || on.get(),
+        tr_opt(zh, en),
+        move |next| {
+            on.set(next);
+            apply(next);
+        },
+    )
+    .h(px(24.0))
+    .px_1p5()
+    .gap_1p5()
+    .rounded(px(RADIUS_MD))
+    .flex_row()
+    .items_center()
+    .hover(|s| s.bg(bg_control_hover()))
+    .active(|s| s.bg(bg_control_active()))
+    .transition_colors()
+    .duration(move || motion_ms(MOTION_INSTANT_MS))
+    .ease_out()
+    .child(
+        ui_xs(tr(zh, en))
+            .number_of_lines(1)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(move || ui_pick(on.get(), fg_primary(), fg_muted())),
+    )
 }
 
 pub(crate) fn rules_panel_editor_height(window_h: f32, quick_add_open: bool) -> f32 {
     if window_h.is_finite() && window_h > 0.0 {
-        if quick_add_open {
-            (window_h * 0.20).round().clamp(96.0, 176.0)
+        let (ratio, min_h, max_h) = if quick_add_open {
+            (0.20, 96.0, 176.0)
         } else {
-            (window_h * 0.28).round().clamp(120.0, 240.0)
-        }
+            (0.28, 120.0, 240.0)
+        };
+        (window_h * ratio).round().clamp(min_h, max_h)
     } else {
         140.0
     }
@@ -135,9 +216,7 @@ pub(crate) fn rules_editor(
                         "One rule per line: break example.com/api",
                     )())
                 })
-                .on_change(move |text: &SharedString| {
-                    target.commit(&controls, text.to_string());
-                })
+                .on_change(move |text: &SharedString| target.commit(&controls, text.to_string()))
                 .size_full(),
         )
 }
@@ -148,49 +227,29 @@ pub(crate) fn quick_side_chip(
     zh: &'static str,
     en: &'static str,
 ) -> impl IntoElement {
+    let active = move || response.get() == target_res;
     button()
-        .selected(move || response.get() == target_res)
+        .selected(active)
         .h(px(26.0))
         .px_2()
         .flex_row()
         .items_center()
         .justify_center()
-        .border_r(move || if !target_res { px(1.0) } else { px(0.0) })
+        .border_r(move || px(if !target_res { 1.0 } else { 0.0 }))
         .border_r_color(border_control())
-        .bg(move || {
-            if response.get() == target_res {
-                accent_blue_soft()
-            } else {
-                bg_control()
-            }
-        })
-        .hover(|style| {
-            style.bg(move || {
-                if response.get() == target_res {
-                    accent_blue_soft_hover()
-                } else {
-                    bg_control_hover()
-                }
-            })
-        })
-        .active(|style| style.bg(bg_control_active()))
+        .bg(move || ui_pick(active(), accent_blue_soft(), bg_control()))
+        .hover(|s| s.bg(move || ui_pick(active(), accent_blue_soft_hover(), bg_control_hover())))
+        .active(|s| s.bg(bg_control_active()))
         .transition_colors()
-        .duration(MOTION_INSTANT_MS)
+        .duration(move || motion_ms(MOTION_INSTANT_MS))
         .ease_out()
         .focus_visible(apply_focus_ring)
         .on_press(move |_: &()| response.set(target_res))
         .child(
-            text(tr(zh, en))
+            ui_xs(tr(zh, en))
                 .number_of_lines(1)
-                .text_size(px(TEXT_XS))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(move || {
-                    if response.get() == target_res {
-                        accent_blue_text()
-                    } else {
-                        fg_secondary()
-                    }
-                }),
+                .text_color(move || ui_pick(active(), accent_blue_text(), fg_secondary())),
         )
 }
 
@@ -222,8 +281,7 @@ pub(crate) fn quick_kind_shares_action_inputs(prev_kind: u8, next_kind: u8) -> b
 /// (`host`, `path`, `op`) while clearing incompatible action inputs (`from`, `to`)
 /// and ending active field editing so native placeholders refresh cleanly.
 pub(crate) fn switch_quick_kind(draft: QuickRuleDraftSignals, next_kind: u8) {
-    let prev_kind = draft.kind.get_untracked();
-    if !quick_kind_shares_action_inputs(prev_kind, next_kind) {
+    if !quick_kind_shares_action_inputs(draft.kind.get_untracked(), next_kind) {
         dismiss_keyboard();
         draft.from.set(String::new());
         draft.to.set(String::new());
@@ -240,195 +298,180 @@ pub(crate) fn quick_draft_has_input(draft: QuickRuleDraftSignals) -> bool {
         || !draft.to.get().trim().is_empty()
 }
 
+#[derive(Clone)]
+struct QuickCtx {
+    target: RuleEditTarget,
+    controls: Arc<Controls>,
+    draft: QuickRuleDraftSignals,
+    open: Signal<bool>,
+}
+
+impl QuickCtx {
+    fn input_slot(
+        &self,
+        value: Signal<String>,
+        placeholder: impl IntoReactive<String> + 'static,
+    ) -> View {
+        let c = self.clone();
+        let field = submit_input(
+            value,
+            placeholder,
+            28.0,
+            move |text| value.set(text.to_string()),
+            move |_| submit_quick_add(&c),
+        );
+        view().flex_1().min_w(px(0.0)).child(field)
+    }
+
+    fn action_slot(
+        &self,
+        visible: impl Fn() -> bool + 'static,
+        value: Signal<String>,
+        placeholder: fn(u8, Lang) -> &'static str,
+    ) -> impl IntoElement {
+        let (langs, kind, c) = (ui_langs(), self.draft.kind, self.clone());
+        each(
+            move || {
+                if visible() {
+                    vec![quick_action_input_group(kind.get())]
+                } else {
+                    Vec::new()
+                }
+            },
+            |group| *group,
+            move |_, _| {
+                c.input_slot(value, move || {
+                    placeholder(kind.get(), ui_lang(langs)).to_string()
+                })
+            },
+        )
+    }
+}
+
 pub(crate) fn quick_add_section(
     target: RuleEditTarget,
     controls: Arc<Controls>,
     draft: QuickRuleDraftSignals,
     open: Signal<bool>,
 ) -> impl IntoElement {
-    let langs = ui_langs();
     when(
         move || open.get(),
         move || {
-            let row2_controls = controls.clone();
-            let editing_line = draft.editing_line;
-            view()
+            let ctx = QuickCtx {
+                target,
+                controls: controls.clone(),
+                draft,
+                open,
+            };
+            ui_col()
                 .w_full()
                 .p_2()
                 .gap_1p5()
                 .rounded(px(RADIUS_MD))
                 .bg(bg_canvas())
-                .flex_col()
-                .child(
-                    view()
-                        .w_full()
-                        .h(px(22.0))
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_1p5()
-                        .child(
-                            view()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .h_full()
-                                .tooltip(label_tip(
-                                    "折叠表单并保留当前草稿",
-                                    "Collapse form while keeping current draft",
-                                ))
-                                .child(
-                                    button()
-                                        .w_full()
-                                        .min_w(px(0.0))
-                                        .h_full()
-                                        .px_1()
-                                        .rounded(px(RADIUS_SM))
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_1()
-                                        .hover(|style| style.bg(bg_control_hover()))
-                                        .active(|style| style.bg(bg_control_active()))
-                                        .transition_colors()
-                                        .duration(MOTION_INSTANT_MS)
-                                        .ease_out()
-                                        .focus_visible(apply_focus_ring)
-                                        .on_press(move |_: &()| open.set(false))
-                                        .child(glyph_px(
-                                            9.5,
-                                            || Glyph::Chevron,
-                                            || color(fg_muted()),
-                                        ))
-                                        .child(
-                                            text(tr("按类型配置规则", "Configure Rule"))
-                                                .text_size(px(TEXT_XS))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(fg_muted()),
-                                        )
-                                        .child(when(
-                                            move || editing_line.get().is_some(),
-                                            move || {
-                                                view()
-                                                    .px_1p5()
-                                                    .py_0p5()
-                                                    .rounded(px(RADIUS_SM))
-                                                    .bg(status_warn_bg())
-                                                    .child(
-                                                        text(move || -> SharedString {
-                                                            let n = editing_line
-                                                                .get()
-                                                                .map(|i| i + 1)
-                                                                .unwrap_or(0);
-                                                            match ui_lang(langs) {
-                                                                Lang::Zh => {
-                                                                    format!("编辑第 {n} 行")
-                                                                }
-                                                                Lang::En => {
-                                                                    format!("Editing line {n}")
-                                                                }
-                                                            }
-                                                            .into()
-                                                        })
-                                                        .text_size(px(TEXT_XS))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(status_warn_fg()),
-                                                    )
-                                            },
-                                        )),
-                                ),
-                        )
-                        .child(
-                            view()
-                                .flex_shrink_0()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .child(when(
-                                    move || quick_draft_has_input(draft),
-                                    move || {
-                                        button()
-                                            .h(px(22.0))
-                                            .px_1p5()
-                                            .rounded(px(RADIUS_SM))
-                                            .hover(|style| style.bg(bg_control_hover()))
-                                            .active(|style| style.bg(bg_control_active()))
-                                            .focus_visible(apply_focus_ring)
-                                            .items_center()
-                                            .justify_center()
-                                            .on_press(move |_: &()| clear_quick_draft(draft))
-                                            .child(
-                                                text(tr("清空", "Clear"))
-                                                    .text_size(px(TEXT_XS))
-                                                    .text_color(fg_muted()),
-                                            )
-                                    },
-                                ))
-                                .child(
-                                    view()
-                                        .tooltip(label_tip(
-                                            "关闭并清空当前草稿",
-                                            "Close form and discard draft",
-                                        ))
-                                        .child(
-                                            button()
-                                                .h(px(22.0))
-                                                .px_1p5()
-                                                .rounded(px(RADIUS_SM))
-                                                .hover(|style| style.bg(bg_control_hover()))
-                                                .active(|style| style.bg(bg_control_active()))
-                                                .focus_visible(apply_focus_ring)
-                                                .items_center()
-                                                .justify_center()
-                                                .on_press(move |_: &()| {
-                                                    clear_quick_draft(draft);
-                                                    open.set(false);
-                                                })
-                                                .child(
-                                                    text(tr("关闭", "Close"))
-                                                        .text_size(px(TEXT_XS))
-                                                        .text_color(fg_muted()),
-                                                ),
-                                        ),
-                                ),
-                        ),
-                )
-                .child(quick_add_row_one(target, controls.clone(), draft, open))
-                .child(quick_add_row_two(target, row2_controls, draft, open))
+                .child(quick_add_header(draft, open))
+                .child(quick_add_row_one(&ctx))
+                .child(quick_add_row_two(&ctx))
                 .child(quick_add_validation_hint(draft))
                 .child(quick_add_example_row(draft))
         },
     )
 }
 
-fn quick_add_example_row(draft: QuickRuleDraftSignals) -> impl IntoElement {
-    let kind = draft.kind;
-    view()
-        .w_full()
-        .h(px(ControlSize::Xs.height()))
-        .px_0p5()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_2()
+fn ghost_xs_btn(
+    zh: &'static str,
+    en: &'static str,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    ui_button(ButtonVariant::Ghost, ControlSize::Xs)
+        .px_1p5()
+        .on_press(move |_: &()| on_press())
+        .child(ui_muted_xs(tr(zh, en)))
+}
+
+fn quick_add_header(draft: QuickRuleDraftSignals, open: Signal<bool>) -> impl IntoElement {
+    let (langs, editing_line) = (ui_langs(), draft.editing_line);
+    ui_row_between()
+        .h(px(22.0))
+        .gap_1p5()
         .child(
             view()
                 .flex_1()
                 .min_w(px(0.0))
-                .flex_row()
-                .items_center()
+                .h_full()
+                .tooltip(label_tip(
+                    "折叠表单并保留当前草稿",
+                    "Collapse form while keeping current draft",
+                ))
+                .child(
+                    ui_button(ButtonVariant::Ghost, ControlSize::Xs)
+                        .w_full()
+                        .min_w(px(0.0))
+                        .px_1()
+                        .gap_1()
+                        .justify_start()
+                        .on_press(move |_: &()| open.set(false))
+                        .child(glyph_px(9.5, || Glyph::Chevron, || color(fg_muted())))
+                        .child(
+                            ui_muted_xs(tr("按类型配置规则", "Configure Rule"))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(when(
+                            move || editing_line.get().is_some(),
+                            move || {
+                                ui_tone_badge(
+                                    move || -> SharedString {
+                                        let n = editing_line.get().map_or(0, |i| i + 1);
+                                        match ui_lang(langs) {
+                                            Lang::Zh => format!("编辑第 {n} 行"),
+                                            Lang::En => format!("Editing line {n}"),
+                                        }
+                                        .into()
+                                    },
+                                    || BadgeTone::Warn,
+                                )
+                            },
+                        )),
+                ),
+        )
+        .child(
+            ui_row()
+                .flex_shrink_0()
+                .gap_1()
+                .child(when(
+                    move || quick_draft_has_input(draft),
+                    move || ghost_xs_btn("清空", "Clear", move || clear_quick_draft(draft)),
+                ))
+                .child(
+                    view()
+                        .tooltip(label_tip(
+                            "关闭并清空当前草稿",
+                            "Close form and discard draft",
+                        ))
+                        .child(ghost_xs_btn("关闭", "Close", move || {
+                            clear_quick_draft(draft);
+                            open.set(false);
+                        })),
+                ),
+        )
+}
+
+fn quick_add_example_row(draft: QuickRuleDraftSignals) -> impl IntoElement {
+    let kind = draft.kind;
+    ui_row_between()
+        .h(px(ControlSize::Xs.height()))
+        .px_0p5()
+        .child(
+            ui_row()
+                .flex_1()
+                .min_w(px(0.0))
                 .gap_1p5()
+                .child(ui_muted_xs(tr("示例", "Example")).flex_shrink_0())
                 .child(
-                    text(tr("示例", "Example"))
-                        .flex_shrink_0()
-                        .text_size(px(TEXT_XS))
-                        .text_color(fg_muted()),
-                )
-                .child(
-                    mono(move || SharedString::from(quick_rule_example(kind.get())))
+                    ui_mono_xs(move || SharedString::from(quick_rule_example(kind.get())))
                         .flex_1()
                         .min_w(px(0.0))
-                        .number_of_lines(1)
                         .text_overflow(EllipsizeMode::Tail)
-                        .text_size(px(TEXT_XS))
                         .text_color(fg_secondary()),
                 ),
         )
@@ -440,19 +483,9 @@ fn quick_add_example_row(draft: QuickRuleDraftSignals) -> impl IntoElement {
                     "Fill fields above with this rule example",
                 ))
                 .child(
-                    button()
+                    ui_button(ButtonVariant::Ghost, ControlSize::Xs)
                         .h(px(20.0))
                         .px_1p5()
-                        .rounded(px(RADIUS_SM))
-                        .flex_row()
-                        .items_center()
-                        .bg(AdaptiveColor::TRANSPARENT)
-                        .hover(|s| s.bg(bg_control_hover()))
-                        .active(|s| s.bg(bg_control_active()))
-                        .transition_colors()
-                        .duration(MOTION_INSTANT_MS)
-                        .ease_out()
-                        .focus_visible(apply_focus_ring)
                         .on_press(move |_: &()| {
                             fill_draft_from_rule_line(
                                 quick_rule_example(kind.get_untracked()),
@@ -466,9 +499,8 @@ fn quick_add_example_row(draft: QuickRuleDraftSignals) -> impl IntoElement {
                             );
                         })
                         .child(
-                            text(tr("填入示例", "Use example"))
+                            ui_xs(tr("填入示例", "Use example"))
                                 .number_of_lines(1)
-                                .text_size(px(TEXT_XS))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(accent_blue_text()),
                         ),
@@ -476,62 +508,38 @@ fn quick_add_example_row(draft: QuickRuleDraftSignals) -> impl IntoElement {
         )
 }
 
-fn quick_add_row_one(
-    target: RuleEditTarget,
-    controls: Arc<Controls>,
-    draft: QuickRuleDraftSignals,
-    open: Signal<bool>,
-) -> impl IntoElement {
-    let kind = draft.kind;
-    let op_open = signal(false);
-    let submit_host = controls.clone();
-    let submit_path = controls.clone();
-    let submit_op = controls;
-    let show_op_input = move || {
+fn quick_add_row_one(ctx: &QuickCtx) -> impl IntoElement {
+    let (kind, op_open, draft) = (ctx.draft.kind, signal(false), ctx.draft);
+    let show_op = move || {
         quick_kind(kind.get()).supports_graphql_op()
             && (op_open.get() || !draft.op.get().trim().is_empty())
     };
-    view()
-        .flex_row()
-        .items_center()
+    let (path_c, op_c) = (ctx.clone(), ctx.clone());
+    ui_row()
         .gap_1()
         .child(quick_kind_dropdown(draft))
-        .child(view().flex_1().min_w(px(0.0)).child(submit_input(
-            draft.host,
-            tr("域名（*）", "Host (*)"),
-            28.0,
-            move |text| draft.host.set(text.to_string()),
-            move |_| submit_quick_add(target, &submit_host, draft, open),
-        )))
+        .child(ctx.input_slot(draft.host, tr("域名（*）", "Host (*)")))
         .child(when(
-            move || !matches!(kind.get(), 10 | 14),
-            move || {
-                let sc = submit_path.clone();
-                view().flex_1().min_w(px(0.0)).child(submit_input(
-                    draft.path,
-                    tr("路径（*）", "Path (*)"),
-                    28.0,
-                    move |text| draft.path.set(text.to_string()),
-                    move |_| submit_quick_add(target, &sc, draft, open),
-                ))
-            },
+            move || kind_has(kind.get(), F_PATH),
+            move || path_c.input_slot(draft.path, tr("路径（*）", "Path (*)")),
         ))
-        .child(when(show_op_input, move || {
-            let sc = submit_op.clone();
+        .child(when(show_op, move || {
+            let c = op_c.clone();
+            let field = submit_input(
+                draft.op,
+                tr("GraphQL 操作名", "GraphQL op"),
+                28.0,
+                move |text| draft.op.set(text.to_string()),
+                move |_| submit_quick_add(&c),
+            );
             view()
                 .w(px(96.0))
                 .flex_shrink(1.0)
                 .min_w(px(0.0))
-                .child(submit_input(
-                    draft.op,
-                    tr("GraphQL 操作名", "GraphQL op"),
-                    28.0,
-                    move |text| draft.op.set(text.to_string()),
-                    move |_| submit_quick_add(target, &sc, draft, open),
-                ))
+                .child(field)
         }))
         .child(when(
-            move || quick_kind(kind.get()).supports_graphql_op() && !show_op_input(),
+            move || quick_kind(kind.get()).supports_graphql_op() && !show_op(),
             move || {
                 view()
                     .flex_shrink_0()
@@ -540,23 +548,12 @@ fn quick_add_row_one(
                         "Filter by GraphQL operation name (op=…)",
                     ))
                     .child(
-                        button()
+                        ui_button(ButtonVariant::Ghost, ControlSize::Xs)
                             .h(px(26.0))
                             .px_1p5()
-                            .rounded(px(RADIUS_SM))
-                            .items_center()
-                            .justify_center()
-                            .bg(AdaptiveColor::TRANSPARENT)
-                            .hover(|s| s.bg(bg_control_hover()))
-                            .active(|s| s.bg(bg_control_active()))
-                            .transition_colors()
-                            .duration(MOTION_INSTANT_MS)
-                            .ease_out()
-                            .focus_visible(apply_focus_ring)
                             .on_press(move |_: &()| op_open.set(true))
                             .child(
-                                mono("GQL")
-                                    .text_size(px(TEXT_XS))
+                                ui_mono_xs("GQL")
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(fg_muted()),
                             ),
@@ -564,171 +561,51 @@ fn quick_add_row_one(
             },
         ))
         .child(when(
-            move || matches!(kind.get(), 0 | 2 | 6 | 10 | 11 | 13 | 15),
+            move || kind_has(kind.get(), F_MODE),
             move || quick_add_mode_chip(draft),
         ))
 }
 
+fn mode_chip_spec(
+    modes: QuickRuleModeSignals,
+    key: u8,
+) -> (
+    Signal<bool>,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+) {
+    match key {
+        2 => (modes.local_fallback, "本地", "Local", "回源", "Fallback"),
+        10 => (modes.mitm_mtls, "MITM", "MITM", "mTLS", "mTLS"),
+        13 => (modes.status_drop, "状态码", "Status", "断开", "Drop"),
+        _ => (modes.req_res, "请求", "Req", "响应", "Res"),
+    }
+}
+
 fn quick_add_mode_chip(draft: QuickRuleDraftSignals) -> impl IntoElement {
-    let kind = draft.kind;
-    let modes = draft.modes;
-    view()
+    let (kind, modes) = (draft.kind, draft.modes);
+    ui_row()
         .h(px(28.0))
         .flex_shrink_0()
-        .flex_row()
-        .items_center()
         .rounded(px(RADIUS_MD))
         .border_1()
         .border_color(border_control())
         .overflow_hidden()
-        .child(when(
-            move || kind.get() == 10,
+        .child(each(
             move || {
-                view()
-                    .flex_row()
-                    .items_center()
-                    .child(quick_side_chip(modes.mitm_mtls, false, "MITM", "MITM"))
-                    .child(quick_side_chip(modes.mitm_mtls, true, "mTLS", "mTLS"))
+                let k = kind.get() % 16;
+                vec![if matches!(k, 2 | 10 | 13) { k } else { 0 }]
+            },
+            |k| *k,
+            move |k, _| {
+                let (sig, l_zh, l_en, r_zh, r_en) = mode_chip_spec(modes, k.get_untracked());
+                ui_row()
+                    .child(quick_side_chip(sig, false, l_zh, l_en))
+                    .child(quick_side_chip(sig, true, r_zh, r_en))
             },
         ))
-        .child(when(
-            move || kind.get() == 2,
-            move || {
-                view()
-                    .flex_row()
-                    .items_center()
-                    .child(quick_side_chip(
-                        modes.local_fallback,
-                        false,
-                        "本地",
-                        "Local",
-                    ))
-                    .child(quick_side_chip(
-                        modes.local_fallback,
-                        true,
-                        "回源",
-                        "Fallback",
-                    ))
-            },
-        ))
-        .child(when(
-            move || kind.get() == 13,
-            move || {
-                view()
-                    .flex_row()
-                    .items_center()
-                    .child(quick_side_chip(
-                        modes.status_drop,
-                        false,
-                        "状态码",
-                        "Status",
-                    ))
-                    .child(quick_side_chip(modes.status_drop, true, "断开", "Drop"))
-            },
-        ))
-        .child(when(
-            move || !matches!(kind.get(), 2 | 10 | 13),
-            move || {
-                view()
-                    .flex_row()
-                    .items_center()
-                    .child(quick_side_chip(modes.req_res, false, "请求", "Req"))
-                    .child(quick_side_chip(modes.req_res, true, "响应", "Res"))
-            },
-        ))
-}
-
-fn quick_from_placeholder(kind: u8, lang: Lang) -> &'static str {
-    match kind {
-        1 => t(
-            lang,
-            "目标地址: https://other.test/v1",
-            "Target URL: https://other.test/v1",
-        ),
-        2 => t(
-            lang,
-            "本地文件或目录路径（或留空仅填状态码）",
-            "Local file or directory (or empty for status)",
-        ),
-        3 => t(
-            lang,
-            "延迟时长: 2000ms 或 2s",
-            "Delay duration: 2000ms or 2s",
-        ),
-        4 | 5 => t(
-            lang,
-            "请求头条件（可选）: X-Debug:1",
-            "Header cond (optional): X-Debug:1",
-        ),
-        6 => t(lang, "请求头名: X-Debug", "Header name: X-Debug"),
-        7 => t(lang, "参数名: env", "Query param: env"),
-        9 => t(
-            lang,
-            "下行速率或预设: 3g / 256kbps",
-            "Down rate or preset: 3g / 256kbps",
-        ),
-        10 => t(
-            lang,
-            "证书链文件（.crt / .pem）",
-            "Certificate chain (.crt / .pem)",
-        ),
-        11 => t(
-            lang,
-            "JSON 路径: /data/enabled 或 items[0].price",
-            "JSON path: /data/enabled or items[0].price",
-        ),
-        13 => t(
-            lang,
-            "状态码（默认 403）: 403 / 404 / 503",
-            "Status (default 403): 403 / 404 / 503",
-        ),
-        14 => t(
-            lang,
-            "目标 IP 或主机: 127.0.0.1 / ::1",
-            "Target IP or host: 127.0.0.1 / ::1",
-        ),
-        15 => t(
-            lang,
-            "本机回环 URL: http://127.0.0.1:9000/webhook",
-            "Loopback URL: http://127.0.0.1:9000/webhook",
-        ),
-        _ => t(lang, "查找原文（from）", "Find text (from)"),
-    }
-}
-
-fn quick_to_placeholder(kind: u8, lang: Lang) -> &'static str {
-    match kind {
-        2 => t(lang, "状态码: 200（可选）", "Status: 200 (optional)"),
-        4 | 5 => t(
-            lang,
-            "正文子串（可选）: error",
-            "Body substr (optional): error",
-        ),
-        6 => t(lang, "请求头值（留空删除）", "Value (empty to delete)"),
-        7 => t(lang, "参数值（留空删除）", "Value (empty to delete)"),
-        9 => t(
-            lang,
-            "上行速率（可选）: 64kbps",
-            "Up rate (optional): 64kbps",
-        ),
-        10 => t(
-            lang,
-            "私钥文件（.key，合并 PEM 可留空）",
-            "Private key (.key, optional if combined)",
-        ),
-        11 => t(
-            lang,
-            "JSON 值: true / 42 / \"text\"（留空删除）",
-            "JSON value: true / 42 / \"text\" (empty to delete)",
-        ),
-        14 => t(lang, "端口（可选）: 8080", "Port (optional): 8080"),
-        15 => t(
-            lang,
-            "方向/超时（可选）: both / 3000ms",
-            "Phase/timeout (optional): both / 3000ms",
-        ),
-        _ => t(lang, "替换成（to）", "Replace with (to)"),
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -736,23 +613,8 @@ fn quick_file_picker_button(
     target_input: Signal<String>,
     label: impl Fn() -> String + 'static,
 ) -> impl IntoElement {
-    button()
-        .h(px(ControlSize::Sm.height()))
+    ui_button(ButtonVariant::Outline, ControlSize::Sm)
         .px_2p5()
-        .flex_shrink_0()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .rounded(px(RADIUS_MD))
-        .border_1()
-        .border_color(border_control())
-        .bg(bg_control())
-        .hover(|style| style.bg(bg_control_hover()))
-        .active(|style| style.bg(bg_control_active()))
-        .transition_colors()
-        .duration(MOTION_INSTANT_MS)
-        .ease_out()
-        .focus_visible(apply_focus_ring)
         .on_press(move |_: &()| {
             spawn(async move {
                 if let DialogOutcome::Picked(paths) =
@@ -764,50 +626,33 @@ fn quick_file_picker_button(
             });
         })
         .child(
-            text(label)
-                .text_size(px(TEXT_XS))
+            ui_xs(label)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(fg_secondary()),
         )
 }
 
-fn quick_add_row_two(
-    target: RuleEditTarget,
-    controls: Arc<Controls>,
-    draft: QuickRuleDraftSignals,
-    open: Signal<bool>,
-) -> impl IntoElement {
-    let langs = ui_langs();
-    let kind = draft.kind;
-    let modes = draft.modes;
-    let from = draft.from;
-    let to = draft.to;
-    let submit_from = controls.clone();
-    let submit_to = controls.clone();
-    let row = view().flex_row().items_center().gap_1().child(each(
-        move || {
-            if !matches!(kind.get(), 8 | 12) && !(kind.get() == 13 && modes.status_drop.get()) {
-                vec![quick_action_input_group(kind.get())]
-            } else {
-                Vec::new()
-            }
-        },
-        |group| *group,
-        move |_, _| {
-            let sc = submit_from.clone();
-            view().flex_1().min_w(px(0.0)).child(submit_input(
-                from,
-                move || quick_from_placeholder(kind.get(), ui_lang(langs)).to_string(),
-                28.0,
-                move |text| from.set(text.to_string()),
-                move |_| submit_quick_add(target, &sc, draft, open),
-            ))
-        },
+fn quick_add_row_two(ctx: &QuickCtx) -> impl IntoElement {
+    let (kind, status_drop) = (ctx.draft.kind, ctx.draft.modes.status_drop);
+    let from_ph = |k, lang| {
+        kind_pair(
+            &QUICK_FROM_PH,
+            k,
+            "查找原文（from）",
+            "Find text (from)",
+            lang,
+        )
+    };
+    let to_ph = |k, lang| kind_pair(&QUICK_TO_PH, k, "替换成（to）", "Replace with (to)", lang);
+    let row = ui_row().gap_1().child(ctx.action_slot(
+        move || show_from_input(kind.get(), status_drop.get()),
+        ctx.draft.from,
+        from_ph,
     ));
     let row = desktop_child!(
         row,
-        when(
-            move || kind.get() == 2 || kind.get() == 10,
+        when(move || matches!(kind.get(), 2 | 10), {
+            let from = ctx.draft.from;
             move || {
                 quick_file_picker_button(from, move || {
                     if kind.get() == 10 {
@@ -816,42 +661,66 @@ fn quick_add_row_two(
                         tr("选择文件", "Browse")()
                     }
                 })
-            },
-        )
+            }
+        })
     );
     let row = row
-        .child(each(
-            move || {
-                if matches!(kind.get(), 0 | 2 | 4 | 5 | 6 | 7 | 9 | 10 | 11 | 14 | 15) {
-                    vec![quick_action_input_group(kind.get())]
-                } else {
-                    Vec::new()
-                }
-            },
-            |group| *group,
-            move |_, _| {
-                let sc = submit_to.clone();
-                view().flex_1().min_w(px(0.0)).child(submit_input(
-                    to,
-                    move || quick_to_placeholder(kind.get(), ui_lang(langs)).to_string(),
-                    28.0,
-                    move |text| to.set(text.to_string()),
-                    move |_| submit_quick_add(target, &sc, draft, open),
-                ))
-            },
-        ))
-        .child(when(
-            move || matches!(kind.get(), 0 | 6 | 7 | 11),
-            move || quick_var_menu(to),
-        ));
+        .child(ctx.action_slot(move || kind_has(kind.get(), F_TO), ctx.draft.to, to_ph))
+        .child(when(move || kind_has(kind.get(), F_VARS), {
+            let to = ctx.draft.to;
+            move || quick_var_menu(to)
+        }));
     let row = desktop_child!(
         row,
-        when(
-            move || kind.get() == 10,
-            move || quick_file_picker_button(to, tr("选择私钥", "Key…")),
-        )
+        when(move || kind.get() == 10, {
+            let to = ctx.draft.to;
+            move || quick_file_picker_button(to, tr("选择私钥", "Key…"))
+        })
     );
-    row.child(quick_add_submit_button(target, controls, draft, open))
+    row.child(quick_add_submit_button(ctx.clone()))
+}
+
+fn build_rule_from_draft(
+    draft: QuickRuleDraftSignals,
+    base: &str,
+    tracked: bool,
+) -> Option<String> {
+    let kind_now = if tracked {
+        draft.kind.get()
+    } else {
+        draft.kind.get_untracked()
+    };
+    let mode_now = if tracked {
+        draft.modes.mode_for(kind_now)
+    } else {
+        draft.modes.signal_for(kind_now).get_untracked()
+    };
+    let read = |sig: Signal<String>| {
+        if tracked {
+            sig.get()
+        } else {
+            sig.get_untracked()
+        }
+    };
+    let (host, path, op, from, to) = (
+        read(draft.host),
+        read(draft.path),
+        read(draft.op),
+        read(draft.from),
+        read(draft.to),
+    );
+    let (eff_from, eff_to) = effective_quick_inputs(kind_now, mode_now, &from, &to);
+    let combined =
+        crate::rules::combine_rule_pattern(host.trim(), effective_quick_path(kind_now, &path));
+    crate::rules::append_quick_rule_with_op(
+        base,
+        quick_kind(kind_now),
+        &combined,
+        mode_now,
+        eff_from,
+        eff_to,
+        effective_quick_op(kind_now, &op),
+    )
 }
 
 pub(crate) fn quick_add_validation_error(
@@ -875,77 +744,26 @@ pub(crate) fn quick_add_validation_error(
         ));
     }
     let kind_now = draft.kind.get();
-    let path_raw = draft.path.get();
-    let eff_path = effective_quick_path(kind_now, &path_raw);
-    if eff_path.trim().contains(char::is_whitespace) {
+    if effective_quick_path(kind_now, &draft.path.get())
+        .trim()
+        .contains(char::is_whitespace)
+    {
         return Some(t(
             lang,
             "路径前缀不能包含空格",
             "Path prefix cannot contain spaces",
         ));
     }
-    let mode_now = draft.modes.mode_for(kind_now);
-    let from_raw = draft.from.get();
-    let to_raw = draft.to.get();
-    let op_raw = draft.op.get();
-    let (eff_from, eff_to) = effective_quick_inputs(kind_now, mode_now, &from_raw, &to_raw);
-    let eff_op = effective_quick_op(kind_now, &op_raw);
-    let combined = crate::rules::combine_rule_pattern(host, eff_path);
-    if crate::rules::append_quick_rule_with_op(
-        "",
-        quick_kind(kind_now),
-        &combined,
-        mode_now,
-        eff_from,
-        eff_to,
-        eff_op,
-    )
-    .is_some()
-    {
+    if build_rule_from_draft(draft, "", true).is_some() {
         return None;
     }
-    Some(match kind_now % 16 {
-        1 => t(
-            lang,
-            "请输入以 http:// 或 https:// 开头的目标 URL",
-            "Enter a target URL starting with http:// or https://",
-        ),
-        2 => t(
-            lang,
-            "请填写本地文件路径，或填写有效状态码（100-599）",
-            "Provide a local file path or valid status code (100-599)",
-        ),
-        3 => t(
-            lang,
-            "请输入合法延迟时长（如 500ms 或 2s）",
-            "Enter a valid delay duration (e.g. 500ms or 2s)",
-        ),
-        9 => t(
-            lang,
-            "请输入速率或预设（如 3g、slow-3g、256kbps）",
-            "Enter a bandwidth rate or preset (e.g. 3g or 256kbps)",
-        ),
-        10 => t(
-            lang,
-            "请填写或选择证书文件（.crt / .pem）",
-            "Select or enter a certificate file (.crt / .pem)",
-        ),
-        14 => t(
-            lang,
-            "请输入合法目标 IP/主机名，且域名不能含路径或端口",
-            "Enter a valid target IP/host (source host without path/port)",
-        ),
-        15 => t(
-            lang,
-            "请输入本机回环 Webhook URL（http://127.0.0.1 或 ::1）",
-            "Enter a local loopback Webhook URL (http://127.0.0.1 or ::1)",
-        ),
-        _ => t(
-            lang,
-            "请补全必填字段或检查输入格式",
-            "Complete required fields or check syntax",
-        ),
-    })
+    Some(kind_pair(
+        &QUICK_ERRS,
+        kind_now,
+        "请补全必填字段或检查输入格式",
+        "Complete required fields or check syntax",
+        lang,
+    ))
 }
 
 fn quick_add_ready(draft: QuickRuleDraftSignals) -> bool {
@@ -958,183 +776,112 @@ fn quick_add_validation_hint(draft: QuickRuleDraftSignals) -> impl IntoElement {
         quick_draft_has_input(draft) && quick_add_validation_error(draft, Lang::En).is_some()
     };
     when(show, move || {
-        text(move || -> SharedString {
-            quick_add_validation_error(draft, ui_lang(langs))
-                .unwrap_or("")
-                .into()
+        ui_xs(move || {
+            SharedString::from(quick_add_validation_error(draft, ui_lang(langs)).unwrap_or(""))
         })
         .px_0p5()
         .number_of_lines(1)
         .text_overflow(EllipsizeMode::Tail)
-        .text_size(px(TEXT_XS))
         .text_color(status_warn_fg())
     })
 }
 
-fn submit_quick_add(
-    target: RuleEditTarget,
-    controls: &Controls,
-    draft: QuickRuleDraftSignals,
-    open: Signal<bool>,
-) {
-    let kind_now = draft.kind.get_untracked();
-    let mode_now = draft.modes.mode_for(kind_now);
-    let from_raw = draft.from.get_untracked();
-    let to_raw = draft.to.get_untracked();
-    let op_raw = draft.op.get_untracked();
-    let host_raw = draft.host.get_untracked();
-    let path_raw = draft.path.get_untracked();
-    let (eff_from, eff_to) = effective_quick_inputs(kind_now, mode_now, &from_raw, &to_raw);
-    let eff_path = effective_quick_path(kind_now, &path_raw);
-    let eff_op = effective_quick_op(kind_now, &op_raw);
-    let combined_pattern = crate::rules::combine_rule_pattern(&host_raw, eff_path);
-    let current = target.current_text_untracked();
-    let next = if let Some(line_idx) = draft.editing_line.get_untracked() {
-        let Some(single_line) = crate::rules::append_quick_rule_with_op(
-            "",
-            quick_kind(kind_now),
-            &combined_pattern,
-            mode_now,
-            eff_from,
-            eff_to,
-            eff_op,
-        ) else {
-            return;
-        };
-        replace_rule_line(&current, line_idx, &single_line)
-    } else {
-        let Some(appended) = crate::rules::append_quick_rule_with_op(
-            &current,
-            quick_kind(kind_now),
-            &combined_pattern,
-            mode_now,
-            eff_from,
-            eff_to,
-            eff_op,
-        ) else {
-            return;
-        };
-        appended
+fn submit_quick_add(ctx: &QuickCtx) {
+    let current = ctx.target.current_text_untracked();
+    let editing = ctx.draft.editing_line.get_untracked();
+    let base = if editing.is_some() { "" } else { &current };
+    let Some(built) = build_rule_from_draft(ctx.draft, base, false) else {
+        return;
     };
-    target.commit(controls, next);
-    clear_quick_draft(draft);
-    open.set(false);
+    let next = editing.map_or_else(
+        || built.clone(),
+        |idx| replace_rule_line(&current, idx, &built),
+    );
+    ctx.target.commit(&ctx.controls, next);
+    clear_quick_draft(ctx.draft);
+    ctx.open.set(false);
 }
 
-fn quick_add_submit_button(
-    target: RuleEditTarget,
-    controls: Arc<Controls>,
-    draft: QuickRuleDraftSignals,
-    open: Signal<bool>,
-) -> impl IntoElement {
-    let langs = ui_langs();
-    let kind = draft.kind;
-    let modes = draft.modes;
-    let editing_line = draft.editing_line;
+fn submit_tooltip_text(draft: QuickRuleDraftSignals, lang: Lang) -> SharedString {
+    if let Some(reason) = quick_add_validation_error(draft, lang) {
+        reason.into()
+    } else if let Some(idx) = draft.editing_line.get() {
+        let n = idx + 1;
+        match lang {
+            Lang::Zh => format!("原地替换第 {n} 行规则（Enter）").into(),
+            Lang::En => format!("Replace rule line {n} in place (Enter)").into(),
+        }
+    } else {
+        t(
+            lang,
+            "添加规则到当前编辑器（Enter）",
+            "Add rule to editor (Enter)",
+        )
+        .into()
+    }
+}
+
+fn submit_btn_label(editing_line: Signal<Option<usize>>, lang: Lang) -> SharedString {
+    if let Some(idx) = editing_line.get() {
+        let n = idx + 1;
+        match lang {
+            Lang::Zh => format!("更新第 {n} 行").into(),
+            Lang::En => format!("Update line {n}").into(),
+        }
+    } else {
+        t(lang, "确认添加", "Add").into()
+    }
+}
+
+fn quick_add_submit_button(ctx: QuickCtx) -> impl IntoElement {
+    let (langs, draft) = (ui_langs(), ctx.draft);
+    let (kind, status_drop, editing_line) =
+        (draft.kind, draft.modes.status_drop, draft.editing_line);
     view()
         .flex_grow(move || {
-            if matches!(kind.get(), 8 | 12) || (kind.get() == 13 && modes.status_drop.get()) {
-                1.0_f32
-            } else {
-                0.0_f32
-            }
+            ui_pick(
+                !show_from_input(kind.get(), status_drop.get()),
+                1.0_f32,
+                0.0_f32,
+            )
         })
         .flex_shrink_0()
-        .tooltip(
-            tooltip().child(ui_tooltip_surface(
-                text(move || -> SharedString {
-                    let lang = ui_lang(langs);
-                    if let Some(reason) = quick_add_validation_error(draft, lang) {
-                        reason.into()
-                    } else if let Some(idx) = editing_line.get() {
-                        let n = idx + 1;
-                        match lang {
-                            Lang::Zh => format!("原地替换第 {n} 行规则（Enter）").into(),
-                            Lang::En => format!("Replace rule line {n} in place (Enter)").into(),
-                        }
-                    } else {
-                        t(
-                            lang,
-                            "添加规则到当前编辑器（Enter）",
-                            "Add rule to editor (Enter)",
-                        )
-                        .into()
-                    }
-                })
-                .text_size(px(TEXT_SM))
-                .text_color(fg_primary()),
-            )),
-        )
+        .tooltip(ui_tooltip(move || {
+            submit_tooltip_text(draft, ui_lang(langs))
+        }))
         .child(
-            button()
+            ui_button(ButtonVariant::Outline, ControlSize::Sm)
                 .w_full()
-                .h(px(ControlSize::Sm.height()))
                 .px_3()
-                .items_center()
-                .justify_center()
-                .rounded(px(RADIUS_MD))
-                .border_1()
                 .border_color(move || {
-                    if quick_add_ready(draft) {
-                        accent_blue_border()
-                    } else {
-                        border_control()
-                    }
+                    ui_pick(
+                        quick_add_ready(draft),
+                        accent_blue_border(),
+                        border_control(),
+                    )
                 })
-                .bg(move || {
-                    if quick_add_ready(draft) {
-                        accent_blue_soft()
-                    } else {
-                        bg_control()
-                    }
-                })
-                .hover(|style| {
-                    style.bg(move || {
-                        if quick_add_ready(draft) {
-                            accent_blue_soft_hover()
-                        } else {
-                            bg_control()
-                        }
+                .bg(move || ui_pick(quick_add_ready(draft), accent_blue_soft(), bg_control()))
+                .hover(move |s| {
+                    s.bg(move || {
+                        ui_pick(
+                            quick_add_ready(draft),
+                            accent_blue_soft_hover(),
+                            bg_control(),
+                        )
                     })
                 })
-                .active(|style| {
-                    style.bg(move || {
-                        if quick_add_ready(draft) {
-                            bg_control_active()
-                        } else {
-                            bg_control()
-                        }
-                    })
+                .active(move |s| {
+                    s.bg(move || ui_pick(quick_add_ready(draft), bg_control_active(), bg_control()))
                 })
-                .transition_colors()
-                .duration(MOTION_INSTANT_MS)
-                .ease_out()
-                .focus_visible(apply_focus_ring)
                 .disabled(move || !quick_add_ready(draft))
-                .disabled_style(|style| style.opacity(0.55))
-                .on_press(move |_: &()| submit_quick_add(target, &controls, draft, open))
+                .on_press(move |_: &()| submit_quick_add(&ctx))
                 .child(
-                    text(move || -> SharedString {
-                        let lang = ui_lang(langs);
-                        if let Some(idx) = editing_line.get() {
-                            let n = idx + 1;
-                            match lang {
-                                Lang::Zh => format!("更新第 {n} 行").into(),
-                                Lang::En => format!("Update line {n}").into(),
-                            }
-                        } else {
-                            t(lang, "确认添加", "Add").into()
-                        }
-                    })
-                    .text_size(px(TEXT_SM))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(move || {
-                        if quick_add_ready(draft) {
-                            accent_blue_text()
-                        } else {
-                            fg_muted()
-                        }
-                    }),
+                    text(move || submit_btn_label(editing_line, ui_lang(langs)))
+                        .text_size(px(TEXT_SM))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || {
+                            ui_pick(quick_add_ready(draft), accent_blue_text(), fg_muted())
+                        }),
                 ),
         )
 }
@@ -1144,14 +891,9 @@ pub(crate) fn config_field(
     en: &'static str,
     field: impl IntoElement,
 ) -> impl IntoElement {
-    view()
+    ui_col()
         .gap_1()
         .w_full()
-        .child(
-            text(tr(zh, en))
-                .text_size(px(TEXT_XS))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(fg_muted()),
-        )
+        .child(ui_muted_xs(tr(zh, en)).font_weight(FontWeight::SEMIBOLD))
         .child(field)
 }
