@@ -35,53 +35,53 @@ pub(crate) struct PresetSnapshotRef<'a> {
     pub(crate) show_tunnel_failures: bool,
 }
 
+impl PresetSnapshotRef<'_> {
+    fn is_blank(&self) -> bool {
+        self.filter.trim().is_empty()
+            && self.bypass.trim().is_empty()
+            && self.rules.trim().is_empty()
+            && self.upstream.trim().is_empty()
+    }
+
+    fn matches_texts(&self, preset: &config::SavedProfile) -> bool {
+        preset.filter.trim() == self.filter.trim()
+            && preset.bypass_hosts.trim() == self.bypass.trim()
+            && preset.rules.trim() == self.rules.trim()
+            && preset.upstream_proxy.trim() == self.upstream.trim()
+    }
+
+    fn matches_toggles(&self, preset: &config::SavedProfile) -> bool {
+        preset.rules_enabled == self.rules_enabled
+            && preset.breaks_enabled == self.breaks_enabled
+            && preset.show_tunnel_failures == self.show_tunnel_failures
+    }
+}
+
 /// Classifies the live setup relative to saved presets to drive top-bar badges and quick-save actions.
 pub(crate) fn preset_save_state(snap: &PresetSnapshotRef<'_>) -> PresetSaveState {
-    let filter = snap.filter.trim();
-    let bypass = snap.bypass.trim();
-    let rules = snap.rules.trim();
-    let upstream = snap.upstream.trim();
-    if filter.is_empty() && bypass.is_empty() && rules.is_empty() && upstream.is_empty() {
+    if snap.is_blank() {
         return PresetSaveState::Clean;
     }
     let typed = snap.typed_name.trim();
     if !typed.is_empty() {
-        let Some(preset) = snap
-            .saved
-            .iter()
-            .find(|item| item.name.eq_ignore_ascii_case(typed))
-        else {
-            return PresetSaveState::SaveNamed(typed.to_string());
-        };
-        let differs = preset.name != typed
-            || preset.filter.trim() != filter
-            || preset.bypass_hosts.trim() != bypass
-            || preset.rules.trim() != rules
-            || preset.upstream_proxy.trim() != upstream
-            || preset.rules_enabled != snap.rules_enabled
-            || preset.breaks_enabled != snap.breaks_enabled
-            || preset.show_tunnel_failures != snap.show_tunnel_failures;
-        return if differs {
-            PresetSaveState::UpdateExisting(typed.to_string())
-        } else {
-            PresetSaveState::Clean
+        return match find_matched_preset(snap) {
+            None => PresetSaveState::SaveNamed(typed.to_string()),
+            Some(preset)
+                if preset.name != typed
+                    || !snap.matches_texts(preset)
+                    || !snap.matches_toggles(preset) =>
+            {
+                PresetSaveState::UpdateExisting(typed.to_string())
+            }
+            Some(_) => PresetSaveState::Clean,
         };
     }
-    let Some(preset) = snap.saved.iter().find(|preset| {
-        preset.filter.trim() == filter
-            && preset.bypass_hosts.trim() == bypass
-            && preset.rules.trim() == rules
-            && preset.upstream_proxy.trim() == upstream
-    }) else {
-        return PresetSaveState::SaveAsNew;
-    };
-    if preset.rules_enabled != snap.rules_enabled
-        || preset.breaks_enabled != snap.breaks_enabled
-        || preset.show_tunnel_failures != snap.show_tunnel_failures
-    {
-        PresetSaveState::UpdateExisting(preset.name.clone())
-    } else {
-        PresetSaveState::Clean
+    match find_matched_preset(snap) {
+        None => PresetSaveState::SaveAsNew,
+        Some(preset) if !snap.matches_toggles(preset) => {
+            PresetSaveState::UpdateExisting(preset.name.clone())
+        }
+        Some(_) => PresetSaveState::Clean,
     }
 }
 
@@ -121,11 +121,7 @@ pub(crate) struct PresetChange {
 }
 
 fn find_matched_preset<'a>(snap: &'a PresetSnapshotRef<'_>) -> Option<&'a config::SavedProfile> {
-    let filter = snap.filter.trim();
-    let bypass = snap.bypass.trim();
-    let rules = snap.rules.trim();
-    let upstream = snap.upstream.trim();
-    if filter.is_empty() && bypass.is_empty() && rules.is_empty() && upstream.is_empty() {
+    if snap.is_blank() {
         return None;
     }
     let typed = snap.typed_name.trim();
@@ -133,14 +129,9 @@ fn find_matched_preset<'a>(snap: &'a PresetSnapshotRef<'_>) -> Option<&'a config
         return snap
             .saved
             .iter()
-            .find(|item| item.name.eq_ignore_ascii_case(typed));
+            .find(|p| p.name.eq_ignore_ascii_case(typed));
     }
-    snap.saved.iter().find(|preset| {
-        preset.filter.trim() == filter
-            && preset.bypass_hosts.trim() == bypass
-            && preset.rules.trim() == rules
-            && preset.upstream_proxy.trim() == upstream
-    })
+    snap.saved.iter().find(|p| snap.matches_texts(p))
 }
 
 fn clip_preview(raw: &str, max_chars: usize) -> String {
@@ -157,7 +148,7 @@ fn clip_preview(raw: &str, max_chars: usize) -> String {
 fn fmt_val(raw: &str, lang: Lang) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        t(lang, "空", "empty").to_string()
+        t(lang, "空", "empty").into()
     } else {
         clip_preview(trimmed, 48)
     }
@@ -165,63 +156,63 @@ fn fmt_val(raw: &str, lang: Lang) -> String {
 
 fn push_text_change(out: &mut Vec<PresetChange>, field: PresetChangeField, old: &str, new: &str) {
     let (old_t, new_t) = (old.trim(), new.trim());
-    if old_t == new_t {
-        return;
+    if old_t != new_t {
+        out.push(PresetChange {
+            field,
+            detail_zh: format!(
+                "{} → {}",
+                fmt_val(old_t, Lang::Zh),
+                fmt_val(new_t, Lang::Zh)
+            ),
+            detail_en: format!(
+                "{} → {}",
+                fmt_val(old_t, Lang::En),
+                fmt_val(new_t, Lang::En)
+            ),
+        });
     }
-    out.push(PresetChange {
-        field,
-        detail_zh: format!(
-            "{} → {}",
-            fmt_val(old_t, Lang::Zh),
-            fmt_val(new_t, Lang::Zh)
-        ),
-        detail_en: format!(
-            "{} → {}",
-            fmt_val(old_t, Lang::En),
-            fmt_val(new_t, Lang::En)
-        ),
-    });
 }
 
 fn push_toggle_change(out: &mut Vec<PresetChange>, field: PresetChangeField, old: bool, new: bool) {
-    if old == new {
-        return;
+    if old != new {
+        let on_off = |zh: bool, v: bool| match (zh, v) {
+            (true, true) => "开",
+            (true, false) => "关",
+            (false, true) => "On",
+            (false, false) => "Off",
+        };
+        out.push(PresetChange {
+            field,
+            detail_zh: format!("{} → {}", on_off(true, old), on_off(true, new)),
+            detail_en: format!("{} → {}", on_off(false, old), on_off(false, new)),
+        });
     }
-    let zh = |v| if v { "开" } else { "关" };
-    let en = |v| if v { "On" } else { "Off" };
-    out.push(PresetChange {
-        field,
-        detail_zh: format!("{} → {}", zh(old), zh(new)),
-        detail_en: format!("{} → {}", en(old), en(new)),
-    });
+}
+
+fn non_empty_lines(raw: &str) -> Vec<&str> {
+    raw.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect()
 }
 
 fn push_rules_change(
     out: &mut Vec<PresetChange>,
     old_rules: &str,
     new_rules: &str,
-    has_rule_draft: bool,
+    incl_draft: bool,
 ) {
     if old_rules.trim() == new_rules.trim() {
         return;
     }
-    let old_lines: Vec<&str> = old_rules
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    let new_lines: Vec<&str> = new_rules
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
+    let (old_lines, new_lines) = (non_empty_lines(old_rules), non_empty_lines(new_rules));
     let mut unmatched_old = vec![true; old_lines.len()];
     let mut added = Vec::new();
     for &line in &new_lines {
         if let Some(pos) = old_lines
             .iter()
             .enumerate()
-            .position(|(i, old)| unmatched_old[i] && *old == line)
+            .position(|(i, o)| unmatched_old[i] && *o == line)
         {
             unmatched_old[pos] = false;
         } else {
@@ -231,9 +222,9 @@ fn push_rules_change(
     let removed: Vec<&str> = old_lines
         .iter()
         .enumerate()
-        .filter_map(|(i, line)| unmatched_old[i].then_some(*line))
+        .filter_map(|(i, l)| unmatched_old[i].then_some(*l))
         .collect();
-    let (summary_zh, summary_en) = match (added.len(), removed.len()) {
+    let (sum_zh, sum_en) = match (added.len(), removed.len()) {
         (0, 0) => (
             format!("{} → {} 行（顺序调整）", old_lines.len(), new_lines.len()),
             format!(
@@ -252,10 +243,11 @@ fn push_rules_change(
         ),
         (a, r) => (format!("+{a} / -{r} 行"), format!("+{a} / -{r} lines")),
     };
-    let mut previews = Vec::new();
-    for line in added.iter().take(3) {
-        previews.push(format!("+ {}", clip_preview(line, 48)));
-    }
+    let mut previews: Vec<String> = added
+        .iter()
+        .take(3)
+        .map(|l| format!("+ {}", clip_preview(l, 48)))
+        .collect();
     for line in removed.iter().take(3_usize.saturating_sub(previews.len())) {
         previews.push(format!("- {}", clip_preview(line, 48)));
     }
@@ -265,11 +257,9 @@ fn push_rules_change(
         format!(" ({})", previews.join("; "))
     };
     out.push(PresetChange {
-        field: PresetChangeField::Rules {
-            incl_draft: has_rule_draft,
-        },
-        detail_zh: format!("{summary_zh}{suffix}"),
-        detail_en: format!("{summary_en}{suffix}"),
+        field: PresetChangeField::Rules { incl_draft },
+        detail_zh: format!("{sum_zh}{suffix}"),
+        detail_en: format!("{sum_en}{suffix}"),
     });
 }
 
@@ -282,9 +272,13 @@ pub(crate) fn preset_unsaved_changes(
         return Vec::new();
     };
     let mut out = Vec::new();
-    let typed = snap.typed_name.trim();
-    if !typed.is_empty() {
-        push_text_change(&mut out, PresetChangeField::Name, &preset.name, typed);
+    if !snap.typed_name.trim().is_empty() {
+        push_text_change(
+            &mut out,
+            PresetChangeField::Name,
+            &preset.name,
+            snap.typed_name.trim(),
+        );
     }
     push_text_change(
         &mut out,
@@ -342,8 +336,43 @@ fn effective_live_rules(profiles: ProfileSignals, draft: QuickRuleDraftSignals) 
         draft.modes.mode_for(kind),
         kind,
     );
-    let has_rule_draft = effective.trim() != raw_rules.trim();
-    (effective, has_rule_draft)
+    let has_draft = effective.trim() != raw_rules.trim();
+    (effective, has_draft)
+}
+
+fn with_live_preset_snapshot<T>(
+    profiles: ProfileSignals,
+    draft: QuickRuleDraftSignals,
+    build: impl FnOnce(&PresetSnapshotRef<'_>, bool) -> T,
+) -> T {
+    let (rules, has_draft) = effective_live_rules(profiles, draft);
+    let (typed, filter, bypass, upstream) = (
+        profiles.name.get(),
+        profiles.filter.get(),
+        profiles.bypass.get(),
+        profiles.upstream.get(),
+    );
+    let (rules_enabled, breaks_enabled, show_tunnel_failures) = (
+        profiles.rules_on.get(),
+        profiles.breaks_on.get(),
+        profiles.show_tunnels.get(),
+    );
+    profiles.saved.with(|saved| {
+        build(
+            &PresetSnapshotRef {
+                saved,
+                typed_name: &typed,
+                filter: &filter,
+                bypass: &bypass,
+                rules: &rules,
+                upstream: &upstream,
+                rules_enabled,
+                breaks_enabled,
+                show_tunnel_failures,
+            },
+            has_draft,
+        )
+    })
 }
 
 /// Evaluates `PresetSaveState` against live workspace signals including any filled quick-rule draft.
@@ -351,27 +380,7 @@ pub(crate) fn live_preset_save_state(
     profiles: ProfileSignals,
     draft: QuickRuleDraftSignals,
 ) -> PresetSaveState {
-    let (effective_rules, _) = effective_live_rules(profiles, draft);
-    let typed_name = profiles.name.get();
-    let filter = profiles.filter.get();
-    let bypass = profiles.bypass.get();
-    let upstream = profiles.upstream.get();
-    let rules_enabled = profiles.rules_on.get();
-    let breaks_enabled = profiles.breaks_on.get();
-    let show_tunnel_failures = profiles.show_tunnels.get();
-    profiles.saved.with(|saved| {
-        preset_save_state(&PresetSnapshotRef {
-            saved,
-            typed_name: &typed_name,
-            filter: &filter,
-            bypass: &bypass,
-            rules: &effective_rules,
-            upstream: &upstream,
-            rules_enabled,
-            breaks_enabled,
-            show_tunnel_failures,
-        })
-    })
+    with_live_preset_snapshot(profiles, draft, |snap, _| preset_save_state(snap))
 }
 
 /// Evaluates detailed field diffs between live workspace signals and the matched saved preset.
@@ -379,30 +388,7 @@ pub(crate) fn live_preset_unsaved_changes(
     profiles: ProfileSignals,
     draft: QuickRuleDraftSignals,
 ) -> Vec<PresetChange> {
-    let (effective_rules, has_rule_draft) = effective_live_rules(profiles, draft);
-    let typed_name = profiles.name.get();
-    let filter = profiles.filter.get();
-    let bypass = profiles.bypass.get();
-    let upstream = profiles.upstream.get();
-    let rules_enabled = profiles.rules_on.get();
-    let breaks_enabled = profiles.breaks_on.get();
-    let show_tunnel_failures = profiles.show_tunnels.get();
-    profiles.saved.with(|saved| {
-        preset_unsaved_changes(
-            &PresetSnapshotRef {
-                saved,
-                typed_name: &typed_name,
-                filter: &filter,
-                bypass: &bypass,
-                rules: &effective_rules,
-                upstream: &upstream,
-                rules_enabled,
-                breaks_enabled,
-                show_tunnel_failures,
-            },
-            has_rule_draft,
-        )
-    })
+    with_live_preset_snapshot(profiles, draft, preset_unsaved_changes)
 }
 
 pub(crate) fn sync_status_text(state: &PresetSaveState, lang: Lang) -> String {
@@ -535,22 +521,17 @@ pub(crate) fn commit_and_save_profile(
     controls: &Controls,
 ) {
     let current = profiles.rules.get();
+    let kind_now = draft.kind.get();
     let rules_now = if profiles.editing_group.with_untracked(|g| g.is_some()) {
         current.clone()
     } else {
-        let host = draft.host.get();
-        let path = draft.path.get();
-        let op = draft.op.get();
-        let from = draft.from.get();
-        let to = draft.to.get();
-        let kind_now = draft.kind.get();
         draft_rules_with_op(
             &current,
-            &host,
-            &path,
-            &op,
-            &from,
-            &to,
+            &draft.host.get(),
+            &draft.path.get(),
+            &draft.op.get(),
+            &draft.from.get(),
+            &draft.to.get(),
             draft.modes.mode_for(kind_now),
             kind_now,
         )
@@ -567,7 +548,7 @@ pub(crate) fn commit_and_save_profile(
     }
     let name_seed = target_name
         .map(str::trim)
-        .filter(|name| !name.is_empty())
+        .filter(|n| !n.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| profiles.name.get());
     let saved_name =
@@ -637,9 +618,7 @@ pub(crate) fn preset_sync_bar(
     when(
         move || state.with(PresetSaveState::show_bar),
         move || {
-            let status_ctx = ctx.clone();
-            let discard_ctx = ctx.clone();
-            let action_ctx = ctx.clone();
+            let (status_ctx, discard_ctx, action_ctx) = (ctx.clone(), ctx.clone(), ctx.clone());
             view()
                 .w_full()
                 .h(px(40.0))
@@ -669,10 +648,20 @@ pub(crate) fn preset_sync_bar(
     )
 }
 
+fn sync_tooltip(
+    msg: impl IntoReactive<SharedString>,
+    max_w: Option<f32>,
+) -> nsh_base::TooltipElement {
+    let label = text(msg).text_size(px(TEXT_SM)).text_color(fg_primary());
+    let label = match max_w {
+        Some(ceil) => label.max_w(move || px((window().width.0 - 32.0).clamp(220.0, ceil))),
+        None => label,
+    };
+    tooltip().child(ui_tooltip_surface(label))
+}
+
 fn preset_sync_status(ctx: &SyncBarCtx) -> impl IntoElement {
-    let state = ctx.state;
-    let changes = ctx.changes;
-    let langs = ctx.langs;
+    let (state, changes, langs) = (ctx.state, ctx.changes, ctx.langs);
     let is_dirty = move || state.with(PresetSaveState::is_dirty);
     view()
         .flex_1()
@@ -681,18 +670,14 @@ fn preset_sync_status(ctx: &SyncBarCtx) -> impl IntoElement {
         .items_center()
         .gap_1p5()
         .overflow_hidden()
-        .tooltip(
-            tooltip().child(ui_tooltip_surface(
-                text(move || -> SharedString {
-                    state
-                        .with(|s| changes.with(|c| sync_tooltip_text(s, c, ui_lang(langs))))
-                        .into()
-                })
-                .max_w(move || px((window().width.0 - 32.0).clamp(220.0, 380.0)))
-                .text_size(px(TEXT_SM))
-                .text_color(fg_primary()),
-            )),
-        )
+        .tooltip(sync_tooltip(
+            move || -> SharedString {
+                state
+                    .with(|s| changes.with(|c| sync_tooltip_text(s, c, ui_lang(langs))))
+                    .into()
+            },
+            Some(380.0),
+        ))
         .child(when(is_dirty, move || {
             view()
                 .w(px(6.0))
@@ -723,88 +708,54 @@ fn preset_sync_status(ctx: &SyncBarCtx) -> impl IntoElement {
 }
 
 fn preset_sync_discard_button(ctx: SyncBarCtx) -> impl IntoElement {
-    let state = ctx.state;
-    let profiles = ctx.profiles;
-    let draft = ctx.draft;
-    let controls = ctx.controls;
-    let langs = ctx.langs;
-    let confirm = ctx.confirm_discard;
-    let confirm_job = ctx.confirm_job;
+    let (state, profiles, draft, controls, langs, confirm, confirm_job) = (
+        ctx.state,
+        ctx.profiles,
+        ctx.draft,
+        ctx.controls,
+        ctx.langs,
+        ctx.confirm_discard,
+        ctx.confirm_job,
+    );
+    let confirm_label = move || -> SharedString {
+        let lang = ui_lang(langs);
+        if confirm.get() {
+            t(lang, "确认丢弃", "Confirm")
+        } else {
+            t(lang, "丢弃", "Discard")
+        }
+        .into()
+    };
     view()
         .flex_shrink_0()
-        .tooltip(
-            tooltip().child(ui_tooltip_surface(
-                text(move || -> SharedString {
-                    let lang = ui_lang(langs);
-                    if confirm.get() {
-                        t(
-                            lang,
-                            "再次点击以丢弃全部未保存修改并恢复当前预设",
-                            "Click again to discard all unsaved changes and restore preset",
-                        )
-                        .into()
-                    } else {
-                        t(
-                            lang,
-                            "丢弃未保存修改并恢复至已保存的预设",
-                            "Discard unsaved changes and restore saved preset",
-                        )
-                        .into()
-                    }
-                })
-                .text_size(px(TEXT_SM))
-                .text_color(fg_primary()),
-            )),
-        )
-        .child(
-            button()
-                .h(px(CONTROL_H))
-                .px_2p5()
-                .rounded(px(RADIUS_MD))
-                .border_1()
-                .border_color(move || {
-                    if confirm.get() {
-                        status_err_fg()
-                    } else {
-                        border_control()
-                    }
-                })
-                .bg(move || {
-                    if confirm.get() {
-                        status_err_bg()
-                    } else {
-                        bg_control()
-                    }
-                })
-                .hover(|style| {
-                    style.bg(move || {
-                        if confirm.get() {
-                            status_err_bg()
-                        } else {
-                            bg_control_hover()
-                        }
-                    })
-                })
-                .active(|style| style.bg(bg_control_active()))
-                .transition_colors()
-                .duration(MOTION_INSTANT_MS)
-                .ease_out()
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .focus_visible(apply_focus_ring)
-                .accessibility_label(move || -> Option<SharedString> {
-                    let lang = ui_lang(langs);
-                    Some(
-                        if confirm.get() {
-                            t(lang, "确认丢弃", "Confirm")
-                        } else {
-                            t(lang, "丢弃", "Discard")
-                        }
-                        .into(),
+        .tooltip(sync_tooltip(
+            move || -> SharedString {
+                let lang = ui_lang(langs);
+                if confirm.get() {
+                    t(
+                        lang,
+                        "再次点击以丢弃全部未保存修改并恢复当前预设",
+                        "Click again to discard all unsaved changes and restore preset",
                     )
-                })
-                .on_press(move |_: &()| {
+                    .into()
+                } else {
+                    t(
+                        lang,
+                        "丢弃未保存修改并恢复至已保存的预设",
+                        "Discard unsaved changes and restore saved preset",
+                    )
+                    .into()
+                }
+            },
+            None,
+        ))
+        .child(
+            ui_confirm_danger_button(
+                ControlSize::Sm,
+                move || confirm.get(),
+                tr("丢弃", "Discard"),
+                tr("确认丢弃", "Confirm"),
+                move || {
                     if confirm.get_untracked() {
                         confirm_job.replace(None);
                         confirm.set(false);
@@ -820,83 +771,59 @@ fn preset_sync_discard_button(ctx: SyncBarCtx) -> impl IntoElement {
                             },
                         )));
                     }
-                })
-                .child(
-                    text(move || -> SharedString {
-                        let lang = ui_lang(langs);
-                        if confirm.get() {
-                            t(lang, "确认丢弃", "Confirm").into()
-                        } else {
-                            t(lang, "丢弃", "Discard").into()
-                        }
-                    })
-                    .text_size(px(TEXT_SM))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(move || {
-                        if confirm.get() {
-                            status_err_fg()
-                        } else {
-                            fg_secondary()
-                        }
-                    }),
-                ),
+                },
+            )
+            .h(px(CONTROL_H))
+            .accessibility_label(move || Some(confirm_label())),
         )
 }
 
+fn sync_action_colors(
+    dirty: bool,
+) -> (
+    AdaptiveColor,
+    AdaptiveColor,
+    AdaptiveColor,
+    AdaptiveColor,
+    AdaptiveColor,
+) {
+    if dirty {
+        (
+            accent_blue(),
+            accent_blue(),
+            accent_blue_hover(),
+            accent_blue_active(),
+            fg_on_accent(),
+        )
+    } else {
+        (
+            border_control(),
+            bg_control(),
+            bg_control_hover(),
+            bg_control_active(),
+            fg_primary(),
+        )
+    }
+}
+
 fn preset_sync_action_button(ctx: SyncBarCtx) -> impl IntoElement {
-    let state = ctx.state;
-    let profiles = ctx.profiles;
-    let draft = ctx.draft;
-    let controls = ctx.controls;
-    let langs = ctx.langs;
-    let confirm_discard = ctx.confirm_discard;
-    let confirm_job = ctx.confirm_job;
+    let (state, profiles, draft, controls, langs, confirm_discard, confirm_job) = (
+        ctx.state,
+        ctx.profiles,
+        ctx.draft,
+        ctx.controls,
+        ctx.langs,
+        ctx.confirm_discard,
+        ctx.confirm_job,
+    );
     let is_dirty = move || state.with(PresetSaveState::is_dirty);
-    button()
+    ui_button(ButtonVariant::Secondary, ControlSize::Sm)
         .h(px(CONTROL_H))
-        .px_2p5()
-        .flex_shrink_0()
-        .rounded(px(RADIUS_MD))
         .border_1()
-        .border_color(move || {
-            if is_dirty() {
-                accent_blue()
-            } else {
-                border_control()
-            }
-        })
-        .bg(move || {
-            if is_dirty() {
-                accent_blue()
-            } else {
-                bg_control()
-            }
-        })
-        .hover(|style| {
-            style.bg(move || {
-                if is_dirty() {
-                    accent_blue_hover()
-                } else {
-                    bg_control_hover()
-                }
-            })
-        })
-        .active(|style| {
-            style.bg(move || {
-                if is_dirty() {
-                    accent_blue_active()
-                } else {
-                    bg_control_active()
-                }
-            })
-        })
-        .transition_colors()
-        .duration(MOTION_INSTANT_MS)
-        .ease_out()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .focus_visible(apply_focus_ring)
+        .border_color(move || sync_action_colors(is_dirty()).0)
+        .bg(move || sync_action_colors(is_dirty()).1)
+        .hover(move |s| s.bg(move || sync_action_colors(is_dirty()).2))
+        .active(move |s| s.bg(move || sync_action_colors(is_dirty()).3))
         .accessibility_label(move || -> Option<SharedString> {
             Some(state.with(|s| sync_button_label(s, ui_lang(langs))).into())
         })
@@ -923,13 +850,7 @@ fn preset_sync_action_button(ctx: SyncBarCtx) -> impl IntoElement {
             })
             .text_size(px(TEXT_SM))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(move || {
-                if is_dirty() {
-                    fg_on_accent()
-                } else {
-                    fg_primary()
-                }
-            }),
+            .text_color(move || sync_action_colors(is_dirty()).4),
         )
 }
 

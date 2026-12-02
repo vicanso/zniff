@@ -14,6 +14,25 @@ pub(crate) enum SettingsTab {
     Updates,
 }
 
+const SETTINGS_TAB_META: [(SettingsTab, &str, &str, Glyph); 6] = [
+    (SettingsTab::General, "通用", "General", Glyph::Sliders),
+    (
+        SettingsTab::Certificate,
+        "证书",
+        "Certificate",
+        Glyph::Badge,
+    ),
+    (
+        SettingsTab::Network,
+        "网络与上游",
+        "Network & Upstream",
+        Glyph::Globe,
+    ),
+    (SettingsTab::Security, "安全", "Security", Glyph::Shield),
+    (SettingsTab::Relay, "中继", "Relay", Glyph::Prompt),
+    (SettingsTab::Updates, "更新", "Updates", Glyph::Download),
+];
+
 impl SettingsTab {
     pub(crate) const ALL: [Self; 6] = [
         Self::General,
@@ -25,25 +44,12 @@ impl SettingsTab {
     ];
 
     pub(crate) fn label(self) -> (&'static str, &'static str) {
-        match self {
-            Self::General => ("通用", "General"),
-            Self::Certificate => ("证书", "Certificate"),
-            Self::Network => ("网络与上游", "Network & Upstream"),
-            Self::Security => ("安全", "Security"),
-            Self::Relay => ("中继", "Relay"),
-            Self::Updates => ("更新", "Updates"),
-        }
+        let (_, zh, en, _) = SETTINGS_TAB_META[self as usize];
+        (zh, en)
     }
 
     pub(crate) fn glyph(self) -> Glyph {
-        match self {
-            Self::General => Glyph::Sliders,
-            Self::Certificate => Glyph::Badge,
-            Self::Network => Glyph::Globe,
-            Self::Security => Glyph::Shield,
-            Self::Relay => Glyph::Prompt,
-            Self::Updates => Glyph::Download,
-        }
+        SETTINGS_TAB_META[self as usize].3
     }
 }
 
@@ -76,26 +82,6 @@ pub(crate) struct SettingsWindowProps {
 
 /// Renders the Settings window as a native desktop window, or as a modal overlay on wasm32.
 #[cfg(not(target_arch = "wasm32"))]
-fn settings_window_body(props: SettingsWindowProps) -> impl IntoElement {
-    let esc_open = props.profiles.settings_open;
-    on_key("escape", move |_| esc_open.set(false));
-    let mod_open = props.profiles.settings_open;
-    on_key_with(
-        "mod+,",
-        KeyOptions {
-            when: nsh_core::keymap::When::Always,
-            ..KeyOptions::default()
-        },
-        move |_| mod_open.set(false),
-    );
-    view()
-        .w_full()
-        .h_full()
-        .bg(bg_card())
-        .child(settings_shell(props, false))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn settings_window(props: SettingsWindowProps) -> impl IntoElement {
     let open = props.profiles.settings_open;
     nsh_core::element::desktop::window()
@@ -111,90 +97,51 @@ pub(crate) fn settings_window(props: SettingsWindowProps) -> impl IntoElement {
                 open.set(false);
             }
         })
-        .content(move || settings_window_body(props.clone()))
+        .content(move || {
+            on_key("escape", move |_| open.set(false));
+            on_key_with(
+                "mod+,",
+                KeyOptions {
+                    when: nsh_core::keymap::When::Always,
+                    ..KeyOptions::default()
+                },
+                move |_| open.set(false),
+            );
+            view()
+                .w_full()
+                .h_full()
+                .bg(bg_card())
+                .child(settings_shell(props.clone(), false))
+        })
 }
 
 /// Renders the Settings window as a modal overlay in the browser console (`wasm32`).
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn settings_window(props: SettingsWindowProps) -> impl IntoElement {
     let open = props.profiles.settings_open;
-    bind_escape_while(
+    ui_modal(
         move || open.get(),
-        nsh_core::keymap::When::Always,
+        tr_opt("设置", "Settings"),
         move || open.set(false),
-    );
-    let dismiss = popover_dismiss_context();
-    effect(move || {
-        if open.get()
-            && let Some(d) = dismiss
-        {
-            d.dismiss();
-        }
-    });
-    when(
-        move || open.get(),
-        move || {
-            let props = props.clone();
-            let backdrop = ui_modal_backdrop(move || open.set(false));
-            let card = ui_modal_card()
-                .w(move || px((window().width.0 - 40.0).clamp(540.0, 788.0)))
-                .h(move || px((window().height.0 - 64.0).clamp(360.0, 560.0)))
-                .child(settings_modal_header(open))
-                .child(
-                    view()
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .w_full()
-                        .child(settings_shell(props, true)),
-                );
-            dialog()
-                .animation(nsh_core::ModalAnimation::None)
-                .close_on_escape(false)
-                .optional_label(tr_opt("设置", "Settings"))
-                .on_cancel(move || open.set(false))
-                .child(
-                    overlay()
-                        .inset_0()
-                        .on_cancel(move || open.set(false))
-                        .child(
-                            view()
-                                .w_full()
-                                .h_full()
-                                .items_center()
-                                .justify_center()
-                                .child(backdrop)
-                                .child(card),
-                        ),
-                )
-        },
     )
-}
-
-#[cfg(target_arch = "wasm32")]
-fn settings_modal_header(open: Signal<bool>) -> impl IntoElement {
-    view()
-        .w_full()
-        .px_4()
-        .py_2p5()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .border_b_1()
-        .border_b_color(border_subtle())
-        .bg(bg_chrome())
-        .child(glyph_px(
-            14.0,
-            || Glyph::Sliders,
-            || color(accent_blue_text()),
-        ))
-        .child(
-            text(tr("设置", "Settings"))
-                .flex_1()
-                .text_size(px(TEXT_LG))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(fg_primary()),
-        )
-        .child(ui_modal_close_button(move || open.set(false)))
+    .bounds(ModalBounds {
+        min_w: 540.0,
+        max_w: 788.0,
+        margin_x: 40.0,
+        min_h: 360.0,
+        max_h: Some(560.0),
+        margin_y: 64.0,
+        ratio_w: None,
+        ratio_h: None,
+    })
+    .fixed_body()
+    .header(move || {
+        ui_modal_icon_header(Glyph::Sliders, tr("设置", "Settings"), None, move || {
+            open.set(false)
+        })
+        .into_element()
+    })
+    .render(move || settings_shell(props.clone(), true).into_element())
 }
 
 pub(crate) fn settings_shell(props: SettingsWindowProps, is_modal: bool) -> impl IntoElement {
@@ -204,7 +151,7 @@ pub(crate) fn settings_shell(props: SettingsWindowProps, is_modal: bool) -> impl
         let _ = tab.get();
         content_scroll.scroll_to_offset(px(0.0), false);
     });
-    let content_props = props.clone();
+    let langs = ui_langs();
     view()
         .w_full()
         .h_full()
@@ -218,7 +165,23 @@ pub(crate) fn settings_shell(props: SettingsWindowProps, is_modal: bool) -> impl
                 .h_full()
                 .flex_col()
                 .bg(bg_card())
-                .child(settings_tab_header(tab))
+                .child(
+                    view()
+                        .w_full()
+                        .px_4()
+                        .py_3()
+                        .border_b_1()
+                        .border_b_color(border_subtle())
+                        .child(
+                            text(move || -> SharedString {
+                                let (zh, en) = tab.get().label();
+                                t(ui_lang(langs), zh, en).into()
+                            })
+                            .text_size(px(TEXT_LG))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(fg_primary()),
+                        ),
+                )
                 .child(
                     view().flex_1().min_h(px(0.0)).w_full().child(
                         scroll()
@@ -232,27 +195,27 @@ pub(crate) fn settings_shell(props: SettingsWindowProps, is_modal: bool) -> impl
                                     .gap_3()
                                     .flex_col()
                                     .child(dynamic(move || {
-                                        let p = content_props.clone();
-                                        match tab.get() {
+                                        let p = props.clone();
+                                        Some(match tab.get() {
                                             SettingsTab::General => {
-                                                Some(settings_general_tab(p).into_element())
+                                                settings_general_tab(p).into_element()
                                             }
                                             SettingsTab::Certificate => {
-                                                Some(settings_certificate_tab(p).into_element())
+                                                settings_certificate_tab(p).into_element()
                                             }
                                             SettingsTab::Network => {
-                                                Some(settings_network_tab(p).into_element())
+                                                settings_network_tab(p).into_element()
                                             }
-                                            SettingsTab::Security => Some(
-                                                settings_security_tab(p, is_modal).into_element(),
-                                            ),
+                                            SettingsTab::Security => {
+                                                settings_security_tab(p, is_modal).into_element()
+                                            }
                                             SettingsTab::Relay => {
-                                                Some(settings_relay_tab(p).into_element())
+                                                settings_relay_tab(p).into_element()
                                             }
                                             SettingsTab::Updates => {
-                                                Some(settings_updates_tab(p).into_element())
+                                                settings_updates_tab(p).into_element()
                                             }
-                                        }
+                                        })
                                     })),
                             ),
                     ),
@@ -277,6 +240,23 @@ fn settings_sidebar(active_tab: Signal<SettingsTab>) -> impl IntoElement {
             let (zh, en) = item.label();
             let icon = item.glyph();
             let active = move || active_tab.get() == item;
+            let tone = move || {
+                if active() {
+                    (
+                        accent_blue_border(),
+                        accent_blue_soft(),
+                        accent_blue_soft_hover(),
+                        accent_blue_text(),
+                    )
+                } else {
+                    (
+                        AdaptiveColor::TRANSPARENT,
+                        AdaptiveColor::TRANSPARENT,
+                        bg_control_hover(),
+                        fg_secondary(),
+                    )
+                }
+            };
             tab()
                 .selected(active)
                 .on_press(move |_: &()| active_tab.set(item))
@@ -288,117 +268,39 @@ fn settings_sidebar(active_tab: Signal<SettingsTab>) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .border_1()
-                .border_color(move || {
-                    if active() {
-                        accent_blue_border()
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .bg(move || {
-                    if active() {
-                        accent_blue_soft()
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .hover(|s| {
-                    s.bg(move || {
-                        if active() {
-                            accent_blue_soft_hover()
-                        } else {
-                            bg_control_hover()
-                        }
-                    })
-                })
+                .border_color(move || tone().0)
+                .bg(move || tone().1)
+                .hover(move |s| s.bg(move || tone().2))
                 .active(|s| s.bg(bg_control_active()))
                 .transition_colors()
-                .duration(MOTION_INSTANT_MS)
+                .duration(move || motion_ms(MOTION_INSTANT_MS))
                 .ease_out()
                 .focus_visible(apply_focus_ring)
-                .child(glyph_px(
-                    14.0,
-                    move || icon,
-                    move || {
-                        color(if active() {
-                            accent_blue_text()
-                        } else {
-                            fg_secondary()
-                        })
-                    },
-                ))
-                .child(control_text(tr(zh, en)).flex_1().text_color(move || {
-                    if active() {
-                        accent_blue_text()
-                    } else {
-                        fg_secondary()
-                    }
-                }))
+                .child(glyph_px(14.0, move || icon, move || color(tone().3)))
+                .child(
+                    control_text(tr(zh, en))
+                        .flex_1()
+                        .text_color(move || tone().3),
+                )
         }))
 }
 
-fn settings_tab_header(tab: Signal<SettingsTab>) -> impl IntoElement {
-    let langs = ui_langs();
-    view()
-        .w_full()
-        .px_4()
-        .py_3()
-        .border_b_1()
-        .border_b_color(border_subtle())
-        .child(
-            text(move || -> SharedString {
-                let (zh, en) = tab.get().label();
-                t(ui_lang(langs), zh, en).into()
-            })
-            .text_size(px(TEXT_LG))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(fg_primary()),
-        )
-}
-
-fn settings_general_tab(props: SettingsWindowProps) -> impl IntoElement {
-    let controls = props.controls;
-    let pretty = props.pretty;
-    let profiles = props.profiles;
-    #[cfg(not(target_arch = "wasm32"))]
-    let proxy_on = props.proxy_on;
-    #[cfg(not(target_arch = "wasm32"))]
-    let toggle_proxy = props.toggle_proxy;
-
-    let appearance = settings_card(
-        "外观与语言",
-        "Appearance & Language",
-        view()
-            .w_full()
-            .gap_1()
-            .flex_col()
-            .child(menu_lang_row(controls.clone()))
-            .child(menu_theme_row(controls.clone()))
-            .child(menu_zoom_row(controls.clone())),
-    );
-
-    let fonts = settings_card(
-        "字体与字体集",
-        "Fonts & Font Sets",
-        settings_font_section(controls.clone()),
-    );
-
-    let reading_body = view()
+fn general_reading_card(
+    controls: Arc<Controls>,
+    pretty: Signal<bool>,
+    profiles: ProfileSignals,
+) -> impl IntoElement {
+    let body = view()
         .w_full()
         .gap_1()
         .flex_col()
-        .child(settings_toggle_row(
+        .child(bool_pref_row(
             "默认美化",
             "Pretty by default",
-            move || pretty.get(),
-            {
-                let c = controls.clone();
-                move || {
-                    let next = !pretty.get();
-                    pretty.set(next);
-                    save_config_or_notify(&c, PrefName::Pretty, |cfg| cfg.default_pretty = next);
-                }
-            },
+            pretty,
+            PrefName::Pretty,
+            controls.clone(),
+            |cfg, next| cfg.default_pretty = next,
         ))
         .child(settings_toggle_row(
             "JSON 默认树形",
@@ -417,24 +319,92 @@ fn settings_general_tab(props: SettingsWindowProps) -> impl IntoElement {
             },
         ))
         .child(settings_layout_row(profiles.layout_mode, controls.clone()));
-    let reading_body = if let Some(layout_ui) = use_context::<LayoutUiState>() {
-        reading_body.child(settings_custom_layouts_section(
+    let body = if let Some(layout_ui) = use_context::<LayoutUiState>() {
+        body.child(settings_custom_layouts_section(
             layout_ui,
             profiles.layout_mode,
-            controls.clone(),
+            controls,
         ))
     } else {
-        reading_body
+        body
     };
-    let reading = settings_card("阅读与布局", "Reading & Layout", reading_body);
+    settings_card("阅读与布局", "Reading & Layout", body)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn general_tray_card(controls: Arc<Controls>, profiles: ProfileSignals) -> impl IntoElement {
+    let (c_tray, c_min) = (controls.clone(), controls);
+    settings_card(
+        "窗口与托盘",
+        "Window & Tray",
+        view()
+            .w_full()
+            .gap_1()
+            .child(settings_toggle_row(
+                "启用系统托盘图标",
+                "Show system tray icon",
+                move || profiles.show_tray.get(),
+                move || {
+                    let next = !profiles.show_tray.get();
+                    profiles.show_tray.set(next);
+                    if !next {
+                        profiles.minimize_to_tray.set(false);
+                    }
+                    save_config_or_notify(&c_tray, PrefName::Window, |cfg| {
+                        cfg.show_tray = next;
+                        if !next {
+                            cfg.minimize_to_tray = false;
+                        }
+                    });
+                },
+            ))
+            .child(when(
+                move || profiles.show_tray.get(),
+                move || {
+                    bool_pref_row(
+                        "关闭窗口时最小化到系统托盘",
+                        "Minimize to system tray when closing window",
+                        profiles.minimize_to_tray,
+                        PrefName::Window,
+                        c_min.clone(),
+                        |cfg, next| cfg.minimize_to_tray = next,
+                    )
+                },
+            )),
+    )
+}
+
+fn settings_general_tab(props: SettingsWindowProps) -> impl IntoElement {
+    let (controls, pretty, profiles) = (props.controls, props.pretty, props.profiles);
+    #[cfg(not(target_arch = "wasm32"))]
+    let (proxy_on, toggle_proxy, c_tray, profiles_tray) = (
+        props.proxy_on,
+        props.toggle_proxy,
+        controls.clone(),
+        profiles,
+    );
 
     let root = view()
         .w_full()
         .gap_3()
         .flex_col()
-        .child(appearance)
-        .child(fonts)
-        .child(reading);
+        .child(settings_card(
+            "外观与语言",
+            "Appearance & Language",
+            view()
+                .w_full()
+                .gap_1()
+                .flex_col()
+                .child(menu_lang_row(controls.clone()))
+                .child(menu_theme_row(controls.clone()))
+                .child(menu_zoom_row(controls.clone())),
+        ))
+        .child(settings_card(
+            "字体与字体集",
+            "Fonts & Font Sets",
+            settings_font_section(controls.clone()),
+        ))
+        .child(general_reading_card(controls, pretty, profiles));
 
     let root = desktop_child!(
         root,
@@ -450,55 +420,7 @@ fn settings_general_tab(props: SettingsWindowProps) -> impl IntoElement {
         )
     );
 
-    desktop_child!(
-        root,
-        settings_card(
-            "窗口与托盘",
-            "Window & Tray",
-            view()
-                .w_full()
-                .gap_1()
-                .child(settings_toggle_row(
-                    "启用系统托盘图标",
-                    "Show system tray icon",
-                    move || profiles.show_tray.get(),
-                    {
-                        let c = controls.clone();
-                        move || {
-                            let next = !profiles.show_tray.get();
-                            profiles.show_tray.set(next);
-                            if !next {
-                                profiles.minimize_to_tray.set(false);
-                            }
-                            save_config_or_notify(&c, PrefName::Window, |cfg| {
-                                cfg.show_tray = next;
-                                if !next {
-                                    cfg.minimize_to_tray = false;
-                                }
-                            });
-                        }
-                    },
-                ))
-                .child(when(move || profiles.show_tray.get(), {
-                    let c = controls.clone();
-                    move || {
-                        let c = c.clone();
-                        settings_toggle_row(
-                            "关闭窗口时最小化到系统托盘",
-                            "Minimize to system tray when closing window",
-                            move || profiles.minimize_to_tray.get(),
-                            move || {
-                                let next = !profiles.minimize_to_tray.get();
-                                profiles.minimize_to_tray.set(next);
-                                save_config_or_notify(&c, PrefName::Window, |cfg| {
-                                    cfg.minimize_to_tray = next;
-                                });
-                            },
-                        )
-                    }
-                },)),
-        )
-    )
+    desktop_child!(root, general_tray_card(c_tray, profiles_tray))
 }
 
 pub(crate) fn settings_layout_row(
@@ -506,73 +428,38 @@ pub(crate) fn settings_layout_row(
     controls: Arc<Controls>,
 ) -> impl IntoElement {
     let layout_ui = use_context::<LayoutUiState>();
-    let c_split = controls.clone();
-    let c_tb = controls;
-    let is_split = move || {
-        layout_mode.get() == config::LayoutMode::Split
-            && layout_ui.is_none_or(|ui| ui.active_id.with(String::is_empty))
-    };
-    let is_top_bottom = move || {
-        layout_mode.get() == config::LayoutMode::TopBottom
-            && layout_ui.is_none_or(|ui| ui.active_id.with(String::is_empty))
-    };
-    view()
-        .h(px(ControlSize::Md.height()))
-        .px_2p5()
-        .gap_2()
-        .rounded(px(RADIUS_MD))
-        .flex_row()
-        .items_center()
-        .child(
-            control_text(tr("主界面布局", "Layout"))
-                .flex_1()
-                .text_color(fg_secondary()),
-        )
-        .child(
-            radio_group()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .accessibility_label(tr_opt("主界面布局", "Layout"))
-                .child(ui_radio_pill(
-                    tr("左右分栏", "Split"),
-                    is_split,
+    let options = [
+        (config::LayoutMode::Split, "左右分栏", "Split"),
+        (config::LayoutMode::TopBottom, "上下分栏", "Top / Bottom"),
+    ];
+    ui_kv_row(
+        tr("主界面布局", "Layout"),
+        radio_group()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .accessibility_label(tr_opt("主界面布局", "Layout"))
+            .children(options.into_iter().map(move |(mode, zh, en)| {
+                let c = controls.clone();
+                ui_radio_pill(
+                    tr(zh, en),
+                    move || {
+                        layout_mode.get() == mode
+                            && layout_ui.is_none_or(|ui| ui.active_id.with(String::is_empty))
+                    },
                     move || {
                         if let Some(ui) = layout_ui {
-                            select_builtin_layout(
-                                ui,
-                                layout_mode,
-                                config::LayoutMode::Split,
-                                &c_split,
-                            );
+                            select_builtin_layout(ui, layout_mode, mode, &c);
                         } else {
-                            layout_mode.set(config::LayoutMode::Split);
-                            save_config_or_notify(&c_split, PrefName::List, |cfg| {
-                                cfg.layout_mode = config::LayoutMode::Split;
-                            });
+                            layout_mode.set(mode);
+                            save_config_or_notify(&c, PrefName::List, |cfg| cfg.layout_mode = mode);
                         }
                     },
-                ))
-                .child(ui_radio_pill(
-                    tr("上下分栏", "Top / Bottom"),
-                    is_top_bottom,
-                    move || {
-                        if let Some(ui) = layout_ui {
-                            select_builtin_layout(
-                                ui,
-                                layout_mode,
-                                config::LayoutMode::TopBottom,
-                                &c_tb,
-                            );
-                        } else {
-                            layout_mode.set(config::LayoutMode::TopBottom);
-                            save_config_or_notify(&c_tb, PrefName::List, |cfg| {
-                                cfg.layout_mode = config::LayoutMode::TopBottom;
-                            });
-                        }
-                    },
-                )),
-        )
+                )
+            })),
+    )
+    .h(px(ControlSize::Md.height()))
+    .px_2p5()
 }
 
 fn settings_updates_tab(props: SettingsWindowProps) -> impl IntoElement {
@@ -593,7 +480,7 @@ fn settings_updates_tab(props: SettingsWindowProps) -> impl IntoElement {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg_primary()),
             )
-            .child(menu_inline_pill(
+            .child(ui_pill_button(
                 tr("关于 zniff", "About zniff"),
                 || false,
                 move || {

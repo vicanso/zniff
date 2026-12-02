@@ -29,6 +29,20 @@ fn tp_shows_empty_target_notice(
         && (st.state == TpState::Running || (!st.is_on_or_starting() && prompt))
 }
 
+fn tp_subtitle_color(st: &TransparentProxyStatus, no_targets: bool, prompt: bool) -> AdaptiveColor {
+    if !st.in_applications
+        || matches!(st.state, TpState::NeedsApproval | TpState::Error)
+        || (st.state == TpState::Running && no_targets)
+        || (!st.is_on_or_starting() && prompt && no_targets)
+    {
+        status_warn_fg()
+    } else if st.is_on_or_starting() {
+        status_ok_fg()
+    } else {
+        fg_muted()
+    }
+}
+
 /// Single state-transition gateway for toggling Transparent Proxy / Linux eBPF.
 fn handle_tp_toggle_press(controls: &Arc<Controls>, state: TpCardState) {
     let st = state.tp_status.get_untracked();
@@ -71,7 +85,9 @@ pub(crate) fn transparent_proxy_card(
         needs_target_prompt: signal(false),
     };
 
-    view()
+    collapsible()
+        .open(move || state.expanded.get())
+        .reveal(true)
         .w_full()
         .flex_col()
         .rounded(px(RADIUS_MD))
@@ -85,12 +101,67 @@ pub(crate) fn transparent_proxy_card(
         })
         .bg(bg_code())
         .overflow_hidden()
-        .child(tp_header_row(controls.clone(), state, open_popover))
+        .content(tp_expanded_body(controls.clone(), state))
+        .child(tp_header_row(controls, state, open_popover))
         .child(tp_inline_notice(state))
-        .child(when(
-            move || state.expanded.get(),
-            move || tp_expanded_body(controls.clone(), state),
+}
+
+fn tp_header_title_block(state: TpCardState) -> impl IntoElement {
+    let langs = ui_langs();
+    let no_targets =
+        move || tp_has_no_effective_targets(state.capture_all.get(), &state.targets.get());
+    view()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .child(glyph_px(
+            12.0,
+            || Glyph::Shield,
+            move || {
+                color(if state.tp_status.with(|st| st.is_on_or_starting()) {
+                    accent_blue_text()
+                } else {
+                    fg_secondary()
+                })
+            },
         ))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_col()
+                .gap(px(1.0))
+                .child(
+                    text(tr("透明按进程抓包", "Transparent Proxy"))
+                        .number_of_lines(1)
+                        .text_overflow(EllipsizeMode::Tail)
+                        .text_size(px(TEXT_SM))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(fg_primary()),
+                )
+                .child(
+                    text(move || -> SharedString {
+                        tp_status_subtitle(
+                            ui_lang(langs),
+                            &state.tp_status.get(),
+                            no_targets(),
+                            state.needs_target_prompt.get(),
+                        )
+                        .into()
+                    })
+                    .number_of_lines(1)
+                    .text_overflow(EllipsizeMode::Tail)
+                    .text_size(px(TEXT_XS))
+                    .text_color(move || {
+                        let prompt = state.needs_target_prompt.get();
+                        state
+                            .tp_status
+                            .with(|st| tp_subtitle_color(st, no_targets(), prompt))
+                    }),
+                ),
+        )
 }
 
 fn tp_header_row(
@@ -99,7 +170,6 @@ fn tp_header_row(
     open_popover: Signal<bool>,
 ) -> impl IntoElement {
     let langs = ui_langs();
-    let toggle_controls = controls;
     button()
         .w_full()
         .px_2p5()
@@ -111,7 +181,7 @@ fn tp_header_row(
         .hover(|style| style.bg(bg_control_hover()))
         .active(|style| style.bg(bg_control_active()))
         .transition_colors()
-        .duration(MOTION_INSTANT_MS)
+        .duration(move || motion_ms(MOTION_INSTANT_MS))
         .ease_out()
         .focus_visible(apply_focus_ring)
         .on_press(move |_: &()| {
@@ -121,89 +191,14 @@ fn tp_header_row(
                 refresh_transparent_proxy_state_async();
             }
         })
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .child(glyph_px(
-                    12.0,
-                    || Glyph::Shield,
-                    move || {
-                        color(if state.tp_status.with(|st| st.is_on_or_starting()) {
-                            accent_blue_text()
-                        } else {
-                            fg_secondary()
-                        })
-                    },
-                ))
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex_col()
-                        .gap(px(1.0))
-                        .child(
-                            text(tr("透明按进程抓包", "Transparent Proxy"))
-                                .number_of_lines(1)
-                                .text_overflow(EllipsizeMode::Tail)
-                                .text_size(px(TEXT_SM))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(fg_primary()),
-                        )
-                        .child(
-                            text(move || -> SharedString {
-                                let no_targets = tp_has_no_effective_targets(
-                                    state.capture_all.get(),
-                                    &state.targets.get(),
-                                );
-                                let prompt = state.needs_target_prompt.get();
-                                tp_status_subtitle(
-                                    ui_lang(langs),
-                                    &state.tp_status.get(),
-                                    no_targets,
-                                    prompt,
-                                )
-                                .into()
-                            })
-                            .number_of_lines(1)
-                            .text_overflow(EllipsizeMode::Tail)
-                            .text_size(px(TEXT_XS))
-                            .text_color(move || {
-                                let no_targets = tp_has_no_effective_targets(
-                                    state.capture_all.get(),
-                                    &state.targets.get(),
-                                );
-                                let prompt = state.needs_target_prompt.get();
-                                state.tp_status.with(|st| {
-                                    if !st.in_applications
-                                        || matches!(
-                                            st.state,
-                                            TpState::NeedsApproval | TpState::Error
-                                        )
-                                        || (st.state == TpState::Running && no_targets)
-                                        || (!st.is_on_or_starting() && prompt && no_targets)
-                                    {
-                                        status_warn_fg()
-                                    } else if st.is_on_or_starting() {
-                                        status_ok_fg()
-                                    } else {
-                                        fg_muted()
-                                    }
-                                })
-                            }),
-                        ),
-                ),
-        )
+        .child(tp_header_title_block(state))
         .child(
             view()
                 .flex_shrink_0()
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .child(menu_inline_pill(
+                .child(ui_pill_button(
                     move || {
                         let lang = ui_lang(langs);
                         SharedString::from(if state.tp_status.with(|st| st.is_on_or_starting()) {
@@ -215,18 +210,12 @@ fn tp_header_row(
                     move || state.tp_status.with(|st| st.is_on_or_starting()),
                     move || {
                         let _ = open_popover;
-                        handle_tp_toggle_press(&toggle_controls, state);
+                        handle_tp_toggle_press(&controls, state);
                     },
                 ))
-                .child(glyph_px(
+                .child(ui_rotating_chevron(
                     11.0,
-                    move || {
-                        if state.expanded.get() {
-                            Glyph::ChevronUp
-                        } else {
-                            Glyph::Chevron
-                        }
-                    },
+                    move || state.expanded.get(),
                     || color(fg_muted()),
                 )),
         )
@@ -255,66 +244,47 @@ fn tp_status_subtitle(
         .to_string();
     }
     match st.state {
-        TpState::Running => {
-            if no_effective_targets {
-                t(
-                    lang,
-                    "运行中 · 未选择应用（暂不拦截）",
-                    "Running · No app selected (idle)",
-                )
-                .into()
-            } else {
-                t(
-                    lang,
-                    "运行中 · 不改系统代理",
-                    "Running · No OS proxy change",
-                )
-                .into()
-            }
-        }
+        TpState::Running if no_effective_targets => t(
+            lang,
+            "运行中 · 未选择应用（暂不拦截）",
+            "Running · No app selected (idle)",
+        )
+        .into(),
+        TpState::Running => t(
+            lang,
+            "运行中 · 不改系统代理",
+            "Running · No OS proxy change",
+        )
+        .into(),
         TpState::Starting => {
             #[cfg(target_os = "linux")]
-            {
-                t(
-                    lang,
-                    "正在启动 eBPF 助手（可能弹出授权）…",
-                    "Starting eBPF helper (auth prompt)…",
-                )
-                .into()
-            }
+            return t(
+                lang,
+                "正在启动 eBPF 助手（可能弹出授权）…",
+                "Starting eBPF helper (auth prompt)…",
+            )
+            .into();
             #[cfg(not(target_os = "linux"))]
-            {
-                t(lang, "正在启动系统扩展…", "Starting extension…").into()
-            }
+            return t(lang, "正在启动系统扩展…", "Starting extension…").into();
         }
         TpState::Stopping => t(lang, "正在停止…", "Stopping…").into(),
         TpState::NeedsApproval => {
             t(lang, "等待系统设置授权", "Needs System Settings approval").into()
         }
-        TpState::Error => {
-            if st.error.is_empty() {
-                t(lang, "激活或运行出错", "Activation or runtime error").into()
-            } else {
-                st.error.clone()
-            }
-        }
-        TpState::Idle => {
-            if needs_target_prompt && no_effective_targets {
-                t(
-                    lang,
-                    "请先选择目标应用或切为「全部应用」",
-                    "Select target apps or switch to All Apps",
-                )
-                .into()
-            } else {
-                t(
-                    lang,
-                    "按应用直连抓包，不改系统代理",
-                    "Per-app capture, no OS proxy",
-                )
-                .into()
-            }
-        }
+        TpState::Error if !st.error.is_empty() => st.error.clone(),
+        TpState::Error => t(lang, "激活或运行出错", "Activation or runtime error").into(),
+        TpState::Idle if needs_target_prompt && no_effective_targets => t(
+            lang,
+            "请先选择目标应用或切为「全部应用」",
+            "Select target apps or switch to All Apps",
+        )
+        .into(),
+        TpState::Idle => t(
+            lang,
+            "按应用直连抓包，不改系统代理",
+            "Per-app capture, no OS proxy",
+        )
+        .into(),
     }
 }
 
@@ -394,10 +364,10 @@ fn tp_inline_notice(state: TpCardState) -> impl IntoElement {
                 .border_color(border_subtle())
                 .bg(status_warn_bg())
                 .child(
-                    text(move || tp_inline_notice_text(ui_lang(langs), state))
-                        .text_size(px(TEXT_XS))
-                        .line_height(Points(15.0))
-                        .text_color(status_warn_fg()),
+                    ui_banner_text(BadgeTone::Warn, move || {
+                        tp_inline_notice_text(ui_lang(langs), state)
+                    })
+                    .line_height(Points(15.0)),
                 )
                 .child(when(
                     move || {
@@ -411,7 +381,7 @@ fn tp_inline_notice(state: TpCardState) -> impl IntoElement {
                             .w_full()
                             .flex_row()
                             .justify_end()
-                            .child(menu_inline_pill(
+                            .child(ui_pill_button(
                                 tr("打开系统设置", "Open System Settings"),
                                 || true,
                                 transparent_proxy::open_system_settings,
@@ -425,29 +395,19 @@ fn tp_inline_notice(state: TpCardState) -> impl IntoElement {
                             .with(|st| st.state == TpState::Error && !st.setcap_command.is_empty())
                     },
                     move || {
-                        let copied = signal(false);
                         view()
                             .w_full()
                             .flex_row()
                             .justify_end()
-                            .child(menu_inline_pill(
+                            .child(ui_timed_copy_button(
+                                ControlSize::Xs,
+                                ButtonVariant::Outline,
+                                "复制免密命令",
+                                "Copy setcap cmd",
                                 move || {
-                                    let lang = ui_lang(langs);
-                                    SharedString::from(if copied.get() {
-                                        t(lang, "已复制", "Copied")
-                                    } else {
-                                        t(lang, "复制免密命令", "Copy setcap cmd")
-                                    })
-                                },
-                                || true,
-                                move || {
-                                    let cmd = state
+                                    state
                                         .tp_status
-                                        .with_untracked(|st| st.setcap_command.clone());
-                                    if !cmd.is_empty() {
-                                        set_clipboard(cmd);
-                                        copied.set(true);
-                                    }
+                                        .with_untracked(|st| st.setcap_command.clone())
                                 },
                             ))
                     },
@@ -457,8 +417,10 @@ fn tp_inline_notice(state: TpCardState) -> impl IntoElement {
 }
 
 fn tp_scope_row(controls: Arc<Controls>, state: TpCardState) -> impl IntoElement {
-    let mode_controls_sel = controls.clone();
-    let mode_controls_all = controls;
+    let options = [
+        (false, "指定应用", "Selected Apps"),
+        (true, "全部应用", "All Apps"),
+    ];
     view()
         .w_full()
         .flex_row()
@@ -472,32 +434,78 @@ fn tp_scope_row(controls: Arc<Controls>, state: TpCardState) -> impl IntoElement
                 .text_color(fg_secondary()),
         )
         .child(
-            view()
+            radio_group()
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .child(menu_inline_pill(
-                    tr("指定应用", "Selected Apps"),
-                    move || !state.capture_all.get(),
-                    move || {
-                        set_tp_capture_all(&mode_controls_sel, state, false);
-                    },
-                ))
-                .child(menu_inline_pill(
-                    tr("全部应用", "All Apps"),
-                    move || state.capture_all.get(),
-                    move || {
-                        set_tp_capture_all(&mode_controls_all, state, true);
-                    },
-                )),
+                .accessibility_label(tr_opt("拦截范围", "Capture Scope"))
+                .children(options.into_iter().map(move |(all, zh, en)| {
+                    let c = controls.clone();
+                    ui_radio_pill(
+                        tr(zh, en),
+                        move || state.capture_all.get() == all,
+                        move || set_tp_capture_all(&c, state, all),
+                    )
+                })),
         )
 }
 
-fn tp_expanded_body(controls: Arc<Controls>, state: TpCardState) -> impl IntoElement {
-    let scope_controls = controls.clone();
-    let target_controls = controls.clone();
-    let quic_controls = controls;
+fn tp_block_quic_row(controls: Arc<Controls>, state: TpCardState) -> impl IntoElement {
     let langs = ui_langs();
+    view()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_1p5()
+        .child(
+            text(tr(
+                "阻止 UDP 443（HTTP/3 → HTTPS）",
+                "Block UDP 443 (HTTP/3 → HTTPS)",
+            ))
+            .number_of_lines(1)
+            .text_overflow(EllipsizeMode::Tail)
+            .text_size(px(11.0))
+            .text_color(fg_secondary()),
+        )
+        .child(ui_pill_button(
+            move || {
+                let lang = ui_lang(langs);
+                SharedString::from(t(
+                    lang,
+                    if state.block_quic.get() {
+                        "已开启"
+                    } else {
+                        "已关闭"
+                    },
+                    if state.block_quic.get() { "On" } else { "Off" },
+                ))
+            },
+            move || state.block_quic.get(),
+            move || {
+                let next = !state.block_quic.get_untracked();
+                state.block_quic.set(next);
+                save_config_or_notify(&controls, PrefName::TransparentProxy, |cfg| {
+                    cfg.tp_block_quic = next;
+                });
+                sync_transparent_proxy_config(&controls);
+            },
+        ))
+}
+
+fn tp_expanded_body(controls: Arc<Controls>, state: TpCardState) -> impl IntoElement {
+    let (scope_controls, target_controls, quic_controls) =
+        (controls.clone(), controls.clone(), controls);
+    #[cfg(target_os = "linux")]
+    let note = tr(
+        "基于 eBPF（cgroup v2）按进程拦截，自动排除 zniff 与系统 DNS 服务；请求流直接附带来源进程名。",
+        "Per-process eBPF (cgroup v2) capture, excludes zniff and DNS services; attaches source app names.",
+    );
+    #[cfg(not(target_os = "linux"))]
+    let note = tr(
+        "自动排除 zniff 自身与系统核心守护进程；请求流会直接附带来源应用名。",
+        "Automatically excludes zniff and core macOS daemons; attaches source app names.",
+    );
 
     view()
         .w_full()
@@ -513,59 +521,13 @@ fn tp_expanded_body(controls: Arc<Controls>, state: TpCardState) -> impl IntoEle
             move || !state.capture_all.get(),
             move || tp_targets_section(target_controls.clone(), state),
         ))
+        .child(tp_block_quic_row(quic_controls, state))
         .child(
-            view()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_1p5()
-                .child(
-                    text(tr(
-                        "阻止 UDP 443（HTTP/3 → HTTPS）",
-                        "Block UDP 443 (HTTP/3 → HTTPS)",
-                    ))
-                    .number_of_lines(1)
-                    .text_overflow(EllipsizeMode::Tail)
-                    .text_size(px(11.0))
-                    .text_color(fg_secondary()),
-                )
-                .child(menu_inline_pill(
-                    move || {
-                        let lang = ui_lang(langs);
-                        SharedString::from(if state.block_quic.get() {
-                            t(lang, "已开启", "On")
-                        } else {
-                            t(lang, "已关闭", "Off")
-                        })
-                    },
-                    move || state.block_quic.get(),
-                    move || {
-                        let next = !state.block_quic.get_untracked();
-                        state.block_quic.set(next);
-                        save_config_or_notify(&quic_controls, PrefName::TransparentProxy, |cfg| {
-                            cfg.tp_block_quic = next;
-                        });
-                        sync_transparent_proxy_config(&quic_controls);
-                    },
-                )),
-        )
-        .child({
-            #[cfg(target_os = "linux")]
-            let note = tr(
-                "基于 eBPF（cgroup v2）按进程拦截，自动排除 zniff 与系统 DNS 服务；请求流直接附带来源进程名。",
-                "Per-process eBPF (cgroup v2) capture, excludes zniff and DNS services; attaches source app names.",
-            );
-            #[cfg(not(target_os = "linux"))]
-            let note = tr(
-                "自动排除 zniff 自身与系统核心守护进程；请求流会直接附带来源应用名。",
-                "Automatically excludes zniff and core macOS daemons; attaches source app names.",
-            );
             text(note)
                 .text_size(px(TEXT_XS))
                 .line_height(Points(14.0))
-                .text_color(fg_muted())
-        })
+                .text_color(fg_muted()),
+        )
         .child(when(
             move || {
                 state.tp_status.with(|st| {
@@ -577,8 +539,6 @@ fn tp_expanded_body(controls: Arc<Controls>, state: TpCardState) -> impl IntoEle
 }
 
 fn tp_linux_auth_section(tp_status: Signal<TransparentProxyStatus>) -> impl IntoElement {
-    let langs = ui_langs();
-    let copied = signal(false);
     view()
         .w_full()
         .flex_col()
@@ -598,15 +558,10 @@ fn tp_linux_auth_section(tp_status: Signal<TransparentProxyStatus>) -> impl Into
         .child(when(
             move || tp_status.with(|st| !st.passwordless_ready && !st.setcap_command.is_empty()),
             move || {
-                view()
-                    .w_full()
-                    .flex_col()
-                    .gap_1()
+                ui_card()
                     .p_1p5()
+                    .gap_1()
                     .rounded(px(RADIUS_MD))
-                    .bg(bg_card())
-                    .border_1()
-                    .border_color(border_subtle())
                     .child(
                         view()
                             .w_full()
@@ -624,29 +579,17 @@ fn tp_linux_auth_section(tp_status: Signal<TransparentProxyStatus>) -> impl Into
                                 .text_size(px(TEXT_XS))
                                 .text_color(fg_secondary()),
                             )
-                            .child(menu_inline_pill(
-                                move || {
-                                    let lang = ui_lang(langs);
-                                    SharedString::from(if copied.get() {
-                                        t(lang, "已复制", "Copied")
-                                    } else {
-                                        t(lang, "复制命令", "Copy")
-                                    })
-                                },
-                                || false,
-                                move || {
-                                    let cmd =
-                                        tp_status.with_untracked(|st| st.setcap_command.clone());
-                                    if !cmd.is_empty() {
-                                        set_clipboard(cmd);
-                                        copied.set(true);
-                                    }
-                                },
+                            .child(ui_timed_copy_button(
+                                ControlSize::Xs,
+                                ButtonVariant::Outline,
+                                "复制命令",
+                                "Copy",
+                                move || tp_status.with_untracked(|st| st.setcap_command.clone()),
                             )),
                     )
                     .child(
-                        mono(move || -> SharedString {
-                            tp_status.with(|st| st.setcap_command.clone()).into()
+                        mono(move || {
+                            SharedString::from(tp_status.with(|st| st.setcap_command.clone()))
                         })
                         .text_size(px(TEXT_XS))
                         .text_color(fg_primary()),
@@ -655,9 +598,48 @@ fn tp_linux_auth_section(tp_status: Signal<TransparentProxyStatus>) -> impl Into
         ))
 }
 
+fn tp_target_chip(
+    controls: Arc<Controls>,
+    state: TpCardState,
+    app: ReadSignal<transparent_proxy::RunningApp>,
+) -> impl IntoElement {
+    ui_pill_button(
+        move || SharedString::from(app.with(|a| a.name.clone())),
+        move || {
+            let raw = state.targets.get();
+            app.with(|a| {
+                transparent_proxy::has_target(&raw, &a.name)
+                    || transparent_proxy::has_target(&raw, &a.exec_name)
+                    || (!a.bundle_id.is_empty()
+                        && transparent_proxy::has_target(&raw, &a.bundle_id))
+            })
+        },
+        move || {
+            let next = app.with_untracked(|a| {
+                transparent_proxy::toggle_target_aliases(
+                    &state.targets.get_untracked(),
+                    &a.name,
+                    &[&a.name, &a.bundle_id, &a.exec_name],
+                )
+            });
+            set_tp_targets(&controls, state, &next);
+        },
+    )
+}
+
 fn tp_targets_section(controls: Arc<Controls>, state: TpCardState) -> impl IntoElement {
-    let chip_controls = controls.clone();
-    let input_controls = controls;
+    let (chip_controls, input_controls) = (controls.clone(), controls);
+    #[cfg(target_os = "linux")]
+    let placeholder = tr(
+        "进程名、可执行名或 PID，逗号分隔（如 firefox, curl, node）",
+        "Process names or PIDs, comma-separated (e.g. firefox, curl, node)",
+    );
+    #[cfg(not(target_os = "linux"))]
+    let placeholder = tr(
+        "进程名或 Bundle ID，逗号分隔（如 Safari, curl, node）",
+        "Process names or bundle IDs, comma-separated (e.g. Safari, curl)",
+    );
+
     view()
         .w_full()
         .gap_1p5()
@@ -668,15 +650,11 @@ fn tp_targets_section(controls: Arc<Controls>, state: TpCardState) -> impl IntoE
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .child(
-                    text(tr(
-                        "运行中应用（点击快速加入）",
-                        "Running Apps (click to toggle)",
-                    ))
-                    .text_size(px(TEXT_XS))
-                    .text_color(fg_muted()),
-                )
-                .child(menu_inline_pill(
+                .child(ui_group_label(tr(
+                    "运行中应用（点击快速加入）",
+                    "Running Apps (click to toggle)",
+                )))
+                .child(ui_pill_button(
                     tr("刷新", "Refresh"),
                     || false,
                     refresh_transparent_proxy_state_async,
@@ -691,58 +669,18 @@ fn tp_targets_section(controls: Arc<Controls>, state: TpCardState) -> impl IntoE
                     app.bundle_id.clone()
                 }
             },
-            move |app, _| {
-                let controls = chip_controls.clone();
-                menu_inline_pill(
-                    move || SharedString::from(app.with(|a| a.name.clone())),
-                    move || {
-                        let raw = state.targets.get();
-                        app.with(|a| {
-                            transparent_proxy::has_target(&raw, &a.name)
-                                || transparent_proxy::has_target(&raw, &a.exec_name)
-                                || (!a.bundle_id.is_empty()
-                                    && transparent_proxy::has_target(&raw, &a.bundle_id))
-                        })
-                    },
-                    move || {
-                        let next = app.with_untracked(|a| {
-                            transparent_proxy::toggle_target_aliases(
-                                &state.targets.get_untracked(),
-                                &a.name,
-                                &[&a.name, &a.bundle_id, &a.exec_name],
-                            )
-                        });
-                        set_tp_targets(&controls, state, &next);
-                    },
-                )
-            },
+            move |app, _| tp_target_chip(chip_controls.clone(), state, app),
         )))
         .child(
-            ui_input_a11y(
-                input(),
+            ui_text_input(
+                state.targets,
                 tr("透明抓包目标进程", "Transparent proxy target apps"),
+                placeholder,
+                move |text| set_tp_targets(&input_controls, state, text),
             )
-            .value(state.targets)
-            .placeholder({
-                #[cfg(target_os = "linux")]
-                let ph = tr(
-                    "进程名、可执行名或 PID，逗号分隔（如 firefox, curl, node）",
-                    "Process names or PIDs, comma-separated (e.g. firefox, curl, node)",
-                );
-                #[cfg(not(target_os = "linux"))]
-                let ph = tr(
-                    "进程名或 Bundle ID，逗号分隔（如 Safari, curl, node）",
-                    "Process names or bundle IDs, comma-separated (e.g. Safari, curl)",
-                );
-                ph
-            })
-            .placeholder_color(move || color(fg_muted()))
-            .w_full()
-            .h(px(28.0))
             .px_2()
-            .rounded(px(6.0))
             .bg(bg_card())
-            .border_1()
+            .text_size(px(11.5))
             .border_color(move || {
                 let empty = tp_has_no_effective_targets(false, &state.targets.get());
                 let warn = empty
@@ -753,12 +691,6 @@ fn tp_targets_section(controls: Arc<Controls>, state: TpCardState) -> impl IntoE
                 } else {
                     border_control()
                 }
-            })
-            .focus(|style| style.border_color(accent_blue()))
-            .text_size(px(11.5))
-            .text_color(fg_primary())
-            .on_change(move |text: &str| {
-                set_tp_targets(&input_controls, state, text);
             }),
         )
 }

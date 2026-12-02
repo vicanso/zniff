@@ -14,14 +14,18 @@ pub(crate) struct ScriptsWindowProps {
     pub(crate) selected: Signal<Option<u64>>,
 }
 
-fn scripts_split_layout(props: ScriptsWindowProps) -> impl IntoElement {
-    let editor_ctx = ScriptsEditorCtx {
+fn scripts_editor_ctx(props: &ScriptsWindowProps, narrow_web: bool) -> ScriptsEditorCtx {
+    ScriptsEditorCtx {
         state: props.state,
         controls: props.controls.clone(),
         filter: props.filter,
         selected_flow: props.selected,
-        narrow_web: false,
-    };
+        narrow_web,
+    }
+}
+
+fn scripts_split_layout(props: ScriptsWindowProps) -> impl IntoElement {
+    let editor_ctx = scripts_editor_ctx(&props, false);
     view().w_full().h_full().child(
         h_resizable()
             .handle_class("w-px bg-border group-hover:bg-primary group-active:bg-primary")
@@ -40,6 +44,33 @@ fn scripts_split_layout(props: ScriptsWindowProps) -> impl IntoElement {
     )
 }
 
+fn bind_save_shortcut(state: ScriptsUiState, controls: Arc<Controls>, open: Option<Signal<bool>>) {
+    on_key_with(
+        "mod+s",
+        KeyOptions {
+            when: nsh_core::keymap::When::Always,
+            ..KeyOptions::default()
+        },
+        move |_| {
+            let is_open = open.is_none_or(|sig| sig.get_untracked());
+            if is_open && !matches!(state.selected.get_untracked(), ScriptSelection::None) {
+                save_draft_script(state, controls.clone());
+            }
+        },
+    );
+}
+
+fn bind_open_refresh(open: Signal<bool>, state: ScriptsUiState, controls: Arc<Controls>) {
+    let was_open = stored(false);
+    effect(move || {
+        let is_open = open.get();
+        if is_open && !was_open.get() {
+            refresh_scripts_state(state, &controls);
+        }
+        was_open.replace(is_open);
+    });
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn scripts_window_body(props: ScriptsWindowProps) -> impl IntoElement {
     let esc_state = props.state;
@@ -52,20 +83,7 @@ fn scripts_window_body(props: ScriptsWindowProps) -> impl IntoElement {
         },
         move |_| close_scripts_window(esc_state, esc_profiles),
     );
-    let save_state = props.state;
-    let save_controls = props.controls.clone();
-    on_key_with(
-        "mod+s",
-        KeyOptions {
-            when: nsh_core::keymap::When::Always,
-            ..KeyOptions::default()
-        },
-        move |_| {
-            if !matches!(save_state.selected.get_untracked(), ScriptSelection::None) {
-                save_draft_script(save_state, save_controls.clone());
-            }
-        },
-    );
+    bind_save_shortcut(props.state, props.controls.clone(), None);
     view()
         .w_full()
         .h_full()
@@ -77,16 +95,7 @@ fn scripts_window_body(props: ScriptsWindowProps) -> impl IntoElement {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn scripts_window(props: ScriptsWindowProps) -> impl IntoElement {
     let open = props.profiles.scripts_open;
-    let state = props.state;
-    let load_controls = props.controls.clone();
-    let was_open = stored(false);
-    effect(move || {
-        let is_open = open.get();
-        if is_open && !was_open.get() {
-            refresh_scripts_state(state, &load_controls);
-        }
-        was_open.replace(is_open);
-    });
+    bind_open_refresh(open, props.state, props.controls.clone());
     let close_state = props.state;
     let close_profiles = props.profiles;
     nsh_core::element::desktop::window()
@@ -106,49 +115,12 @@ pub(crate) fn scripts_window(props: ScriptsWindowProps) -> impl IntoElement {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn scripts_modal_header(state: ScriptsUiState, profiles: ProfileSignals) -> impl IntoElement {
-    view()
-        .w_full()
-        .px_4()
-        .py_2p5()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .border_b_1()
-        .border_b_color(border_subtle())
-        .bg(bg_chrome())
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(glyph_px(14.0, || Glyph::Code, || color(accent_blue_text())))
-                .child(
-                    text(tr("脚本", "Scripts"))
-                        .text_size(px(TEXT_LG))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(fg_primary()),
-                ),
-        )
-        .child(ui_modal_close_button(move || {
-            close_scripts_window(state, profiles);
-        }))
-}
-
-#[cfg(target_arch = "wasm32")]
 fn scripts_modal_content(props: ScriptsWindowProps) -> impl IntoElement {
     let narrow = move || window().width.0 < 760.0;
     let split_props = props.clone();
     let list_state = props.state;
     let list_controls = props.controls.clone();
-    let editor_ctx = ScriptsEditorCtx {
-        state: props.state,
-        controls: props.controls,
-        filter: props.filter,
-        selected_flow: props.selected,
-        narrow_web: true,
-    };
+    let editor_ctx = scripts_editor_ctx(&props, true);
     when(narrow, move || {
         when(move || list_state.web_pane_editor.get(), {
             let ctx = editor_ctx.clone();
@@ -166,81 +138,18 @@ fn scripts_modal_content(props: ScriptsWindowProps) -> impl IntoElement {
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn scripts_window(props: ScriptsWindowProps) -> impl IntoElement {
     let open = props.profiles.scripts_open;
-    let esc_state = props.state;
-    let esc_profiles = props.profiles;
-    bind_escape_while(
-        move || open.get(),
-        nsh_core::keymap::When::Auto,
-        move || close_scripts_window(esc_state, esc_profiles),
-    );
-    let save_state = props.state;
-    let save_controls = props.controls.clone();
-    let save_open = open;
-    on_key_with(
-        "mod+s",
-        KeyOptions {
-            when: nsh_core::keymap::When::Always,
-            ..KeyOptions::default()
-        },
-        move |_| {
-            if save_open.get_untracked()
-                && !matches!(save_state.selected.get_untracked(), ScriptSelection::None)
-            {
-                save_draft_script(save_state, save_controls.clone());
-            }
-        },
-    );
-    let dismiss = popover_dismiss_context();
-    let load_state = props.state;
-    let load_controls = props.controls.clone();
-    let was_open = stored(false);
-    effect(move || {
-        let is_open = open.get();
-        if is_open && let Some(d) = dismiss {
-            d.dismiss();
-        }
-        if is_open && !was_open.get() {
-            refresh_scripts_state(load_state, &load_controls);
-        }
-        was_open.replace(is_open);
-    });
-    when(
-        move || open.get(),
-        move || {
-            let body_props = props.clone();
-            let state = props.state;
-            let profiles = props.profiles;
-            let backdrop = ui_modal_backdrop(move || close_scripts_window(state, profiles));
-            let card = ui_modal_card()
-                .w(move || px((window().width.0 * 0.92).clamp(320.0, 1180.0)))
-                .h(move || px((window().height.0 * 0.90).clamp(360.0, 780.0)))
-                .child(scripts_modal_header(state, profiles))
-                .child(
-                    view()
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .w_full()
-                        .child(scripts_modal_content(body_props)),
-                );
-            dialog()
-                .animation(nsh_core::ModalAnimation::None)
-                .close_on_escape(false)
-                .optional_label(tr_opt("脚本", "Scripts"))
-                .on_cancel(move || close_scripts_window(state, profiles))
-                .child(
-                    overlay()
-                        .inset_0()
-                        .on_cancel(move || close_scripts_window(state, profiles))
-                        .child(
-                            view()
-                                .w_full()
-                                .h_full()
-                                .items_center()
-                                .justify_center()
-                                .child(backdrop)
-                                .child(card),
-                        ),
-                )
-        },
-    )
+    let state = props.state;
+    let profiles = props.profiles;
+    bind_save_shortcut(state, props.controls.clone(), Some(open));
+    bind_open_refresh(open, state, props.controls.clone());
+
+    let close = move || close_scripts_window(state, profiles);
+    ui_modal(move || open.get(), tr_opt("脚本", "Scripts"), close)
+        .viewport_ratio(0.92, 0.90, 320.0, 1180.0, 360.0, 780.0)
+        .escape_when(nsh_core::keymap::When::Auto)
+        .fixed_body()
+        .header(move || {
+            ui_modal_icon_header(Glyph::Code, tr("脚本", "Scripts"), None, close).into_element()
+        })
+        .render(move || scripts_modal_content(props.clone()).into_element())
 }

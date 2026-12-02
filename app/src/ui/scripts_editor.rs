@@ -24,45 +24,47 @@ fn selected_script_entry(state: ScriptsUiState) -> Option<ScriptEntry> {
 }
 
 fn editor_run_action_btn(ctx: &ScriptsEditorCtx) -> impl IntoElement {
-    let state = ctx.state;
-    let controls_run = ctx.controls.clone();
-    let filter_sig = ctx.filter;
-    let selected_flow_sig = ctx.selected_flow;
-    let has_action_role = move || {
+    let (state, controls_run, filter_sig, selected_flow_sig) = (
+        ctx.state,
+        ctx.controls.clone(),
+        ctx.filter,
+        ctx.selected_flow,
+    );
+    let has_action = move || {
         state
             .inferred_roles
             .with(|r| r.contains(&ScriptRole::Action))
     };
-    let can_run_saved = move || {
+    let can_run = move || {
         state.editing_original_id.with(Option::is_some)
             && !is_draft_dirty_tracked(state)
-            && has_action_role()
+            && has_action()
     };
-    when(has_action_role, move || {
-        let run_controls = controls_run.clone();
+    when(has_action, move || {
+        let rc = controls_run.clone();
         view()
             .tooltip(label_tip(
                 "运行脚本导出的 onAction(ctx)（需先保存修改）",
                 "Run exported onAction(ctx) (save edits first)",
             ))
             .child(
-                ui_button(ButtonVariant::Outline, ControlSize::Xs)
-                    .accessibility_label(tr_opt("运行动作脚本", "Run action script"))
-                    .disabled(move || state.busy.get() || !can_run_saved())
-                    .on_press(move || {
+                xs_label_button(
+                    ButtonVariant::Outline,
+                    tr("运行", "Run Action"),
+                    ("运行动作脚本", "Run action script"),
+                    accent_blue_text(),
+                    move || {
                         if let Some(id) = state.editing_original_id.get_untracked() {
                             launch_run_script(
-                                run_controls.clone(),
+                                rc.clone(),
                                 id,
                                 filter_sig.get_untracked(),
                                 selected_flow_sig.get_untracked(),
                             );
                         }
-                    })
-                    .child(
-                        compact_control_text(tr("运行", "Run Action"), TEXT_XS)
-                            .text_color(accent_blue_text()),
-                    ),
+                    },
+                )
+                .disabled(move || state.busy.get() || !can_run()),
             )
     })
 }
@@ -79,57 +81,31 @@ fn editor_delete_btn(state: ScriptsUiState, controls: Arc<Controls>) -> impl Int
         move || state.editing_original_id.with(Option::is_some),
         move || {
             let dc = controls.clone();
-            ui_button(ButtonVariant::Outline, ControlSize::Xs)
-                .accessibility_label(tr_opt("删除脚本", "Delete script"))
-                .border_color(move || {
-                    if delete_armed() {
-                        status_err_fg()
-                    } else {
-                        border_control()
-                    }
-                })
-                .bg(move || {
-                    if delete_armed() {
-                        status_err_bg()
-                    } else {
-                        bg_control()
-                    }
-                })
-                .disabled(move || state.busy.get())
-                .on_press(move || {
+            ui_confirm_danger_button(
+                ControlSize::Xs,
+                delete_armed,
+                tr("删除", "Delete"),
+                tr("再次点击确认删除", "Confirm delete"),
+                move || {
                     if let Some(id) = state.editing_original_id.get_untracked() {
                         let file = state.draft_file_name.get_untracked();
                         trigger_delete_script(state, dc.clone(), id, file);
                     }
-                })
-                .child(
-                    compact_control_text(
-                        move || -> SharedString {
-                            if delete_armed() {
-                                tr("再次点击确认删除", "Confirm delete")().into()
-                            } else {
-                                tr("删除", "Delete")().into()
-                            }
-                        },
-                        TEXT_XS,
-                    )
-                    .text_color(move || {
-                        if delete_armed() {
-                            status_err_fg()
-                        } else {
-                            fg_secondary()
-                        }
-                    }),
-                )
+                },
+            )
+            .accessibility_label(tr_opt("删除脚本", "Delete script"))
+            .disabled(move || state.busy.get())
         },
     )
 }
 
 fn editor_action_buttons(ctx: ScriptsEditorCtx) -> impl IntoElement {
     let state = ctx.state;
-    let controls_reset = ctx.controls.clone();
-    let controls_del = ctx.controls.clone();
-    let controls_save = ctx.controls.clone();
+    let (controls_reset, controls_del, controls_save) = (
+        ctx.controls.clone(),
+        ctx.controls.clone(),
+        ctx.controls.clone(),
+    );
     let is_tripped = move || selected_script_entry(state).is_some_and(|e| e.circuit_tripped);
 
     view()
@@ -138,68 +114,61 @@ fn editor_action_buttons(ctx: ScriptsEditorCtx) -> impl IntoElement {
         .items_center()
         .gap_1p5()
         .child(
-            ui_button(ButtonVariant::Outline, ControlSize::Xs)
-                .accessibility_label(tr_opt("校验脚本", "Validate script"))
-                .disabled(move || state.busy.get())
-                .on_press(move || validate_draft_script(state))
-                .child(
-                    compact_control_text(tr("校验", "Validate"), TEXT_XS).text_color(fg_primary()),
-                ),
+            xs_label_button(
+                ButtonVariant::Outline,
+                tr("校验", "Validate"),
+                ("校验脚本", "Validate script"),
+                fg_primary(),
+                move || validate_draft_script(state),
+            )
+            .disabled(move || state.busy.get()),
         )
         .child(editor_run_action_btn(&ctx))
         .child(when(is_tripped, move || {
             let rc = controls_reset.clone();
-            ui_button(ButtonVariant::Outline, ControlSize::Xs)
-                .accessibility_label(tr_opt("重置熔断", "Reset circuit"))
-                .on_press(move || {
+            xs_label_button(
+                ButtonVariant::Outline,
+                tr("重置熔断", "Reset Circuit"),
+                ("重置熔断", "Reset circuit"),
+                status_err_fg(),
+                move || {
                     if let Some(entry) = selected_script_entry(state) {
                         reset_script_circuit_action(state, rc.clone(), entry.file_name);
                     }
-                })
-                .child(
-                    compact_control_text(tr("重置熔断", "Reset Circuit"), TEXT_XS)
-                        .text_color(status_err_fg()),
-                )
+                },
+            )
         }))
         .child(editor_delete_btn(state, controls_del))
         .child(
-            ui_button(ButtonVariant::Secondary, ControlSize::Xs)
-                .accessibility_label(tr_opt("保存脚本", "Save script"))
-                .border_color(accent_blue_border())
-                .bg(accent_blue_soft())
-                .hover(|s| s.bg(accent_blue_soft_hover()))
-                .disabled(move || state.busy.get())
-                .on_press(move || save_draft_script(state, controls_save.clone()))
-                .child(
-                    compact_control_text(tr("保存", "Save"), TEXT_XS)
-                        .text_color(accent_blue_text()),
-                ),
+            scripts_accent_button(
+                tr("保存", "Save"),
+                ("保存脚本", "Save script"),
+                move || save_draft_script(state, controls_save.clone()),
+            )
+            .disabled(move || state.busy.get()),
         )
 }
 
 fn editor_top_bar(ctx: ScriptsEditorCtx) -> impl IntoElement {
     let state = ctx.state;
     let narrow_web = ctx.narrow_web;
-    let id_input = ui_input_a11y(input(), tr("脚本 ID", "Script ID"))
-        .value(move || state.draft_id.get())
-        .placeholder(tr("例如：my-script", "e.g. my-script"))
-        .placeholder_color(move || color(fg_muted()))
-        .h(px(ControlSize::Xs.height()))
-        .w(px(164.0))
-        .px_2()
-        .rounded(px(RADIUS_SM))
-        .bg(bg_code())
-        .border_1()
-        .border_color(border_control())
-        .text_size(move || scaled_px(TEXT_XS))
-        .text_color(fg_primary())
-        .on_change(move |next: &str| {
+    let id_input = ui_text_input(
+        move || state.draft_id.get(),
+        tr("脚本 ID", "Script ID"),
+        tr("例如：my-script", "e.g. my-script"),
+        move |next| {
             state.draft_id.set(next.to_string());
             state.delete_confirm.set(None);
             state.action_error.set(None);
-        });
+        },
+    )
+    .w(px(164.0))
+    .h(px(ControlSize::Xs.height()))
+    .px_2()
+    .rounded(px(RADIUS_SM))
+    .text_size(move || scaled_px(TEXT_XS));
 
-    let left_identity = view()
+    let left = view()
         .flex_row()
         .flex_wrap()
         .items_center()
@@ -207,13 +176,13 @@ fn editor_top_bar(ctx: ScriptsEditorCtx) -> impl IntoElement {
         .child(when(
             move || narrow_web,
             move || {
-                ui_button(ButtonVariant::Ghost, ControlSize::Xs)
-                    .accessibility_label(tr_opt("返回脚本列表", "Back to scripts list"))
-                    .on_press(move || state.web_pane_editor.set(false))
-                    .child(
-                        compact_control_text(tr("← 列表", "← List"), TEXT_XS)
-                            .text_color(fg_secondary()),
-                    )
+                xs_label_button(
+                    ButtonVariant::Ghost,
+                    tr("← 列表", "← List"),
+                    ("返回脚本列表", "Back to scripts list"),
+                    fg_secondary(),
+                    move || state.web_pane_editor.set(false),
+                )
             },
         ))
         .child(compact_control_text(tr("ID", "ID"), TEXT_XS).text_color(fg_muted()))
@@ -221,14 +190,7 @@ fn editor_top_bar(ctx: ScriptsEditorCtx) -> impl IntoElement {
         .child(
             mono(move || {
                 let raw = state.draft_id.get();
-                let ext = if state
-                    .draft_file_name
-                    .with(|f| f.ends_with(".ts") && !f.ends_with(".tsx"))
-                {
-                    "ts"
-                } else {
-                    "tsx"
-                };
+                let ext = state.draft_file_name.with(|f| script_ts_ext(f));
                 SharedString::from(format!("{}.{ext}", raw.trim()))
             })
             .text_size(px(TEXT_XS))
@@ -250,7 +212,7 @@ fn editor_top_bar(ctx: ScriptsEditorCtx) -> impl IntoElement {
         .flex_wrap()
         .items_center()
         .justify_between()
-        .child(left_identity)
+        .child(left)
         .child(editor_action_buttons(ctx))
 }
 
@@ -285,12 +247,7 @@ fn editor_capabilities_strip(state: ScriptsUiState) -> impl IntoElement {
             } else {
                 for role in roles {
                     let (zh, en) = script_role_label(role);
-                    let tone = match role {
-                        ScriptRole::Interceptor => BadgeTone::Accent,
-                        ScriptRole::Inspector => BadgeTone::Ok,
-                        ScriptRole::Action => BadgeTone::Warn,
-                    };
-                    strip = strip.child(ui_badge(t(lang, zh, en), tone));
+                    strip = strip.child(ui_badge(t(lang, zh, en), role_badge_tone(role)));
                 }
             }
             if let Some(ms) = meta.timeout_ms {
@@ -309,45 +266,45 @@ fn editor_capabilities_strip(state: ScriptsUiState) -> impl IntoElement {
         }))
 }
 
-fn editor_code_area(state: ScriptsUiState) -> impl IntoElement {
-    view()
-        .flex_1()
-        .min_h(px(200.0))
-        .w_full()
-        .p_2p5()
-        .flex_col()
-        .child(each(
-            move || vec![state.editor_reset_rev.get()],
-            |rev| *rev,
-            move |_, _| {
-                guard_culled_pointer_events(view())
-                    .flex_1()
-                    .min_h(px(180.0))
-                    .w_full()
-                    .rounded(px(RADIUS_MD))
-                    .border_1()
-                    .border_color(border_control())
-                    .bg(bg_code())
-                    .overflow_hidden()
-                    .child(
-                        editor()
-                            .value(move || SharedString::from(state.draft_source.get()))
-                            .language("tsx")
-                            .line_numbers(true)
-                            .folding(true)
-                            .soft_wrap(false)
-                            .font_size(move || scaled_px(12.0))
-                            .line_height(move || scaled_px(18.0))
-                            .scroll_beyond_last_line(false)
-                            .on_change(move |next: &SharedString| {
-                                state.draft_source.set(next.to_string());
-                                state.validation_status.set(None);
-                                state.action_error.set(None);
-                            })
-                            .size_full(),
-                    )
-            },
-        ))
+fn resetting_code_editor(
+    reset_rev: Signal<u64>,
+    value: Signal<String>,
+    language: &'static str,
+    opts: CodeEditorOpts,
+    radius: f32,
+    on_change: impl Fn(&SharedString) + Clone + 'static,
+) -> impl IntoElement {
+    each(
+        move || vec![reset_rev.get()],
+        |rev| *rev,
+        move |_, _| {
+            let cb = on_change.clone();
+            view()
+                .size_full()
+                .rounded(px(radius))
+                .border_1()
+                .border_color(border_control())
+                .bg(bg_code())
+                .overflow_hidden()
+                .child(ui_code_editor(
+                    move || SharedString::from(value.get()),
+                    language,
+                    opts,
+                    cb,
+                ))
+        },
+    )
+}
+
+fn editor_feedback(state: ScriptsUiState) -> (BadgeTone, String) {
+    if let Some(err) = state.action_error.get() {
+        return (BadgeTone::Err, err);
+    }
+    let (ok, msg) = state
+        .validation_status
+        .get()
+        .unwrap_or((true, String::new()));
+    (if ok { BadgeTone::Ok } else { BadgeTone::Err }, msg)
 }
 
 fn editor_feedback_banner(state: ScriptsUiState) -> impl IntoElement {
@@ -357,29 +314,22 @@ fn editor_feedback_banner(state: ScriptsUiState) -> impl IntoElement {
                 || state.validation_status.with(Option::is_some)
         },
         move || {
-            let err = state.action_error.get();
-            let val = state.validation_status.get();
-            let (ok, msg) = if let Some(err_msg) = err {
-                (false, err_msg)
-            } else if let Some((valid, text)) = val {
-                (valid, text)
-            } else {
-                (true, String::new())
-            };
-            view()
-                .w_full()
-                .px_3()
-                .py_1p5()
-                .border_t_1()
-                .border_t_color(border_subtle())
-                .bg(if ok { status_ok_bg() } else { status_err_bg() })
-                .child(ui_selectable_text(
-                    text(msg).text_size(px(TEXT_XS)).text_color(if ok {
-                        status_ok_fg()
-                    } else {
-                        status_err_fg()
-                    }),
-                ))
+            ui_reactive_banner(
+                move || editor_feedback(state).0,
+                ui_selectable_text(
+                    text(move || SharedString::from(editor_feedback(state).1))
+                        .text_size(px(TEXT_XS))
+                        .text_color(move || match editor_feedback(state).0 {
+                            BadgeTone::Ok => status_ok_fg(),
+                            _ => status_err_fg(),
+                        }),
+                ),
+            )
+            .py_1p5()
+            .rounded_none()
+            .border(px(0.0))
+            .border_t_1()
+            .border_t_color(border_subtle())
         },
     )
 }
@@ -400,36 +350,17 @@ fn editor_vars_panel(state: ScriptsUiState) -> impl IntoElement {
             .text_size(px(TEXT_XS))
             .text_color(fg_muted()),
         )
-        .child(each(
-            move || vec![state.editor_reset_rev.get()],
-            |rev| *rev,
-            move |_, _| {
-                guard_culled_pointer_events(view())
-                    .w_full()
-                    .h(px(84.0))
-                    .rounded(px(RADIUS_SM))
-                    .border_1()
-                    .border_color(border_control())
-                    .bg(bg_code())
-                    .overflow_hidden()
-                    .child(
-                        editor()
-                            .value(move || SharedString::from(state.draft_vars_text.get()))
-                            .language("sh")
-                            .line_numbers(false)
-                            .folding(false)
-                            .soft_wrap(false)
-                            .font_size(move || scaled_px(TEXT_XS))
-                            .line_height(move || scaled_px(17.0))
-                            .scroll_beyond_last_line(false)
-                            .on_change(move |next: &SharedString| {
-                                state.draft_vars_text.set(next.to_string());
-                                state.action_error.set(None);
-                            })
-                            .size_full(),
-                    )
+        .child(view().w_full().h(px(84.0)).child(resetting_code_editor(
+            state.editor_reset_rev,
+            state.draft_vars_text,
+            "sh",
+            CodeEditorOpts::compact(),
+            RADIUS_SM,
+            move |next| {
+                state.draft_vars_text.set(next.to_string());
+                state.action_error.set(None);
             },
-        ))
+        )))
 }
 
 fn editor_vars_collapsible(state: ScriptsUiState) -> impl IntoElement {
@@ -441,76 +372,54 @@ fn editor_vars_collapsible(state: ScriptsUiState) -> impl IntoElement {
                 .count()
         })
     };
-
-    collapsible()
-        .open(move || state.vars_open.get())
-        .reveal(true)
+    let header_content = view()
         .w_full()
-        .border_t_1()
-        .border_t_color(border_subtle())
-        .bg(bg_chrome())
-        .overflow_hidden()
-        .content(editor_vars_panel(state))
+        .flex_row()
+        .items_center()
+        .gap_1p5()
         .child(
-            button()
-                .w_full()
-                .px_3()
-                .py_2()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .hover(|s| s.bg(bg_control_hover()))
-                .active(|s| s.bg(bg_control_active()))
-                .transition_colors()
-                .duration(move || motion_ms(MOTION_INSTANT_MS))
-                .ease_out()
-                .focus_visible(apply_focus_ring)
-                .accessibility_label(tr_opt("展开或折叠环境变量", "Toggle script variables"))
-                .selected(move || state.vars_open.get())
-                .on_press(move |_: &()| state.vars_open.update(|v| *v = !*v))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_1p5()
-                        .child(ui_rotating_chevron(
-                            10.0,
-                            move || state.vars_open.get(),
-                            || color(fg_secondary()),
-                        ))
-                        .child(
-                            text(tr("环境变量（Vars）", "Variables (Vars)"))
-                                .text_size(px(TEXT_XS))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(fg_primary()),
-                        )
-                        .child(when(
-                            move || var_count() > 0,
-                            move || {
-                                ui_badge(
-                                    move || -> SharedString {
-                                        let n = var_count();
-                                        match ui_lang(langs) {
-                                            Lang::Zh => format!("{n} 项").into(),
-                                            Lang::En => format!("{n} vars").into(),
-                                        }
-                                    },
-                                    BadgeTone::Accent,
-                                )
-                            },
-                        )),
-                )
-                .child(
-                    mono("KEY=VALUE")
-                        .text_size(px(TEXT_XS))
-                        .text_color(fg_muted()),
-                ),
+            text(tr("环境变量（Vars）", "Variables (Vars)"))
+                .text_size(px(TEXT_XS))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(fg_primary()),
         )
+        .child(when(
+            move || var_count() > 0,
+            move || {
+                ui_badge(
+                    move || -> SharedString {
+                        let n = var_count();
+                        match ui_lang(langs) {
+                            Lang::Zh => format!("{n} 项").into(),
+                            Lang::En => format!("{n} vars").into(),
+                        }
+                    },
+                    BadgeTone::Accent,
+                )
+            },
+        ))
+        .child(view().flex_1())
+        .child(
+            mono("KEY=VALUE")
+                .text_size(px(TEXT_XS))
+                .text_color(fg_muted()),
+        );
+
+    ui_collapsible_section(
+        move || state.vars_open.get(),
+        move || state.vars_open.update(|v| *v = !*v),
+        tr_opt("展开或折叠环境变量", "Toggle script variables"),
+        header_content,
+        editor_vars_panel(state),
+    )
 }
 
 pub(crate) fn scripts_editor_pane(ctx: ScriptsEditorCtx) -> impl IntoElement {
     let state = ctx.state;
+    let code_opts = CodeEditorOpts {
+        line_height: 18.0,
+        ..CodeEditorOpts::default()
+    };
     view()
         .w_full()
         .h_full()
@@ -527,7 +436,24 @@ pub(crate) fn scripts_editor_pane(ctx: ScriptsEditorCtx) -> impl IntoElement {
                         .flex_col()
                         .child(editor_top_bar(ctx.clone()))
                         .child(editor_capabilities_strip(state))
-                        .child(editor_code_area(state))
+                        .child(
+                            view().flex_1().min_h(px(200.0)).w_full().p_2p5().flex_col().child(
+                                view().flex_1().min_h(px(180.0)).w_full().child(
+                                    resetting_code_editor(
+                                        state.editor_reset_rev,
+                                        state.draft_source,
+                                        "tsx",
+                                        code_opts,
+                                        RADIUS_MD,
+                                        move |next| {
+                                            state.draft_source.set(next.to_string());
+                                            state.validation_status.set(None);
+                                            state.action_error.set(None);
+                                        },
+                                    ),
+                                ),
+                            ),
+                        )
                         .child(editor_feedback_banner(state))
                         .child(editor_vars_collapsible(state))
                 },

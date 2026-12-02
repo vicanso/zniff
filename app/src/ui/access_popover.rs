@@ -26,51 +26,47 @@ pub(crate) fn access_summary_state(
 /// Combined footer popover for machine-level proxy authentication and allowed host rules.
 pub(crate) fn access_control_popover(props: AccessControlProps) -> impl IntoElement {
     let open = props.open;
-    bind_popover_dismiss(open);
-    let controls = props.controls.clone();
-    let denied_controls = props.controls.clone();
-    let allow_hosts = props.allow_hosts;
-    let allow_hosts_strict = props.allow_hosts_strict;
-    let allow_hosts_locked = props.allow_hosts_locked;
-    let allow_denied = props.allow_denied;
-    let proxy_auth = props.proxy_auth;
-    popover()
-        .open(move || Some(open.get()))
-        .popup_style(ui_popup_style)
-        .popup_starting_style(ui_popup_starting_style)
-        .popup_ending_style(ui_popup_ending_style)
-        .placement(Placement::Top)
-        .align(Align::End)
-        .offset(px(6.0))
-        .margin(px(8.0))
-        .on_open_change(move |event: &nsh_base::PopoverEvent| {
-            if let nsh_base::PopoverEvent::OpenChange(next, _) = event {
-                open.set(*next);
-            }
-        })
+    let (controls, denied_controls, allow_hosts) = (
+        props.controls.clone(),
+        props.controls.clone(),
+        props.allow_hosts,
+    );
+    ui_popover(open, Placement::Top, Align::End)
         .trigger(access_trigger_pill(open, &props))
         .child(
             view()
                 .w(px(340.0))
                 .p_3()
                 .gap_2p5()
-                .child(proxy_auth_section(proxy_auth, controls.clone()))
+                .child(proxy_auth_section(props.proxy_auth, controls.clone()))
                 .child(ui_divider())
                 .child(allow_hosts_section(
                     allow_hosts,
-                    allow_hosts_strict,
-                    allow_hosts_locked,
-                    Rc::new(move |raw: &str| {
-                        apply_allow_hosts_change(&controls, allow_hosts, raw);
-                    }),
+                    props.allow_hosts_strict,
+                    props.allow_hosts_locked,
+                    Rc::new(move |raw: &str| apply_allow_hosts_change(&controls, allow_hosts, raw)),
                 ))
                 .child(allow_denied_summary_section(
-                    allow_denied,
+                    props.allow_denied,
                     allow_hosts,
-                    allow_hosts_locked,
+                    props.allow_hosts_locked,
                     denied_controls,
                 )),
         )
+}
+
+fn access_trigger_label(lang: Lang, blocked: u64, denies_all: bool) -> SharedString {
+    if blocked > 0 {
+        let count = present::format_thousands(blocked);
+        match lang {
+            Lang::Zh => format!("安全 · 拦截 {count}").into(),
+            Lang::En => format!("Access · {count} denied").into(),
+        }
+    } else if denies_all {
+        t(lang, "安全 · 全拒", "Access · Denied").into()
+    } else {
+        t(lang, "安全", "Access").into()
+    }
 }
 
 /// Footer trigger pill showing live authentication, host-restriction, and strict deny-all state.
@@ -79,10 +75,12 @@ pub(crate) fn access_trigger_pill(
     props: &AccessControlProps,
 ) -> impl IntoElement {
     let langs = ui_langs();
-    let proxy_auth = props.proxy_auth;
-    let allow_hosts = props.allow_hosts;
-    let allow_hosts_strict = props.allow_hosts_strict;
-    let allow_denied = props.allow_denied;
+    let (proxy_auth, allow_hosts, allow_hosts_strict, allow_denied) = (
+        props.proxy_auth,
+        props.allow_hosts,
+        props.allow_hosts_strict,
+        props.allow_denied,
+    );
     let state = move || {
         access_summary_state(
             &proxy_auth.get(),
@@ -91,54 +89,14 @@ pub(crate) fn access_trigger_pill(
         )
     };
     let denied_total = move || allow_denied.with(|summary| summary.total);
-    view()
-        .role(AccessibilityRole::Button)
-        .h(px(ControlSize::Xs.height()))
-        .px(px(ControlSize::Xs.padding_x()))
-        .flex_shrink_0()
-        .flex_row()
-        .items_center()
-        .gap(px(ControlSize::Xs.gap()))
-        .rounded(px(RADIUS_SM))
-        .border_1()
-        .border_color(move || {
-            let (auth_on, denies_all, restricted) = state();
-            if denies_all || denied_total() > 0 {
-                status_warn_fg()
-            } else if open.get() || auth_on || restricted {
-                accent_blue_border()
-            } else {
-                AdaptiveColor::TRANSPARENT
-            }
-        })
-        .bg(move || {
-            let (auth_on, denies_all, restricted) = state();
-            if denies_all || denied_total() > 0 {
-                status_warn_bg()
-            } else if open.get() || auth_on || restricted {
-                accent_blue_soft()
-            } else {
-                AdaptiveColor::TRANSPARENT
-            }
-        })
-        .hover(|style| {
-            style.bg(move || {
-                let (auth_on, denies_all, restricted) = state();
-                if denies_all || denied_total() > 0 {
-                    status_warn_bg_hover()
-                } else if open.get() || auth_on || restricted {
-                    accent_blue_soft_hover()
-                } else {
-                    bg_control_hover()
-                }
-            })
-        })
-        .active(|style| style.bg(bg_control_active()))
-        .transition_colors()
-        .duration(MOTION_INSTANT_MS)
-        .ease_out()
-        .focus_visible(apply_focus_ring)
-        .child(view().w(px(6.0)).h(px(6.0)).rounded_full().bg(move || {
+    let is_warn = move || state().1 || denied_total() > 0;
+    let is_active = move || {
+        let (auth_on, _, restricted) = state();
+        open.get() || auth_on || restricted
+    };
+
+    footer_warn_trigger_pill(is_warn, is_active)
+        .child(ui_status_dot(move || {
             let (auth_on, denies_all, restricted) = state();
             if denies_all || denied_total() > 0 {
                 status_warn_fg()
@@ -149,35 +107,19 @@ pub(crate) fn access_trigger_pill(
             }
         }))
         .child(
-            text(move || -> SharedString {
-                let lang = ui_lang(langs);
-                let (_, denies_all, _) = state();
-                let blocked = denied_total();
-                if blocked > 0 {
-                    let blocked = present::format_thousands(blocked);
-                    match lang {
-                        Lang::Zh => format!("安全 · 拦截 {blocked}").into(),
-                        Lang::En => format!("Access · {blocked} denied").into(),
+            text(move || access_trigger_label(ui_lang(langs), denied_total(), state().1))
+                .tabular_nums()
+                .number_of_lines(1)
+                .text_size(px(TEXT_XS))
+                .text_color(move || {
+                    if is_warn() {
+                        status_warn_fg()
+                    } else if is_active() {
+                        accent_blue_text()
+                    } else {
+                        fg_secondary()
                     }
-                } else if denies_all {
-                    t(lang, "安全 · 全拒", "Access · Denied").into()
-                } else {
-                    t(lang, "安全", "Access").into()
-                }
-            })
-            .tabular_nums()
-            .number_of_lines(1)
-            .text_size(px(TEXT_XS))
-            .text_color(move || {
-                let (auth_on, denies_all, restricted) = state();
-                if denies_all || denied_total() > 0 {
-                    status_warn_fg()
-                } else if open.get() || auth_on || restricted {
-                    accent_blue_text()
-                } else {
-                    fg_secondary()
-                }
-            }),
+                }),
         )
 }
 
@@ -202,53 +144,73 @@ fn sync_draft_from_source(source: Signal<String>, draft: Signal<String>) {
     });
 }
 
-fn confirm_clear_button(on_clear: impl Fn() + Clone + 'static) -> impl IntoElement {
-    let confirm = signal(false);
-    let reset_job = stored(None::<Spawned<()>>);
-    ui_button(ButtonVariant::Outline, ControlSize::Sm)
-        .border_color(move || {
-            if confirm.get() {
-                status_err_fg()
-            } else {
-                border_control()
-            }
-        })
-        .bg(move || {
-            if confirm.get() {
-                status_err_bg()
-            } else {
-                bg_card()
-            }
-        })
-        .on_press(move || {
-            if confirm.get_untracked() {
-                reset_job.replace(None);
-                confirm.set(false);
-                on_clear();
-            } else {
-                confirm.set(true);
-                reset_job.replace(Some(set_timeout(Duration::from_millis(3500), move || {
-                    confirm.set(false);
-                })));
-            }
-        })
+fn section_header_with_status(
+    title_zh: &'static str,
+    title_en: &'static str,
+    trailing: impl IntoElement,
+) -> View {
+    view()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_1p5()
         .child(
-            text(move || -> SharedString {
-                let langs = ui_langs();
-                if confirm.get() {
-                    t(ui_lang(langs), "确认清空？", "Confirm?").into()
-                } else {
-                    t(ui_lang(langs), "清空", "Clear").into()
-                }
-            })
-            .text_size(px(TEXT_SM))
-            .text_color(move || {
-                if confirm.get() {
-                    status_err_fg()
-                } else {
-                    fg_secondary()
+            text(tr(title_zh, title_en))
+                .text_size(px(TEXT_SM))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(fg_primary()),
+        )
+        .child(trailing)
+}
+
+fn proxy_auth_input_row(
+    draft: Signal<String>,
+    show_secret: Signal<bool>,
+    is_invalid: impl Fn() -> bool + Copy + 'static,
+    proxy_auth: Signal<String>,
+    controls: Arc<Controls>,
+) -> impl IntoElement {
+    let langs = ui_langs();
+    view()
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .child(
+            ui_validated_input(
+                move || draft.get(),
+                tr("代理认证凭据", "Proxy auth credentials"),
+                tr("user:pass，空着不校验", "user:pass, empty disables auth"),
+                is_invalid,
+                move || !show_secret.get(),
+                move |text| draft.set(text.to_string()),
+            )
+            .flex_1()
+            .min_w(px(0.0))
+            .px_2()
+            .on_submit(move |text: &str| {
+                draft.set(text.to_string());
+                if is_valid_proxy_auth_draft(text) {
+                    apply_proxy_auth_change(&controls, proxy_auth, text);
                 }
             }),
+        )
+        .child(
+            ui_button(ButtonVariant::Outline, ControlSize::Sm)
+                .on_press(move || show_secret.update(|v| *v = !*v))
+                .child(
+                    text(move || -> SharedString {
+                        let (zh, en) = if show_secret.get() {
+                            ("隐藏", "Hide")
+                        } else {
+                            ("显示", "Show")
+                        };
+                        t(ui_lang(langs), zh, en).into()
+                    })
+                    .text_size(px(TEXT_XS))
+                    .text_color(fg_secondary()),
+                ),
         )
 }
 
@@ -263,37 +225,28 @@ pub(crate) fn proxy_auth_section(
     let show_secret = signal(false);
     let is_dirty = move || draft.get().trim() != proxy_auth.get().trim();
     let is_valid = move || is_valid_proxy_auth_draft(&draft.get());
-    let apply_controls = controls.clone();
-    let submit_controls = controls.clone();
-    let clear_controls = controls;
+    let is_invalid = move || !is_valid();
+    let (apply_controls, submit_controls, clear_controls) =
+        (controls.clone(), controls.clone(), controls);
+
     view()
         .w_full()
         .gap_1p5()
-        .child(
-            view()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    text(tr("代理认证", "Proxy auth"))
-                        .text_size(px(TEXT_SM))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(fg_primary()),
-                )
-                .child(
-                    text(move || -> SharedString {
-                        if active() {
-                            t(ui_lang(langs), "已开启", "Enabled").into()
-                        } else {
-                            t(ui_lang(langs), "未开启", "Off").into()
-                        }
-                    })
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(move || if active() { status_ok_fg() } else { fg_muted() }),
-                ),
-        )
+        .child(section_header_with_status(
+            "代理认证",
+            "Proxy auth",
+            text(move || -> SharedString {
+                let (zh, en) = if active() {
+                    ("已开启", "Enabled")
+                } else {
+                    ("未开启", "Off")
+                };
+                t(ui_lang(langs), zh, en).into()
+            })
+            .text_size(px(11.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(move || if active() { status_ok_fg() } else { fg_muted() }),
+        ))
         .child(
             text(tr(
                 "格式为 user:pass，留空表示不校验（/zniff 安装页豁免）。",
@@ -303,71 +256,18 @@ pub(crate) fn proxy_auth_section(
             .line_height(Points(17.0))
             .text_color(fg_muted()),
         )
-        .child(
-            view()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .child(
-                    ui_input_a11y(input(), tr("代理认证凭据", "Proxy auth credentials"))
-                        .value(move || draft.get())
-                        .masked(move || !show_secret.get())
-                        .placeholder(tr(
-                            "user:pass，空着不校验",
-                            "user:pass, empty disables auth",
-                        ))
-                        .placeholder_color(move || color(fg_muted()))
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .h(px(ControlSize::Sm.height()))
-                        .px_2()
-                        .rounded(px(RADIUS_MD))
-                        .bg(bg_code())
-                        .border_1()
-                        .border_color(move || {
-                            if !is_valid() {
-                                status_err_fg()
-                            } else {
-                                border_control()
-                            }
-                        })
-                        .focus(|style| style.border_color(accent_blue()))
-                        .text_size(px(TEXT_SM))
-                        .text_color(fg_primary())
-                        .on_change(move |text: &str| draft.set(text.to_string()))
-                        .on_submit(move |text: &str| {
-                            draft.set(text.to_string());
-                            if is_valid_proxy_auth_draft(text) {
-                                apply_proxy_auth_change(&submit_controls, proxy_auth, text);
-                            }
-                        }),
-                )
-                .child(
-                    ui_button(ButtonVariant::Outline, ControlSize::Sm)
-                        .on_press(move || show_secret.update(|v| *v = !*v))
-                        .child(
-                            text(move || -> SharedString {
-                                let lang = ui_lang(langs);
-                                if show_secret.get() {
-                                    t(lang, "隐藏", "Hide").into()
-                                } else {
-                                    t(lang, "显示", "Show").into()
-                                }
-                            })
-                            .text_size(px(TEXT_XS))
-                            .text_color(fg_secondary()),
-                        ),
-                ),
-        )
-        .child(when(
-            move || !is_valid(),
-            move || {
-                text(tr("格式应为 user:pass", "Use user:pass format"))
-                    .text_size(px(TEXT_XS))
-                    .text_color(status_err_fg())
-            },
+        .child(proxy_auth_input_row(
+            draft,
+            show_secret,
+            is_invalid,
+            proxy_auth,
+            submit_controls,
         ))
+        .child(when(is_invalid, move || {
+            text(tr("格式应为 user:pass", "Use user:pass format"))
+                .text_size(px(TEXT_XS))
+                .text_color(status_err_fg())
+        }))
         .child(draft_action_bar(
             is_dirty,
             is_valid,
@@ -399,9 +299,8 @@ fn draft_action_bar(
     when(
         move || is_dirty() || has_saved(),
         move || {
-            let on_clear = on_clear.clone();
-            let on_reset = on_reset.clone();
-            let on_apply = on_apply.clone();
+            let (on_clear, on_reset, on_apply) =
+                (on_clear.clone(), on_reset.clone(), on_apply.clone());
             view()
                 .w_full()
                 .flex_row()
@@ -409,8 +308,7 @@ fn draft_action_bar(
                 .justify_end()
                 .gap_1p5()
                 .child(when(is_dirty, move || {
-                    let on_reset = on_reset.clone();
-                    let on_apply = on_apply.clone();
+                    let (on_reset, on_apply) = (on_reset.clone(), on_apply.clone());
                     view()
                         .flex_row()
                         .items_center()
@@ -419,8 +317,7 @@ fn draft_action_bar(
                             ui_button(ButtonVariant::Outline, ControlSize::Sm)
                                 .on_press(on_reset)
                                 .child(
-                                    text(tr(reset_label.0, reset_label.1))
-                                        .text_size(px(TEXT_XS))
+                                    compact_control_text(tr(reset_label.0, reset_label.1), TEXT_XS)
                                         .text_color(fg_secondary()),
                                 ),
                         )
@@ -429,18 +326,97 @@ fn draft_action_bar(
                                 .disabled(move || !can_apply())
                                 .on_press(on_apply)
                                 .child(
-                                    text(tr("应用", "Apply"))
-                                        .text_size(px(TEXT_XS))
-                                        .font_weight(FontWeight::MEDIUM)
+                                    compact_control_text(tr("应用", "Apply"), TEXT_XS)
                                         .text_color(fg_on_accent()),
                                 ),
                         )
                 }))
                 .child(when(has_saved, move || {
-                    confirm_clear_button(on_clear.clone())
+                    ui_timed_confirm_danger_button(
+                        ControlSize::Sm,
+                        tr("清空", "Clear"),
+                        tr("确认清空？", "Confirm?"),
+                        on_clear.clone(),
+                    )
                 }))
         },
     )
+}
+
+fn allow_hosts_status_header(
+    allow_hosts: Signal<String>,
+    strict: Signal<bool>,
+    locked: Signal<bool>,
+) -> impl IntoElement {
+    let langs = ui_langs();
+    let rules = move || crate::allow_hosts::AllowHostRules::parse(&allow_hosts.get(), strict.get());
+    section_header_with_status(
+        "允许代理的域名",
+        "Allowed hosts",
+        view()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .child(when(
+                move || locked.get(),
+                move || {
+                    ui_badge(tr("环境变量锁定", "Locked by env/CLI"), BadgeTone::Neutral)
+                        .border_1()
+                        .border_color(border_control())
+                },
+            ))
+            .child(
+                text(move || -> SharedString {
+                    let parsed = rules();
+                    let (zh, en) = if parsed.denies_all() {
+                        ("已拒绝全部", "All denied")
+                    } else if parsed.is_restricted() {
+                        ("已限制", "Restricted")
+                    } else {
+                        ("不限制", "Unrestricted")
+                    };
+                    t(ui_lang(langs), zh, en).into()
+                })
+                .text_size(px(TEXT_XS))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    let parsed = rules();
+                    if parsed.denies_all() {
+                        status_warn_fg()
+                    } else if parsed.is_restricted() {
+                        status_ok_fg()
+                    } else {
+                        fg_muted()
+                    }
+                }),
+            ),
+    )
+}
+
+fn allow_hosts_locked_box(allow_hosts: Signal<String>) -> impl IntoElement {
+    let langs = ui_langs();
+    ui_card()
+        .p_2()
+        .rounded(px(RADIUS_MD))
+        .border_color(border_control())
+        .bg(bg_code())
+        .child(
+            mono(move || -> SharedString {
+                let raw = allow_hosts.get();
+                if raw.trim().is_empty() {
+                    t(
+                        ui_lang(langs),
+                        "（未配置 · 全部拒绝）",
+                        "(empty · all denied)",
+                    )
+                    .into()
+                } else {
+                    raw.into()
+                }
+            })
+            .text_size(px(TEXT_XS))
+            .text_color(fg_secondary()),
+        )
 }
 
 /// Renders the host allow-list editor or read-only locked view inside the Access popover.
@@ -450,39 +426,33 @@ pub(crate) fn allow_hosts_section(
     locked: Signal<bool>,
     on_change_hosts: Rc<dyn Fn(&str)>,
 ) -> impl IntoElement {
-    let langs = ui_langs();
-    let rules = move || crate::allow_hosts::AllowHostRules::parse(&allow_hosts.get(), strict.get());
+    let denies_all = move || {
+        crate::allow_hosts::AllowHostRules::parse(&allow_hosts.get(), strict.get()).denies_all()
+    };
     let draft = signal(allow_hosts.get_untracked());
     sync_draft_from_source(allow_hosts, draft);
     let is_dirty = move || draft.get().trim() != allow_hosts.get().trim();
-    let edit_cb = on_change_hosts.clone();
-    let clear_cb = on_change_hosts;
+    let (edit_cb, clear_cb) = (on_change_hosts.clone(), on_change_hosts);
+
     view()
         .w_full()
         .gap_1p5()
-        .child(allow_hosts_header_row(allow_hosts, strict, locked, langs))
-        .child(when(
-            move || rules().denies_all(),
-            move || {
-                view()
-                    .w_full()
-                    .px_2()
-                    .py_1p5()
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(status_warn_fg())
-                    .bg(status_warn_bg())
-                    .child(
-                        text(tr(
-                            "当前拒绝所有代理域名（返回 403）。请填入允许域名，或填写 * 放行全部。",
-                            "Strictly denying all proxied domains (403). Add allowed hosts below, or use * for all.",
-                        ))
-                        .text_size(px(11.0))
-                        .line_height(Points(16.0))
-                        .text_color(status_warn_fg()),
-                    )
-            },
-        ))
+        .child(allow_hosts_status_header(allow_hosts, strict, locked))
+        .child(when(denies_all, move || {
+            ui_banner(
+                BadgeTone::Warn,
+                ui_banner_text(
+                    BadgeTone::Warn,
+                    tr(
+                        "当前拒绝所有代理域名（返回 403）。请填入允许域名，或填写 * 放行全部。",
+                        "Strictly denying all proxied domains (403). Add allowed hosts below, or use * for all.",
+                    ),
+                ),
+            )
+            .px_2()
+            .py_1p5()
+            .border_color(status_warn_fg())
+        }))
         .child(
             text(tr(
                 "每行或逗号分隔：精确域名、*.子域、* 放行全部、-域名 排除，支持 # 注释。",
@@ -493,144 +463,37 @@ pub(crate) fn allow_hosts_section(
             .text_color(fg_muted()),
         )
         .child(
-            when(
-                move || locked.get(),
-                move || {
+            when(move || locked.get(), move || allow_hosts_locked_box(allow_hosts))
+                .otherwise(move || {
+                    let (edit_cb, clear_cb) = (edit_cb.clone(), clear_cb.clone());
                     view()
                         .w_full()
-                        .p_2()
-                        .rounded(px(RADIUS_MD))
-                        .border_1()
-                        .border_color(border_control())
-                        .bg(bg_code())
+                        .gap_1p5()
                         .child(
-                            mono(move || -> SharedString {
-                                let raw = allow_hosts.get();
-                                if raw.trim().is_empty() {
-                                    t(ui_lang(langs), "（未配置 · 全部拒绝）", "(empty · all denied)")
-                                        .into()
-                                } else {
-                                    raw.into()
-                                }
-                            })
-                            .text_size(px(TEXT_XS))
-                            .text_color(fg_secondary()),
-                        )
-                },
-            )
-            .otherwise(move || {
-                let edit_cb = edit_cb.clone();
-                let clear_cb = clear_cb.clone();
-                view()
-                    .w_full()
-                    .gap_1p5()
-                    .child(
-                        ui_input_a11y(input(), tr("允许域名列表", "Allowed hosts"))
-                            .value(move || draft.get())
-                            .multiline(true)
-                            .placeholder(tr(
+                            ui_text_input_sized(
+                                move || draft.get(),
+                                tr("允许域名列表", "Allowed hosts"),
                                 "api.example.com\n*.staging.example.com",
-                                "api.example.com\n*.staging.example.com",
-                            ))
-                            .placeholder_color(move || color(fg_muted()))
-                            .w_full()
-                            .h(px(76.0))
-                            .px_2()
-                            .py_1p5()
-                            .rounded(px(6.0))
-                            .bg(bg_code())
-                            .border_1()
-                            .border_color(border_control())
-                            .focus(|style| style.border_color(accent_blue()))
-                            .text_size(px(TEXT_SM))
-                            .text_color(fg_primary())
-                            .on_change(move |text: &str| draft.set(text.to_string())),
-                    )
-                    .child(draft_action_bar(
-                        is_dirty,
-                        || true,
-                        move || !allow_hosts.get().is_empty(),
-                        ("还原", "Reset"),
-                        move || draft.set(allow_hosts.get_untracked()),
-                        move || {
-                            let next = draft.get_untracked();
-                            edit_cb(&next);
-                        },
-                        move || {
-                            draft.set(String::new());
-                            clear_cb("");
-                        },
-                    ))
-            }),
-        )
-}
-
-fn allow_hosts_header_row(
-    allow_hosts: Signal<String>,
-    strict: Signal<bool>,
-    locked: Signal<bool>,
-    langs: Signal<Option<crate::i18n::Lang>>,
-) -> impl IntoElement {
-    let rules = move || crate::allow_hosts::AllowHostRules::parse(&allow_hosts.get(), strict.get());
-    view()
-        .w_full()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_1p5()
-        .child(
-            text(tr("允许代理的域名", "Allowed hosts"))
-                .text_size(px(TEXT_SM))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(fg_primary()),
-        )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .child(when(
-                    move || locked.get(),
-                    move || {
-                        view()
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded(px(RADIUS_SM))
-                            .border_1()
-                            .border_color(border_control())
-                            .bg(bg_control())
-                            .child(
-                                text(tr("环境变量锁定", "Locked by env/CLI"))
-                                    .text_size(px(TEXT_XS))
-                                    .text_color(fg_muted()),
+                                76.0,
+                                true,
+                                move |text| draft.set(text.to_string()),
                             )
-                    },
-                ))
-                .child(
-                    text(move || -> SharedString {
-                        let lang = ui_lang(langs);
-                        let parsed = rules();
-                        if parsed.denies_all() {
-                            t(lang, "已拒绝全部", "All denied").into()
-                        } else if parsed.is_restricted() {
-                            t(lang, "已限制", "Restricted").into()
-                        } else {
-                            t(lang, "不限制", "Unrestricted").into()
-                        }
-                    })
-                    .text_size(px(TEXT_XS))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(move || {
-                        let parsed = rules();
-                        if parsed.denies_all() {
-                            status_warn_fg()
-                        } else if parsed.is_restricted() {
-                            status_ok_fg()
-                        } else {
-                            fg_muted()
-                        }
-                    }),
-                ),
+                            .px_2()
+                            .py_1p5(),
+                        )
+                        .child(draft_action_bar(
+                            is_dirty,
+                            || true,
+                            move || !allow_hosts.get().is_empty(),
+                            ("还原", "Reset"),
+                            move || draft.set(allow_hosts.get_untracked()),
+                            move || edit_cb(&draft.get_untracked()),
+                            move || {
+                                draft.set(String::new());
+                                clear_cb("");
+                            },
+                        ))
+                }),
         )
 }
 

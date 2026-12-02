@@ -172,17 +172,16 @@ fn footer_label(dock: FooterDock) -> (&'static str, &'static str) {
 
 pub(crate) fn format_spec_summary(spec: &LayoutSpec) -> String {
     let lang = ui_lang(ui_langs());
-    let mut modules = Vec::new();
-    for m in [
+    let modules: Vec<&str> = [
         ViewModule::Sidebar,
         ViewModule::FlowList,
         ViewModule::Detail,
         ViewModule::Summary,
-    ] {
-        if spec.root.contains_module(m) {
-            modules.push(m.id());
-        }
-    }
+    ]
+    .into_iter()
+    .filter(|&m| spec.root.contains_module(m))
+    .map(ViewModule::id)
+    .collect();
     let (f_zh, f_en) = footer_label(spec.footer);
     let title = if spec.name.trim().is_empty() {
         "Custom"
@@ -208,6 +207,72 @@ pub(crate) fn init_layout_ui_state(
 /// Initializes layout UI state lazily:
 /// - Built-in layout (`active_layout == ""`) performs zero directory scans and zero QuickJS work.
 /// - Custom layout checks `runtime_cache` and `.active-cache.json` first for zero-VM Frame 1 mount.
+fn resolve_initial_layout_state(
+    clean_active: &str,
+    layout_mode: config::LayoutMode,
+    runtime_cache: Option<&(String, LayoutSpec)>,
+) -> (
+    String,
+    LayoutSpec,
+    Option<(String, String)>,
+    Option<String>,
+    bool,
+) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let template = crate::layout_runtime::default_custom_layout_template("focus");
+        if clean_active.is_empty() {
+            return (
+                template,
+                LayoutSpec::for_layout_mode(layout_mode),
+                None,
+                None,
+                false,
+            );
+        }
+        if let Some((cached_id, cached_spec)) = runtime_cache
+            && cached_id == clean_active
+            && cached_spec.validate().is_ok()
+        {
+            return (template, cached_spec.clone(), None, None, false);
+        }
+        let dir = native_store::layout_store_dir();
+        let resolved = crate::layout_runtime::resolve_active_layout_with_cache(
+            &dir,
+            clean_active,
+            layout_mode,
+            LayoutContext {
+                width: config::WINDOW_WIDTH_DEFAULT as f32,
+                height: config::WINDOW_HEIGHT_DEFAULT as f32,
+                target: LayoutTarget::Desktop,
+            },
+        );
+        let source = resolved.source.map(|src| (clean_active.to_string(), src));
+        (
+            template,
+            resolved.spec,
+            source,
+            resolved.error,
+            resolved.circuit_tripped,
+        )
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let cached = runtime_cache
+            .filter(|(id, spec)| {
+                !clean_active.is_empty() && id == clean_active && spec.validate().is_ok()
+            })
+            .map(|(_, spec)| spec.clone());
+        (
+            fallback_layout_template(),
+            cached.unwrap_or_else(|| LayoutSpec::for_layout_mode(layout_mode)),
+            None,
+            None,
+            false,
+        )
+    }
+}
+
 pub(crate) fn init_layout_ui_state_cached(
     active_layout: &str,
     pane_sizes: &BTreeMap<String, BTreeMap<String, u32>>,
@@ -222,59 +287,8 @@ pub(crate) fn init_layout_ui_state_cached(
         clean_sizes.get(&clean_active).cloned().unwrap_or_default()
     };
 
-    #[cfg(not(target_arch = "wasm32"))]
-    let (template, initial_spec, initial_source, initial_err, initial_tripped) = {
-        let template = crate::layout_runtime::default_custom_layout_template("focus");
-        if clean_active.is_empty() {
-            (
-                template,
-                LayoutSpec::for_layout_mode(layout_mode),
-                None,
-                None,
-                false,
-            )
-        } else if let Some((cached_id, cached_spec)) = runtime_cache
-            && cached_id == &clean_active
-            && cached_spec.validate().is_ok()
-        {
-            (template, cached_spec.clone(), None, None, false)
-        } else {
-            let dir = native_store::layout_store_dir();
-            let resolved = crate::layout_runtime::resolve_active_layout_with_cache(
-                &dir,
-                &clean_active,
-                layout_mode,
-                LayoutContext {
-                    width: config::WINDOW_WIDTH_DEFAULT as f32,
-                    height: config::WINDOW_HEIGHT_DEFAULT as f32,
-                    target: LayoutTarget::Desktop,
-                },
-            );
-            let source = resolved.source.map(|src| (clean_active.clone(), src));
-            (
-                template,
-                resolved.spec,
-                source,
-                resolved.error,
-                resolved.circuit_tripped,
-            )
-        }
-    };
-    #[cfg(target_arch = "wasm32")]
-    let (template, initial_spec, initial_source, initial_err, initial_tripped) = {
-        let cached = runtime_cache
-            .filter(|(id, spec)| {
-                !clean_active.is_empty() && id == &clean_active && spec.validate().is_ok()
-            })
-            .map(|(_, spec)| spec.clone());
-        (
-            fallback_layout_template(),
-            cached.unwrap_or_else(|| LayoutSpec::for_layout_mode(layout_mode)),
-            None,
-            None,
-            false,
-        )
-    };
+    let (template, initial_spec, initial_source, initial_err, initial_tripped) =
+        resolve_initial_layout_state(&clean_active, layout_mode, runtime_cache);
 
     let state = LayoutUiState {
         active_id: signal(clean_active.clone()),
@@ -329,6 +343,40 @@ fn sync_overrides_for_active(state: LayoutUiState, id: &str) {
     state.active_pane_overrides.set(next);
 }
 
+fn set_spec_if_changed(state: LayoutUiState, spec: LayoutSpec) {
+    if state.active_spec.with_untracked(|cur| *cur != spec) {
+        state.active_spec.set(spec);
+    }
+}
+
+fn set_error_if_changed(state: LayoutUiState, msg: Option<String>, tripped: bool) {
+    if state.active_error.with_untracked(|cur| *cur != msg) {
+        state.active_error.set(msg);
+        state.error_dismissed.set(false);
+    }
+    if state.circuit_tripped.get_untracked() != tripped {
+        state.circuit_tripped.set(tripped);
+    }
+}
+
+fn apply_active_layout_outcome(
+    state: LayoutUiState,
+    layout_mode: config::LayoutMode,
+    result: Result<LayoutSpec, String>,
+    circuit_tripped: bool,
+) {
+    match result {
+        Ok(spec) => {
+            set_spec_if_changed(state, spec);
+            set_error_if_changed(state, None, false);
+        }
+        Err(err) => {
+            set_spec_if_changed(state, LayoutSpec::for_layout_mode(layout_mode));
+            set_error_if_changed(state, Some(err), circuit_tripped);
+        }
+    }
+}
+
 pub(crate) fn select_builtin_layout(
     state: LayoutUiState,
     layout_mode_sig: Signal<config::LayoutMode>,
@@ -342,15 +390,9 @@ pub(crate) fn select_builtin_layout(
         .replace(state.active_eval_seq.get().wrapping_add(1));
     state.active_id.set(String::new());
     state.active_source.set(None);
-    state.active_error.set(None);
-    state.circuit_tripped.set(false);
-    state.error_dismissed.set(false);
     state.delete_confirm.set(None);
     sync_overrides_for_active(state, "");
-    let spec = LayoutSpec::for_layout_mode(mode);
-    if state.active_spec.with_untracked(|cur| *cur != spec) {
-        state.active_spec.set(spec);
-    }
+    apply_active_layout_outcome(state, mode, Ok(LayoutSpec::for_layout_mode(mode)), false);
     save_config_or_notify(controls, PrefName::List, |cfg| {
         cfg.layout_mode = mode;
         cfg.active_layout.clear();
@@ -379,16 +421,12 @@ pub(crate) fn save_pane_size_override(
     controls: &Controls,
 ) {
     let active_id = state.active_id.get_untracked();
-    if active_id.is_empty() {
-        return;
-    }
     let trimmed = path.trim();
-    if trimmed.is_empty() || trimmed.len() > 64 {
+    if active_id.is_empty() || trimmed.is_empty() || trimmed.len() > 64 {
         return;
     }
-    let clamped = config::clamp_layout_pane_size(px_size);
     let mut updated_map = state.active_pane_overrides.get_untracked();
-    updated_map.insert(trimmed.to_string(), clamped);
+    updated_map.insert(trimmed.to_string(), config::clamp_layout_pane_size(px_size));
     state.active_pane_overrides.set(updated_map.clone());
 
     let mut all = state.all_pane_sizes.get_untracked();
@@ -446,12 +484,24 @@ pub(crate) fn open_custom_layout_in_editor(state: LayoutUiState, target_id: Opti
     validate_draft_layout(state, current_layout_context());
 }
 
+fn apply_reloaded_layouts(state: LayoutUiState, list: Vec<CustomLayoutMeta>) {
+    let active_id = state.active_id.get_untracked();
+    if let Some(active) = list.iter().find(|e| e.id == active_id) {
+        state
+            .active_source
+            .set(Some((active.id.clone(), active.source.clone())));
+    }
+    state.custom_layouts.set(list);
+    state.layouts_loaded.set(true);
+    state.reload_rev.update(|v| *v += 1);
+}
+
 pub(crate) fn reload_custom_layouts(state: LayoutUiState) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let dir = native_store::layout_store_dir();
         let _ = crate::layout_runtime::ensure_layout_types(&dir);
-        let list: Vec<CustomLayoutMeta> = crate::layout_runtime::list_custom_layouts(&dir)
+        let list = crate::layout_runtime::list_custom_layouts(&dir)
             .into_iter()
             .map(|e| CustomLayoutMeta {
                 id: e.id,
@@ -460,15 +510,7 @@ pub(crate) fn reload_custom_layouts(state: LayoutUiState) {
                 source: e.source,
             })
             .collect();
-        let active_id = state.active_id.get_untracked();
-        if let Some(active) = list.iter().find(|e| e.id == active_id) {
-            state
-                .active_source
-                .set(Some((active.id.clone(), active.source.clone())));
-        }
-        state.custom_layouts.set(list);
-        state.layouts_loaded.set(true);
-        state.reload_rev.update(|v| *v += 1);
+        apply_reloaded_layouts(state, list);
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -476,7 +518,7 @@ pub(crate) fn reload_custom_layouts(state: LayoutUiState) {
         spawn_detached(async move {
             match proxy::fetch_web_layouts().await {
                 Ok(payload) => {
-                    let entries: Vec<CustomLayoutMeta> = payload
+                    let entries = payload
                         .layouts
                         .into_iter()
                         .map(|e| CustomLayoutMeta {
@@ -486,22 +528,12 @@ pub(crate) fn reload_custom_layouts(state: LayoutUiState) {
                             source: e.source,
                         })
                         .collect();
-                    let active_id = state.active_id.get_untracked();
-                    if let Some(active) = entries.iter().find(|e| e.id == active_id) {
-                        state
-                            .active_source
-                            .set(Some((active.id.clone(), active.source.clone())));
-                    }
-                    state.custom_layouts.set(entries);
                     if !payload.default_template.trim().is_empty() {
                         state.default_template.set(payload.default_template);
                     }
-                    state.layouts_loaded.set(true);
-                    state.reload_rev.update(|v| *v += 1);
+                    apply_reloaded_layouts(state, entries);
                 }
-                Err(err) => {
-                    state.preview_status.set(Err(err.to_string()));
-                }
+                Err(err) => state.preview_status.set(Err(err.to_string())),
             }
             state.busy.set(false);
         });
@@ -547,40 +579,29 @@ fn cached_active_source_for(state: LayoutUiState, active_id: &str) -> Result<Str
     Ok(entry.source)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn apply_active_layout_outcome(
-    state: LayoutUiState,
-    layout_mode: config::LayoutMode,
-    result: Result<LayoutSpec, String>,
-    circuit_tripped: bool,
-) {
-    match result {
-        Ok(spec) => {
-            if state.active_spec.with_untracked(|cur| *cur != spec) {
-                state.active_spec.set(spec);
-            }
-            if state.active_error.with_untracked(Option::is_some) {
-                state.active_error.set(None);
-                state.error_dismissed.set(false);
-            }
-            if state.circuit_tripped.get_untracked() {
-                state.circuit_tripped.set(false);
-            }
-        }
-        Err(err) => {
-            let fallback = LayoutSpec::for_layout_mode(layout_mode);
-            if state.active_spec.with_untracked(|cur| *cur != fallback) {
-                state.active_spec.set(fallback);
-            }
-            let msg = Some(err);
-            if state.active_error.with_untracked(|cur| *cur != msg) {
-                state.active_error.set(msg);
-                state.error_dismissed.set(false);
-            }
-            if state.circuit_tripped.get_untracked() != circuit_tripped {
-                state.circuit_tripped.set(circuit_tripped);
-            }
-        }
+fn take_if_elapsed<T: Copy>(
+    slot: Stored<Option<(T, SystemTime)>>,
+    wait_ms: u64,
+    now: SystemTime,
+) -> Option<T> {
+    let (val, queued_at) = slot.get()?;
+    if now.duration_since(queued_at).unwrap_or_default() >= Duration::from_millis(wait_ms) {
+        slot.replace(None);
+        Some(val)
+    } else {
+        None
+    }
+}
+
+fn take_time_if_elapsed(slot: Stored<Option<SystemTime>>, wait_ms: u64, now: SystemTime) -> bool {
+    let Some(queued_at) = slot.get() else {
+        return false;
+    };
+    if now.duration_since(queued_at).unwrap_or_default() >= Duration::from_millis(wait_ms) {
+        slot.replace(None);
+        true
+    } else {
+        false
     }
 }
 
@@ -622,11 +643,7 @@ pub(crate) fn tick_layout_async_tasks(
             }
         }
 
-        if let Some((ctx, queued_at)) = state.resize_pending.get()
-            && now.duration_since(queued_at).unwrap_or_default()
-                >= Duration::from_millis(LAYOUT_RESIZE_DEBOUNCE_MS)
-        {
-            state.resize_pending.replace(None);
+        if let Some(ctx) = take_if_elapsed(state.resize_pending, LAYOUT_RESIZE_DEBOUNCE_MS, now) {
             let active_id = state.active_id.get_untracked();
             if !active_id.is_empty() {
                 match cached_active_source_for(state, &active_id) {
@@ -642,11 +659,7 @@ pub(crate) fn tick_layout_async_tasks(
             }
         }
 
-        if let Some(queued_at) = state.draft_pending_at.get()
-            && now.duration_since(queued_at).unwrap_or_default()
-                >= Duration::from_millis(LAYOUT_DRAFT_DEBOUNCE_MS)
-        {
-            state.draft_pending_at.replace(None);
+        if take_time_if_elapsed(state.draft_pending_at, LAYOUT_DRAFT_DEBOUNCE_MS, now) {
             let raw_id = state.draft_id.get_untracked();
             if let Err(err) = validate_layout_id_syntax(&raw_id) {
                 state.preview_status.set(Err(err));
@@ -664,18 +677,10 @@ pub(crate) fn tick_layout_async_tasks(
 
     #[cfg(target_arch = "wasm32")]
     {
-        if let Some((ctx, queued_at)) = state.resize_pending.get()
-            && now.duration_since(queued_at).unwrap_or_default()
-                >= Duration::from_millis(LAYOUT_RESIZE_DEBOUNCE_MS)
-        {
-            state.resize_pending.replace(None);
+        if let Some(ctx) = take_if_elapsed(state.resize_pending, LAYOUT_RESIZE_DEBOUNCE_MS, now) {
             evaluate_active_layout(state, layout_mode, ctx);
         }
-        if let Some(queued_at) = state.draft_pending_at.get()
-            && now.duration_since(queued_at).unwrap_or_default()
-                >= Duration::from_millis(LAYOUT_DRAFT_DEBOUNCE_MS)
-        {
-            state.draft_pending_at.replace(None);
+        if take_time_if_elapsed(state.draft_pending_at, LAYOUT_DRAFT_DEBOUNCE_MS, now) {
             validate_draft_layout(state, current_layout_context());
         }
     }
@@ -692,20 +697,13 @@ pub(crate) fn evaluate_active_layout(
 
     let active_id = state.active_id.get_untracked();
     if active_id.is_empty() {
-        let spec = LayoutSpec::for_layout_mode(layout_mode);
-        if state.active_spec.with_untracked(|cur| *cur != spec) {
-            state.active_spec.set(spec);
-        }
-        if state.active_source.with_untracked(Option::is_some) {
-            state.active_source.set(None);
-        }
-        if state.active_error.with_untracked(Option::is_some) {
-            state.active_error.set(None);
-            state.error_dismissed.set(false);
-        }
-        if state.circuit_tripped.get_untracked() {
-            state.circuit_tripped.set(false);
-        }
+        state.active_source.set(None);
+        apply_active_layout_outcome(
+            state,
+            layout_mode,
+            Ok(LayoutSpec::for_layout_mode(layout_mode)),
+            false,
+        );
         return;
     }
 
@@ -721,12 +719,8 @@ pub(crate) fn evaluate_active_layout(
         if let Some(src) = resolved.source {
             state.active_source.set(Some((active_id, src)));
         }
-        match resolved.error {
-            None => apply_active_layout_outcome(state, layout_mode, Ok(resolved.spec), false),
-            Some(err) => {
-                apply_active_layout_outcome(state, layout_mode, Err(err), resolved.circuit_tripped)
-            }
-        }
+        let outcome = resolved.error.map_or(Ok(resolved.spec), Err);
+        apply_active_layout_outcome(state, layout_mode, outcome, resolved.circuit_tripped);
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -739,15 +733,12 @@ pub(crate) fn evaluate_active_layout(
                 .map(|e| e.source.clone())
         });
         let Some(source) = maybe_source else {
-            let spec = LayoutSpec::for_layout_mode(layout_mode);
-            if state.active_spec.with_untracked(|cur| *cur != spec) {
-                state.active_spec.set(spec);
-            }
-            let err = Some(format!("custom layout `{active_id}` not found"));
-            if state.active_error.with_untracked(|cur| *cur != err) {
-                state.active_error.set(err);
-                state.error_dismissed.set(false);
-            }
+            apply_active_layout_outcome(
+                state,
+                layout_mode,
+                Err(format!("custom layout `{active_id}` not found")),
+                false,
+            );
             return;
         };
         let expected_id = active_id;
@@ -758,31 +749,84 @@ pub(crate) fn evaluate_active_layout(
                 return;
             }
             match outcome {
-                Ok(spec) => {
-                    if state.active_spec.with_untracked(|cur| *cur != spec) {
-                        state.active_spec.set(spec);
-                    }
-                    state.active_error.set(None);
-                    state.circuit_tripped.set(false);
-                }
+                Ok(spec) => apply_active_layout_outcome(state, layout_mode, Ok(spec), false),
                 Err(err) => {
-                    let fallback = LayoutSpec::for_layout_mode(layout_mode);
-                    if state.active_spec.with_untracked(|cur| *cur != fallback) {
-                        state.active_spec.set(fallback);
-                    }
                     let msg_text = err.to_string();
-                    state
-                        .circuit_tripped
-                        .set(msg_text.contains("circuit breaker"));
-                    let msg = Some(msg_text);
-                    if state.active_error.with_untracked(|cur| *cur != msg) {
-                        state.active_error.set(msg);
-                        state.error_dismissed.set(false);
-                    }
+                    let tripped = msg_text.contains("circuit breaker");
+                    apply_active_layout_outcome(state, layout_mode, Err(msg_text), tripped);
                 }
             }
         });
     }
+}
+
+fn banner_action_btn(
+    zh: &'static str,
+    en: &'static str,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    ui_button(ButtonVariant::Outline, ControlSize::Xs)
+        .accessibility_label(tr_opt(zh, en))
+        .on_press(on_press)
+        .child(compact_control_text(tr(zh, en), TEXT_XS).text_color(fg_primary()))
+}
+
+fn layout_error_actions(
+    state: LayoutUiState,
+    profiles: ProfileSignals,
+    controls: Arc<Controls>,
+) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(when(
+            move || state.circuit_tripped.get(),
+            move || {
+                banner_action_btn("重试启用", "Retry script", move || {
+                    let cur = state.active_id.get_untracked();
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if !cur.is_empty() {
+                        crate::script_worker::reset_script_circuit(&cur);
+                    }
+                    let _ = &cur;
+                    state.circuit_tripped.set(false);
+                    state.error_dismissed.set(false);
+                    evaluate_active_layout(
+                        state,
+                        profiles.layout_mode.get_untracked(),
+                        current_layout_context(),
+                    );
+                })
+            },
+        ))
+        .child(banner_action_btn(
+            "编辑布局",
+            "Edit layout",
+            move || {
+                let cur = state.active_id.get_untracked();
+                open_custom_layout_in_editor(state, (!cur.is_empty()).then_some(cur).as_deref());
+                open_settings_tab(profiles, SettingsTab::General);
+            },
+        ))
+        .child(banner_action_btn(
+            "切回默认",
+            "Use built-in",
+            move || {
+                select_builtin_layout(
+                    state,
+                    profiles.layout_mode,
+                    profiles.layout_mode.get_untracked(),
+                    &controls,
+                );
+            },
+        ))
+        .child(
+            ui_icon_button(ButtonVariant::Ghost, ControlSize::Xs)
+                .accessibility_label(tr_opt("关闭布局错误提示", "Dismiss layout error"))
+                .on_press(move || state.error_dismissed.set(true))
+                .child(glyph_px(11.0, || Glyph::Close, || color(status_err_fg()))),
+        )
 }
 
 /// Dismissible workspace banner shown when the active custom TSX layout fails or trips the circuit breaker.
@@ -832,69 +876,7 @@ pub(crate) fn layout_error_banner(
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(status_err_fg()),
                 )
-                .child(when(
-                    move || state.circuit_tripped.get(),
-                    move || {
-                        ui_button(ButtonVariant::Outline, ControlSize::Xs)
-                            .accessibility_label(tr_opt("重试启用", "Retry script"))
-                            .on_press(move || {
-                                let cur = state.active_id.get_untracked();
-                                #[cfg(not(target_arch = "wasm32"))]
-                                if !cur.is_empty() {
-                                    crate::script_worker::reset_script_circuit(&cur);
-                                }
-                                let _ = &cur;
-                                state.circuit_tripped.set(false);
-                                state.error_dismissed.set(false);
-                                evaluate_active_layout(
-                                    state,
-                                    profiles.layout_mode.get_untracked(),
-                                    current_layout_context(),
-                                );
-                            })
-                            .child(
-                                compact_control_text(tr("重试启用", "Retry script"), TEXT_XS)
-                                    .text_color(fg_primary()),
-                            )
-                    },
-                ))
-                .child(
-                    ui_button(ButtonVariant::Outline, ControlSize::Xs)
-                        .accessibility_label(tr_opt("编辑布局", "Edit layout"))
-                        .on_press(move || {
-                            let cur = state.active_id.get_untracked();
-                            let target = (!cur.is_empty()).then_some(cur);
-                            open_custom_layout_in_editor(state, target.as_deref());
-                            profiles.settings_tab.set(SettingsTab::General);
-                            profiles.settings_open.set(true);
-                        })
-                        .child(
-                            compact_control_text(tr("编辑布局", "Edit layout"), TEXT_XS)
-                                .text_color(fg_primary()),
-                        ),
-                )
-                .child(
-                    ui_button(ButtonVariant::Outline, ControlSize::Xs)
-                        .accessibility_label(tr_opt("切回默认", "Use built-in"))
-                        .on_press(move || {
-                            select_builtin_layout(
-                                state,
-                                profiles.layout_mode,
-                                profiles.layout_mode.get_untracked(),
-                                &controls_reset,
-                            );
-                        })
-                        .child(
-                            compact_control_text(tr("切回默认", "Use built-in"), TEXT_XS)
-                                .text_color(fg_primary()),
-                        ),
-                )
-                .child(
-                    ui_icon_button(ButtonVariant::Ghost, ControlSize::Xs)
-                        .accessibility_label(tr_opt("关闭布局错误提示", "Dismiss layout error"))
-                        .on_press(move || state.error_dismissed.set(true))
-                        .child(glyph_px(11.0, || Glyph::Close, || color(status_err_fg()))),
-                )
+                .child(layout_error_actions(state, profiles, controls_reset))
         },
     )
 }

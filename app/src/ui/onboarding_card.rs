@@ -46,7 +46,6 @@ pub(crate) fn onboarding_card(props: OnboardingProps, pane_width: Signal<f32>) -
 
     #[cfg(not(target_arch = "wasm32"))]
     let root = root.child(onboarding_primary_section(&props, pane_width));
-
     #[cfg(target_arch = "wasm32")]
     let root = root.child(onboarding_web_section(&props, pane_width));
 
@@ -55,8 +54,7 @@ pub(crate) fn onboarding_card(props: OnboardingProps, pane_width: Signal<f32>) -
 }
 
 fn onboarding_header(props: &OnboardingProps) -> impl IntoElement {
-    let running = props.running;
-    let listen = props.listen;
+    let (running, listen) = (props.running, props.listen);
     view()
         .w_full()
         .flex_col()
@@ -120,40 +118,42 @@ fn onboarding_primary_section(
     props: &OnboardingProps,
     pane_width: Signal<f32>,
 ) -> impl IntoElement {
-    let browser_controls = props.controls.clone();
-    let term_controls = props.controls.clone();
-    let adb_controls = props.controls.clone();
-    let qr_controls = props.controls.clone();
-    let selected = props.selected;
-    let adb_count = props.adb_count;
-    let running = props.running;
-    let qr_open = props.qr_open;
-    let pending_qr = props.pending_qr;
-    let langs = ui_langs();
-
-    let grid = view()
-        .w_full()
-        .grid()
-        .grid_cols(move || onboarding_grid_cols(pane_width.get()))
-        .gap_2p5()
-        .child(onboarding_primary_card(
+    let (browser_ctrl, term_ctrl, adb_ctrl, qr_ctrl) = (
+        props.controls.clone(),
+        props.controls.clone(),
+        props.controls.clone(),
+        props.controls.clone(),
+    );
+    let (selected, adb_count, running, qr_open, pending_qr, langs) = (
+        props.selected,
+        props.adb_count,
+        props.running,
+        props.qr_open,
+        props.pending_qr,
+        ui_langs(),
+    );
+    let grid = onboarding_grid(pane_width)
+        .child(onboarding_tile(
+            true,
             Glyph::Globe,
             tr("隔离浏览器", "Isolated Browser"),
             tr("独立沙箱，免装系统证书", "SPKI trust, isolated profile"),
             || false,
             move || {
-                let url = selected_browser_start_url(&browser_controls, selected.get());
-                launch_browser_action(browser_controls.clone(), url);
+                let url = selected_browser_start_url(&browser_ctrl, selected.get());
+                launch_browser_action(browser_ctrl.clone(), url);
             },
         ))
-        .child(onboarding_primary_card(
+        .child(onboarding_tile(
+            true,
             Glyph::Prompt,
             tr("代理终端", "Proxied Terminal"),
             tr("自动注入代理与 CA 变量", "Preloaded proxy & CA env"),
             || false,
-            move || launch_terminal_action(term_controls.clone()),
+            move || launch_terminal_action(term_ctrl.clone()),
         ))
-        .child(onboarding_primary_card(
+        .child(onboarding_tile(
+            true,
             Glyph::DeviceMobile,
             move || -> SharedString {
                 let lang = ui_lang(langs);
@@ -166,38 +166,26 @@ fn onboarding_primary_section(
             },
             tr("USB 端口反代并推送证书", "USB reverse proxy & cert"),
             move || adb_count.get() > 0,
-            move || toggle_adb_action(adb_controls.clone()),
+            move || toggle_adb_action(adb_ctrl.clone()),
         ))
-        .child(onboarding_primary_card(
+        .child(onboarding_tile(
+            true,
             Glyph::QrCode,
             tr("手机扫码", "Phone QR"),
             tr("Wi-Fi 扫码下载证书与配置", "Scan QR for mobile cert"),
             || false,
-            move || trigger_mobile_qr(&qr_controls, running, pending_qr, qr_open),
+            move || trigger_mobile_qr(&qr_ctrl, running, pending_qr, qr_open),
         ));
-
-    view()
-        .w_full()
-        .flex_col()
-        .gap_2()
-        .child(section_title(tr("免配入口", "Quick Capture")))
-        .child(grid)
+    capture_section_wrapper("免配入口", "Quick Capture", grid)
 }
 
 #[cfg(target_arch = "wasm32")]
 fn onboarding_web_section(props: &OnboardingProps, pane_width: Signal<f32>) -> impl IntoElement {
-    let controls = props.controls.clone();
-    let qr_controls = props.controls.clone();
-    let running = props.running;
-    let qr_open = props.qr_open;
-    let pending_qr = props.pending_qr;
-
-    let grid = view()
-        .w_full()
-        .grid()
-        .grid_cols(move || onboarding_grid_cols(pane_width.get()))
-        .gap_2p5()
-        .child(onboarding_primary_card(
+    let (controls, qr_ctrl) = (props.controls.clone(), props.controls.clone());
+    let (running, qr_open, pending_qr) = (props.running, props.qr_open, props.pending_qr);
+    let grid = onboarding_grid(pane_width)
+        .child(onboarding_tile(
+            true,
             Glyph::Prompt,
             tr("复制代理地址", "Copy Proxy Address"),
             tr("将客户端代理指向服务端端口", "Point client HTTP proxy here"),
@@ -207,20 +195,15 @@ fn onboarding_web_section(props: &OnboardingProps, pane_width: Signal<f32>) -> i
                 set_status(&controls, StatusMsg::CopiedUrl);
             },
         ))
-        .child(onboarding_primary_card(
+        .child(onboarding_tile(
+            true,
             Glyph::QrCode,
             tr("手机扫码", "Phone QR"),
             tr("查看手机安装页与二维码", "Open mobile install QR"),
             || false,
-            move || trigger_mobile_qr(&qr_controls, running, pending_qr, qr_open),
+            move || trigger_mobile_qr(&qr_ctrl, running, pending_qr, qr_open),
         ));
-
-    view()
-        .w_full()
-        .flex_col()
-        .gap_2()
-        .child(section_title(tr("免配入口", "Quick Capture")))
-        .child(grid)
+    capture_section_wrapper("免配入口", "Quick Capture", grid)
 }
 
 /// Imports the built-in demo HAR session so users can explore zniff before configuring a proxy.
@@ -237,53 +220,72 @@ pub(crate) fn load_sample_traffic(controls: &Controls, lang: Lang) -> usize {
     count
 }
 
-fn onboarding_secondary_section(
-    props: &OnboardingProps,
-    pane_width: Signal<f32>,
-) -> impl IntoElement {
-    let compose = props.compose;
-    let selected = props.selected;
-    let sample_controls = props.controls.clone();
-    let langs = ui_langs();
-    #[cfg(not(target_arch = "wasm32"))]
-    let import_controls = props.controls.clone();
-    #[cfg(not(target_arch = "wasm32"))]
-    let import_profiles = props.profiles;
-    #[cfg(target_arch = "wasm32")]
-    let web_profiles = props.profiles;
-    let _ = props.profiles;
+fn capture_section_wrapper(title_zh: &'static str, title_en: &'static str, grid: View) -> View {
+    view()
+        .w_full()
+        .flex_col()
+        .gap_2()
+        .child(section_title(tr(title_zh, title_en)))
+        .child(grid)
+}
 
-    let workflow_grid = view()
+fn onboarding_grid(pane_width: Signal<f32>) -> View {
+    view()
         .w_full()
         .grid()
         .grid_cols(move || onboarding_grid_cols(pane_width.get()))
         .gap_2p5()
-        .child(onboarding_secondary_tile(
+}
+
+fn onboarding_secondary_section(
+    props: &OnboardingProps,
+    pane_width: Signal<f32>,
+) -> impl IntoElement {
+    let (compose, selected, sample_ctrl, langs) = (
+        props.compose,
+        props.selected,
+        props.controls.clone(),
+        ui_langs(),
+    );
+    #[cfg(not(target_arch = "wasm32"))]
+    let (import_ctrl, import_profiles) = (props.controls.clone(), props.profiles);
+    #[cfg(target_arch = "wasm32")]
+    let web_profiles = props.profiles;
+    let _ = props.profiles;
+
+    let import_sub = if cfg!(target_arch = "wasm32") {
+        tr(
+            "Whistle / Charles XML / TOML",
+            "Whistle / Charles XML / TOML",
+        )
+    } else {
+        tr(
+            "Whistle / Charles / HAR / TOML",
+            "Whistle / Charles / HAR / TOML",
+        )
+    };
+
+    let workflow_grid = onboarding_grid(pane_width)
+        .child(onboarding_tile(
+            false,
             Glyph::Play,
             tr("构造请求", "New Request"),
             tr(
                 "编写请求或粘贴 cURL 发送",
                 "Build HTTP request or paste cURL",
             ),
+            || false,
             move || begin_new_request(compose, selected),
         ))
-        .child(onboarding_secondary_tile(
+        .child(onboarding_tile(
+            false,
             Glyph::Download,
             tr("导入规则 / 会话", "Import Rules / Sessions"),
-            if cfg!(target_arch = "wasm32") {
-                tr(
-                    "Whistle / Charles XML / TOML",
-                    "Whistle / Charles XML / TOML",
-                )
-            } else {
-                tr(
-                    "Whistle / Charles / HAR / TOML",
-                    "Whistle / Charles / HAR / TOML",
-                )
-            },
+            import_sub,
+            || false,
             move || {
                 #[cfg(not(target_arch = "wasm32"))]
-                prompt_import_migration(import_controls.clone(), import_profiles);
+                prompt_import_migration(import_ctrl.clone(), import_profiles);
                 #[cfg(target_arch = "wasm32")]
                 {
                     web_profiles.import_open.set(true);
@@ -292,31 +294,26 @@ fn onboarding_secondary_section(
             },
         ));
 
-    let sample_tile = onboarding_secondary_tile(
+    let sample_tile = onboarding_tile(
+        false,
         Glyph::List,
         tr("加载示例流量", "Load Sample Traffic"),
         tr(
             "导入内置演示会话，无需配置代理即可体验详情、规则与图表",
             "Import demo flows to try inspector, rules & diagrams without proxy setup",
         ),
+        || false,
         move || {
-            load_sample_traffic(&sample_controls, ui_lang(langs));
+            load_sample_traffic(&sample_ctrl, ui_lang(langs));
         },
     );
 
     let section = view().w_full().flex_col().gap_2p5().child(
-        view()
-            .w_full()
-            .flex_col()
-            .gap_2()
-            .child(section_title(tr("调试与更多", "Tools & More")))
-            .child(workflow_grid)
-            .child(sample_tile),
+        capture_section_wrapper("调试与更多", "Tools & More", workflow_grid).child(sample_tile),
     );
 
     #[cfg(not(target_arch = "wasm32"))]
     let section = section.child(onboarding_more_connection_disclosure(props));
-
     section
 }
 
@@ -370,7 +367,7 @@ pub(crate) fn onboarding_more_connection_disclosure(props: &OnboardingProps) -> 
 fn onboarding_utility_strip(props: OnboardingProps) -> impl IntoElement {
     let sys_proxy_on = props.use_system_proxy;
     let toggle_sys = Rc::clone(&props.toggle_system_proxy);
-    let env_controls = props.controls.clone();
+    let env_ctrl = props.controls.clone();
     let langs = ui_langs();
 
     let strip = view()
@@ -396,12 +393,12 @@ fn onboarding_utility_strip(props: OnboardingProps) -> impl IntoElement {
 
     #[cfg(target_os = "macos")]
     let strip = {
-        let sim_controls = props.controls.clone();
+        let sim_ctrl = props.controls.clone();
         strip.child(onboarding_utility_chip(
             Glyph::Badge,
             tr("iOS 模拟器", "iOS Simulator"),
             || false,
-            move || install_ca_ios_sim(sim_controls.clone()),
+            move || install_ca_ios_sim(sim_ctrl.clone()),
         ))
     };
 
@@ -409,24 +406,48 @@ fn onboarding_utility_strip(props: OnboardingProps) -> impl IntoElement {
         Glyph::DeviceDesktop,
         tr("复制代理环境", "Copy Proxy Env"),
         || false,
-        move || copy_proxy_env(&env_controls),
+        move || copy_proxy_env(&env_ctrl),
     ))
+}
+
+fn surface_palette(
+    active: bool,
+    rest_bg: AdaptiveColor,
+    rest_border: AdaptiveColor,
+) -> (
+    AdaptiveColor,
+    AdaptiveColor,
+    AdaptiveColor,
+    AdaptiveColor,
+    AdaptiveColor,
+) {
+    if active {
+        (
+            accent_blue_border(),
+            accent_blue_soft(),
+            accent_blue_soft_hover(),
+            accent_blue_border(),
+            accent_blue_soft_hover(),
+        )
+    } else {
+        (
+            rest_border,
+            rest_bg,
+            bg_control(),
+            border_control(),
+            bg_control_active(),
+        )
+    }
 }
 
 fn interactive_surface_button(
     rest_bg: AdaptiveColor,
     rest_border: AdaptiveColor,
-    active: impl Fn() -> bool + 'static + Clone,
+    active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
-    let active_sel = active.clone();
-    let active_border = active.clone();
-    let active_bg = active.clone();
-    let active_hover = active.clone();
-    let active_press = active;
-
     nsh_base::button()
-        .selected(active_sel)
+        .selected(active)
         .on_press(on_press)
         .flex_row()
         .items_center()
@@ -434,97 +455,76 @@ fn interactive_surface_button(
         .transition()
         .duration(move || motion_ms(MOTION_INSTANT_MS))
         .ease_bezier(0.22, 1.0, 0.36, 1.0)
-        .border_color(move || {
-            if active_border() {
-                accent_blue_border()
-            } else {
-                rest_border
-            }
-        })
-        .bg(move || {
-            if active_bg() {
-                accent_blue_soft()
-            } else {
-                rest_bg
-            }
-        })
+        .border_color(move || surface_palette(active(), rest_bg, rest_border).0)
+        .bg(move || surface_palette(active(), rest_bg, rest_border).1)
         .hover(move |s| {
-            let h_bg = active_hover.clone();
-            let h_bd = active_hover;
-            s.bg(move || {
-                if h_bg() {
+            s.bg(move || surface_palette(active(), rest_bg, rest_border).2)
+                .border_color(move || surface_palette(active(), rest_bg, rest_border).3)
+        })
+        .active(move |s| {
+            s.scale(move || if reduce_motion() { 1.0_f32 } else { 0.985_f32 })
+                .bg(move || surface_palette(active(), rest_bg, rest_border).4)
+        })
+        .focus_visible(apply_focus_ring)
+}
+
+fn onboarding_tile(
+    primary: bool,
+    icon: Glyph,
+    title: impl IntoReactive<SharedString>,
+    subtitle: impl IntoReactive<SharedString>,
+    active: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let icon_well = if primary {
+        view()
+            .w(px(32.0))
+            .h(px(32.0))
+            .rounded(px(RADIUS_MD))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .bg(move || {
+                if active() {
                     accent_blue_soft_hover()
                 } else {
                     bg_control()
                 }
             })
-            .border_color(move || {
-                if h_bd() {
-                    accent_blue_border()
-                } else {
-                    border_control()
-                }
-            })
-        })
-        .active(move |s| {
-            s.scale(move || if reduce_motion() { 1.0_f32 } else { 0.985_f32 })
-                .bg(move || {
-                    if active_press() {
-                        accent_blue_soft_hover()
+            .child(glyph_px(
+                16.0,
+                move || icon,
+                move || {
+                    color(if active() {
+                        accent_blue_text()
                     } else {
-                        bg_control_active()
-                    }
-                })
-        })
-        .focus_visible(apply_focus_ring)
-}
-
-fn onboarding_primary_card(
-    icon: Glyph,
-    title: impl IntoReactive<SharedString>,
-    subtitle: impl IntoReactive<SharedString>,
-    active: impl Fn() -> bool + 'static + Clone,
-    on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    let active_well = active.clone();
-    let active_icon = active.clone();
-    let active_text = active.clone();
-
-    interactive_surface_button(bg_card(), border_strong(), active, on_press)
+                        fg_secondary()
+                    })
+                },
+            ))
+    } else {
+        view()
+            .w(px(18.0))
+            .h(px(18.0))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .child(glyph_px(14.0, move || icon, || color(fg_muted())))
+    };
+    let (rest_bg, px_pad, py_pad, gap_sz, radius) = if primary {
+        (bg_card(), 14.0, 12.0, 12.0, RADIUS_LG)
+    } else {
+        (bg_canvas(), 12.0, 10.0, 10.0, RADIUS_MD)
+    };
+    interactive_surface_button(rest_bg, border_strong(), active, on_press)
         .w_full()
         .min_w(px(0.0))
-        .px_3p5()
-        .py_3()
-        .gap_3()
-        .rounded(px(RADIUS_LG))
-        .child(
-            view()
-                .w(px(32.0))
-                .h(px(32.0))
-                .rounded(px(RADIUS_MD))
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .bg(move || {
-                    if active_well() {
-                        accent_blue_soft_hover()
-                    } else {
-                        bg_control()
-                    }
-                })
-                .child(glyph_px(
-                    16.0,
-                    move || icon,
-                    move || {
-                        color(if active_icon() {
-                            accent_blue_text()
-                        } else {
-                            fg_secondary()
-                        })
-                    },
-                )),
-        )
-        .child(onboarding_card_labels(title, subtitle, active_text))
+        .px(px(px_pad))
+        .py(px(py_pad))
+        .gap(px(gap_sz))
+        .rounded(px(radius))
+        .child(icon_well)
+        .child(onboarding_card_labels(title, subtitle, active))
 }
 
 fn onboarding_card_labels(
@@ -560,41 +560,13 @@ fn onboarding_card_labels(
         )
 }
 
-fn onboarding_secondary_tile(
-    icon: Glyph,
-    title: impl IntoReactive<SharedString>,
-    subtitle: impl IntoReactive<SharedString>,
-    on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    interactive_surface_button(bg_canvas(), border_strong(), || false, on_press)
-        .w_full()
-        .min_w(px(0.0))
-        .px_3()
-        .py_2p5()
-        .gap_2p5()
-        .rounded(px(RADIUS_MD))
-        .child(
-            view()
-                .w(px(18.0))
-                .h(px(18.0))
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .child(glyph_px(14.0, move || icon, || color(fg_muted()))),
-        )
-        .child(onboarding_card_labels(title, subtitle, || false))
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 fn onboarding_utility_chip(
     icon: Glyph,
     label: impl IntoReactive<SharedString>,
-    active: impl Fn() -> bool + 'static + Clone,
+    active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let active_icon = active.clone();
-    let active_text = active.clone();
-
     interactive_surface_button(bg_card(), border_control(), active, on_press)
         .h(px(CONTROL_H))
         .px_2p5()
@@ -604,7 +576,7 @@ fn onboarding_utility_chip(
             12.0,
             move || icon,
             move || {
-                color(if active_icon() {
+                color(if active() {
                     accent_blue_text()
                 } else {
                     fg_muted()
@@ -617,7 +589,7 @@ fn onboarding_utility_chip(
                 .text_size(px(TEXT_SM))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || {
-                    if active_text() {
+                    if active() {
                         accent_blue_text()
                     } else {
                         fg_secondary()

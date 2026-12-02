@@ -121,18 +121,22 @@ pub(crate) fn completed_checklist_count(steps: &[ChecklistStep; 4]) -> usize {
         .count()
 }
 
+fn make_step(
+    id: ChecklistStepId,
+    status: StepStatus,
+    title: &str,
+    hint: impl Into<String>,
+) -> ChecklistStep {
+    ChecklistStep {
+        id,
+        status,
+        title: title.to_string(),
+        hint: hint.into(),
+    }
+}
+
 fn step_proxy_listening(input: &ChecklistInput, lang: Lang) -> ChecklistStep {
-    let (status, hint) = if input.running {
-        let hint = if input.listen_addr.is_empty() {
-            t(lang, "代理监听已启动", "Proxy is listening").to_string()
-        } else {
-            match lang {
-                Lang::Zh => format!("正在监听 {}", input.listen_addr),
-                Lang::En => format!("Listening on {}", input.listen_addr),
-            }
-        };
-        (StepStatus::Done, hint)
-    } else {
+    let (status, hint) = if !input.running {
         (
             StepStatus::ActionRequired,
             t(
@@ -142,13 +146,26 @@ fn step_proxy_listening(input: &ChecklistInput, lang: Lang) -> ChecklistStep {
             )
             .to_string(),
         )
+    } else if input.listen_addr.is_empty() {
+        (
+            StepStatus::Done,
+            t(lang, "代理监听已启动", "Proxy is listening").to_string(),
+        )
+    } else {
+        (
+            StepStatus::Done,
+            match lang {
+                Lang::Zh => format!("正在监听 {}", input.listen_addr),
+                Lang::En => format!("Listening on {}", input.listen_addr),
+            },
+        )
     };
-    ChecklistStep {
-        id: ChecklistStepId::ProxyListening,
+    make_step(
+        ChecklistStepId::ProxyListening,
         status,
-        title: t(lang, "代理已监听", "Proxy listening").to_string(),
+        t(lang, "代理已监听", "Proxy listening"),
         hint,
-    }
+    )
 }
 
 fn step_root_ca_trusted(input: &ChecklistInput, lang: Lang) -> ChecklistStep {
@@ -163,22 +180,19 @@ fn step_root_ca_trusted(input: &ChecklistInput, lang: Lang) -> ChecklistStep {
             .to_string(),
         )
     } else if input.ca_trusted {
-        let hint = if let Some(tool) = input.active_external_ca.as_deref() {
-            match lang {
-                Lang::Zh => format!(
-                    "本机已复用 {tool} 证书 · 手机等远程设备需扫码或访问 /zniff，无法由本机检测是否已信任"
-                ),
-                Lang::En => format!(
-                    "Host reusing {tool} CA · Mobile/remote clients need /zniff and cannot be detected from host"
-                ),
-            }
-        } else {
-            t(
+        let hint = match (input.active_external_ca.as_deref(), lang) {
+            (Some(tool), Lang::Zh) => format!(
+                "本机已复用 {tool} 证书 · 手机等远程设备需扫码或访问 /zniff，无法由本机检测是否已信任"
+            ),
+            (Some(tool), Lang::En) => format!(
+                "Host reusing {tool} CA · Mobile/remote clients need /zniff and cannot be detected from host"
+            ),
+            (None, _) => t(
                 lang,
                 "本机系统库已信任 · 手机等远程设备需扫码或访问 /zniff，无法由本机检测是否已信任",
                 "Host store trusted · Mobile/remote clients need /zniff and cannot be detected from host",
             )
-            .to_string()
+            .to_string(),
         };
         (StepStatus::Info, hint)
     } else if input.ca_installed_untrusted {
@@ -191,48 +205,45 @@ fn step_root_ca_trusted(input: &ChecklistInput, lang: Lang) -> ChecklistStep {
             )
             .to_string(),
         )
-    } else if let Some(tool) = input.detected_external_ca.as_deref() {
-        let hint = match lang {
-            Lang::Zh => format!(
+    } else {
+        let hint = match (input.detected_external_ca.as_deref(), lang) {
+            (Some(tool), Lang::Zh) => format!(
                 "本机未安装（可复用 {tool} 证书）· 手机抓包请扫码访问 /zniff；客户端信任状态将在首条 HTTPS 时验证"
             ),
-            Lang::En => format!(
+            (Some(tool), Lang::En) => format!(
                 "Host CA not installed ({tool} CA detected) · Mobile: scan QR /zniff; client trust is verified on first HTTPS"
             ),
-        };
-        (StepStatus::Info, hint)
-    } else {
-        (
-            StepStatus::Info,
-            t(
+            (None, _) => t(
                 lang,
                 "本机未安装（仅系统代理需要）· 手机抓包请扫码访问 /zniff；客户端信任状态将在首条 HTTPS 时验证",
                 "Host CA not installed (host proxy only) · Mobile: scan QR /zniff; client trust is verified on first HTTPS",
             )
             .to_string(),
-        )
+        };
+        (StepStatus::Info, hint)
     };
-    ChecklistStep {
-        id: ChecklistStepId::RootCaTrusted,
+    make_step(
+        ChecklistStepId::RootCaTrusted,
         status,
-        title: t(
+        t(
             lang,
             "证书准备（本机 / 移动端）",
             "Certificate Setup (Host / Mobile)",
-        )
-        .to_string(),
+        ),
         hint,
-    }
+    )
 }
 
 fn step_first_http(input: &ChecklistInput, lang: Lang) -> ChecklistStep {
     let (status, hint) = if input.traffic.total_flows > 0 {
         let n = input.traffic.total_flows;
-        let hint = match lang {
-            Lang::Zh => format!("已捕获 {n} 条流量"),
-            Lang::En => format!("Captured {n} flow(s)"),
-        };
-        (StepStatus::Done, hint)
+        (
+            StepStatus::Done,
+            match lang {
+                Lang::Zh => format!("已捕获 {n} 条流量"),
+                Lang::En => format!("Captured {n} flow(s)"),
+            },
+        )
     } else if !input.running {
         (
             StepStatus::Waiting,
@@ -264,19 +275,19 @@ fn step_first_http(input: &ChecklistInput, lang: Lang) -> ChecklistStep {
             .to_string(),
         )
     };
-    ChecklistStep {
-        id: ChecklistStepId::FirstHttp,
+    make_step(
+        ChecklistStepId::FirstHttp,
         status,
-        title: t(lang, "收到第一条 HTTP", "First HTTP received").to_string(),
+        t(lang, "收到第一条 HTTP", "First HTTP received"),
         hint,
-    }
+    )
 }
 
 fn step_first_https(input: &ChecklistInput, lang: Lang) -> ChecklistStep {
     let (status, hint) = if input.traffic.has_decrypted_https {
         (
             StepStatus::Done,
-            t(lang, "HTTPS 流量已成功解密", "HTTPS traffic decrypted").to_string(),
+            t(lang, "HTTPS 流量已成功解密", "HTTPS traffic decrypted"),
         )
     } else if input.traffic.has_tls_error {
         (
@@ -285,8 +296,7 @@ fn step_first_https(input: &ChecklistInput, lang: Lang) -> ChecklistStep {
                 lang,
                 "检测到 TLS 握手失败：请检查证书信任，或该应用启用了证书钉扎（可加入直通）",
                 "TLS handshake error: verify CA trust, or bypass TLS if the app uses pinning",
-            )
-            .to_string(),
+            ),
         )
     } else if input.traffic.total_flows > 0 {
         (
@@ -295,8 +305,7 @@ fn step_first_https(input: &ChecklistInput, lang: Lang) -> ChecklistStep {
                 lang,
                 "仅收到明文 HTTP；访问任意 HTTPS 地址验证解密（失败请检查 CA 或证书钉扎）",
                 "Only plain HTTP arrived; visit an HTTPS URL to verify (check CA/pinning if it fails)",
-            )
-            .to_string(),
+            ),
         )
     } else if !input.ca_optional_web && !input.ca_trusted {
         (
@@ -305,8 +314,7 @@ fn step_first_https(input: &ChecklistInput, lang: Lang) -> ChecklistStep {
                 lang,
                 "信任根证书或使用隔离浏览器访问任意 HTTPS 站点即可完成",
                 "Trust the CA or open Isolated Browser and visit any HTTPS site",
-            )
-            .to_string(),
+            ),
         )
     } else {
         (
@@ -315,16 +323,15 @@ fn step_first_https(input: &ChecklistInput, lang: Lang) -> ChecklistStep {
                 lang,
                 "访问任意 HTTPS 站点即可验证解密",
                 "Visit any HTTPS site to verify decryption",
-            )
-            .to_string(),
+            ),
         )
     };
-    ChecklistStep {
-        id: ChecklistStepId::FirstHttps,
+    make_step(
+        ChecklistStepId::FirstHttps,
         status,
-        title: t(lang, "收到第一条解密的 HTTPS", "First decrypted HTTPS").to_string(),
+        t(lang, "收到第一条解密的 HTTPS", "First decrypted HTTPS"),
         hint,
-    }
+    )
 }
 
 pub(crate) fn current_checklist_input(props: &OnboardingProps) -> ChecklistInput {
@@ -366,8 +373,11 @@ pub(crate) fn current_checklist_input(props: &OnboardingProps) -> ChecklistInput
 
 /// Reactive 4-step setup checklist card rendered at the top of the onboarding view.
 pub(crate) fn onboarding_checklist(props: &OnboardingProps) -> impl IntoElement {
-    let props_hdr = props.clone();
+    let props_memo = props.clone();
     let langs = ui_langs();
+    let steps = computed(move || {
+        compute_onboarding_checklist(&current_checklist_input(&props_memo), ui_lang(langs))
+    });
 
     let header = view()
         .w_full()
@@ -378,11 +388,8 @@ pub(crate) fn onboarding_checklist(props: &OnboardingProps) -> impl IntoElement 
         .child(section_title(tr("准备清单", "Setup Checklist")))
         .child(
             mono(move || -> SharedString {
-                let lang = ui_lang(langs);
-                let steps =
-                    compute_onboarding_checklist(&current_checklist_input(&props_hdr), lang);
-                let done = completed_checklist_count(&steps);
-                match lang {
+                let done = steps.with(completed_checklist_count);
+                match ui_lang(langs) {
                     Lang::Zh => format!("{done}/{VERIFIABLE_CHECKLIST_TOTAL} 已完成").into(),
                     Lang::En => format!("{done}/{VERIFIABLE_CHECKLIST_TOTAL} ready").into(),
                 }
@@ -393,82 +400,70 @@ pub(crate) fn onboarding_checklist(props: &OnboardingProps) -> impl IntoElement 
             .text_color(fg_muted()),
         );
 
-    let card = view()
-        .w_full()
-        .flex_col()
+    let card = ui_card()
         .gap_2()
         .px_3p5()
-        .py_3()
-        .rounded(px(RADIUS_LG))
-        .border_1()
         .border_color(border_strong())
-        .bg(bg_card())
         .child(checklist_step_row(
             props,
+            steps,
             0,
             ChecklistStepId::ProxyListening,
         ))
-        .child(checklist_divider())
-        .child(checklist_step_row(props, 1, ChecklistStepId::RootCaTrusted))
-        .child(checklist_divider())
-        .child(checklist_step_row(props, 2, ChecklistStepId::FirstHttp))
-        .child(checklist_divider())
-        .child(checklist_step_row(props, 3, ChecklistStepId::FirstHttps));
+        .child(ui_divider().bg(border_subtle()))
+        .child(checklist_step_row(
+            props,
+            steps,
+            1,
+            ChecklistStepId::RootCaTrusted,
+        ))
+        .child(ui_divider().bg(border_subtle()))
+        .child(checklist_step_row(
+            props,
+            steps,
+            2,
+            ChecklistStepId::FirstHttp,
+        ))
+        .child(ui_divider().bg(border_subtle()))
+        .child(checklist_step_row(
+            props,
+            steps,
+            3,
+            ChecklistStepId::FirstHttps,
+        ));
 
     view().w_full().flex_col().gap_2().child(header).child(card)
 }
 
-fn checklist_divider() -> impl IntoElement {
-    view().w_full().h(px(1.0)).bg(border_subtle())
-}
-
 fn checklist_step_row(
     props: &OnboardingProps,
+    steps: Memo<[ChecklistStep; 4]>,
     index: usize,
     step_id: ChecklistStepId,
 ) -> impl IntoElement {
-    let props_status = props.clone();
-    let props_title = props.clone();
-    let props_hint = props.clone();
-    let props_hint_color = props.clone();
-    let langs = ui_langs();
-
     let content = view()
         .flex_1()
         .min_w(px(0.0))
         .flex_col()
         .gap_0p5()
         .child(
-            text(move || -> SharedString {
-                let lang = ui_lang(langs);
-                let steps =
-                    compute_onboarding_checklist(&current_checklist_input(&props_title), lang);
-                steps[index].title.clone().into()
-            })
-            .text_size(px(TEXT_MD))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(fg_primary()),
+            text(move || -> SharedString { steps.with(|s| s[index].title.clone().into()) })
+                .text_size(px(TEXT_MD))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(fg_primary()),
         )
         .child(
-            text(move || -> SharedString {
-                let lang = ui_lang(langs);
-                let steps =
-                    compute_onboarding_checklist(&current_checklist_input(&props_hint), lang);
-                steps[index].hint.clone().into()
-            })
-            .text_size(px(TEXT_XS))
-            .text_color(move || {
-                let lang = ui_lang(langs);
-                let steps =
-                    compute_onboarding_checklist(&current_checklist_input(&props_hint_color), lang);
-                if step_id == ChecklistStepId::FirstHttps
-                    && steps[index].status == StepStatus::ActionRequired
-                {
-                    status_warn_fg()
-                } else {
-                    fg_muted()
-                }
-            }),
+            text(move || -> SharedString { steps.with(|s| s[index].hint.clone().into()) })
+                .text_size(px(TEXT_XS))
+                .text_color(move || {
+                    let action_req = step_id == ChecklistStepId::FirstHttps
+                        && steps.with(|s| s[index].status) == StepStatus::ActionRequired;
+                    if action_req {
+                        status_warn_fg()
+                    } else {
+                        fg_muted()
+                    }
+                }),
         );
 
     let content = match step_id {
@@ -482,34 +477,30 @@ fn checklist_step_row(
         .flex_row()
         .items_start()
         .gap_2p5()
-        .child(checklist_step_badge(props_status, index, step_id))
+        .child(checklist_step_badge(steps, index, step_id))
         .child(content)
 }
 
-fn checklist_step_status(props: &OnboardingProps, index: usize, lang: Lang) -> StepStatus {
-    compute_onboarding_checklist(&current_checklist_input(props), lang)[index].status
-}
-
-fn checklist_step_number(step_id: ChecklistStepId) -> &'static str {
-    match step_id {
-        ChecklistStepId::ProxyListening => "1",
-        ChecklistStepId::RootCaTrusted => "",
-        ChecklistStepId::FirstHttp => "2",
-        ChecklistStepId::FirstHttps => "3",
+fn step_badge_visual(status: StepStatus) -> (AdaptiveColor, Option<(Glyph, AdaptiveColor)>) {
+    match status {
+        StepStatus::Done => (status_ok_bg(), Some((Glyph::Check, status_ok_fg()))),
+        StepStatus::Info => (accent_blue_soft(), Some((Glyph::Info, accent_blue_text()))),
+        StepStatus::ActionRequired => (status_warn_bg(), Some((Glyph::Alert, status_warn_fg()))),
+        StepStatus::Waiting => (bg_control(), None),
     }
 }
 
 fn checklist_step_badge(
-    props: OnboardingProps,
+    steps: Memo<[ChecklistStep; 4]>,
     index: usize,
     step_id: ChecklistStepId,
 ) -> impl IntoElement {
-    let p_bg = props.clone();
-    let p_done = props.clone();
-    let p_info = props.clone();
-    let p_warn = props;
-    let langs = ui_langs();
-    let num_label = checklist_step_number(step_id);
+    let num_label = match step_id {
+        ChecklistStepId::ProxyListening => "1",
+        ChecklistStepId::RootCaTrusted => "",
+        ChecklistStepId::FirstHttp => "2",
+        ChecklistStepId::FirstHttps => "3",
+    };
 
     let badge = view()
         .w(px(18.0))
@@ -519,44 +510,19 @@ fn checklist_step_badge(
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .bg(
-            move || match checklist_step_status(&p_bg, index, ui_lang(langs)) {
-                StepStatus::Done => status_ok_bg(),
-                StepStatus::Info => accent_blue_soft(),
-                StepStatus::ActionRequired => status_warn_bg(),
-                StepStatus::Waiting => bg_control(),
-            },
-        )
-        .child(
-            when(
-                move || checklist_step_status(&p_done, index, ui_lang(langs)) == StepStatus::Done,
-                move || glyph_px(11.0, || Glyph::Check, || color(status_ok_fg())),
-            )
-            .otherwise(move || {
-                let p_i = p_info.clone();
-                let p_w = p_warn.clone();
-                when(
-                    move || checklist_step_status(&p_i, index, ui_lang(langs)) == StepStatus::Info,
-                    move || glyph_px(11.0, || Glyph::Info, || color(accent_blue_text())),
-                )
-                .otherwise(move || {
-                    let p_w2 = p_w.clone();
-                    when(
-                        move || {
-                            checklist_step_status(&p_w2, index, ui_lang(langs))
-                                == StepStatus::ActionRequired
-                        },
-                        move || glyph_px(11.0, || Glyph::Alert, || color(status_warn_fg())),
-                    )
-                    .otherwise(move || {
-                        mono(num_label)
-                            .text_size(px(TEXT_XS))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg_muted())
-                    })
-                })
-            }),
-        );
+        .bg(move || step_badge_visual(steps.with(|s| s[index].status)).0)
+        .child(dynamic(move || {
+            match step_badge_visual(steps.with(|s| s[index].status)).1 {
+                Some((glyph, fg)) => {
+                    glyph_px(11.0, move || glyph, move || color(fg)).into_element()
+                }
+                None => mono(num_label)
+                    .text_size(px(TEXT_XS))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(fg_muted())
+                    .into_element(),
+            }
+        }));
 
     if step_id == ChecklistStepId::RootCaTrusted {
         badge.tooltip(label_tip(
@@ -569,8 +535,7 @@ fn checklist_step_badge(
 }
 
 fn step_proxy_actions(props: &OnboardingProps) -> impl IntoElement {
-    let running = props.running;
-    let controls = props.controls.clone();
+    let (running, controls) = (props.running, props.controls.clone());
     when(
         move || !running.get(),
         move || {
@@ -588,16 +553,26 @@ fn step_proxy_actions(props: &OnboardingProps) -> impl IntoElement {
     )
 }
 
+fn mobile_qr_chip(props: &OnboardingProps) -> impl IntoElement {
+    let (ctrl, running, pending_qr, qr_open) = (
+        props.controls.clone(),
+        props.running,
+        props.pending_qr,
+        props.qr_open,
+    );
+    checklist_action_chip(tr("手机扫码", "Mobile QR"), false, move || {
+        trigger_mobile_qr(&ctrl, running, pending_qr, qr_open);
+    })
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn step_ca_actions(props: &OnboardingProps) -> impl IntoElement {
-    let ca_ui = props.ca_ui;
-    let controls = props.controls.clone();
-    let running = props.running;
-    let pending_qr = props.pending_qr;
-    let qr_open = props.qr_open;
-    let install_ca = props.install_ca.clone();
+    let (ca_ui, controls, install_ca) = (
+        props.ca_ui,
+        props.controls.clone(),
+        props.install_ca.clone(),
+    );
     let langs = ui_langs();
-    let qr_controls = controls.clone();
     let untrusted = move || ca_ui.status.get() != ca::CaStatus::Trusted;
 
     view()
@@ -613,12 +588,11 @@ fn step_ca_actions(props: &OnboardingProps) -> impl IntoElement {
                 let c = controls.clone();
                 checklist_action_chip(
                     move || -> SharedString {
-                        let lang = ui_lang(langs);
                         let tool = ca_ui
                             .detected_external
                             .with(|items| items.first().map(|i| i.tool_name.clone()))
                             .unwrap_or_default();
-                        match lang {
+                        match ui_lang(langs) {
                             Lang::Zh => format!("复用 {tool}").into(),
                             Lang::En => format!("Reuse {tool}").into(),
                         }
@@ -652,21 +626,11 @@ fn step_ca_actions(props: &OnboardingProps) -> impl IntoElement {
                 move || install_cb.as_ref()(),
             )
         }))
-        .child(checklist_action_chip(
-            tr("手机扫码", "Mobile QR"),
-            false,
-            move || {
-                trigger_mobile_qr(&qr_controls, running, pending_qr, qr_open);
-            },
-        ))
+        .child(mobile_qr_chip(props))
 }
 
 #[cfg(target_arch = "wasm32")]
 fn step_ca_actions(props: &OnboardingProps) -> impl IntoElement {
-    let controls = props.controls.clone();
-    let running = props.running;
-    let pending_qr = props.pending_qr;
-    let qr_open = props.qr_open;
     view()
         .w_full()
         .pt_1()
@@ -674,13 +638,7 @@ fn step_ca_actions(props: &OnboardingProps) -> impl IntoElement {
         .flex_wrap()
         .items_center()
         .gap_1p5()
-        .child(checklist_action_chip(
-            tr("手机扫码", "Mobile QR"),
-            false,
-            move || {
-                trigger_mobile_qr(&controls, running, pending_qr, qr_open);
-            },
-        ))
+        .child(mobile_qr_chip(props))
 }
 
 pub(crate) fn checklist_action_chip(
@@ -688,47 +646,7 @@ pub(crate) fn checklist_action_chip(
     accent: bool,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    nsh_base::button()
-        .on_press(on_press)
-        .h(px(ControlSize::Xs.height()))
-        .px_2()
-        .flex_row()
-        .items_center()
-        .rounded(px(RADIUS_SM))
-        .border_1()
-        .transition_colors()
-        .duration(MOTION_INSTANT_MS)
-        .ease_out()
-        .border_color(if accent {
-            accent_blue_border()
-        } else {
-            border_control()
-        })
-        .bg(if accent {
-            accent_blue_soft()
-        } else {
-            bg_control()
-        })
-        .hover(move |s| {
-            s.bg(if accent {
-                accent_blue_soft_hover()
-            } else {
-                bg_control_hover()
-            })
-        })
-        .active(|s| s.bg(bg_control_active()))
-        .focus_visible(apply_focus_ring)
-        .child(
-            text(label)
-                .number_of_lines(1)
-                .text_size(px(TEXT_XS))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if accent {
-                    accent_blue_text()
-                } else {
-                    fg_secondary()
-                }),
-        )
+    ui_chip_button(ControlSize::Xs, move || accent, label, on_press)
 }
 
 #[cfg(test)]

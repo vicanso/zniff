@@ -117,134 +117,45 @@ pub(crate) fn is_apple_platform() -> bool {
 }
 
 pub(crate) fn shortcuts_modal(open: Signal<bool>) -> impl IntoElement {
-    bind_escape_while(
+    ui_modal(
         move || open.get(),
-        nsh_core::keymap::When::Always,
+        tr_opt("键盘快捷键", "Keyboard Shortcuts"),
         move || open.set(false),
-    );
-    let dismiss = popover_dismiss_context();
-    effect(move || {
-        if open.get()
-            && let Some(d) = dismiss
-        {
-            d.dismiss();
-        }
-    });
-    when(
-        move || open.get(),
-        move || {
-            let apple = is_apple_platform();
-            let backdrop = ui_modal_backdrop(move || open.set(false));
-
-            let header = view()
-                .w_full()
-                .px_4()
-                .py_3()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .border_b_1()
-                .border_b_color(border_subtle())
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            text(tr("快捷键速查", "Keyboard Shortcuts"))
-                                .text_size(px(TEXT_LG))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(fg_primary()),
-                        )
-                        .child(keycap_badge(format_shortcut_badge("mod+/", apple))),
-                )
-                .child(ui_modal_close_button(move || open.set(false)));
-
-            let body = SHORTCUT_SECTIONS
-                .iter()
-                .fold(view().w_full().p_4().gap_4().flex_col(), |col, section| {
-                    col.child(shortcut_section_view(section, apple))
-                });
-
-            let footer = view()
-                .w_full()
-                .px_4()
-                .py_2p5()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .border_t_1()
-                .border_t_color(border_subtle())
-                .child(
-                    text(tr(
-                        "非输入状态下按 ? 随时呼出，Esc 关闭",
-                        "Press ? outside inputs anytime, Esc to close",
-                    ))
-                    .text_size(px(TEXT_XS))
-                    .text_color(fg_muted()),
-                )
-                .child(
-                    button()
-                        .h(px(ControlSize::Sm.height()))
-                        .px_3()
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(RADIUS_MD))
-                        .border_1()
-                        .border_color(accent_blue_border())
-                        .bg(accent_blue_soft())
-                        .hover(|s| s.bg(accent_blue_soft_hover()))
-                        .active(|s| s.bg(bg_control_active()))
-                        .transition_colors()
-                        .duration(MOTION_INSTANT_MS)
-                        .ease_out()
-                        .focus_visible(apply_focus_ring)
-                        .on_press(move |_: &()| open.set(false))
-                        .child(control_text(tr("关闭", "Close")).text_color(accent_blue_text())),
-                );
-
-            let card = ui_modal_card()
-                .w(move || px((window().width.0 - 32.0).clamp(320.0, 520.0)))
-                .max_h(move || px((window().height.0 - 64.0).max(240.0)))
-                .child(header)
-                .child(
-                    scroll()
-                        .w_full()
-                        .max_h(move || px((window().height.0 - 168.0).max(160.0)))
-                        .child(body),
-                )
-                .child(footer);
-
-            dialog()
-                .animation(nsh_core::ModalAnimation::None)
-                .close_on_escape(false)
-                .optional_label(tr_opt("键盘快捷键", "Keyboard Shortcuts"))
-                .on_cancel(move || open.set(false))
-                .child(
-                    overlay()
-                        .inset_0()
-                        .on_cancel(move || open.set(false))
-                        .child(
-                            view()
-                                .w_full()
-                                .h_full()
-                                .items_center()
-                                .justify_center()
-                                .child(backdrop)
-                                .child(card),
-                        ),
-                )
-        },
     )
+    .width(320.0, 520.0)
+    .header(move || {
+        let apple = is_apple_platform();
+        ui_modal_header(
+            tr("快捷键速查", "Keyboard Shortcuts"),
+            Some(keycap_badge(format_shortcut_badge("mod+/", apple)).into_element()),
+            move || open.set(false),
+        )
+        .into_element()
+    })
+    .footer(move || {
+        ui_modal_close_footer(
+            Some((
+                "非输入状态下按 ? 随时呼出，Esc 关闭",
+                "Press ? outside inputs anytime, Esc to close",
+            )),
+            "关闭",
+            "Close",
+            move || open.set(false),
+        )
+        .into_element()
+    })
+    .render(move || {
+        let apple = is_apple_platform();
+        SHORTCUT_SECTIONS
+            .iter()
+            .fold(view().w_full().p_4().gap_4().flex_col(), |col, section| {
+                col.child(shortcut_section_view(section, apple))
+            })
+            .into_element()
+    })
 }
 
 fn shortcut_section_view(section: &ShortcutSection, apple: bool) -> impl IntoElement {
-    let title = text(tr(section.title_zh, section.title_en))
-        .text_size(px(TEXT_XS))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(fg_muted());
-
     let rows = section
         .items
         .iter()
@@ -260,7 +171,6 @@ fn shortcut_section_view(section: &ShortcutSection, apple: bool) -> impl IntoEle
                     row.child(keycap_badge(format_shortcut_badge(spec, apple)))
                 },
             );
-
             col.child(
                 view()
                     .w_full()
@@ -282,12 +192,11 @@ fn shortcut_section_view(section: &ShortcutSection, apple: bool) -> impl IntoEle
                     .child(badges),
             )
         });
-
     view()
         .w_full()
         .gap_1p5()
         .flex_col()
-        .child(title)
+        .child(ui_group_label(tr(section.title_zh, section.title_en)))
         .child(rows)
 }
 

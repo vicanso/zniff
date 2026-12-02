@@ -3,56 +3,55 @@
 #[allow(unused_imports)]
 use super::*;
 
-use nsh_base::switch;
-
 use crate::script_spec::{ScriptEntry, ScriptInitStatus, ScriptRole};
+
+pub(super) fn xs_label_button(
+    variant: ButtonVariant,
+    label: impl IntoReactive<SharedString>,
+    a11y: (&'static str, &'static str),
+    text_col: AdaptiveColor,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    ui_button(variant, ControlSize::Xs)
+        .accessibility_label(tr_opt(a11y.0, a11y.1))
+        .on_press(on_press)
+        .child(compact_control_text(label, TEXT_XS).text_color(text_col))
+}
+
+pub(super) fn scripts_accent_button(
+    label: impl IntoReactive<SharedString>,
+    a11y: (&'static str, &'static str),
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    xs_label_button(
+        ButtonVariant::Secondary,
+        label,
+        a11y,
+        accent_blue_text(),
+        on_press,
+    )
+    .border_1()
+    .border_color(accent_blue_border())
+    .bg(accent_blue_soft())
+    .hover(|s| s.bg(accent_blue_soft_hover()))
+}
 
 fn init_status_badge(state: ScriptsUiState) -> impl IntoElement {
     let langs = ui_langs();
-    let label = move || -> SharedString {
-        let st = state.init_status.get();
-        let lang = ui_lang(langs);
-        if st.is_initialized() {
-            t(lang, "✓ 已初始化", "✓ Initialized").into()
-        } else if st.needs_dts_sync() {
-            t(lang, "类型需更新", "Types outdated").into()
-        } else {
-            t(lang, "未初始化", "Not initialized").into()
-        }
-    };
-    let bg_fn = move || {
+    let classify = move || {
         let st = state.init_status.get();
         if st.is_initialized() {
-            status_ok_bg()
+            (BadgeTone::Ok, "✓ 已初始化", "✓ Initialized")
         } else if st.needs_dts_sync() {
-            status_warn_bg()
+            (BadgeTone::Warn, "类型需更新", "Types outdated")
         } else {
-            bg_control()
+            (BadgeTone::Neutral, "未初始化", "Not initialized")
         }
     };
-    let fg_fn = move || {
-        let st = state.init_status.get();
-        if st.is_initialized() {
-            status_ok_fg()
-        } else if st.needs_dts_sync() {
-            status_warn_fg()
-        } else {
-            fg_secondary()
-        }
-    };
-    view()
-        .px_2()
-        .py(px(2.0))
-        .flex_shrink_0()
-        .rounded(px(RADIUS_SM))
-        .bg(bg_fn)
-        .child(
-            text(label)
-                .number_of_lines(1)
-                .text_size(px(TEXT_XS))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(fg_fn),
-        )
+    ui_tone_badge(
+        move || SharedString::from(t(ui_lang(langs), classify().1, classify().2)),
+        move || classify().0,
+    )
 }
 
 fn dir_action_row(state: ScriptsUiState, controls: Arc<Controls>) -> impl IntoElement {
@@ -60,14 +59,14 @@ fn dir_action_row(state: ScriptsUiState, controls: Arc<Controls>) -> impl IntoEl
     let init_controls = controls.clone();
     let init_label = move || -> SharedString {
         let st = state.init_status.get();
-        let lang = ui_lang(langs);
-        if !st.dir_exists || !st.dts_exists {
-            t(lang, "初始化目录", "Init dir").into()
+        let (zh, en) = if !st.dir_exists || !st.dts_exists {
+            ("初始化目录", "Init dir")
         } else if !st.dts_up_to_date {
-            t(lang, "更新类型", "Update types").into()
+            ("更新类型", "Update types")
         } else {
-            t(lang, "同步类型", "Sync types").into()
-        }
+            ("同步类型", "Sync types")
+        };
+        t(ui_lang(langs), zh, en).into()
     };
     let row = view()
         .w_full()
@@ -75,63 +74,45 @@ fn dir_action_row(state: ScriptsUiState, controls: Arc<Controls>) -> impl IntoEl
         .flex_wrap()
         .items_center()
         .gap_1p5()
-        .child(
-            ui_button(ButtonVariant::Outline, ControlSize::Xs)
-                .accessibility_label(tr_opt(
-                    "初始化或同步脚本类型声明",
-                    "Initialize or sync script types",
-                ))
-                .on_press(move || initialize_scripts_dir_action(state, init_controls.clone()))
-                .child(compact_control_text(init_label, TEXT_XS).text_color(fg_primary())),
-        );
+        .child(xs_label_button(
+            ButtonVariant::Outline,
+            init_label,
+            (
+                "初始化或同步脚本类型声明",
+                "Initialize or sync script types",
+            ),
+            fg_primary(),
+            move || initialize_scripts_dir_action(state, init_controls.clone()),
+        ));
     let row = desktop_child!(
         row,
-        ui_button(ButtonVariant::Ghost, ControlSize::Xs)
-            .accessibility_label(tr_opt("打开脚本目录", "Open scripts folder"))
-            .on_press(move || {
+        xs_label_button(
+            ButtonVariant::Ghost,
+            tr("打开目录", "Open folder"),
+            ("打开脚本目录", "Open scripts folder"),
+            fg_secondary(),
+            move || {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     let dir = crate::script_store::scripts_dir(controls.hub.ca.dir());
                     let _ = std::fs::create_dir_all(&dir);
                     open_scripts_folder(dir);
                 }
-            })
-            .child(
-                compact_control_text(tr("打开目录", "Open folder"), TEXT_XS)
-                    .text_color(fg_secondary())
-            )
+            },
+        )
     );
-    row.child(
-        ui_button(ButtonVariant::Ghost, ControlSize::Xs)
-            .accessibility_label(tr_opt("复制脚本目录路径", "Copy scripts path"))
-            .on_press(move || trigger_copy_scripts_dir(state))
-            .child(
-                compact_control_text(
-                    move || -> SharedString {
-                        let lang = ui_lang(langs);
-                        if state.copy_path_done.get() {
-                            t(lang, "✓ 已复制", "✓ Copied").into()
-                        } else {
-                            t(lang, "复制路径", "Copy path").into()
-                        }
-                    },
-                    TEXT_XS,
-                )
-                .text_color(move || {
-                    if state.copy_path_done.get() {
-                        status_ok_fg()
-                    } else {
-                        fg_secondary()
-                    }
-                }),
-            ),
-    )
+    row.child(ui_copy_button(
+        ControlSize::Xs,
+        ButtonVariant::Ghost,
+        state.copy_path_done,
+        "复制路径",
+        "Copy path",
+        move || trigger_copy_scripts_dir(state),
+    ))
 }
 
-fn scripts_dir_header(state: ScriptsUiState, controls: Arc<Controls>) -> impl IntoElement {
-    let langs = ui_langs();
-    let refresh_controls = controls.clone();
-    let top_row = view()
+fn scripts_dir_top_row(state: ScriptsUiState, controls: Arc<Controls>) -> impl IntoElement {
+    view()
         .w_full()
         .flex_row()
         .items_center()
@@ -143,73 +124,55 @@ fn scripts_dir_header(state: ScriptsUiState, controls: Arc<Controls>) -> impl In
                 .items_center()
                 .gap_1p5()
                 .child(glyph_px(13.0, || Glyph::Code, || color(accent_blue_text())))
-                .child(
-                    text(tr("脚本", "Scripts"))
-                        .text_size(px(TEXT_MD))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(fg_primary()),
-                ),
+                .child(ui_section_header(tr("脚本", "Scripts"))),
         )
         .child(
             view()
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .child(
-                    ui_button(ButtonVariant::Ghost, ControlSize::Xs)
-                        .accessibility_label(tr_opt("刷新脚本列表", "Refresh scripts"))
-                        .on_press(move || refresh_scripts_state(state, &refresh_controls))
-                        .child(
-                            compact_control_text(tr("刷新", "Reload"), TEXT_XS)
-                                .text_color(fg_secondary()),
-                        ),
-                )
-                .child(
-                    ui_button(ButtonVariant::Secondary, ControlSize::Xs)
-                        .accessibility_label(tr_opt("新建脚本", "New script"))
-                        .border_color(accent_blue_border())
-                        .bg(accent_blue_soft())
-                        .hover(|s| s.bg(accent_blue_soft_hover()))
-                        .on_press(move || {
-                            transition_script_selection(
-                                state,
-                                ScriptSelection::NewDraft,
-                                SelectionMode::ForceReload,
-                            );
-                        })
-                        .child(
-                            compact_control_text(tr("+ 新建脚本", "+ New Script"), TEXT_XS)
-                                .text_color(accent_blue_text()),
-                        ),
-                ),
-        );
+                .child(xs_label_button(
+                    ButtonVariant::Ghost,
+                    tr("刷新", "Reload"),
+                    ("刷新脚本列表", "Refresh scripts"),
+                    fg_secondary(),
+                    move || refresh_scripts_state(state, &controls),
+                ))
+                .child(scripts_accent_button(
+                    tr("+ 新建脚本", "+ New Script"),
+                    ("新建脚本", "New script"),
+                    move || {
+                        transition_script_selection(
+                            state,
+                            ScriptSelection::NewDraft,
+                            SelectionMode::ForceReload,
+                        );
+                    },
+                )),
+        )
+}
 
+fn scripts_dir_header(state: ScriptsUiState, controls: Arc<Controls>) -> impl IntoElement {
+    let langs = ui_langs();
     let status_row = view()
         .w_full()
         .flex_row()
         .items_center()
-        .justify_between()
-        .gap_2()
+        .gap_1p5()
+        .child(init_status_badge(state))
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .child(init_status_badge(state))
-                .child(
-                    text(move || -> SharedString {
-                        let count = state
-                            .init_status
-                            .with(|s: &ScriptInitStatus| s.script_count);
-                        match ui_lang(langs) {
-                            Lang::Zh => format!("{count} 个脚本").into(),
-                            Lang::En => format!("{count} scripts").into(),
-                        }
-                    })
-                    .tabular_nums()
-                    .text_size(px(TEXT_XS))
-                    .text_color(fg_muted()),
-                ),
+            text(move || -> SharedString {
+                let n = state
+                    .init_status
+                    .with(|s: &ScriptInitStatus| s.script_count);
+                match ui_lang(langs) {
+                    Lang::Zh => format!("{n} 个脚本").into(),
+                    Lang::En => format!("{n} scripts").into(),
+                }
+            })
+            .tabular_nums()
+            .text_size(px(TEXT_XS))
+            .text_color(fg_muted()),
         );
 
     view()
@@ -219,7 +182,7 @@ fn scripts_dir_header(state: ScriptsUiState, controls: Arc<Controls>) -> impl In
         .border_b_1()
         .border_b_color(border_subtle())
         .flex_col()
-        .child(top_row)
+        .child(scripts_dir_top_row(state, controls.clone()))
         .child(status_row)
         .child(
             mono(move || SharedString::from(state.init_status.with(|s| s.dir_path.clone())))
@@ -235,88 +198,32 @@ fn legacy_hooks_banner(state: ScriptsUiState) -> impl IntoElement {
     when(
         move || state.init_status.with(|s| s.legacy_hooks_present),
         move || {
-            view()
-                .w_full()
-                .px_3()
-                .py_2()
-                .gap_0p5()
-                .border_b_1()
-                .border_b_color(border_subtle())
-                .bg(status_warn_bg())
-                .flex_col()
-                .child(
-                    text(tr(
+            ui_banner(
+                BadgeTone::Warn,
+                ui_banner_text(
+                    BadgeTone::Warn,
+                    tr(
                         "检测到旧版 hooks/ 目录（已忽略）",
                         "Legacy hooks/ directory detected (ignored)",
-                    ))
-                    .text_size(px(TEXT_XS))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(status_warn_fg()),
+                    ),
                 )
-                .child(
-                    text(tr(
-                        "现已统一使用 scripts/ 与源码内 export const meta；请迁移旧脚本至 scripts/。",
-                        "Scripts now live in scripts/ with export const meta; migrate legacy files when ready.",
-                    ))
-                    .text_size(px(TEXT_XS))
-                    .text_color(fg_secondary()),
-                )
+                .font_weight(FontWeight::SEMIBOLD),
+            )
+            .gap_0p5()
+            .rounded_none()
+            .border(px(0.0))
+            .border_b_1()
+            .border_b_color(border_subtle())
+            .child(
+                text(tr(
+                    "现已统一使用 scripts/ 与源码内 export const meta；请迁移旧脚本至 scripts/。",
+                    "Scripts now live in scripts/ with export const meta; migrate legacy files when ready.",
+                ))
+                .text_size(px(TEXT_XS))
+                .text_color(fg_secondary()),
+            )
         },
     )
-}
-
-fn script_enabled_switch(
-    checked: impl Fn() -> bool + 'static,
-    script_id: String,
-    on_toggle: impl Fn(bool) + 'static,
-) -> impl IntoElement {
-    let a11y_id = script_id.clone();
-    let langs = ui_langs();
-    switch()
-        .flex_shrink_0()
-        .p_0p5()
-        .rounded_full()
-        .focus_visible(apply_focus_ring)
-        .accessibility_label(move || -> Option<SharedString> {
-            let label = match ui_lang(langs) {
-                Lang::Zh => format!("启用脚本 @{a11y_id}"),
-                Lang::En => format!("Enable script @{a11y_id}"),
-            };
-            Some(label.into())
-        })
-        .checked(checked)
-        .on_change(move |next: &bool| on_toggle(*next))
-        .track_style(|s| {
-            s.w(px(28.0))
-                .h(px(16.0))
-                .p(px(2.0))
-                .flex_row()
-                .items_center()
-                .rounded_full()
-                .bg(switch_track_off())
-                .checked(|c| c.bg(accent_blue()))
-                .transition_colors()
-                .duration(move || motion_ms(MOTION_INSTANT_MS))
-                .ease_bezier(0.22, 1.0, 0.36, 1.0)
-        })
-        .thumb_style(|s| {
-            s.w(px(12.0))
-                .h(px(12.0))
-                .rounded_full()
-                .bg(switch_thumb())
-                .checked(|c| c.translate_x(px(12.0)))
-                .transition_transform()
-                .duration(move || motion_ms(MOTION_INSTANT_MS))
-                .ease_bezier(0.22, 1.0, 0.36, 1.0)
-        })
-}
-
-fn role_badge_tone(role: ScriptRole) -> BadgeTone {
-    match role {
-        ScriptRole::Interceptor => BadgeTone::Accent,
-        ScriptRole::Inspector => BadgeTone::Ok,
-        ScriptRole::Action => BadgeTone::Warn,
-    }
 }
 
 fn script_row_badges(
@@ -325,13 +232,6 @@ fn script_row_badges(
     entry: &ScriptEntry,
 ) -> impl IntoElement {
     let disabled_id = entry.id.clone();
-    let is_disabled = move || {
-        !state.scripts.with(|list| {
-            list.iter()
-                .find(|item| item.id.eq_ignore_ascii_case(&disabled_id))
-                .is_some_and(|item| item.enabled)
-        })
-    };
     let mut row = view()
         .w_full()
         .flex_row()
@@ -348,68 +248,48 @@ fn script_row_badges(
     } else {
         for &role in &entry.roles {
             let (zh, en) = script_role_label(role);
-            let badge = ui_badge(tr(zh, en), role_badge_tone(role));
-            let badge = if role == ScriptRole::Interceptor {
+            let mut badge = ui_badge(tr(zh, en), role_badge_tone(role));
+            if role == ScriptRole::Interceptor {
                 let row_id = entry.id.clone();
-                badge.bg(move || {
-                    let selected = matches!(
-                        state.selected.get(),
-                        ScriptSelection::Existing(ref cur) if cur.eq_ignore_ascii_case(&row_id)
-                    );
-                    if selected {
+                badge = badge.bg(move || {
+                    if is_selected_existing(state, &row_id) {
                         accent_blue_soft_hover()
                     } else {
                         accent_blue_soft()
                     }
-                })
-            } else {
-                badge
-            };
+                });
+            }
             row = row.child(badge);
         }
     }
-    row = row.child(when(is_disabled, move || {
-        ui_badge(tr("已停用", "Disabled"), BadgeTone::Neutral)
-    }));
+    row = row.child(when(
+        move || !is_script_enabled(state, &disabled_id),
+        move || ui_badge(tr("已停用", "Disabled"), BadgeTone::Neutral),
+    ));
     if entry.circuit_tripped {
         let reset_file = entry.file_name.clone();
         row = row
             .child(ui_badge(tr("已熔断", "Circuit tripped"), BadgeTone::Err))
             .child(
-                ui_button(ButtonVariant::Ghost, ControlSize::Xs)
-                    .h(px(18.0))
-                    .px_1p5()
-                    .accessibility_label(tr_opt("重置熔断", "Reset circuit"))
-                    .on_press(move || {
+                xs_label_button(
+                    ButtonVariant::Ghost,
+                    tr("重置", "Reset"),
+                    ("重置熔断", "Reset circuit"),
+                    status_err_fg(),
+                    move || {
                         reset_script_circuit_action(state, controls.clone(), reset_file.clone());
-                    })
-                    .child(
-                        compact_control_text(tr("重置", "Reset"), TEXT_XS)
-                            .text_color(status_err_fg()),
-                    ),
+                    },
+                )
+                .h(px(18.0))
+                .px_1p5(),
             );
     }
     row
 }
 
-fn script_row_header(
-    state: ScriptsUiState,
-    controls: Arc<Controls>,
-    entry: &ScriptEntry,
-    is_sel_title: impl Fn() -> bool + 'static,
-) -> impl IntoElement {
+fn script_row_title_button(state: ScriptsUiState, entry: &ScriptEntry) -> impl IntoElement {
     let id = entry.id.clone();
-    let id_for_dirty = id.clone();
-    let id_for_enabled = id.clone();
-    let select_id = id.clone();
-    let toggle_id = id.clone();
-    let is_enabled = move || {
-        state.scripts.with(|list| {
-            list.iter()
-                .find(|item| item.id.eq_ignore_ascii_case(&id_for_enabled))
-                .is_some_and(|item| item.enabled)
-        })
-    };
+    let (id_sel, id_dirty, select_id) = (id.clone(), id.clone(), id.clone());
     let display_name = entry
         .meta
         .name
@@ -418,102 +298,93 @@ fn script_row_header(
         .filter(|s| !s.is_empty())
         .unwrap_or(&entry.id)
         .to_string();
-    let is_row_dirty = move || {
-        matches!(
-            state.selected.get(),
-            ScriptSelection::Existing(ref cur) if cur.eq_ignore_ascii_case(&id_for_dirty)
-        ) && is_draft_dirty_tracked(state)
-    };
+    button()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .rounded(px(RADIUS_SM))
+        .focus_visible(apply_focus_ring)
+        .on_press(move |_: &()| {
+            transition_script_selection(
+                state,
+                ScriptSelection::Existing(select_id.clone()),
+                SelectionMode::KeepDirtySame,
+            );
+        })
+        .child(
+            text(display_name)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .number_of_lines(1)
+                .text_overflow(EllipsizeMode::Tail)
+                .text_size(px(TEXT_SM))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || {
+                    if is_selected_existing(state, &id_sel) {
+                        accent_blue_text()
+                    } else {
+                        fg_primary()
+                    }
+                }),
+        )
+        .child(
+            mono(format!("@{id}"))
+                .number_of_lines(1)
+                .text_size(px(TEXT_XS))
+                .text_color(fg_muted()),
+        )
+        .child(when(
+            move || is_selected_existing(state, &id_dirty) && is_draft_dirty_tracked(state),
+            move || ui_status_dot(status_warn_fg),
+        ))
+}
 
+fn script_row_header(
+    state: ScriptsUiState,
+    controls: Arc<Controls>,
+    entry: &ScriptEntry,
+) -> impl IntoElement {
+    let (id_enabled, toggle_id, a11y_id) = (entry.id.clone(), entry.id.clone(), entry.id.clone());
+    let langs = ui_langs();
     view()
         .w_full()
         .flex_row()
         .items_center()
         .justify_between()
         .gap_2()
+        .child(script_row_title_button(state, entry))
         .child(
-            button()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex_col()
-                .items_start()
-                .gap_0p5()
-                .rounded(px(RADIUS_SM))
-                .focus_visible(apply_focus_ring)
-                .on_press(move |_: &()| {
-                    transition_script_selection(
-                        state,
-                        ScriptSelection::Existing(select_id.clone()),
-                        SelectionMode::KeepDirtySame,
-                    );
-                })
-                .child(
-                    view()
-                        .w_full()
-                        .flex_row()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            text(display_name)
-                                .flex_shrink(1.0)
-                                .min_w(px(0.0))
-                                .number_of_lines(1)
-                                .text_overflow(EllipsizeMode::Tail)
-                                .text_size(px(TEXT_SM))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || {
-                                    if is_sel_title() {
-                                        accent_blue_text()
-                                    } else {
-                                        fg_primary()
-                                    }
-                                }),
-                        )
-                        .child(
-                            mono(format!("@{id}"))
-                                .number_of_lines(1)
-                                .text_size(px(TEXT_XS))
-                                .text_color(fg_muted()),
-                        )
-                        .child(when(is_row_dirty, move || {
-                            view()
-                                .w(px(6.0))
-                                .h(px(6.0))
-                                .rounded_full()
-                                .bg(status_warn_fg())
-                        })),
-                ),
+            ui_compact_switch(
+                move || is_script_enabled(state, &id_enabled),
+                || None,
+                move |next| {
+                    toggle_script_enabled_action(state, controls.clone(), toggle_id.clone(), next);
+                },
+            )
+            .accessibility_label(move || -> Option<SharedString> {
+                let prefix = t(ui_lang(langs), "启用脚本 @", "Enable script @");
+                Some(format!("{prefix}{a11y_id}").into())
+            }),
         )
-        .child(script_enabled_switch(
-            is_enabled,
-            toggle_id.clone(),
-            move |next| {
-                toggle_script_enabled_action(state, controls.clone(), toggle_id.clone(), next);
-            },
-        ))
+}
+
+fn preview_line(t: Text, col: AdaptiveColor) -> AnyElement {
+    t.number_of_lines(1)
+        .text_overflow(EllipsizeMode::Tail)
+        .text_size(px(TEXT_XS))
+        .text_color(col)
+        .into_element()
 }
 
 fn script_row_preview_line(entry: &ScriptEntry) -> AnyElement {
     if let Some(ref err) = entry.meta_error {
-        text(err.clone())
-            .number_of_lines(1)
-            .text_overflow(EllipsizeMode::Tail)
-            .text_size(px(TEXT_XS))
-            .text_color(status_err_fg())
-            .into_element()
+        preview_line(text(err.clone()), status_err_fg())
     } else if !entry.meta.match_patterns.is_empty() {
-        mono(entry.meta.match_patterns.join(", "))
-            .number_of_lines(1)
-            .text_overflow(EllipsizeMode::Tail)
-            .text_size(px(TEXT_XS))
-            .text_color(fg_secondary())
-            .into_element()
+        preview_line(mono(entry.meta.match_patterns.join(", ")), fg_secondary())
     } else {
-        text(tr("未声明 meta.match", "No meta.match"))
-            .number_of_lines(1)
-            .text_size(px(TEXT_XS))
-            .text_color(fg_muted())
-            .into_element()
+        preview_line(text(tr("未声明 meta.match", "No meta.match")), fg_muted())
     }
 }
 
@@ -522,45 +393,28 @@ fn script_list_row(
     controls: Arc<Controls>,
     entry: ScriptEntry,
 ) -> impl IntoElement {
-    let id_for_sel = entry.id.clone();
-    let is_selected = move || {
-        matches!(
-            state.selected.get(),
-            ScriptSelection::Existing(ref cur) if cur.eq_ignore_ascii_case(&id_for_sel)
-        )
-    };
-    let is_sel_title = is_selected.clone();
-    let is_sel_border = is_selected.clone();
-    let is_sel_bg = is_selected;
-
-    let header = script_row_header(state, controls.clone(), &entry, is_sel_title);
-    let badges = script_row_badges(state, controls, &entry);
-    let preview_line = script_row_preview_line(&entry);
-
-    view()
-        .w_full()
+    let (border_id, bg_id) = (entry.id.clone(), entry.id.clone());
+    ui_card()
         .p_2p5()
         .gap_1p5()
         .rounded(px(RADIUS_MD))
-        .border_1()
         .border_color(move || {
-            if is_sel_border() {
+            if is_selected_existing(state, &border_id) {
                 accent_blue_border()
             } else {
                 border_subtle()
             }
         })
         .bg(move || {
-            if is_sel_bg() {
+            if is_selected_existing(state, &bg_id) {
                 accent_blue_soft()
             } else {
                 bg_card()
             }
         })
-        .flex_col()
-        .child(header)
-        .child(badges)
-        .child(preview_line)
+        .child(script_row_header(state, controls.clone(), &entry))
+        .child(script_row_badges(state, controls, &entry))
+        .child(script_row_preview_line(&entry))
 }
 
 pub(crate) fn scripts_list_pane(
@@ -587,15 +441,10 @@ pub(crate) fn scripts_list_pane(
                         .child(when(
                             move || state.scripts.with(Vec::is_empty),
                             move || {
-                                view()
-                                    .w_full()
+                                ui_card()
                                     .p_4()
-                                    .rounded(px(RADIUS_MD))
-                                    .border_1()
-                                    .border_color(border_subtle())
-                                    .bg(bg_card())
                                     .gap_1()
-                                    .flex_col()
+                                    .rounded(px(RADIUS_MD))
                                     .child(
                                         text(tr("暂无脚本", "No scripts yet"))
                                             .text_size(px(TEXT_SM))
@@ -614,17 +463,17 @@ pub(crate) fn scripts_list_pane(
                         ))
                         .child(each(
                             move || state.scripts.get(),
-                            |entry| {
+                            |e| {
                                 (
-                                    entry.id.clone(),
-                                    entry.file_name.clone(),
-                                    entry.has_file,
-                                    entry.circuit_tripped,
-                                    entry.roles.clone(),
-                                    entry.meta.name.clone(),
-                                    entry.meta.match_patterns.clone(),
-                                    entry.meta.timeout_ms,
-                                    entry.meta_error.clone(),
+                                    e.id.clone(),
+                                    e.file_name.clone(),
+                                    e.has_file,
+                                    e.circuit_tripped,
+                                    e.roles.clone(),
+                                    e.meta.name.clone(),
+                                    e.meta.match_patterns.clone(),
+                                    e.meta.timeout_ms,
+                                    e.meta_error.clone(),
                                 )
                             },
                             move |item, _| {
@@ -649,79 +498,48 @@ pub(crate) fn toolbar_scripts_button(
 ) -> impl IntoElement {
     let scripts_ui = use_context::<ScriptsUiState>();
     let open = profiles.scripts_open;
-    let is_tinted = move || open.get();
-    let check_controls = controls.clone();
-    let text_controls = controls.clone();
-    let click_controls = controls;
-    view()
-        .window_drag(false)
-        .flex_shrink_0()
-        .tooltip(label_tip(
-            "管理 TSX 脚本（改包器 / 解析器 / 动作）",
-            "Manage TSX Scripts",
-        ))
-        .child(
-            ui_button(ButtonVariant::Ghost, ControlSize::Sm)
-                .h(px(CONTROL_H))
-                .px_2()
-                .gap_1()
-                .border_1()
-                .border_color(move || {
-                    if is_tinted() {
-                        accent_blue_border()
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .bg(move || {
-                    if is_tinted() {
-                        accent_blue_soft()
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .accessibility_label(tr_opt("脚本", "Scripts"))
-                .on_press(move || {
-                    open_scripts_window(profiles, scripts_ui, &click_controls);
-                })
-                .child(glyph_px(
-                    ControlSize::Sm.icon_size(),
-                    || Glyph::Code,
-                    move || {
-                        color(if is_tinted() {
-                            accent_blue_text()
-                        } else {
-                            fg_secondary()
-                        })
-                    },
-                ))
-                .child(when(
-                    move || window().width.0 >= 860.0,
-                    move || {
-                        control_text(tr("脚本", "Scripts")).text_color(move || {
-                            if is_tinted() {
-                                accent_blue_text()
-                            } else {
-                                fg_primary()
-                            }
-                        })
-                    },
-                ))
-                .child(when(
-                    move || scripts_badge_count(scripts_ui, &check_controls) > 0,
-                    move || {
-                        let text_controls = text_controls.clone();
-                        mono(move || scripts_badge_count(scripts_ui, &text_controls).to_string())
-                            .tabular_nums()
-                            .text_size(px(TEXT_XS))
-                            .text_color(move || {
-                                if is_tinted() {
-                                    accent_blue_text()
-                                } else {
-                                    fg_muted()
-                                }
-                            })
-                    },
-                )),
-        )
+    let tint = move |rest: AdaptiveColor| {
+        if open.get() { accent_blue_text() } else { rest }
+    };
+    let (check_controls, text_controls, click_controls) =
+        (controls.clone(), controls.clone(), controls);
+    no_drag(
+        view()
+            .tooltip(label_tip(
+                "管理 TSX 脚本（改包器 / 解析器 / 动作）",
+                "Manage TSX Scripts",
+            ))
+            .child(
+                ui_toggle_button(ControlSize::Sm, move || open.get())
+                    .h(px(CONTROL_H))
+                    .px_2()
+                    .gap_1()
+                    .accessibility_label(tr_opt("脚本", "Scripts"))
+                    .on_press(move || {
+                        open_scripts_window(profiles, scripts_ui, &click_controls);
+                    })
+                    .child(glyph_px(
+                        ControlSize::Sm.icon_size(),
+                        || Glyph::Code,
+                        move || color(tint(fg_secondary())),
+                    ))
+                    .child(when(
+                        move || window().width.0 >= 860.0,
+                        move || {
+                            control_text(tr("脚本", "Scripts"))
+                                .text_color(move || tint(fg_primary()))
+                        },
+                    ))
+                    .child(when(
+                        move || scripts_badge_count(scripts_ui, &check_controls) > 0,
+                        move || {
+                            let tc = text_controls.clone();
+                            mono(move || scripts_badge_count(scripts_ui, &tc).to_string())
+                                .tabular_nums()
+                                .text_size(px(TEXT_XS))
+                                .text_color(move || tint(fg_muted()))
+                        },
+                    )),
+            ),
+    )
 }
