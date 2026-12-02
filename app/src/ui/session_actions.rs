@@ -10,11 +10,9 @@ pub(crate) fn clear_captured_session(controls: &Controls) -> bool {
     crate::script_worker::clear_script_caches();
     let cleared = controls.hub.clear_session_with_undo();
     clear_pending_replay_diff(controls);
-    controls
-        .session_tabs
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .clear_baseline_for_tab(LIVE_TAB_ID);
+    lock_with(&controls.session_tabs, |tabs| {
+        tabs.clear_baseline_for_tab(LIVE_TAB_ID);
+    });
     if cleared > 0 {
         set_status(controls, StatusMsg::ClearedFlows { count: cleared });
     } else {
@@ -75,11 +73,9 @@ pub(crate) fn clear_unpinned_captured(
             .hub
             .with_session(|session| session.get(id).is_none())
     {
-        controls
-            .session_tabs
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clear_baseline_for_tab(LIVE_TAB_ID);
+        lock_with(&controls.session_tabs, |tabs| {
+            tabs.clear_baseline_for_tab(LIVE_TAB_ID);
+        });
         baseline.set(None);
     }
     if seq_builder.open.get() {
@@ -166,28 +162,20 @@ pub(crate) fn step_selected(
 }
 
 pub(crate) fn queue_pending_replay_diff(controls: &Controls, source_id: u64, replayed_id: u64) {
-    if source_id == replayed_id {
-        return;
+    if source_id != replayed_id {
+        lock_set(
+            &controls.pending_replay_diff,
+            Some((source_id, replayed_id)),
+        );
     }
-    *controls
-        .pending_replay_diff
-        .lock()
-        .unwrap_or_else(|err| err.into_inner()) = Some((source_id, replayed_id));
 }
 
 pub(crate) fn clear_pending_replay_diff(controls: &Controls) {
-    *controls
-        .pending_replay_diff
-        .lock()
-        .unwrap_or_else(|err| err.into_inner()) = None;
+    lock_set(&controls.pending_replay_diff, None);
 }
 
 pub(crate) fn take_pending_replay_diff(controls: &Controls) -> Option<(u64, u64)> {
-    controls
-        .pending_replay_diff
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .take()
+    lock_with(&controls.pending_replay_diff, Option::take)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -352,27 +340,17 @@ fn matched_hydrated_flows(controls: &Controls, filter: &str) -> Vec<session::Flo
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn spawn_export_save(
+fn save_exported_bytes(
     controls: Arc<Controls>,
-    dialog: nsh_core::file_dialog::SaveDialog,
+    file_name: String,
+    filter_name: &str,
+    exts: &[&str],
     bytes: Vec<u8>,
 ) {
-    spawn_detached(async move {
-        match pick_save_path_after_paint(dialog).await {
-            DialogOutcome::Picked(path) => {
-                if let Err(err) = write_export_file(&path, &bytes) {
-                    set_status(&controls, StatusMsg::ExportFailed(err.to_string()));
-                    return;
-                }
-                let text = path.display().to_string();
-                set_clipboard(text.clone());
-                set_status(&controls, StatusMsg::Exported(text));
-            }
-            DialogOutcome::Cancelled => set_status(&controls, StatusMsg::ExportCancelled),
-            DialogOutcome::Busy => {}
-            DialogOutcome::Failed(err) => set_status(&controls, StatusMsg::ExportFailed(err)),
-        }
-    });
+    let dialog = save_dialog_with_default_dir().file_name(file_name).filter(
+        nsh_core::file_dialog::FileFilter::new(filter_name, exts.iter().copied()),
+    );
+    spawn_save_bytes_dialog(controls, dialog, bytes, true);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -394,10 +372,13 @@ pub(crate) fn export_har_file(controls: Arc<Controls>, filter: &str) {
         }
     };
     let secs = unix_secs_now();
-    let dialog = save_dialog_with_default_dir()
-        .file_name(format!("zniff-{secs}.har"))
-        .filter(nsh_core::file_dialog::FileFilter::new("HAR", ["har"]));
-    spawn_export_save(controls, dialog, bytes);
+    save_exported_bytes(
+        controls,
+        format!("zniff-{secs}.har"),
+        "HAR",
+        &["har"],
+        bytes,
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -409,48 +390,37 @@ pub(crate) fn export_diagnostics_file(controls: Arc<Controls>) {
         ca::CaStatus::InstalledUntrusted => "installed_untrusted",
         ca::CaStatus::NotInstalled => "not_installed",
     };
-    let active_external_ca = lock_active_external_ca(&controls).map(|ext| ext.tool_name);
-    let detected_external_cas = lock_external_cas(&controls)
-        .into_iter()
-        .map(|ext| ext.tool_name)
-        .collect();
-    let capturing = *controls
-        .running
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
-    let listen_addr = lock_string(&controls.listen);
-    let use_system_proxy = lock_bool(&controls.use_system_proxy);
-    let config_load_error = current_config_error(&controls);
-
     let bundle = controls.hub.with_session(|session| {
         crate::diagnostics::build_diagnostics_bundle(crate::diagnostics::DiagnosticsInput {
             generated_at_unix_secs: secs,
             dev_mode: config::is_dev_mode(),
-            capturing,
-            listen_addr,
-            use_system_proxy,
-            config_load_error,
+            capturing: lock_bool(&controls.running),
+            listen_addr: lock_string(&controls.listen),
+            use_system_proxy: lock_bool(&controls.use_system_proxy),
+            config_load_error: current_config_error(&controls),
             startup: None,
             ca: crate::diagnostics::CaDiagnostics {
                 status: ca_status_str.to_string(),
-                active_external_ca,
-                detected_external_cas,
+                active_external_ca: lock_active_external_ca(&controls).map(|ext| ext.tool_name),
+                detected_external_cas: lock_external_cas(&controls)
+                    .into_iter()
+                    .map(|ext| ext.tool_name)
+                    .collect(),
             },
             config: &cfg,
             session,
         })
     });
-    let json = match bundle.to_pretty_json() {
-        Ok(json) => json,
-        Err(err) => {
-            set_status(&controls, StatusMsg::ExportFailed(err.to_string()));
-            return;
-        }
-    };
-    let dialog = save_dialog_with_default_dir()
-        .file_name(format!("zniff-diagnostics-{secs}.json"))
-        .filter(nsh_core::file_dialog::FileFilter::new("JSON", ["json"]));
-    spawn_export_save(controls, dialog, json.into_bytes());
+    match bundle.to_pretty_json() {
+        Ok(json) => save_exported_bytes(
+            controls,
+            format!("zniff-diagnostics-{secs}.json"),
+            "JSON",
+            &["json"],
+            json.into_bytes(),
+        ),
+        Err(err) => set_status(&controls, StatusMsg::ExportFailed(err.to_string())),
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -459,20 +429,14 @@ pub(crate) fn export_diagnostics_file(controls: Arc<Controls>) {
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let cfg = saved_config();
-    let capturing = *controls
-        .running
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
-    let listen_addr = lock_string(&controls.listen);
-    let config_load_error = current_config_error(&controls);
     let bundle = controls.hub.with_session(|session| {
         crate::diagnostics::build_diagnostics_bundle(crate::diagnostics::DiagnosticsInput {
             generated_at_unix_secs: secs,
             dev_mode: false,
-            capturing,
-            listen_addr,
+            capturing: lock_bool(&controls.running),
+            listen_addr: lock_string(&controls.listen),
             use_system_proxy: false,
-            config_load_error,
+            config_load_error: current_config_error(&controls),
             startup: None,
             ca: crate::diagnostics::CaDiagnostics {
                 status: "server_managed".to_string(),
@@ -493,12 +457,7 @@ pub(crate) fn export_diagnostics_file(controls: Arc<Controls>) {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn export_response_web(controls: Arc<Controls>, id: Option<u64>) {
-    let Some(id) = id else {
-        set_status(&controls, StatusMsg::NeedSelection);
-        return;
-    };
-    let rel = format!("api/flows/{id}/body");
+fn spawn_web_open(controls: Arc<Controls>, rel: String, ok_status: StatusMsg) {
     spawn_detached(async move {
         let Some(url) = proxy::resolve_web_api_url(&rel).await else {
             set_status(
@@ -508,7 +467,7 @@ pub(crate) fn export_response_web(controls: Arc<Controls>, id: Option<u64>) {
             return;
         };
         if open_url(url).await {
-            set_status(&controls, StatusMsg::Saved(format!("flow-{id}")));
+            set_status(&controls, ok_status);
         } else {
             set_status(
                 &controls,
@@ -516,6 +475,19 @@ pub(crate) fn export_response_web(controls: Arc<Controls>, id: Option<u64>) {
             );
         }
     });
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn export_response_web(controls: Arc<Controls>, id: Option<u64>) {
+    let Some(id) = id else {
+        set_status(&controls, StatusMsg::NeedSelection);
+        return;
+    };
+    spawn_web_open(
+        controls,
+        format!("api/flows/{id}/body"),
+        StatusMsg::Saved(format!("flow-{id}")),
+    );
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -534,23 +506,7 @@ fn export_filter_query(controls: &Controls, filter: &str) -> String {
 
 #[cfg(target_arch = "wasm32")]
 fn web_export_download(controls: Arc<Controls>, rel: String, exported_name: &'static str) {
-    spawn_detached(async move {
-        let Some(url) = proxy::resolve_web_api_url(&rel).await else {
-            set_status(
-                &controls,
-                StatusMsg::ExportFailed("open_url blocked".into()),
-            );
-            return;
-        };
-        if open_url(url).await {
-            set_status(&controls, StatusMsg::Exported(exported_name.into()));
-        } else {
-            set_status(
-                &controls,
-                StatusMsg::ExportFailed("open_url blocked".into()),
-            );
-        }
-    });
+    spawn_web_open(controls, rel, StatusMsg::Exported(exported_name.into()));
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -560,19 +516,39 @@ pub(crate) fn export_har_file(controls: Arc<Controls>, filter: &str) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn export_html_file(controls: Arc<Controls>, filter: &str, zh: bool) {
+fn save_matched_export(
+    controls: Arc<Controls>,
+    filter: &str,
+    suffix: &str,
+    filter_name: &str,
+    exts: &[&str],
+    build: impl FnOnce(&[session::Flow], &redact::RedactOptions) -> Vec<u8>,
+) {
     let flows = matched_hydrated_flows(&controls, filter);
     let redact = redact_options(&controls);
-    let json = share::document_with_redact(&flows, clock::now(), filter, &redact);
-    let html = share::page(&json, "", zh);
     let secs = unix_secs_now();
-    let dialog = save_dialog_with_default_dir()
-        .file_name(format!("zniff-{secs}.html"))
-        .filter(nsh_core::file_dialog::FileFilter::new(
-            "HTML",
-            ["html", "htm"],
-        ));
-    spawn_export_save(controls, dialog, html.into_bytes());
+    save_exported_bytes(
+        controls,
+        format!("zniff-{secs}.{suffix}"),
+        filter_name,
+        exts,
+        build(&flows, &redact),
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn export_html_file(controls: Arc<Controls>, filter: &str, zh: bool) {
+    save_matched_export(
+        controls,
+        filter,
+        "html",
+        "HTML",
+        &["html", "htm"],
+        |flows, redact| {
+            let json = share::document_with_redact(flows, clock::now(), filter, redact);
+            share::page(&json, "", zh).into_bytes()
+        },
+    );
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -587,31 +563,19 @@ pub(crate) fn export_html_file(controls: Arc<Controls>, filter: &str, zh: bool) 
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn export_openapi_file(controls: Arc<Controls>, filter: &str, yaml: bool) {
-    let flows = matched_hydrated_flows(&controls, filter);
-    let redact = redact_options(&controls);
-    let (body, ext, label, exts): (String, &str, &str, &[&str]) = if yaml {
-        (
-            openapi::build_openapi_yaml(&flows, &redact),
-            "yaml",
-            "OpenAPI YAML",
-            &["yaml", "yml"],
-        )
+    let (suffix, label, exts): (&str, &str, &[&str]) = if yaml {
+        ("openapi.yaml", "OpenAPI YAML", &["yaml", "yml"])
     } else {
-        (
-            openapi::build_openapi_json(&flows, &redact),
-            "json",
-            "OpenAPI JSON",
-            &["json"],
-        )
+        ("openapi.json", "OpenAPI JSON", &["json"])
     };
-    let secs = unix_secs_now();
-    let dialog = save_dialog_with_default_dir()
-        .file_name(format!("zniff-{secs}.openapi.{ext}"))
-        .filter(nsh_core::file_dialog::FileFilter::new(
-            label,
-            exts.iter().copied(),
-        ));
-    spawn_export_save(controls, dialog, body.into_bytes());
+    save_matched_export(controls, filter, suffix, label, exts, |flows, redact| {
+        if yaml {
+            openapi::build_openapi_yaml(flows, redact)
+        } else {
+            openapi::build_openapi_json(flows, redact)
+        }
+        .into_bytes()
+    });
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -631,17 +595,14 @@ pub(crate) fn export_collection_file(
     filter: &str,
     format: collections::CollectionFormat,
 ) {
-    let flows = matched_hydrated_flows(&controls, filter);
-    let redact = redact_options(&controls);
-    let body = collections::build_collection(&flows, &redact, format);
-    let secs = unix_secs_now();
-    let dialog = save_dialog_with_default_dir()
-        .file_name(format!("zniff-{secs}.{}", format.file_suffix()))
-        .filter(nsh_core::file_dialog::FileFilter::new(
-            format.filter_label(),
-            format.filter_extensions().iter().copied(),
-        ));
-    spawn_export_save(controls, dialog, body.into_bytes());
+    save_matched_export(
+        controls,
+        filter,
+        format.file_suffix(),
+        format.filter_label(),
+        format.filter_extensions(),
+        |flows, redact| collections::build_collection(flows, redact, format).into_bytes(),
+    );
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -664,8 +625,7 @@ pub(crate) fn copy_openapi_yaml(controls: &Controls, filter: &str) {
     let redact = redact_options(controls);
     let doc = openapi::build_openapi_value(&flows, &redact);
     let (paths, operations) = openapi::count_openapi_operations(&doc);
-    let yaml = openapi::json_value_to_yaml(&doc);
-    set_clipboard(yaml);
+    set_clipboard(openapi::json_value_to_yaml(&doc));
     set_status(controls, StatusMsg::CopiedOpenApi { paths, operations });
 }
 
@@ -718,6 +678,35 @@ pub(crate) fn export_mock_dir(controls: Arc<Controls>, filter: &str, rules_text:
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn start_relay_push_for_share(
+    controls: &Arc<Controls>,
+    id: String,
+    base: relay::RelayBase,
+    relay_token: &str,
+) -> String {
+    let url = base.share_url(&id);
+    let status_controls = Arc::clone(controls);
+    let shown = url.clone();
+    let handle = relay::spawn_push(
+        Arc::clone(&controls.hub),
+        id,
+        base,
+        relay_token.trim().to_string(),
+        move |event| match event {
+            relay::PushEvent::Failed(err) => {
+                set_status(&status_controls, StatusMsg::RelayPushFailed(err));
+            }
+            relay::PushEvent::Connected => {
+                set_status(&status_controls, StatusMsg::RelayConnected(shown.clone()));
+            }
+        },
+    );
+    relay::remember_push(handle.clone());
+    lock_set(&controls.relay_push, Some(handle));
+    url
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn begin_share(
     controls: &Arc<Controls>,
     minutes: u64,
@@ -753,31 +742,11 @@ pub(crate) fn begin_share(
         relay::ShareRoute::Local { base, local_only } => {
             (format!("{base}/s/{id}"), false, local_only)
         }
-        relay::ShareRoute::Relay(base) => {
-            let url = base.share_url(&id);
-            let status_controls = Arc::clone(controls);
-            let shown = url.clone();
-            let handle = relay::spawn_push(
-                Arc::clone(&controls.hub),
-                id.clone(),
-                base,
-                relay_token.trim().to_string(),
-                move |event| match event {
-                    relay::PushEvent::Failed(err) => {
-                        set_status(&status_controls, StatusMsg::RelayPushFailed(err));
-                    }
-                    relay::PushEvent::Connected => {
-                        set_status(&status_controls, StatusMsg::RelayConnected(shown.clone()));
-                    }
-                },
-            );
-            relay::remember_push(handle.clone());
-            *controls
-                .relay_push
-                .lock()
-                .unwrap_or_else(|err| err.into_inner()) = Some(handle);
-            (url, true, false)
-        }
+        relay::ShareRoute::Relay(base) => (
+            start_relay_push_for_share(controls, id.clone(), base, &relay_token),
+            true,
+            false,
+        ),
     };
     share_id.set(id);
     set_clipboard(url.clone());
@@ -794,13 +763,21 @@ pub(crate) fn begin_share(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn stop_relay_push(controls: &Controls) {
-    if let Some(handle) = controls
-        .relay_push
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .take()
-    {
+    if let Some(handle) = lock_with(&controls.relay_push, Option::take) {
         handle.stop();
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn map_web_share_error(err: &str) -> StatusMsg {
+    if err.contains("口令") {
+        StatusMsg::RelayNeedToken
+    } else if err.contains("地址") {
+        StatusMsg::RelayBadUrl
+    } else if err.contains("开始") {
+        StatusMsg::ShareNeedsCapture
+    } else {
+        StatusMsg::RelayPushFailed(err.to_string())
     }
 }
 
@@ -842,16 +819,7 @@ pub(crate) fn begin_share(
         let value: serde_json::Value =
             serde_json::from_str(&response.text()).unwrap_or(serde_json::json!({}));
         if let Some(err) = value.get("error").and_then(serde_json::Value::as_str) {
-            let message = if err.contains("口令") {
-                StatusMsg::RelayNeedToken
-            } else if err.contains("地址") {
-                StatusMsg::RelayBadUrl
-            } else if err.contains("开始") {
-                StatusMsg::ShareNeedsCapture
-            } else {
-                StatusMsg::RelayPushFailed(err.to_string())
-            };
-            set_status(&controls, message);
+            set_status(&controls, map_web_share_error(err));
             return;
         }
         let Some(url) = value.get("url").and_then(serde_json::Value::as_str) else {

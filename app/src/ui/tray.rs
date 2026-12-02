@@ -72,94 +72,47 @@ pub(crate) enum TrayIconTone {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum TrayMenuIconKind {
-    Show,
-    Start,
-    Stop,
-    Proxy,
-    Clear,
-    Quit,
+    Show = 0,
+    Start = 1,
+    Stop = 2,
+    Proxy = 3,
+    Clear = 4,
+    Quit = 5,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-struct TrayMenuIconSet {
-    show: &'static [u8],
-    start: &'static [u8],
-    stop: &'static [u8],
-    proxy: &'static [u8],
-    clear: &'static [u8],
-    quit: &'static [u8],
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-const TRAY_MENU_LIGHT: TrayMenuIconSet = TrayMenuIconSet {
-    show: include_bytes!("../../assets/tray/light/show.png"),
-    start: include_bytes!("../../assets/tray/light/start.png"),
-    stop: include_bytes!("../../assets/tray/light/stop.png"),
-    proxy: include_bytes!("../../assets/tray/light/proxy.png"),
-    clear: include_bytes!("../../assets/tray/light/clear.png"),
-    quit: include_bytes!("../../assets/tray/light/quit.png"),
-};
-
-#[cfg(not(target_arch = "wasm32"))]
-const TRAY_MENU_DARK: TrayMenuIconSet = TrayMenuIconSet {
-    show: include_bytes!("../../assets/tray/dark/show.png"),
-    start: include_bytes!("../../assets/tray/dark/start.png"),
-    stop: include_bytes!("../../assets/tray/dark/stop.png"),
-    proxy: include_bytes!("../../assets/tray/dark/proxy.png"),
-    clear: include_bytes!("../../assets/tray/dark/clear.png"),
-    quit: include_bytes!("../../assets/tray/dark/quit.png"),
-};
-
-#[cfg(not(target_arch = "wasm32"))]
-const TRAY_MENU_NEUTRAL: TrayMenuIconSet = TrayMenuIconSet {
-    show: include_bytes!("../../assets/tray/neutral/show.png"),
-    start: include_bytes!("../../assets/tray/neutral/start.png"),
-    stop: include_bytes!("../../assets/tray/neutral/stop.png"),
-    proxy: include_bytes!("../../assets/tray/neutral/proxy.png"),
-    clear: include_bytes!("../../assets/tray/neutral/clear.png"),
-    quit: include_bytes!("../../assets/tray/neutral/quit.png"),
-};
-
-#[cfg(not(target_arch = "wasm32"))]
-fn tray_menu_png_bytes(tone: TrayIconTone, kind: TrayMenuIconKind) -> &'static [u8] {
-    let set = match tone {
-        TrayIconTone::LightMenu => &TRAY_MENU_LIGHT,
-        TrayIconTone::DarkMenu => &TRAY_MENU_DARK,
-        TrayIconTone::Neutral => &TRAY_MENU_NEUTRAL,
+macro_rules! tray_icon_set {
+    ($dir:literal) => {
+        [
+            include_bytes!(concat!("../../assets/tray/", $dir, "/show.png")),
+            include_bytes!(concat!("../../assets/tray/", $dir, "/start.png")),
+            include_bytes!(concat!("../../assets/tray/", $dir, "/stop.png")),
+            include_bytes!(concat!("../../assets/tray/", $dir, "/proxy.png")),
+            include_bytes!(concat!("../../assets/tray/", $dir, "/clear.png")),
+            include_bytes!(concat!("../../assets/tray/", $dir, "/quit.png")),
+        ]
     };
-    match kind {
-        TrayMenuIconKind::Show => set.show,
-        TrayMenuIconKind::Start => set.start,
-        TrayMenuIconKind::Stop => set.stop,
-        TrayMenuIconKind::Proxy => set.proxy,
-        TrayMenuIconKind::Clear => set.clear,
-        TrayMenuIconKind::Quit => set.quit,
-    }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+const TRAY_ICONS: [[&[u8]; 6]; 3] = [
+    tray_icon_set!("light"),
+    tray_icon_set!("dark"),
+    tray_icon_set!("neutral"),
+];
 
 #[cfg(not(target_arch = "wasm32"))]
 fn tray_menu_png_uri(tone: TrayIconTone, kind: TrayMenuIconKind) -> String {
     static CACHE: [std::sync::OnceLock<String>; 18] = [const { std::sync::OnceLock::new() }; 18];
-    let tone_idx = match tone {
-        TrayIconTone::LightMenu => 0,
-        TrayIconTone::DarkMenu => 1,
-        TrayIconTone::Neutral => 2,
-    };
-    let kind_idx = match kind {
-        TrayMenuIconKind::Show => 0,
-        TrayMenuIconKind::Start => 1,
-        TrayMenuIconKind::Stop => 2,
-        TrayMenuIconKind::Proxy => 3,
-        TrayMenuIconKind::Clear => 4,
-        TrayMenuIconKind::Quit => 5,
-    };
+    let tone_idx = tone as usize;
+    let kind_idx = kind as usize;
     CACHE[tone_idx * 6 + kind_idx]
         .get_or_init(|| {
             format!(
                 "data:image/png;base64,{}",
-                encode_base64(tray_menu_png_bytes(tone, kind))
+                encode_base64(TRAY_ICONS[tone_idx][kind_idx])
             )
         })
         .clone()
@@ -192,18 +145,19 @@ fn active_tray_icon_tone() -> TrayIconTone {
 /// `[show, start/stop, proxy, clear, quit]`.
 #[cfg(not(target_arch = "wasm32"))]
 fn tray_menu_icons(running: bool, tone: TrayIconTone) -> [String; 5] {
-    let capture_kind = if running {
+    let cap = if running {
         TrayMenuIconKind::Stop
     } else {
         TrayMenuIconKind::Start
     };
     [
-        tray_menu_png_uri(tone, TrayMenuIconKind::Show),
-        tray_menu_png_uri(tone, capture_kind),
-        tray_menu_png_uri(tone, TrayMenuIconKind::Proxy),
-        tray_menu_png_uri(tone, TrayMenuIconKind::Clear),
-        tray_menu_png_uri(tone, TrayMenuIconKind::Quit),
+        TrayMenuIconKind::Show,
+        cap,
+        TrayMenuIconKind::Proxy,
+        TrayMenuIconKind::Clear,
+        TrayMenuIconKind::Quit,
     ]
+    .map(|kind| tray_menu_png_uri(tone, kind))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -224,60 +178,42 @@ pub(crate) struct TrayProps {
 pub(crate) fn install_system_tray(props: TrayProps) {
     use nsh_core::element::desktop::{MenuItem, quit, set_tray, tray};
 
-    let TrayProps {
-        controls,
-        langs,
-        show_tray,
-        main_win,
-        main_open,
-        running,
-        listen,
-        use_system_proxy,
-        on_clear,
-    } = props;
-
     effect(move || {
-        if !show_tray.get() {
+        if !props.show_tray.get() {
             set_tray(None);
             return;
         }
-        let lang = ui_lang(langs);
-        let is_running = running.get();
-        let listen_addr = listen.get();
-        let proxy_on = use_system_proxy.get();
-        let labels = tray_menu_labels(lang, is_running, &listen_addr);
-        let [show_icon, capture_icon, proxy_icon, clear_icon, quit_icon] =
+        let is_running = props.running.get();
+        let labels = tray_menu_labels(ui_lang(props.langs), is_running, &props.listen.get());
+        let [show_i, cap_i, proxy_i, clear_i, quit_i] =
             tray_menu_icons(is_running, active_tray_icon_tone());
-
-        let cap_controls = controls.clone();
-        let proxy_controls = controls.clone();
-        let clear_action = on_clear.clone();
+        let (main_win, main_open) = (props.main_win, props.main_open);
+        let (cap_c, proxy_c, clear_cb) = (
+            props.controls.clone(),
+            props.controls.clone(),
+            props.on_clear.clone(),
+        );
         let items = [
             MenuItem::new(labels.show_window)
-                .icon(show_icon)
+                .icon(show_i)
                 .on_select(move || reveal_main_window(main_win, main_open)),
             MenuItem::separator(),
             MenuItem::new(labels.toggle_capture)
-                .icon(capture_icon)
-                .on_select(move || {
-                    toggle_capture(cap_controls.clone());
-                }),
+                .icon(cap_i)
+                .on_select(move || toggle_capture(cap_c.clone())),
             MenuItem::new(labels.system_proxy)
-                .icon(proxy_icon)
-                .checked(proxy_on)
-                .on_select(move || {
-                    toggle_system_proxy(proxy_controls.clone());
-                }),
+                .icon(proxy_i)
+                .checked(props.use_system_proxy.get())
+                .on_select(move || toggle_system_proxy(proxy_c.clone())),
             MenuItem::new(labels.clear_traffic)
-                .icon(clear_icon)
+                .icon(clear_i)
                 .on_select(move || {
                     reveal_main_window(main_win, main_open);
-                    clear_action();
+                    clear_cb();
                 }),
             MenuItem::separator(),
-            MenuItem::new(labels.quit).icon(quit_icon).on_select(quit),
+            MenuItem::new(labels.quit).icon(quit_i).on_select(quit),
         ];
-
         set_tray(
             tray()
                 .icon(tray_icon_uri())
@@ -285,10 +221,7 @@ pub(crate) fn install_system_tray(props: TrayProps) {
                 .menu(items),
         );
     });
-
-    cleanup(|| {
-        set_tray(None);
-    });
+    cleanup(|| set_tray(None));
 }
 
 #[cfg(test)]

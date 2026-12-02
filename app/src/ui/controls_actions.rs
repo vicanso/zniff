@@ -36,74 +36,62 @@ pub(crate) fn copy_mcp_config(controls: &Controls) {
     set_status(controls, StatusMsg::CopiedMcpConfig(port));
 }
 
+fn copy_optional_snippet(controls: &Controls, text: Option<String>, ok_msg: StatusMsg) {
+    match text {
+        Some(text) => {
+            set_clipboard(text);
+            set_status(controls, ok_msg);
+        }
+        None => set_status(controls, StatusMsg::InterfaceUnavailable),
+    }
+}
+
 pub(crate) fn copy_snippet(controls: &Controls, id: Option<u64>, kind: Snippet) {
     let Some(flow) = selected_flow(controls, id) else {
         return;
     };
-    match kind {
-        Snippet::Fetch => {
-            set_clipboard(present::fetch_snippet(&flow));
-            set_status(controls, StatusMsg::CopiedFetch);
-        }
-        Snippet::Python => {
-            set_clipboard(present::python_requests(&flow));
-            set_status(controls, StatusMsg::CopiedPython);
-        }
-        Snippet::RustReqwest => {
-            set_clipboard(present::rust_reqwest(&flow));
-            set_status(controls, StatusMsg::CopiedRustReqwest);
-        }
-        Snippet::GoHttp => {
-            set_clipboard(present::go_http(&flow));
-            set_status(controls, StatusMsg::CopiedGoHttp);
-        }
-        Snippet::Httpie => {
-            set_clipboard(copy_formats::httpie_command(&flow));
-            set_status(controls, StatusMsg::CopiedHttpie);
-        }
-        Snippet::PowerShell => {
-            set_clipboard(copy_formats::powershell_command(&flow));
-            set_status(controls, StatusMsg::CopiedPowerShell);
-        }
-        Snippet::Axios => {
-            set_clipboard(copy_formats::axios_snippet(&flow));
-            set_status(controls, StatusMsg::CopiedAxios);
-        }
-        Snippet::KotlinOkHttp => {
-            set_clipboard(copy_formats::kotlin_okhttp(&flow));
-            set_status(controls, StatusMsg::CopiedKotlinOkHttp);
-        }
-        Snippet::SwiftUrlSession => {
-            set_clipboard(copy_formats::swift_urlsession(&flow));
-            set_status(controls, StatusMsg::CopiedSwiftUrlSession);
-        }
+    let (text, msg) = match kind {
+        Snippet::Fetch => (present::fetch_snippet(&flow), StatusMsg::CopiedFetch),
+        Snippet::Python => (present::python_requests(&flow), StatusMsg::CopiedPython),
+        Snippet::RustReqwest => (present::rust_reqwest(&flow), StatusMsg::CopiedRustReqwest),
+        Snippet::GoHttp => (present::go_http(&flow), StatusMsg::CopiedGoHttp),
+        Snippet::Httpie => (copy_formats::httpie_command(&flow), StatusMsg::CopiedHttpie),
+        Snippet::PowerShell => (
+            copy_formats::powershell_command(&flow),
+            StatusMsg::CopiedPowerShell,
+        ),
+        Snippet::Axios => (copy_formats::axios_snippet(&flow), StatusMsg::CopiedAxios),
+        Snippet::KotlinOkHttp => (
+            copy_formats::kotlin_okhttp(&flow),
+            StatusMsg::CopiedKotlinOkHttp,
+        ),
+        Snippet::SwiftUrlSession => (
+            copy_formats::swift_urlsession(&flow),
+            StatusMsg::CopiedSwiftUrlSession,
+        ),
         Snippet::AiContext => {
             let opts = redact::RedactOptions::new(true, &lock_string(&controls.redact_fields))
                 .with_strict(lock_bool(&controls.redact_strict));
-            set_clipboard(ai_context::format_flow_for_ai(&flow, &opts));
-            set_status(controls, StatusMsg::CopiedAiContext);
+            (
+                ai_context::format_flow_for_ai(&flow, &opts),
+                StatusMsg::CopiedAiContext,
+            )
         }
-        Snippet::Types => match std::str::from_utf8(&flow.response_body)
-            .ok()
-            .and_then(present::typescript_interface)
-        {
-            Some(text) => {
-                set_clipboard(text);
-                set_status(controls, StatusMsg::CopiedInterface);
-            }
-            None => set_status(controls, StatusMsg::InterfaceUnavailable),
-        },
-        Snippet::RustStruct => match std::str::from_utf8(&flow.response_body)
-            .ok()
-            .and_then(present::rust_serde_struct)
-        {
-            Some(text) => {
-                set_clipboard(text);
-                set_status(controls, StatusMsg::CopiedRustStruct);
-            }
-            None => set_status(controls, StatusMsg::InterfaceUnavailable),
-        },
-    }
+        Snippet::Types => {
+            let parsed = std::str::from_utf8(&flow.response_body)
+                .ok()
+                .and_then(present::typescript_interface);
+            return copy_optional_snippet(controls, parsed, StatusMsg::CopiedInterface);
+        }
+        Snippet::RustStruct => {
+            let parsed = std::str::from_utf8(&flow.response_body)
+                .ok()
+                .and_then(present::rust_serde_struct);
+            return copy_optional_snippet(controls, parsed, StatusMsg::CopiedRustStruct);
+        }
+    };
+    set_clipboard(text);
+    set_status(controls, msg);
 }
 
 pub(crate) fn focus_host(controls: &Controls, id: Option<u64>, filter: Signal<String>) {
@@ -187,11 +175,7 @@ pub(crate) fn set_baseline(
         return;
     };
     let cur_tab = active_tab_id(controls);
-    let clearing = {
-        let mut store = controls
-            .session_tabs
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
+    let clearing = lock_with(&controls.session_tabs, |store| {
         let same_as_current = store
             .baseline_ref()
             .is_some_and(|b| b.tab_id == cur_tab && b.flow_id == id)
@@ -203,7 +187,7 @@ pub(crate) fn set_baseline(
             store.set_baseline_ref(cur_tab, flow);
             false
         }
-    };
+    });
     if clearing {
         baseline.set(None);
         set_status(controls, StatusMsg::BaselineCleared);
@@ -476,6 +460,50 @@ pub(crate) fn write_export_file(path: &std::path::Path, bytes: &[u8]) -> std::io
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn spawn_save_bytes_dialog(
+    controls: Arc<Controls>,
+    dialog: nsh_core::file_dialog::SaveDialog,
+    bytes: Vec<u8>,
+    is_export: bool,
+) {
+    spawn_detached(async move {
+        let fail = |err: String| {
+            ui_pick(
+                is_export,
+                StatusMsg::ExportFailed(err.clone()),
+                StatusMsg::SaveFailed(err),
+            )
+        };
+        match pick_save_path_after_paint(dialog).await {
+            DialogOutcome::Picked(path) => {
+                if let Err(err) = write_export_file(&path, &bytes) {
+                    set_status(&controls, fail(err.to_string()));
+                    return;
+                }
+                let text = path.display().to_string();
+                set_clipboard(text.clone());
+                let msg = ui_pick(
+                    is_export,
+                    StatusMsg::Exported(text.clone()),
+                    StatusMsg::Saved(text),
+                );
+                set_status(&controls, msg);
+            }
+            DialogOutcome::Cancelled => set_status(
+                &controls,
+                ui_pick(
+                    is_export,
+                    StatusMsg::ExportCancelled,
+                    StatusMsg::SaveCancelled,
+                ),
+            ),
+            DialogOutcome::Busy => {}
+            DialogOutcome::Failed(err) => set_status(&controls, fail(err)),
+        }
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn export_response(controls: Arc<Controls>, id: Option<u64>) {
     let Some(flow) = selected_flow(&controls, id) else {
         return;
@@ -493,23 +521,7 @@ pub(crate) fn export_response(controls: Arc<Controls>, id: Option<u64>) {
             ext.to_ascii_uppercase(),
             [ext],
         ));
-    let body = flow.response_body;
-    spawn_detached(async move {
-        match pick_save_path_after_paint(dialog).await {
-            DialogOutcome::Picked(path) => {
-                if let Err(err) = write_export_file(&path, &body) {
-                    set_status(&controls, StatusMsg::SaveFailed(err.to_string()));
-                    return;
-                }
-                let text = path.display().to_string();
-                set_clipboard(text.clone());
-                set_status(&controls, StatusMsg::Saved(text));
-            }
-            DialogOutcome::Cancelled => set_status(&controls, StatusMsg::SaveCancelled),
-            DialogOutcome::Busy => {}
-            DialogOutcome::Failed(err) => set_status(&controls, StatusMsg::SaveFailed(err)),
-        }
-    });
+    spawn_save_bytes_dialog(controls, dialog, flow.response_body, false);
 }
 
 /// `XDG_DOWNLOAD_DIR="$HOME/Downloads"` from `user-dirs.dirs`.
@@ -546,18 +558,17 @@ pub(crate) fn xdg_download_dir(home: &str, text: &str) -> Option<std::path::Path
 #[cfg(any(not(target_arch = "wasm32"), test))]
 pub(crate) fn body_extension(headers: &[(String, String)], body: &[u8]) -> &'static str {
     if let Some(kind) = present::content_type(headers) {
-        let kind = kind.to_ascii_lowercase();
-        if kind.contains("json") {
-            return "json";
-        }
-        if kind.contains("html") {
-            return "html";
-        }
-        if kind.contains("xml") {
-            return "xml";
-        }
-        if kind.contains("text/") || kind.contains("javascript") {
-            return "txt";
+        let lower = kind.to_ascii_lowercase();
+        for (needle, ext) in [
+            ("json", "json"),
+            ("html", "html"),
+            ("xml", "xml"),
+            ("text/", "txt"),
+            ("javascript", "txt"),
+        ] {
+            if lower.contains(needle) {
+                return ext;
+            }
         }
     }
     if std::str::from_utf8(body).is_ok() {
@@ -576,6 +587,36 @@ pub(crate) fn selected_flow(controls: &Controls, id: Option<u64>) -> Option<crat
     flow
 }
 
+#[cfg(target_arch = "wasm32")]
+fn wasm_preview_data_uri(ext: &str, body: &[u8]) -> String {
+    let mime = match ext {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        _ => "application/octet-stream",
+    };
+    format!("data:{mime};base64,{}", session::base64_encode(body))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_cached_preview(dir: &std::path::Path, name: String, bytes: &[u8], exact: bool) -> String {
+    let path = dir.join(name);
+    let hit = std::fs::metadata(&path).is_ok_and(|m| {
+        if exact {
+            m.len() == bytes.len() as u64
+        } else {
+            m.len() > 0
+        }
+    });
+    if hit || (std::fs::create_dir_all(dir).is_ok() && std::fs::write(&path, bytes).is_ok()) {
+        path.to_string_lossy().into_owned()
+    } else {
+        String::new()
+    }
+}
+
 pub(crate) fn image_preview_path(id: u64, flow: &crate::session::Flow) -> String {
     if flow.finished_at.is_none() || flow.response_body.is_empty() || flow.response_truncated {
         return String::new();
@@ -591,96 +632,71 @@ pub(crate) fn image_preview_path(id: u64, flow: &crate::session::Flow) -> String
     #[cfg(target_arch = "wasm32")]
     {
         let _ = id;
-        if ext == "ico" {
-            if let Some(png) = present::ico_to_png(&flow.response_body) {
-                return format!("data:image/png;base64,{}", session::base64_encode(&png));
-            }
-            let Some(sniffed) = present::sniff_raster_extension(&flow.response_body) else {
-                return String::new();
-            };
-            let mime = match sniffed {
-                "png" => "image/png",
-                "jpg" => "image/jpeg",
-                "gif" => "image/gif",
-                "webp" => "image/webp",
-                _ => return String::new(),
-            };
-            return format!(
-                "data:{mime};base64,{}",
-                session::base64_encode(&flow.response_body)
-            );
+        if ext != "ico" {
+            return wasm_preview_data_uri(ext, &flow.response_body);
         }
-        let mime = match ext {
-            "png" => "image/png",
-            "jpg" | "jpeg" => "image/jpeg",
-            "gif" => "image/gif",
-            "webp" => "image/webp",
-            "bmp" => "image/bmp",
-            _ => "application/octet-stream",
-        };
-        format!(
-            "data:{mime};base64,{}",
-            session::base64_encode(&flow.response_body)
-        )
+        if let Some(png) = present::ico_to_png(&flow.response_body) {
+            return wasm_preview_data_uri("png", &png);
+        }
+        match present::sniff_raster_extension(&flow.response_body) {
+            Some(s @ ("png" | "jpg" | "gif" | "webp")) => {
+                wasm_preview_data_uri(s, &flow.response_body)
+            }
+            _ => String::new(),
+        }
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let crc = present::crc32(&flow.response_body);
         let dir = ca::data_dir().join("preview");
         if ext == "ico" {
-            let png_path = dir.join(format!("{id}-{crc:08x}.png"));
-            if let Ok(meta) = std::fs::metadata(&png_path)
-                && meta.len() > 0
-            {
-                return png_path.to_string_lossy().into_owned();
+            let png_name = format!("{id}-{crc:08x}.png");
+            if std::fs::metadata(dir.join(&png_name)).is_ok_and(|m| m.len() > 0) {
+                return dir.join(png_name).to_string_lossy().into_owned();
             }
             if let Some(png) = present::ico_to_png(&flow.response_body) {
-                if std::fs::create_dir_all(&dir).is_err()
-                    || std::fs::write(&png_path, &png).is_err()
-                {
-                    return String::new();
-                }
-                return png_path.to_string_lossy().into_owned();
+                return write_cached_preview(&dir, png_name, &png, false);
             }
             let Some(sniffed) = present::sniff_raster_extension(&flow.response_body) else {
                 return String::new();
             };
-            let path = dir.join(format!("{id}-{crc:08x}.{sniffed}"));
-            if let Ok(meta) = std::fs::metadata(&path)
-                && meta.len() == flow.response_body.len() as u64
-            {
-                return path.to_string_lossy().into_owned();
-            }
-            if std::fs::create_dir_all(&dir).is_err()
-                || std::fs::write(&path, &flow.response_body).is_err()
-            {
-                return String::new();
-            }
-            return path.to_string_lossy().into_owned();
+            return write_cached_preview(
+                &dir,
+                format!("{id}-{crc:08x}.{sniffed}"),
+                &flow.response_body,
+                true,
+            );
         }
-        let path = dir.join(format!("{id}-{crc:08x}.{ext}"));
-        if let Ok(meta) = std::fs::metadata(&path)
-            && meta.len() == flow.response_body.len() as u64
-        {
-            return path.to_string_lossy().into_owned();
-        }
-        if std::fs::create_dir_all(&dir).is_err()
-            || std::fs::write(&path, &flow.response_body).is_err()
-        {
-            return String::new();
-        }
-        path.to_string_lossy().into_owned()
+        write_cached_preview(
+            &dir,
+            format!("{id}-{crc:08x}.{ext}"),
+            &flow.response_body,
+            true,
+        )
     }
 }
 
-pub(crate) fn lock_bool(slot: &Mutex<bool>) -> bool {
-    *slot.lock().unwrap_or_else(|err| err.into_inner())
+pub(crate) fn lock_get<T: Clone>(slot: &Mutex<T>) -> T {
+    slot.lock().unwrap_or_else(|err| err.into_inner()).clone()
 }
 
-pub(crate) fn set_bool(slot: &Mutex<bool>, value: bool) {
+pub(crate) fn lock_set<T>(slot: &Mutex<T>, value: T) {
     *slot.lock().unwrap_or_else(|err| err.into_inner()) = value;
 }
 
+pub(crate) fn lock_with<T, R>(slot: &Mutex<T>, f: impl FnOnce(&mut T) -> R) -> R {
+    let mut guard = slot.lock().unwrap_or_else(|err| err.into_inner());
+    f(&mut guard)
+}
+
+pub(crate) fn lock_bool(slot: &Mutex<bool>) -> bool {
+    lock_get(slot)
+}
+
+pub(crate) fn set_bool(slot: &Mutex<bool>, value: bool) {
+    lock_set(slot, value);
+}
+
 pub(crate) fn lock_string(slot: &Mutex<String>) -> String {
-    slot.lock().unwrap_or_else(|err| err.into_inner()).clone()
+    lock_get(slot)
 }

@@ -61,40 +61,43 @@ const MONO_FONT_CHOICES: &[FontChoice] = &[
     choice("Monaco", "Monaco", "Monaco"),
 ];
 
-fn font_preset_label(preset: config::FontPreset) -> (&'static str, &'static str) {
-    match preset {
-        config::FontPreset::Default => ("默认", "Default"),
-        config::FontPreset::System => ("系统原生", "System"),
-        config::FontPreset::ModernSans => ("现代无衬线", "Modern Sans"),
-        config::FontPreset::Developer => ("开发者", "Developer"),
-        config::FontPreset::CjkReading => ("中文阅读", "CJK Reading"),
-        config::FontPreset::Classic => ("经典衬线", "Classic"),
-    }
-}
-
-fn font_preset_summary(preset: config::FontPreset) -> (&'static str, &'static str) {
+fn font_preset_meta(
+    preset: config::FontPreset,
+) -> (&'static str, &'static str, &'static str, &'static str) {
     match preset {
         config::FontPreset::Default => (
+            "默认",
+            "Default",
             "系统界面字体 + 内置 JetBrains Mono NL（无连字）",
             "System UI font + bundled JetBrains Mono NL (no ligatures)",
         ),
         config::FontPreset::System => (
+            "系统原生",
+            "System",
             "全部使用操作系统原生界面与等宽字体",
             "Native OS UI and monospaced fonts everywhere",
         ),
         config::FontPreset::ModernSans => (
+            "现代无衬线",
+            "Modern Sans",
             "Inter 现代无衬线界面 + 内置 JetBrains Mono NL",
             "Inter modern sans UI + bundled JetBrains Mono NL",
         ),
         config::FontPreset::Developer => (
+            "开发者",
+            "Developer",
             "Inter / 系统界面 + Fira Code / JetBrains Mono NL 代码栈",
             "Inter UI + Fira Code / JetBrains Mono NL developer stack",
         ),
         config::FontPreset::CjkReading => (
+            "中文阅读",
+            "CJK Reading",
             "苹方 / 思源黑体中文优先 + 更纱黑体等宽 / JetBrains Mono NL",
             "PingFang / Noto Sans CJK UI + Sarasa Mono / JetBrains Mono NL",
         ),
         config::FontPreset::Classic => (
+            "经典衬线",
+            "Classic",
             "Georgia / 宋体衬线界面 + Menlo / Consolas 经典等宽",
             "Georgia / serif UI + Menlo / Consolas classic monospace",
         ),
@@ -106,12 +109,11 @@ fn find_choice_title(choices: &[FontChoice], current: &str, lang: Lang) -> &'sta
     if trimmed.is_empty() {
         return t(lang, choices[0].zh, choices[0].en);
     }
-    for choice in choices.iter().skip(1) {
-        if choice.value.eq_ignore_ascii_case(&trimmed) {
-            return t(lang, choice.zh, choice.en);
-        }
-    }
-    t(lang, "自定义", "Custom")
+    choices
+        .iter()
+        .skip(1)
+        .find(|c| c.value.eq_ignore_ascii_case(&trimmed))
+        .map_or_else(|| t(lang, "自定义", "Custom"), |c| t(lang, c.zh, c.en))
 }
 
 fn matching_choice_value(choices: &[FontChoice], current: &str) -> Option<SharedString> {
@@ -122,58 +124,63 @@ fn matching_choice_value(choices: &[FontChoice], current: &str) -> Option<Shared
     choices
         .iter()
         .skip(1)
-        .find(|choice| choice.value.eq_ignore_ascii_case(&trimmed))
-        .map(|choice| SharedString::from(choice.value))
+        .find(|c| c.value.eq_ignore_ascii_case(&trimmed))
+        .map(|c| SharedString::from(c.value))
+}
+
+#[derive(Clone, Copy)]
+struct FontRowMeta {
+    title: (&'static str, &'static str),
+    select_a11y: (&'static str, &'static str),
+    input_a11y: (&'static str, &'static str),
+    placeholder: (&'static str, &'static str),
 }
 
 /// Settings -> General font set picker, UI/Mono font selectors, custom stack inputs, and preview.
 pub(crate) fn settings_font_section(controls: Arc<Controls>) -> impl IntoElement {
-    let font = mono_font();
-    let langs = ui_langs();
-    let ui_controls = controls.clone();
-    let mono_controls = controls.clone();
+    let (font, langs, ui_controls, mono_controls) =
+        (mono_font(), ui_langs(), controls.clone(), controls.clone());
 
-    view()
+    ui_col()
         .w_full()
         .px_1()
         .py_0p5()
         .gap_2p5()
-        .flex_col()
         .child(font_section_header(font, controls.clone()))
         .child(preset_pills_row(font, controls))
-        .child(
-            text(move || -> SharedString {
-                let (zh, en) = font_preset_summary(font.preset.get());
-                t(ui_lang(langs), zh, en).into()
-            })
-            .text_size(px(TEXT_XS))
-            .text_color(fg_muted()),
-        )
+        .child(ui_muted_xs(move || -> SharedString {
+            let (_, _, zh, en) = font_preset_meta(font.preset.get());
+            t(ui_lang(langs), zh, en).into()
+        }))
         .child(font_override_row(
             font,
-            ("界面字体", "UI Font"),
-            ("选择界面字体", "Select UI font"),
-            ("自定义界面字体或字体栈", "Custom UI font or font stack"),
-            (
-                "字体名或回退栈，如 Inter, PingFang SC",
-                "Font or fallback stack, e.g. Inter, sans-serif",
-            ),
+            FontRowMeta {
+                title: ("界面字体", "UI Font"),
+                select_a11y: ("选择界面字体", "Select UI font"),
+                input_a11y: ("自定义界面字体或字体栈", "Custom UI font or font stack"),
+                placeholder: (
+                    "字体名或回退栈，如 Inter, PingFang SC",
+                    "Font or fallback stack, e.g. Inter, sans-serif",
+                ),
+            },
             UI_FONT_CHOICES,
             font.ui_font,
             move |val| set_ui_font(&ui_controls, val),
         ))
         .child(font_override_row(
             font,
-            ("等宽字体", "Mono Font"),
-            ("选择等宽字体", "Select monospace font"),
-            (
-                "自定义等宽字体或字体栈",
-                "Custom monospace font or font stack",
-            ),
-            (
-                "字体名或回退栈，如 Fira Code, Menlo",
-                "Font or fallback stack, e.g. Fira Code, Menlo",
-            ),
+            FontRowMeta {
+                title: ("等宽字体", "Mono Font"),
+                select_a11y: ("选择等宽字体", "Select monospace font"),
+                input_a11y: (
+                    "自定义等宽字体或字体栈",
+                    "Custom monospace font or font stack",
+                ),
+                placeholder: (
+                    "字体名或回退栈，如 Fira Code, Menlo",
+                    "Font or fallback stack, e.g. Fira Code, Menlo",
+                ),
+            },
             MONO_FONT_CHOICES,
             font.mono_font,
             move |val| set_mono_font(&mono_controls, val),
@@ -182,50 +189,32 @@ pub(crate) fn settings_font_section(controls: Arc<Controls>) -> impl IntoElement
 }
 
 fn font_section_header(font: MonoFont, controls: Arc<Controls>) -> impl IntoElement {
-    let is_default_state = move || {
+    let is_default = move || {
         font.preset.get() == config::FontPreset::Default
             && font.ui_font.get().is_empty()
             && font.mono_font.get().is_empty()
             && !font.system.get()
     };
-    let is_customized = move || !font.ui_font.get().is_empty() || !font.mono_font.get().is_empty();
+    let is_custom = move || !font.ui_font.get().is_empty() || !font.mono_font.get().is_empty();
 
-    view()
-        .w_full()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_2()
+    ui_row_between()
         .child(
-            view()
-                .flex_row()
-                .items_center()
+            ui_row()
                 .gap_1p5()
                 .child(control_text(tr("字体集", "Font Set")).text_color(fg_secondary()))
-                .child(when(is_customized, || {
-                    view()
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded(px(RADIUS_SM))
-                        .bg(accent_blue_soft())
+                .child(when(is_custom, || {
+                    ui_badge(tr("已自定义", "Customized"), BadgeTone::Accent)
                         .border_1()
                         .border_color(accent_blue_border())
-                        .child(
-                            text(tr("已自定义", "Customized"))
-                                .number_of_lines(1)
-                                .text_size(px(TEXT_XS))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(accent_blue_text()),
-                        )
                 })),
         )
         .child(
             ui_button(ButtonVariant::Secondary, ControlSize::Xs)
                 .border_1()
                 .border_color(border_control())
-                .disabled(is_default_state)
+                .disabled(is_default)
                 .accessibility_label(tr_opt("恢复默认字体", "Reset font settings"))
-                .on_press(move |_: &()| reset_font_prefs(&controls))
+                .on_press(move || reset_font_prefs(&controls))
                 .child(
                     compact_control_text(tr("恢复默认", "Reset"), TEXT_XS)
                         .text_color(fg_secondary()),
@@ -243,7 +232,7 @@ fn preset_pills_row(font: MonoFont, controls: Arc<Controls>) -> impl IntoElement
             .gap_1p5()
             .accessibility_label(tr_opt("选择字体集", "Select font set")),
         |group, preset| {
-            let (zh, en) = font_preset_label(preset);
+            let (zh, en, _, _) = font_preset_meta(preset);
             let click_controls = controls.clone();
             group.child(ui_radio_pill(
                 tr(zh, en),
@@ -256,10 +245,7 @@ fn preset_pills_row(font: MonoFont, controls: Arc<Controls>) -> impl IntoElement
 
 fn font_override_row(
     font: MonoFont,
-    title: (&'static str, &'static str),
-    select_a11y: (&'static str, &'static str),
-    input_a11y: (&'static str, &'static str),
-    placeholder_pair: (&'static str, &'static str),
+    meta: FontRowMeta,
     choices: &'static [FontChoice],
     bound: Signal<String>,
     on_commit: impl Fn(&str) + Clone + 'static,
@@ -281,36 +267,56 @@ fn font_override_row(
         }
     });
 
-    view()
+    ui_col()
         .w_full()
         .gap_1()
-        .flex_col()
         .child(
-            text(tr(title.0, title.1))
-                .text_size(px(TEXT_XS))
+            ui_xs(tr(meta.title.0, meta.title.1))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(fg_muted()),
         )
         .child(
-            view()
+            ui_row()
                 .w_full()
-                .flex_row()
                 .flex_wrap()
-                .items_center()
                 .gap_2()
                 .child(font_choice_select(
                     state,
-                    select_a11y,
+                    meta.select_a11y,
                     choices,
                     on_commit.clone(),
                 ))
                 .child(font_override_input(
                     state,
-                    input_a11y,
-                    placeholder_pair,
+                    meta.input_a11y,
+                    meta.placeholder,
                     on_commit,
                 )),
         )
+}
+
+fn font_select_trigger(
+    choices: &'static [FontChoice],
+    bound: Signal<String>,
+    open: Signal<bool>,
+    langs: Signal<Option<Lang>>,
+) -> View {
+    ui_control_trigger(move || open.get())
+        .w(px(176.0))
+        .h(px(CONTROL_H))
+        .justify_between()
+        .child(
+            ui_sm_text(move || -> SharedString {
+                find_choice_title(choices, &bound.get(), ui_lang(langs)).into()
+            })
+            .flex_1()
+            .min_w(px(0.0))
+            .number_of_lines(1)
+            .text_overflow(EllipsizeMode::Tail)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(fg_primary()),
+        )
+        .child(glyph_px(10.0, || Glyph::Chevron, || color(fg_muted())))
 }
 
 fn font_choice_select(
@@ -319,27 +325,25 @@ fn font_choice_select(
     choices: &'static [FontChoice],
     on_commit: impl Fn(&str) + 'static,
 ) -> impl IntoElement {
-    let langs = ui_langs();
-    let open = signal(false);
+    let (langs, open) = (ui_langs(), signal(false));
     bind_escape_while(
         move || open.get(),
         nsh_core::keymap::When::Always,
         move || open.set(false),
     );
-    let items = move || -> Vec<SelectItem> {
-        let lang = ui_lang(langs);
-        choices
-            .iter()
-            .map(|c| SelectItem::new(c.value, t(lang, c.zh, c.en)))
-            .collect()
-    };
 
     select()
-        .items(items)
+        .items(move || -> Vec<SelectItem> {
+            let lang = ui_lang(langs);
+            choices
+                .iter()
+                .map(|c| SelectItem::new(c.value, t(lang, c.zh, c.en)))
+                .collect()
+        })
         .value(move || matching_choice_value(choices, &state.bound.get()))
         .open(move || Some(open.get()))
-        .on_open_change(move |event: &SelectEvent| {
-            if let SelectEvent::OpenChange(next, _) = event {
+        .on_open_change(move |ev: &SelectEvent| {
+            if let SelectEvent::OpenChange(next, _) = ev {
                 open.set(*next);
             }
         })
@@ -378,60 +382,23 @@ fn font_choice_select(
             let val = entry.value.clone();
             let active =
                 move || matching_choice_value(choices, &state.bound.get()).as_ref() == Some(&val);
-            view()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    text(entry.title.clone())
-                        .number_of_lines(1)
-                        .text_size(px(TEXT_SM))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || {
-                            if active() {
-                                accent_blue_text()
-                            } else {
-                                fg_primary()
-                            }
-                        }),
-                )
-        })
-        .trigger(
-            view()
-                .w(px(176.0))
-                .h(px(CONTROL_H))
-                .px_2p5()
-                .flex_shrink_0()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_1p5()
-                .rounded(px(RADIUS_MD))
-                .border_1()
-                .border_color(border_control())
-                .bg(bg_control())
-                .hover(|s| s.bg(bg_control_hover()))
-                .active(|s| s.bg(bg_control_active()))
-                .transition_colors()
-                .duration(MOTION_INSTANT_MS)
-                .ease_out()
-                .focus_visible(apply_focus_ring)
-                .child(
-                    text(move || -> SharedString {
-                        find_choice_title(choices, &state.bound.get(), ui_lang(langs)).into()
-                    })
-                    .flex_1()
-                    .min_w(px(0.0))
+            ui_row_between().child(
+                ui_sm_text(entry.title.clone())
                     .number_of_lines(1)
-                    .text_overflow(EllipsizeMode::Tail)
-                    .text_size(px(TEXT_SM))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(fg_primary()),
-                )
-                .child(glyph_px(10.0, || Glyph::Chevron, || color(fg_muted()))),
-        )
+                    .text_color(move || ui_pick(active(), accent_blue_text(), fg_primary())),
+            )
+        })
+        .trigger(font_select_trigger(choices, state.bound, open, langs))
+}
+
+fn commit_and_sync_draft(state: FontDraftState, text_val: &str, on_commit: &impl Fn(&str)) {
+    state.dirty.set(false);
+    on_commit(text_val);
+    let synced = state.bound.get_untracked();
+    if state.draft.get_untracked() != synced {
+        state.draft.set(synced);
+    }
 }
 
 fn font_override_input(
@@ -440,26 +407,14 @@ fn font_override_input(
     placeholder_pair: (&'static str, &'static str),
     on_commit: impl Fn(&str) + Clone + 'static,
 ) -> impl IntoElement {
-    let commit_debounce = on_commit.clone();
-    let commit_submit = on_commit.clone();
-    let commit_blur = on_commit;
+    let (commit_debounce, commit_submit, commit_blur) =
+        (on_commit.clone(), on_commit.clone(), on_commit);
 
-    ui_input_a11y(input(), tr(input_a11y.0, input_a11y.1))
-        .value(state.draft)
-        .placeholder(tr(placeholder_pair.0, placeholder_pair.1))
-        .placeholder_color(move || color(fg_muted()))
-        .flex_1()
-        .min_w(px(140.0))
-        .h(px(CONTROL_H))
-        .px_2p5()
-        .rounded(px(RADIUS_MD))
-        .bg(bg_code())
-        .border_1()
-        .border_color(border_control())
-        .focus(|s| s.border_color(accent_blue()))
-        .text_size(px(TEXT_SM))
-        .text_color(fg_primary())
-        .on_change(move |text_val: &str| {
+    ui_text_input(
+        state.draft,
+        tr(input_a11y.0, input_a11y.1),
+        tr(placeholder_pair.0, placeholder_pair.1),
+        move |text_val| {
             let owned = text_val.to_string();
             let rev = state.font.revision.get_untracked();
             state.edited_rev.set(rev);
@@ -474,82 +429,66 @@ fn font_override_input(
                         commit_task(&owned);
                     }
                 })));
-        })
-        .on_submit(move |text_val: &str| {
-            state.timer.replace(None);
-            state.dirty.set(false);
-            commit_submit(text_val);
-            let synced = state.bound.get_untracked();
-            if state.draft.get_untracked() != synced {
-                state.draft.set(synced);
-            }
-        })
-        .on_blur(move || {
-            state.timer.replace(None);
-            if state.dirty.get_untracked()
-                && state.edited_rev.get_untracked() == state.font.revision.get_untracked()
-            {
-                state.dirty.set(false);
-                let current = state.draft.get_untracked();
-                commit_blur(&current);
-                let synced = state.bound.get_untracked();
-                if state.draft.get_untracked() != synced {
-                    state.draft.set(synced);
-                }
-            }
-        })
+        },
+    )
+    .flex_1()
+    .min_w(px(140.0))
+    .h(px(CONTROL_H))
+    .on_submit(move |text_val: &str| {
+        state.timer.replace(None);
+        commit_and_sync_draft(state, text_val, &commit_submit);
+    })
+    .on_blur(move || {
+        state.timer.replace(None);
+        if state.dirty.get_untracked()
+            && state.edited_rev.get_untracked() == state.font.revision.get_untracked()
+        {
+            let current = state.draft.get_untracked();
+            commit_and_sync_draft(state, &current, &commit_blur);
+        }
+    })
 }
 
 fn font_live_preview(font: MonoFont) -> impl IntoElement {
     let langs = ui_langs();
-    view()
+    ui_col()
         .w_full()
         .p_2p5()
         .gap_1()
-        .flex_col()
         .rounded(px(RADIUS_MD))
         .border_1()
         .border_color(border_subtle())
         .bg(bg_code())
+        .child(ui_muted_xs(tr("实时预览", "Live Preview")).font_weight(FontWeight::SEMIBOLD))
         .child(
-            text(tr("实时预览", "Live Preview"))
-                .text_size(px(TEXT_XS))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(fg_muted()),
-        )
-        .child(
-            text(tr(
+            ui_sm_text(tr(
                 "界面示例：zniff 抓包面板 · 中文与 English 排版 0123456789",
                 "UI sample: zniff Inspector · Clean typography & 中文 0123456789",
             ))
-            .text_size(px(TEXT_SM))
             .text_color(fg_primary()),
         )
         .child(
-            mono("GET https://api.vicanso.dev/v1/items?limit=20 -> 200 OK · 42 ms != ===")
-                .text_size(px(TEXT_XS))
+            ui_xs("GET https://api.vicanso.dev/v1/items?limit=20 -> 200 OK · 42 ms != ===")
                 .text_color(accent_blue_text()),
         )
-        .child(
-            text(move || -> SharedString {
-                let lang = ui_lang(langs);
-                let sys_label = t(lang, "系统默认", "System");
-                let ui_resolved = resolve_ui_family(font.preset.get(), &font.ui_font.get(), lang);
-                let mono_resolved = resolve_mono_family(
-                    font.preset.get(),
-                    font.system.get(),
-                    &font.mono_font.get(),
-                    font.bundled.get(),
-                    lang,
-                );
-                let ui_name = ui_resolved.as_deref().unwrap_or(sys_label);
-                let mono_name = mono_resolved.as_deref().unwrap_or(sys_label);
-                match lang {
-                    Lang::Zh => format!("生效栈：界面 [{ui_name}] · 等宽 [{mono_name}]").into(),
-                    Lang::En => format!("Active: UI [{ui_name}] · Mono [{mono_name}]").into(),
-                }
-            })
-            .text_size(px(TEXT_XS))
-            .text_color(fg_muted()),
-        )
+        .child(ui_muted_xs(move || -> SharedString {
+            let lang = ui_lang(langs);
+            let sys = t(lang, "系统默认", "System");
+            let ui_name = resolve_ui_family(font.preset.get(), &font.ui_font.get(), lang);
+            let mono_name = resolve_mono_family(
+                font.preset.get(),
+                font.system.get(),
+                &font.mono_font.get(),
+                font.bundled.get(),
+                lang,
+            );
+            let (u, m) = (
+                ui_name.as_deref().unwrap_or(sys),
+                mono_name.as_deref().unwrap_or(sys),
+            );
+            match lang {
+                Lang::Zh => format!("生效栈：界面 [{u}] · 等宽 [{m}]").into(),
+                Lang::En => format!("Active: UI [{u}] · Mono [{m}]").into(),
+            }
+        }))
 }

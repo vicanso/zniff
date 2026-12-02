@@ -28,8 +28,7 @@ impl TlsFailureBurst {
     ) -> Self {
         let mut failure_count = 0_usize;
         let mut latest_flow_id = 0_u64;
-        let mut hosts: HashSet<String> = HashSet::new();
-
+        let mut hosts = HashSet::new();
         for flow in flows {
             let Some(err) = flow.error.as_deref() else {
                 continue;
@@ -38,11 +37,10 @@ impl TlsFailureBurst {
                 continue;
             }
             let ts = flow.finished_at.unwrap_or(flow.started);
-            let within_window = match now.duration_since(ts) {
-                Ok(age) => age <= TLS_BURST_WINDOW,
-                Err(_) => true,
-            };
-            if !within_window {
+            if now
+                .duration_since(ts)
+                .is_ok_and(|age| age > TLS_BURST_WINDOW)
+            {
                 continue;
             }
             failure_count += 1;
@@ -52,7 +50,6 @@ impl TlsFailureBurst {
                 hosts.insert(host.to_ascii_lowercase());
             }
         }
-
         Self {
             failure_count,
             distinct_hosts: hosts.len(),
@@ -72,35 +69,33 @@ pub(crate) fn format_tls_failure_banner_text(
     ca_trusted: bool,
     lang: Lang,
 ) -> String {
-    let n = burst.failure_count;
-    let hosts = burst.distinct_hosts;
-    if ca_trusted {
-        match lang {
-            Lang::Zh if hosts > 1 => format!(
-                "检测到 {n} 次 TLS 握手失败（{hosts} 个域名），相关应用可能未信任系统 CA 或启用了证书钉扎"
-            ),
-            Lang::Zh => {
-                format!("检测到 {n} 次 TLS 握手失败，相关应用可能未信任系统 CA 或启用了证书钉扎")
-            }
-            Lang::En if hosts > 1 => format!(
-                "Detected {n} TLS handshake failures ({hosts} hosts) — app may not trust system CA or uses pinning"
-            ),
-            Lang::En => format!(
-                "Detected {n} TLS handshake failures — app may not trust system CA or uses pinning"
-            ),
+    let (n, hosts) = (burst.failure_count, burst.distinct_hosts);
+    match lang {
+        Lang::Zh => {
+            let h = if hosts > 1 {
+                format!("（{hosts} 个域名）")
+            } else {
+                String::new()
+            };
+            let suffix = if ca_trusted {
+                "相关应用可能未信任系统 CA 或启用了证书钉扎"
+            } else {
+                "可能未信任 CA"
+            };
+            format!("检测到 {n} 次 TLS 握手失败{h}，{suffix}")
         }
-    } else {
-        match lang {
-            Lang::Zh if hosts > 1 => {
-                format!("检测到 {n} 次 TLS 握手失败（{hosts} 个域名），可能未信任 CA")
-            }
-            Lang::Zh => format!("检测到 {n} 次 TLS 握手失败，可能未信任 CA"),
-            Lang::En if hosts > 1 => {
-                format!(
-                    "Detected {n} TLS handshake failures ({hosts} hosts) — CA may not be trusted"
-                )
-            }
-            Lang::En => format!("Detected {n} TLS handshake failures — CA may not be trusted"),
+        Lang::En => {
+            let h = if hosts > 1 {
+                format!(" ({hosts} hosts)")
+            } else {
+                String::new()
+            };
+            let suffix = if ca_trusted {
+                "app may not trust system CA or uses pinning"
+            } else {
+                "CA may not be trusted"
+            };
+            format!("Detected {n} TLS handshake failures{h} — {suffix}")
         }
     }
 }
@@ -125,53 +120,43 @@ pub(crate) fn tls_failure_banner_from_context() -> impl IntoElement {
             ctx.as_ref()
                 .is_some_and(|s| should_show_tls_failure_banner(s.burst.get(), s.dismissed.get()))
         },
-        move || match ctx_view.clone() {
-            Some(signals) => tls_failure_banner_view(signals),
-            None => view(),
-        },
+        move || ctx_view.clone().map_or_else(view, tls_failure_banner_view),
     )
 }
 
 fn tls_failure_banner_view(signals: TlsFailureBannerSignals) -> View {
-    let burst = signals.burst;
-    let dismissed = signals.dismissed;
-    let ca_status = signals.ca_status;
-    let langs = ui_langs();
+    let (burst, dismissed, ca_status, langs) = (
+        signals.burst,
+        signals.dismissed,
+        signals.ca_status,
+        ui_langs(),
+    );
 
-    let message = view()
+    let message = ui_row()
         .flex_1()
         .min_w(px(180.0))
-        .flex_row()
-        .items_center()
         .gap_2()
         .child(glyph_px(14.0, || Glyph::Alert, || color(status_warn_fg())))
         .child(
-            text(move || -> SharedString {
+            ui_sm_text(move || -> SharedString {
+                #[cfg(target_arch = "wasm32")]
                 let ca_trusted = {
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        let _ = ca_status.get();
-                        false
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        ca_status.get() == ca::CaStatus::Trusted
-                    }
+                    let _ = ca_status.get();
+                    false
                 };
+                #[cfg(not(target_arch = "wasm32"))]
+                let ca_trusted = ca_status.get() == ca::CaStatus::Trusted;
                 format_tls_failure_banner_text(burst.get(), ca_trusted, ui_lang(langs)).into()
             })
             .flex_1()
             .min_w(px(0.0))
             .number_of_lines(2)
             .text_overflow(EllipsizeMode::Tail)
-            .text_size(px(TEXT_SM))
             .font_weight(FontWeight::MEDIUM)
             .text_color(status_warn_fg()),
         );
 
-    let actions = tls_banner_actions(&signals, dismissed);
-
-    view()
+    ui_row()
         .w_full()
         .flex_shrink_0()
         .pl(px(LIST_INSET))
@@ -180,12 +165,10 @@ fn tls_failure_banner_view(signals: TlsFailureBannerSignals) -> View {
         .bg(status_warn_bg())
         .border_b_1()
         .border_b_color(status_warn_fg())
-        .flex_row()
         .flex_wrap()
-        .items_center()
         .gap_2()
         .child(message)
-        .child(actions)
+        .child(tls_banner_actions(&signals, dismissed))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -202,111 +185,113 @@ fn single_burst_host(controls: &Controls, burst: TlsFailureBurst) -> Option<Stri
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn tls_banner_actions(
-    signals: &TlsFailureBannerSignals,
-    dismissed: Signal<bool>,
-) -> impl IntoElement {
-    let ca_status = signals.ca_status;
-    let burst = signals.burst;
-    let install_cb = signals.install_ca.clone();
-    let browser_controls = signals.controls.clone();
-    let host_controls = signals.controls.clone();
-    let bypass_controls = signals.controls.clone();
-    let selected = signals.selected;
+fn tls_desktop_actions(signals: &TlsFailureBannerSignals, row: View) -> View {
+    let (ca_status, burst, selected, langs) = (
+        signals.ca_status,
+        signals.burst,
+        signals.selected,
+        ui_langs(),
+    );
+    let (install_cb, browser_controls, host_controls, bypass_controls) = (
+        Rc::clone(&signals.install_ca),
+        signals.controls.clone(),
+        signals.controls.clone(),
+        signals.controls.clone(),
+    );
     let profiles_ctx = use_context::<ProfileSignals>();
-    let langs = ui_langs();
     let ca_trusted = move || ca_status.get() == ca::CaStatus::Trusted;
     let bypass_target = computed(move || {
-        let profiles = profiles_ctx?;
         let host = single_burst_host(&host_controls, burst.get())?;
-        let already = bypass_contains_host(&profiles.bypass.get(), &host);
-        (!already).then_some(host)
+        (!bypass_contains_host(&profiles_ctx?.bypass.get(), &host)).then_some(host)
     });
 
-    view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap_1p5()
-        .child(when(
-            move || !ca_trusted(),
-            move || {
-                let install_cb = install_cb.clone();
-                tls_banner_button(
-                    move || -> SharedString {
-                        let lang = ui_lang(langs);
-                        match ca_status.get() {
-                            ca::CaStatus::InstalledUntrusted => {
-                                t(lang, "信任证书", "Trust CA").into()
-                            }
-                            ca::CaStatus::NotInstalled | ca::CaStatus::Trusted => {
-                                t(lang, "安装证书", "Install CA").into()
-                            }
-                        }
-                    },
-                    || true,
-                    move || install_cb.as_ref()(),
-                )
-            },
-        ))
-        .child(when(
-            move || ca_trusted() && bypass_target.with(Option::is_some),
-            move || {
-                let bypass_controls = bypass_controls.clone();
-                let host_lookup = bypass_controls.clone();
-                tls_banner_button(
-                    tr("加入直通", "Bypass TLS"),
-                    || true,
-                    move || {
-                        if let Some(profiles) = profiles_ctx
-                            && let Some(host) =
-                                single_burst_host(&host_lookup, burst.get_untracked())
-                        {
-                            execute_error_action(
-                                ErrorAction::BypassTls,
-                                &bypass_controls,
-                                profiles,
-                                "",
-                                &host,
-                            );
-                        }
-                    },
-                )
-            },
-        ))
-        .child(tls_banner_button(
-            tr("隔离浏览器", "Isolated Browser"),
-            move || ca_trusted() && bypass_target.with(Option::is_none),
-            move || {
-                let url = selected_browser_start_url(&browser_controls, selected.get());
-                launch_browser_action(browser_controls.clone(), url);
-            },
-        ))
-        .child(tls_banner_button(
-            tr("忽略", "Dismiss"),
-            || false,
-            move || {
-                dismissed.set(true);
-            },
-        ))
+    row.child(when(
+        move || !ca_trusted(),
+        move || {
+            let install_cb = Rc::clone(&install_cb);
+            tls_banner_button(
+                move || -> SharedString {
+                    let (zh, en) = if ca_status.get() == ca::CaStatus::InstalledUntrusted {
+                        ("信任证书", "Trust CA")
+                    } else {
+                        ("安装证书", "Install CA")
+                    };
+                    t(ui_lang(langs), zh, en).into()
+                },
+                || true,
+                move || install_cb.as_ref()(),
+            )
+        },
+    ))
+    .child(when(
+        move || ca_trusted() && bypass_target.with(Option::is_some),
+        move || {
+            let (c, host_lookup) = (bypass_controls.clone(), bypass_controls.clone());
+            tls_banner_button(
+                tr("加入直通", "Bypass TLS"),
+                || true,
+                move || {
+                    if let (Some(profiles), Some(host)) = (
+                        profiles_ctx,
+                        single_burst_host(&host_lookup, burst.get_untracked()),
+                    ) {
+                        execute_error_action(ErrorAction::BypassTls, &c, profiles, "", &host);
+                    }
+                },
+            )
+        },
+    ))
+    .child(tls_banner_button(
+        tr("隔离浏览器", "Isolated Browser"),
+        move || ca_trusted() && bypass_target.with(Option::is_none),
+        move || {
+            let url = selected_browser_start_url(&browser_controls, selected.get());
+            launch_browser_action(browser_controls.clone(), url);
+        },
+    ))
 }
 
-#[cfg(target_arch = "wasm32")]
-fn tls_banner_actions(
-    _signals: &TlsFailureBannerSignals,
-    dismissed: Signal<bool>,
-) -> impl IntoElement {
-    view()
-        .flex_row()
-        .items_center()
-        .gap_1p5()
-        .child(tls_banner_button(
-            tr("忽略", "Dismiss"),
-            || false,
-            move || {
-                dismissed.set(true);
-            },
-        ))
+fn tls_banner_actions(signals: &TlsFailureBannerSignals, dismissed: Signal<bool>) -> View {
+    let row = ui_row().flex_wrap().gap_1p5();
+    #[cfg(not(target_arch = "wasm32"))]
+    let row = tls_desktop_actions(signals, row);
+    #[cfg(target_arch = "wasm32")]
+    let _ = signals;
+    row.child(tls_banner_button(
+        tr("忽略", "Dismiss"),
+        || false,
+        move || {
+            dismissed.set(true);
+        },
+    ))
+}
+
+fn banner_btn_colors(
+    primary: bool,
+) -> (
+    AdaptiveColor,
+    AdaptiveColor,
+    AdaptiveColor,
+    AdaptiveColor,
+    AdaptiveColor,
+) {
+    if primary {
+        (
+            accent_blue(),
+            accent_blue(),
+            accent_blue_hover(),
+            accent_blue_active(),
+            fg_on_accent(),
+        )
+    } else {
+        (
+            border_control(),
+            bg_card(),
+            bg_control(),
+            bg_control_active(),
+            fg_secondary(),
+        )
+    }
 }
 
 fn tls_banner_button(
@@ -323,47 +308,18 @@ fn tls_banner_button(
         .rounded(px(RADIUS_SM))
         .border_1()
         .transition_colors()
-        .duration(MOTION_INSTANT_MS)
+        .duration(move || motion_ms(MOTION_INSTANT_MS))
         .ease_out()
-        .border_color(move || {
-            if primary() {
-                accent_blue()
-            } else {
-                border_control()
-            }
-        })
-        .bg(move || if primary() { accent_blue() } else { bg_card() })
-        .hover(move |s| {
-            s.bg(move || {
-                if primary() {
-                    accent_blue_hover()
-                } else {
-                    bg_control()
-                }
-            })
-        })
-        .active(move |s| {
-            s.bg(move || {
-                if primary() {
-                    accent_blue_active()
-                } else {
-                    bg_control_active()
-                }
-            })
-        })
+        .border_color(move || banner_btn_colors(primary()).0)
+        .bg(move || banner_btn_colors(primary()).1)
+        .hover(move |s| s.bg(move || banner_btn_colors(primary()).2))
+        .active(move |s| s.bg(move || banner_btn_colors(primary()).3))
         .focus_visible(apply_focus_ring)
         .child(
-            text(label)
+            ui_xs(label)
                 .number_of_lines(1)
-                .text_size(px(TEXT_XS))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(move || {
-                    if primary() {
-                        fg_on_accent()
-                    } else {
-                        fg_secondary()
-                    }
-                }),
+                .text_color(move || banner_btn_colors(primary()).4),
         )
 }
 

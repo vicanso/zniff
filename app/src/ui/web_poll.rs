@@ -23,22 +23,18 @@ pub(crate) fn web_disconnected_banner(
                 .child(glyph_px(13.0, || Glyph::Alert, || color(status_err_fg())))
                 .child(
                     text(move || -> SharedString {
-                        let lang = ui_lang(langs);
-                        if web_disconnected.get().as_deref() == Some("auth") {
-                            t(
-                                lang,
+                        let (zh, en) = if web_disconnected.get().as_deref() == Some("auth") {
+                            (
                                 "操作台认证已失效或权限受限（HTTP 401/403），请重新验证或刷新页面。",
                                 "Web console authorization failed (HTTP 401/403); re-authenticate or reload.",
                             )
-                            .into()
                         } else {
-                            t(
-                                lang,
+                            (
                                 "与 zniff Web 后端连接已断开，正在自动重连…（当前显示为上次同步的缓存数据）",
                                 "Disconnected from zniff web backend, reconnecting… (showing last synced state)",
                             )
-                            .into()
-                        }
+                        };
+                        t(ui_lang(langs), zh, en).into()
                     })
                     .flex_1()
                     .min_w(px(0.0))
@@ -156,122 +152,128 @@ struct WebPollCursor<'a> {
 }
 
 #[cfg(target_arch = "wasm32")]
+fn json_str<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(serde_json::Value::as_str)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn json_bool(value: &serde_json::Value, key: &str) -> Option<bool> {
+    value.get(key).and_then(serde_json::Value::as_bool)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn json_u64(value: &serde_json::Value, key: &str) -> Option<u64> {
+    value.get(key).and_then(serde_json::Value::as_u64)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn json_typed<T: serde::de::DeserializeOwned>(value: &serde_json::Value, key: &str) -> Option<T> {
+    value
+        .get(key)
+        .and_then(|v| serde_json::from_value::<T>(v.clone()).ok())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn set_sig_if_diff<T: PartialEq + 'static>(sig: Signal<T>, value: T) {
+    if sig.with_untracked(|cur| *cur != value) {
+        sig.set(value);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn sync_bool_sig(prefs: &serde_json::Value, key: &str, sig: Signal<bool>) {
+    if let Some(on) = json_bool(prefs, key) {
+        set_sig_if_diff(sig, on);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn sync_str_sig(prefs: &serde_json::Value, key: &str, sig: Signal<String>) {
+    if let Some(text) = json_str(prefs, key)
+        && sig.get_untracked() != text
+    {
+        sig.set(text.to_string());
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn apply_port_and_lan(
+    controls: &Controls,
+    ui: &WebPollUi,
+    value: &serde_json::Value,
+    only_if_diff: bool,
+) {
+    if let Some(port) = json_port(value)
+        && (!only_if_diff || lock_port(&controls.listen_port) != port)
+    {
+        set_port(&controls.listen_port, port);
+        ui.port_text.set(port.to_string());
+    }
+    if let Some(all) = json_bool(value, "listen_all")
+        && (!only_if_diff || lock_bool(&controls.listen_all) != all)
+    {
+        set_bool(&controls.listen_all, all);
+        ui.listen_all.set(all);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn apply_live_prefs_snapshot(
+    controls: &Controls,
+    prefs: &serde_json::Value,
+    ui: &WebPollUi,
+    seeded: bool,
+) -> bool {
+    let mut relay_accept = ui.profiles.relay_accept.get_untracked();
+    if let Some(on) = json_bool(prefs, "relay_accept") {
+        relay_accept = on;
+        set_sig_if_diff(ui.profiles.relay_accept, on);
+    }
+    if seeded {
+        for (key, sig) in [
+            ("rules_enabled", ui.profiles.rules_on),
+            ("breaks_enabled", ui.profiles.breaks_on),
+            ("show_tunnels", ui.profiles.show_tunnels),
+        ] {
+            sync_bool_sig(prefs, key, sig);
+        }
+    }
+    sync_str_sig(prefs, "proxy_auth", ui.profiles.proxy_auth);
+    sync_str_sig(prefs, "allow_hosts", ui.profiles.allow_hosts);
+    sync_bool_sig(prefs, "allow_hosts_strict", ui.profiles.allow_hosts_strict);
+    sync_bool_sig(prefs, "allow_hosts_locked", ui.profiles.allow_hosts_locked);
+    let cfg_err = json_str(prefs, "config_error")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    lock_set(&controls.config_error, cfg_err);
+    if let Some(cfg_path) = json_str(prefs, "config_path") {
+        lock_set(&controls.config_path, cfg_path.to_string());
+    }
+    relay_accept
+}
+
+#[cfg(target_arch = "wasm32")]
 fn apply_web_state_snapshot(
     controls: &Controls,
     ui: &WebPollUi,
     state: &mut WebPollState,
     value: &serde_json::Value,
 ) -> Option<WebPollSnapshot> {
-    let gen_num = value
-        .get("generation")
-        .and_then(serde_json::Value::as_u64)?;
-    let rev_num = value
-        .get("session_rev")
-        .and_then(serde_json::Value::as_u64)?;
-    let prefs_rev = value
-        .get("prefs_rev")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
+    let gen_num = json_u64(value, "generation")?;
+    let rev_num = json_u64(value, "session_rev")?;
+    let prefs_rev = json_u64(value, "prefs_rev").unwrap_or(0);
     controls.hub.apply_state(value);
     if state.seeded {
-        if let Some(port) = json_port(value)
-            && lock_port(&controls.listen_port) != port
-        {
-            set_port(&controls.listen_port, port);
-            ui.port_text.set(port.to_string());
-        }
-        if let Some(all) = value.get("listen_all").and_then(serde_json::Value::as_bool)
-            && lock_bool(&controls.listen_all) != all
-        {
-            set_bool(&controls.listen_all, all);
-            ui.listen_all.set(all);
-        }
+        apply_port_and_lan(controls, ui, value, true);
     }
-    let mut relay_accept = ui.profiles.relay_accept.get_untracked();
-    if let Some(prefs) = value.get("prefs") {
-        if let Some(on) = prefs
-            .get("relay_accept")
-            .and_then(serde_json::Value::as_bool)
-        {
-            relay_accept = on;
-            if ui.profiles.relay_accept.get_untracked() != on {
-                ui.profiles.relay_accept.set(on);
-            }
-        }
-        if state.seeded {
-            if let Some(on) = prefs
-                .get("rules_enabled")
-                .and_then(serde_json::Value::as_bool)
-                && ui.profiles.rules_on.get_untracked() != on
-            {
-                ui.profiles.rules_on.set(on);
-            }
-            if let Some(on) = prefs
-                .get("breaks_enabled")
-                .and_then(serde_json::Value::as_bool)
-                && ui.profiles.breaks_on.get_untracked() != on
-            {
-                ui.profiles.breaks_on.set(on);
-            }
-            if let Some(on) = prefs
-                .get("show_tunnels")
-                .and_then(serde_json::Value::as_bool)
-                && ui.profiles.show_tunnels.get_untracked() != on
-            {
-                ui.profiles.show_tunnels.set(on);
-            }
-        }
-        if let Some(auth) = prefs.get("proxy_auth").and_then(serde_json::Value::as_str)
-            && ui.profiles.proxy_auth.get_untracked() != auth
-        {
-            ui.profiles.proxy_auth.set(auth.to_string());
-        }
-        if let Some(hosts) = prefs.get("allow_hosts").and_then(serde_json::Value::as_str)
-            && ui.profiles.allow_hosts.get_untracked() != hosts
-        {
-            ui.profiles.allow_hosts.set(hosts.to_string());
-        }
-        if let Some(strict) = prefs
-            .get("allow_hosts_strict")
-            .and_then(serde_json::Value::as_bool)
-            && ui.profiles.allow_hosts_strict.get_untracked() != strict
-        {
-            ui.profiles.allow_hosts_strict.set(strict);
-        }
-        if let Some(locked) = prefs
-            .get("allow_hosts_locked")
-            .and_then(serde_json::Value::as_bool)
-            && ui.profiles.allow_hosts_locked.get_untracked() != locked
-        {
-            ui.profiles.allow_hosts_locked.set(locked);
-        }
-        let cfg_err = prefs
-            .get("config_error")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-        *controls
-            .config_error
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = cfg_err;
-        if let Some(cfg_path) = prefs.get("config_path").and_then(serde_json::Value::as_str) {
-            *controls
-                .config_path
-                .lock()
-                .unwrap_or_else(|err| err.into_inner()) = cfg_path.to_string();
-        }
-    }
+    let relay_accept = value
+        .get("prefs")
+        .map(|prefs| apply_live_prefs_snapshot(controls, prefs, ui, state.seeded))
+        .unwrap_or_else(|| ui.profiles.relay_accept.get_untracked());
     if !state.seeded {
         state.seeded = true;
-        if let Some(port) = json_port(value) {
-            set_port(&controls.listen_port, port);
-            ui.port_text.set(port.to_string());
-        }
-        if let Some(all) = value.get("listen_all").and_then(serde_json::Value::as_bool) {
-            set_bool(&controls.listen_all, all);
-            ui.listen_all.set(all);
-        }
+        apply_port_and_lan(controls, ui, value, false);
         if let Some(prefs) = value.get("prefs") {
             seed_web_prefs(controls, prefs, ui.profiles, ui.seq_builder);
             state.server_sync = capture_server_sync(prefs, prefs_rev);
@@ -281,23 +283,13 @@ fn apply_web_state_snapshot(
     {
         sync_changed_server_prefs(controls, prefs, prefs_rev, ui, &mut state.server_sync);
     }
-    let capturing = value
-        .get("capturing")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
+    let capturing = json_bool(value, "capturing").unwrap_or(false);
     set_bool(&controls.running, capturing);
-    let listen = value
-        .get("listen")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
-    *controls
-        .listen
-        .lock()
-        .unwrap_or_else(|err| err.into_inner()) = listen.to_string();
-    let error = value
-        .get("error")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
+    lock_set(
+        &controls.listen,
+        json_str(value, "listen").unwrap_or("").to_string(),
+    );
+    let error = json_str(value, "error").unwrap_or("");
     if !error.is_empty() && error != state.seen_error.as_str() {
         state.seen_error = error.to_string();
         set_status(
@@ -314,11 +306,7 @@ fn apply_web_state_snapshot(
         .get("paused_queue")
         .and_then(serde_json::Value::as_array)
         .map_or(0, Vec::len);
-    let share_id = value
-        .get("share_id")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("")
-        .to_string();
+    let share_id = json_str(value, "share_id").unwrap_or("").to_string();
     Some(WebPollSnapshot {
         capturing,
         gen_num,
@@ -332,38 +320,52 @@ fn apply_web_state_snapshot(
 
 #[cfg(target_arch = "wasm32")]
 fn capture_server_sync(prefs: &serde_json::Value, prefs_rev: u64) -> WebServerSyncState {
+    let str_or = |k| json_str(prefs, k).unwrap_or("").to_string();
     WebServerSyncState {
         prefs_rev,
-        bypass: prefs
-            .get("bypass")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        rules: prefs
-            .get("rules")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        rule_groups: prefs
-            .get("rule_groups")
-            .and_then(|v| serde_json::from_value::<Vec<config::RuleGroup>>(v.clone()).ok())
+        bypass: str_or("bypass"),
+        rules: str_or("rules"),
+        rule_groups: json_typed::<Vec<config::RuleGroup>>(prefs, "rule_groups")
             .map(config::sanitize_rule_groups)
             .unwrap_or_default(),
-        upstream: prefs
-            .get("upstream")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        filter: prefs
-            .get("filter")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        relay_url: prefs
-            .get("relay_url")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .to_string(),
+        upstream: str_or("upstream"),
+        filter: str_or("filter"),
+        relay_url: str_or("relay_url"),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn pull_str_pref(
+    prefs: &serde_json::Value,
+    key: &str,
+    sig: Signal<String>,
+    prev: &mut String,
+    cfg_dst: &mut String,
+) -> bool {
+    let Some(text) = json_str(prefs, key) else {
+        return false;
+    };
+    if text == prev.as_str() {
+        return false;
+    }
+    if sig.get_untracked() == *prev {
+        sig.set(text.to_string());
+    }
+    *cfg_dst = text.to_string();
+    *prev = text.to_string();
+    true
+}
+
+#[cfg(target_arch = "wasm32")]
+fn sync_typed_list<T: serde::de::DeserializeOwned + Clone + 'static>(
+    prefs: &serde_json::Value,
+    key: &str,
+    sig: Signal<Vec<T>>,
+    dst: &mut Vec<T>,
+) {
+    if let Some(items) = json_typed::<Vec<T>>(prefs, key) {
+        *dst = items.clone();
+        sig.set(items);
     }
 }
 
@@ -375,32 +377,22 @@ fn sync_changed_server_prefs(
     ui: &WebPollUi,
     sync: &mut WebServerSyncState,
 ) {
-    let mut cfg = web_config_slot()
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .clone();
-    if let Some(text) = prefs.get("bypass").and_then(serde_json::Value::as_str)
-        && text != sync.bypass
-    {
-        if ui.profiles.bypass.get_untracked() == sync.bypass {
-            ui.profiles.bypass.set(text.to_string());
-        }
-        cfg.bypass_hosts = text.to_string();
-        sync.bypass = text.to_string();
-    }
-    if let Some(text) = prefs.get("rules").and_then(serde_json::Value::as_str)
-        && text != sync.rules
-    {
-        if ui.profiles.rules.get_untracked() == sync.rules {
-            ui.profiles.rules.set(text.to_string());
-        }
-        cfg.rules = text.to_string();
-        sync.rules = text.to_string();
-    }
-    if let Some(items) = prefs
-        .get("rule_groups")
-        .and_then(|v| serde_json::from_value::<Vec<config::RuleGroup>>(v.clone()).ok())
-    {
+    let mut cfg = lock_get(web_config_slot());
+    pull_str_pref(
+        prefs,
+        "bypass",
+        ui.profiles.bypass,
+        &mut sync.bypass,
+        &mut cfg.bypass_hosts,
+    );
+    pull_str_pref(
+        prefs,
+        "rules",
+        ui.profiles.rules,
+        &mut sync.rules,
+        &mut cfg.rules,
+    );
+    if let Some(items) = json_typed::<Vec<config::RuleGroup>>(prefs, "rule_groups") {
         let clean = config::sanitize_rule_groups(items);
         if clean != sync.rule_groups {
             if ui.profiles.rule_groups.get_untracked() == sync.rule_groups {
@@ -410,55 +402,43 @@ fn sync_changed_server_prefs(
             sync.rule_groups = clean;
         }
     }
-    if let Some(text) = prefs.get("upstream").and_then(serde_json::Value::as_str)
-        && text != sync.upstream
-    {
-        if ui.profiles.upstream.get_untracked() == sync.upstream {
-            ui.profiles.upstream.set(text.to_string());
-        }
-        cfg.upstream_proxy = text.to_string();
-        sync.upstream = text.to_string();
+    pull_str_pref(
+        prefs,
+        "upstream",
+        ui.profiles.upstream,
+        &mut sync.upstream,
+        &mut cfg.upstream_proxy,
+    );
+    pull_str_pref(
+        prefs,
+        "filter",
+        ui.profiles.filter,
+        &mut sync.filter,
+        &mut cfg.filter,
+    );
+    if pull_str_pref(
+        prefs,
+        "relay_url",
+        ui.profiles.relay_url,
+        &mut sync.relay_url,
+        &mut cfg.relay_url,
+    ) {
+        lock_set(&controls.relay_url, sync.relay_url.clone());
     }
-    if let Some(text) = prefs.get("filter").and_then(serde_json::Value::as_str)
-        && text != sync.filter
-    {
-        if ui.profiles.filter.get_untracked() == sync.filter {
-            ui.profiles.filter.set(text.to_string());
-        }
-        cfg.filter = text.to_string();
-        sync.filter = text.to_string();
-    }
-    if let Some(url) = prefs.get("relay_url").and_then(serde_json::Value::as_str)
-        && url != sync.relay_url
-    {
-        if ui.profiles.relay_url.get_untracked() == sync.relay_url {
-            ui.profiles.relay_url.set(url.to_string());
-        }
-        *controls
-            .relay_url
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = url.to_string();
-        cfg.relay_url = url.to_string();
-        sync.relay_url = url.to_string();
-    }
-    if let Some(items) = prefs
-        .get("saved_profiles")
-        .and_then(|v| serde_json::from_value::<Vec<config::SavedProfile>>(v.clone()).ok())
-    {
-        cfg.saved_profiles = items.clone();
-        ui.profiles.saved.set(items);
-    }
-    if let Some(items) = prefs
-        .get("profile_history")
-        .and_then(|v| serde_json::from_value::<Vec<config::SavedProfile>>(v.clone()).ok())
-    {
-        cfg.profile_history = items.clone();
-        ui.profiles.history.set(items);
-    }
+    sync_typed_list(
+        prefs,
+        "saved_profiles",
+        ui.profiles.saved,
+        &mut cfg.saved_profiles,
+    );
+    sync_typed_list(
+        prefs,
+        "profile_history",
+        ui.profiles.history,
+        &mut cfg.profile_history,
+    );
     sync.prefs_rev = prefs_rev;
-    *web_config_slot()
-        .lock()
-        .unwrap_or_else(|err| err.into_inner()) = cfg;
+    lock_set(web_config_slot(), cfg);
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -616,39 +596,193 @@ async fn wait_next_web_poll(
 ) -> bool {
     const SLICE_MS: u64 = 150;
     let mut elapsed = 0u64;
-    while elapsed < delay_ms {
+    loop {
         if web_bg.get_untracked() {
             return false;
         }
         if proxy::take_poll_wake() {
             return true;
+        }
+        if elapsed >= delay_ms {
+            return false;
         }
         let step = (delay_ms - elapsed).min(SLICE_MS);
         timer(Duration::from_millis(step)).await;
         elapsed += step;
-        if web_bg.get_untracked() {
-            return false;
-        }
-        if proxy::take_poll_wake() {
-            return true;
-        }
         if effective_filter.get_untracked().trim() != cursor.filter {
             return true;
         }
-        let cur_picked = selected.get_untracked();
-        let cur_baseline = baseline.get_untracked();
+        let (cur_picked, cur_baseline) = (selected.get_untracked(), baseline.get_untracked());
         if (cur_picked != cursor.picked || cur_baseline != cursor.baseline)
             && needs_selected_detail(controls, cur_picked, cur_baseline)
         {
             return true;
         }
     }
-    false
+}
+
+#[cfg(target_arch = "wasm32")]
+fn bind_web_filter_sync(
+    controls: Arc<Controls>,
+    effective_filter: Signal<String>,
+    flows_sync: Rc<RefCell<WebFlowsSync>>,
+    web_bg: Signal<bool>,
+) {
+    let seen_filter = Rc::new(RefCell::new(None::<String>));
+    effect(move || {
+        let cur_filter = effective_filter.get().trim().to_string();
+        let first = seen_filter.borrow().is_none();
+        let changed = seen_filter.borrow().as_deref() != Some(cur_filter.as_str());
+        *seen_filter.borrow_mut() = Some(cur_filter);
+        if first || !changed || !flows_sync.borrow().seeded || web_bg.get_untracked() {
+            return;
+        }
+        let controls = controls.clone();
+        let flows_sync = flows_sync.clone();
+        spawn(async move {
+            sync_web_flows_if_needed(&controls, effective_filter, &flows_sync).await;
+        });
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+fn update_web_conn_status(
+    state: &mut WebPollState,
+    web_disconnected: Signal<Option<String>>,
+    fetch_ok: bool,
+    auth_denied: bool,
+) {
+    if fetch_ok {
+        state.consecutive_failures = 0;
+        if web_disconnected.get_untracked().is_some() {
+            web_disconnected.set(None);
+        }
+        return;
+    }
+    state.consecutive_failures = state.consecutive_failures.saturating_add(1);
+    let next = if auth_denied {
+        Some("auth")
+    } else if state.consecutive_failures >= 2 {
+        Some("offline")
+    } else {
+        None
+    };
+    if let Some(tag) = next
+        && web_disconnected.get_untracked().as_deref() != Some(tag)
+    {
+        web_disconnected.set(Some(tag.to_string()));
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn poll_web_state_once(
+    controls: &Controls,
+    ui: &WebPollUi,
+    state: &mut WebPollState,
+    immediate: bool,
+) -> (bool, bool) {
+    let last_stamp = state.last_snap.as_ref().map(|s| (s.gen_num, s.rev_num));
+    let need_full_prefs = state
+        .last_snap
+        .as_ref()
+        .is_some_and(|s| s.prefs_rev != state.server_sync.prefs_rev);
+    let url = if state.seeded && need_full_prefs {
+        "api/state".to_string()
+    } else {
+        build_web_state_url(state.seeded, last_stamp, immediate)
+    };
+    let mut next_snap = None;
+    let mut fetch_ok = false;
+    let mut auth_denied = false;
+    if let Ok(response) = fetch(HttpRequest::get(url)).await {
+        proxy::note_web_state_url(&response.head.url);
+        if response.ok() {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&response.text()) {
+                fetch_ok = true;
+                next_snap = apply_web_state_snapshot(controls, ui, state, &value);
+            }
+        } else if matches!(response.head.status, 401 | 403) {
+            auth_denied = true;
+        }
+    }
+    update_web_conn_status(state, ui.web_disconnected, fetch_ok, auth_denied);
+    let state_changed = match (&state.last_snap, &next_snap) {
+        (Some(prev), Some(next)) => prev != next,
+        (None, Some(_)) => true,
+        _ => false,
+    };
+    if let Some(snap) = next_snap {
+        state.last_snap = Some(snap);
+    }
+    if fetch_ok && state_changed {
+        state.idle_streak = 0;
+    } else {
+        state.idle_streak = state.idle_streak.saturating_add(1);
+    }
+    (fetch_ok, state_changed)
 }
 
 /// The browser does not capture. This loop copies the server process into the
 /// same signals the desktop tick already reads, using 8s long-polling while in
 /// foreground and pausing completely while the tab is hidden (`Background`).
+#[cfg(target_arch = "wasm32")]
+async fn run_web_poll_loop(
+    controls: Arc<Controls>,
+    ui: WebPollUi,
+    flows_sync: Rc<RefCell<WebFlowsSync>>,
+    effective_filter: Signal<String>,
+    selected: Signal<Option<u64>>,
+    baseline: Signal<Option<u64>>,
+    web_bg: Signal<bool>,
+) {
+    let mut state = WebPollState::default();
+    let mut immediate = false;
+    loop {
+        if state.seeded && web_bg.get_untracked() {
+            while web_bg.get_untracked() {
+                timer(Duration::from_millis(200)).await;
+            }
+            let _ = proxy::take_poll_wake();
+            immediate = true;
+        }
+        immediate |= proxy::take_poll_wake();
+        let (fetch_ok, state_changed) =
+            poll_web_state_once(&controls, &ui, &mut state, std::mem::take(&mut immediate)).await;
+        {
+            let mut sync = flows_sync.borrow_mut();
+            sync.seeded = state.seeded;
+            sync.last_stamp = state.last_snap.as_ref().map(|s| (s.gen_num, s.rev_num));
+        }
+        let trimmed_filter = effective_filter.get_untracked().trim().to_string();
+        if fetch_ok {
+            sync_web_flows_if_needed(&controls, effective_filter, &flows_sync).await;
+        }
+        let (picked, base) = (selected.get_untracked(), baseline.get_untracked());
+        hydrate_selected_web_details(&controls, picked, base).await;
+        let capturing = state.last_snap.as_ref().is_some_and(|s| s.capturing);
+        let delay_ms = web_poll_delay_ms(capturing, state_changed, fetch_ok, state.idle_streak);
+        let cursor = WebPollCursor {
+            filter: &trimmed_filter,
+            picked,
+            baseline: base,
+        };
+        if wait_next_web_poll(
+            &controls,
+            effective_filter,
+            selected,
+            baseline,
+            web_bg,
+            &cursor,
+            delay_ms,
+        )
+        .await
+        {
+            state.idle_streak = 0;
+            immediate = true;
+        }
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn start_web_poll(
@@ -664,213 +798,67 @@ pub(crate) fn start_web_poll(
     web_disconnected: Signal<Option<String>>,
 ) {
     let flows_sync = Rc::new(RefCell::new(WebFlowsSync::default()));
-    let filter_controls = controls.clone();
-    let filter_sync = flows_sync.clone();
-    let seen_filter = Rc::new(RefCell::new(None::<String>));
-    effect(move || {
-        let cur_filter = effective_filter.get().trim().to_string();
-        let first = seen_filter.borrow().is_none();
-        let changed = seen_filter.borrow().as_deref() != Some(cur_filter.as_str());
-        *seen_filter.borrow_mut() = Some(cur_filter);
-        if first || !changed || !filter_sync.borrow().seeded || web_bg.get_untracked() {
-            return;
-        }
-        let controls = filter_controls.clone();
-        let flows_sync = filter_sync.clone();
-        spawn(async move {
-            sync_web_flows_if_needed(&controls, effective_filter, &flows_sync).await;
-        });
-    });
-
-    spawn(async move {
-        let ui = WebPollUi {
-            port_text,
-            listen_all,
-            profiles,
-            seq_builder,
-            web_disconnected,
-        };
-        let mut state = WebPollState::default();
-        let mut immediate = false;
-        loop {
-            if state.seeded && web_bg.get_untracked() {
-                while web_bg.get_untracked() {
-                    timer(Duration::from_millis(200)).await;
-                }
-                let _ = proxy::take_poll_wake();
-                immediate = true;
-            }
-            if proxy::take_poll_wake() {
-                immediate = true;
-            }
-            let last_stamp = state.last_snap.as_ref().map(|s| (s.gen_num, s.rev_num));
-            let need_full_prefs = state
-                .last_snap
-                .as_ref()
-                .is_some_and(|s| s.prefs_rev != state.server_sync.prefs_rev);
-            let url = if state.seeded && need_full_prefs {
-                "api/state".to_string()
-            } else {
-                build_web_state_url(state.seeded, last_stamp, immediate)
-            };
-            immediate = false;
-            let mut next_snap = None;
-            let mut fetch_ok = false;
-            let mut auth_denied = false;
-            if let Ok(response) = fetch(HttpRequest::get(url)).await {
-                proxy::note_web_state_url(&response.head.url);
-                if response.ok() {
-                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&response.text()) {
-                        fetch_ok = true;
-                        next_snap = apply_web_state_snapshot(&controls, &ui, &mut state, &value);
-                    }
-                } else if matches!(response.head.status, 401 | 403) {
-                    auth_denied = true;
-                }
-            }
-            if fetch_ok {
-                state.consecutive_failures = 0;
-                if ui.web_disconnected.get_untracked().is_some() {
-                    ui.web_disconnected.set(None);
-                }
-            } else if auth_denied {
-                state.consecutive_failures = state.consecutive_failures.saturating_add(1);
-                if ui.web_disconnected.get_untracked().as_deref() != Some("auth") {
-                    ui.web_disconnected.set(Some("auth".to_string()));
-                }
-            } else {
-                state.consecutive_failures = state.consecutive_failures.saturating_add(1);
-                if state.consecutive_failures >= 2
-                    && ui.web_disconnected.get_untracked().as_deref() != Some("offline")
-                {
-                    ui.web_disconnected.set(Some("offline".to_string()));
-                }
-            }
-            let state_changed = match (&state.last_snap, &next_snap) {
-                (Some(prev), Some(next)) => prev != next,
-                (None, Some(_)) => true,
-                _ => false,
-            };
-            if let Some(snap) = next_snap {
-                state.last_snap = Some(snap);
-            }
-            if fetch_ok && state_changed {
-                state.idle_streak = 0;
-            } else {
-                state.idle_streak = state.idle_streak.saturating_add(1);
-            }
-            let state_stamp = state.last_snap.as_ref().map(|s| (s.gen_num, s.rev_num));
-            {
-                let mut sync = flows_sync.borrow_mut();
-                sync.seeded = state.seeded;
-                sync.last_stamp = state_stamp;
-            }
-            let trimmed_filter = effective_filter.get_untracked().trim().to_string();
-            if fetch_ok {
-                sync_web_flows_if_needed(&controls, effective_filter, &flows_sync).await;
-            }
-            let picked = selected.get_untracked();
-            let base = baseline.get_untracked();
-            hydrate_selected_web_details(&controls, picked, base).await;
-            let capturing = state.last_snap.as_ref().is_some_and(|s| s.capturing);
-            let delay_ms = web_poll_delay_ms(capturing, state_changed, fetch_ok, state.idle_streak);
-            let cursor = WebPollCursor {
-                filter: &trimmed_filter,
-                picked,
-                baseline: base,
-            };
-            if wait_next_web_poll(
-                &controls,
-                effective_filter,
-                selected,
-                baseline,
-                web_bg,
-                &cursor,
-                delay_ms,
-            )
-            .await
-            {
-                state.idle_streak = 0;
-                immediate = true;
-            }
-        }
-    });
+    bind_web_filter_sync(
+        controls.clone(),
+        effective_filter,
+        flows_sync.clone(),
+        web_bg,
+    );
+    let ui = WebPollUi {
+        port_text,
+        listen_all,
+        profiles,
+        seq_builder,
+        web_disconnected,
+    };
+    spawn(run_web_poll_loop(
+        controls,
+        ui,
+        flows_sync,
+        effective_filter,
+        selected,
+        baseline,
+        web_bg,
+    ));
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn seed_web_prefs(
+fn seed_str(prefs: &serde_json::Value, key: &str, sig: Signal<String>, cfg_dst: &mut String) {
+    if let Some(text) = json_str(prefs, key) {
+        *cfg_dst = text.to_string();
+        sig.set(text.to_string());
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn seed_bool(prefs: &serde_json::Value, key: &str, sig: Signal<bool>, cfg_dst: &mut bool) {
+    if let Some(on) = json_bool(prefs, key) {
+        *cfg_dst = on;
+        sig.set(on);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn seed_web_profiles_and_redaction(
     controls: &Controls,
     prefs: &serde_json::Value,
     profiles: ProfileSignals,
     seq_builder: SeqBuilder,
+    cfg: &mut config::Config,
 ) {
-    let mut cfg = web_config_slot()
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .clone();
-    if let Some(text) = prefs.get("bypass").and_then(serde_json::Value::as_str) {
-        cfg.bypass_hosts = text.to_string();
-        profiles.bypass.set(text.to_string());
-    }
-    if let Some(text) = prefs.get("rules").and_then(serde_json::Value::as_str) {
-        cfg.rules = text.to_string();
-        profiles.rules.set(text.to_string());
-    }
-    if let Some(items) = prefs
-        .get("rule_groups")
-        .and_then(|v| serde_json::from_value::<Vec<config::RuleGroup>>(v.clone()).ok())
-    {
-        let clean = config::sanitize_rule_groups(items);
-        cfg.rule_groups = clean.clone();
-        profiles.rule_groups.set(clean);
-    }
-    if let Some(text) = prefs.get("upstream").and_then(serde_json::Value::as_str) {
-        cfg.upstream_proxy = text.to_string();
-        profiles.upstream.set(text.to_string());
-    }
-    if let Some(on) = prefs
-        .get("rules_enabled")
-        .and_then(serde_json::Value::as_bool)
-    {
-        cfg.rules_enabled = on;
-        profiles.rules_on.set(on);
-    }
-    if let Some(on) = prefs
-        .get("breaks_enabled")
-        .and_then(serde_json::Value::as_bool)
-    {
-        cfg.breaks_enabled = on;
-        profiles.breaks_on.set(on);
-    }
-    if let Some(on) = prefs
-        .get("show_tunnels")
-        .and_then(serde_json::Value::as_bool)
-    {
-        cfg.show_tunnel_failures = on;
-        profiles.show_tunnels.set(on);
-    }
-    if let Some(text) = prefs.get("filter").and_then(serde_json::Value::as_str) {
-        cfg.filter = text.to_string();
-        profiles.filter.set(text.to_string());
-    }
-    if let Some(items) = prefs
-        .get("saved_profiles")
-        .and_then(|v| serde_json::from_value::<Vec<config::SavedProfile>>(v.clone()).ok())
-    {
-        cfg.saved_profiles = items.clone();
-        profiles.saved.set(items);
-    }
-    if let Some(items) = prefs
-        .get("profile_history")
-        .and_then(|v| serde_json::from_value::<Vec<config::SavedProfile>>(v.clone()).ok())
-    {
-        cfg.profile_history = items.clone();
-        profiles.history.set(items);
-    }
-    if let Some(active) = prefs
-        .get("active_profile")
-        .and_then(serde_json::Value::as_str)
-    {
+    sync_typed_list(
+        prefs,
+        "saved_profiles",
+        profiles.saved,
+        &mut cfg.saved_profiles,
+    );
+    sync_typed_list(
+        prefs,
+        "profile_history",
+        profiles.history,
+        &mut cfg.profile_history,
+    );
+    if let Some(active) = json_str(prefs, "active_profile") {
         cfg.active_profile = active.to_string();
         let initial_name = if !active.trim().is_empty() {
             active.to_string()
@@ -886,69 +874,311 @@ pub(crate) fn seed_web_prefs(
         };
         profiles.name.set(initial_name);
     }
-    if let Some(on) = prefs
-        .get("relay_accept")
-        .and_then(serde_json::Value::as_bool)
-    {
-        cfg.relay_accept = on;
-        profiles.relay_accept.set(on);
-    }
-    if let Some(auth) = prefs.get("proxy_auth").and_then(serde_json::Value::as_str) {
-        cfg.proxy_auth = auth.to_string();
-        profiles.proxy_auth.set(auth.to_string());
-    }
-    if let Some(hosts) = prefs.get("allow_hosts").and_then(serde_json::Value::as_str) {
-        cfg.allow_hosts = hosts.to_string();
-        profiles.allow_hosts.set(hosts.to_string());
-    }
-    if let Some(strict) = prefs
-        .get("allow_hosts_strict")
-        .and_then(serde_json::Value::as_bool)
-    {
-        profiles.allow_hosts_strict.set(strict);
-    }
-    if let Some(locked) = prefs
-        .get("allow_hosts_locked")
-        .and_then(serde_json::Value::as_bool)
-    {
-        profiles.allow_hosts_locked.set(locked);
-    }
-    if let Some(url) = prefs.get("relay_url").and_then(serde_json::Value::as_str) {
+    sync_bool_sig(prefs, "allow_hosts_strict", profiles.allow_hosts_strict);
+    sync_bool_sig(prefs, "allow_hosts_locked", profiles.allow_hosts_locked);
+    if let Some(url) = json_str(prefs, "relay_url") {
         cfg.relay_url = url.to_string();
         profiles.relay_url.set(url.to_string());
-        *controls
-            .relay_url
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = url.to_string();
+        lock_set(&controls.relay_url, url.to_string());
     }
-    if let Some(on) = prefs
-        .get("redact_export")
-        .and_then(serde_json::Value::as_bool)
-    {
-        cfg.redact_export = on;
-        seq_builder.redact_export.set(on);
-        set_bool(&controls.redact_export, on);
-    }
-    if let Some(on) = prefs
-        .get("redact_strict")
-        .and_then(serde_json::Value::as_bool)
-    {
-        cfg.redact_strict = on;
-        seq_builder.redact_strict.set(on);
-        set_bool(&controls.redact_strict, on);
-    }
-    if let Some(fields) = prefs
-        .get("redact_fields")
-        .and_then(serde_json::Value::as_str)
-    {
+    seed_bool(
+        prefs,
+        "redact_export",
+        seq_builder.redact_export,
+        &mut cfg.redact_export,
+    );
+    set_bool(&controls.redact_export, cfg.redact_export);
+    seed_bool(
+        prefs,
+        "redact_strict",
+        seq_builder.redact_strict,
+        &mut cfg.redact_strict,
+    );
+    set_bool(&controls.redact_strict, cfg.redact_strict);
+    if let Some(fields) = json_str(prefs, "redact_fields") {
         cfg.redact_fields = fields.to_string();
         seq_builder.redact_fields.set(fields.to_string());
-        *controls
-            .redact_fields
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = fields.to_string();
+        lock_set(&controls.redact_fields, fields.to_string());
     }
-    *web_config_slot()
-        .lock()
-        .unwrap_or_else(|err| err.into_inner()) = cfg;
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn seed_web_prefs(
+    controls: &Controls,
+    prefs: &serde_json::Value,
+    profiles: ProfileSignals,
+    seq_builder: SeqBuilder,
+) {
+    let mut cfg = lock_get(web_config_slot());
+    for (key, sig, dst) in [
+        ("bypass", profiles.bypass, &mut cfg.bypass_hosts),
+        ("rules", profiles.rules, &mut cfg.rules),
+        ("upstream", profiles.upstream, &mut cfg.upstream_proxy),
+        ("filter", profiles.filter, &mut cfg.filter),
+        ("proxy_auth", profiles.proxy_auth, &mut cfg.proxy_auth),
+        ("allow_hosts", profiles.allow_hosts, &mut cfg.allow_hosts),
+    ] {
+        seed_str(prefs, key, sig, dst);
+    }
+    if let Some(items) = json_typed::<Vec<config::RuleGroup>>(prefs, "rule_groups") {
+        let clean = config::sanitize_rule_groups(items);
+        cfg.rule_groups = clean.clone();
+        profiles.rule_groups.set(clean);
+    }
+    for (key, sig, dst) in [
+        ("rules_enabled", profiles.rules_on, &mut cfg.rules_enabled),
+        (
+            "breaks_enabled",
+            profiles.breaks_on,
+            &mut cfg.breaks_enabled,
+        ),
+        (
+            "show_tunnels",
+            profiles.show_tunnels,
+            &mut cfg.show_tunnel_failures,
+        ),
+        ("relay_accept", profiles.relay_accept, &mut cfg.relay_accept),
+    ] {
+        seed_bool(prefs, key, sig, dst);
+    }
+    seed_web_profiles_and_redaction(controls, prefs, profiles, seq_builder, &mut cfg);
+    lock_set(web_config_slot(), cfg);
+}
+
+#[cfg(target_arch = "wasm32")]
+fn spawn_web_capture(
+    controls: Arc<Controls>,
+    stop_first: bool,
+    on: bool,
+    listen_all: bool,
+    port: u16,
+) {
+    spawn(async move {
+        if stop_first {
+            let stop_req = HttpRequest::post("api/capture", b"{\"on\":false}".to_vec())
+                .header("content-type", "application/json");
+            let _ = fetch(stop_req).await;
+        }
+        let body = if on {
+            serde_json::json!({"on": true, "listen_all": listen_all, "port": port})
+                .to_string()
+                .into_bytes()
+        } else {
+            b"{\"on\":false}".to_vec()
+        };
+        let req = HttpRequest::post("api/capture", body).header("content-type", "application/json");
+        match fetch(req).await {
+            Ok(response) => {
+                let value: serde_json::Value =
+                    serde_json::from_str(&response.text()).unwrap_or(serde_json::json!({}));
+                apply_capture_state(&controls, &value, response.ok());
+                proxy::notify_poll_wake();
+            }
+            Err(err) => set_status(&controls, StatusMsg::BindFailed { port, err }),
+        }
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn toggle_capture(controls: Arc<Controls>) {
+    let running = lock_bool(&controls.running);
+    let listen_all = lock_bool(&controls.listen_all);
+    let port = lock_port(&controls.listen_port);
+    spawn_web_capture(controls, false, !running, listen_all, port);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn restart_capture(controls: Arc<Controls>) {
+    let stop_first = lock_bool(&controls.running);
+    let listen_all = lock_bool(&controls.listen_all);
+    let port = lock_port(&controls.listen_port);
+    spawn_web_capture(controls, stop_first, true, listen_all, port);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn switch_to_lan(controls: Arc<Controls>) {
+    set_bool(&controls.listen_all, true);
+    let stop_first = lock_bool(&controls.running);
+    let port = lock_port(&controls.listen_port);
+    spawn_web_capture(controls, stop_first, true, true, port);
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn url_encode_query_component(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for &b in text.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn json_port(value: &serde_json::Value) -> Option<u16> {
+    json_u64(value, "listen_port").and_then(|port| u16::try_from(port).ok())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn apply_capture_state(controls: &Controls, value: &serde_json::Value, http_ok: bool) {
+    let capturing = json_bool(value, "capturing").unwrap_or(false);
+    let port = json_port(value);
+    let error = json_str(value, "error").unwrap_or("");
+    set_bool(&controls.running, capturing);
+    lock_set(
+        &controls.listen,
+        json_str(value, "listen").unwrap_or("").to_string(),
+    );
+    if let Some(port) = port {
+        set_port(&controls.listen_port, port);
+    }
+    if let Some(all) = json_bool(value, "listen_all") {
+        set_bool(&controls.listen_all, all);
+    }
+    if capturing {
+        set_status(
+            controls,
+            StatusMsg::Listening {
+                port: port.unwrap_or(0),
+                via_system_proxy: false,
+            },
+        );
+    } else if !http_ok || !error.is_empty() {
+        let err = if error.is_empty() {
+            let lang = load_lang_pref().unwrap_or_else(|| lang_from_tag(locale().as_str()));
+            t(lang, "没有开始", "not started").to_string()
+        } else {
+            error.to_string()
+        };
+        set_status(
+            controls,
+            StatusMsg::BindFailed {
+                port: port.unwrap_or(0),
+                err,
+            },
+        );
+    } else {
+        set_status(controls, StatusMsg::Stopped);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn web_config_slot() -> &'static Mutex<config::Config> {
+    static SLOT: std::sync::OnceLock<Mutex<config::Config>> = std::sync::OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(config::Config::default_for(false)))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn saved_config() -> config::Config {
+    lock_get(web_config_slot())
+}
+
+#[cfg(target_arch = "wasm32")]
+const WEB_LOCAL_PREFS_KEY: &str = "zniff.web.local_prefs.v1";
+
+#[cfg(target_arch = "wasm32")]
+macro_rules! define_web_local_prefs {
+    (
+        copy: { $($field:ident : $ty:ty),* $(,)? },
+        map: { $($mfield:ident : $mty:ty => $mfn:expr),* $(,)? }
+    ) => {
+        #[derive(serde::Serialize, serde::Deserialize, Default)]
+        #[serde(default)]
+        struct WebLocalPrefs {
+            language: Option<String>,
+            font_preset: Option<config::FontPreset>,
+            $($field: Option<$ty>,)*
+            $($mfield: Option<$mty>,)*
+        }
+
+        impl WebLocalPrefs {
+            fn from_config(cfg: &config::Config) -> Self {
+                Self {
+                    language: cfg.language.clone(),
+                    font_preset: Some(cfg.font_preset),
+                    $($field: Some(cfg.$field.clone()),)*
+                    $($mfield: Some(cfg.$mfield.clone()),)*
+                }
+            }
+
+            fn apply_to(self, cfg: &mut config::Config) {
+                $(if let Some(v) = self.$field { cfg.$field = v; })*
+                $(if let Some(v) = self.$mfield { cfg.$mfield = ($mfn)(v); })*
+                if let Some(v) = self.language {
+                    cfg.language = Some(v);
+                }
+                if let Some(v) = self.font_preset {
+                    cfg.font_preset = v;
+                } else if cfg.system_mono_font && cfg.ui_font.is_empty() && cfg.mono_font.is_empty() {
+                    cfg.font_preset = config::FontPreset::System;
+                }
+            }
+        }
+    };
+}
+
+#[cfg(target_arch = "wasm32")]
+define_web_local_prefs!(
+    copy: {
+        theme_mode: config::ThemeMode,
+        layout_mode: config::LayoutMode,
+        sidebar_collapsed: bool,
+        list_width: u32,
+        list_height: u32,
+        system_mono_font: bool,
+        default_pretty: bool,
+        default_json_tree: bool,
+        show_non_http: bool,
+        onboarding_strip_dismissed: bool,
+        show_gap: bool,
+        show_elapsed: bool,
+        show_host: bool,
+        show_client_ip: bool,
+        show_size: bool,
+        show_full_url: bool,
+        folded_cards: Vec<String>,
+        column_widths: std::collections::HashMap<String, u32>,
+        column_widths_top_bottom: std::collections::HashMap<String, u32>,
+        column_order: Vec<String>,
+        watch_rules: Vec<config::WatchRule>,
+    },
+    map: {
+        ui_zoom: u16 => config::clamp_ui_zoom,
+        active_layout: String => |v: String| config::sanitize_layout_id_pref(&v),
+        layout_pane_sizes: std::collections::BTreeMap<String, std::collections::BTreeMap<String, u32>> => config::sanitize_layout_pane_sizes,
+        sidebar_width: u32 => config::clamp_sidebar_width,
+        ui_font: String => |v: String| config::sanitize_font_family(&v),
+        mono_font: String => |v: String| config::sanitize_font_family(&v),
+        compose_history: Vec<config::ComposeHistoryItem> => config::sanitize_compose_history,
+    }
+);
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn hydrate_web_local_prefs() {
+    let Some(raw) = nsh_core::storage::Storage::get_item(WEB_LOCAL_PREFS_KEY) else {
+        return;
+    };
+    let Ok(parsed) = serde_json::from_str::<WebLocalPrefs>(&raw) else {
+        return;
+    };
+    lock_with(web_config_slot(), |cfg| parsed.apply_to(cfg));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn hydrate_web_local_prefs() {}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn save_config(change: impl FnOnce(&mut config::Config)) -> std::io::Result<()> {
+    let (before, after) = lock_with(web_config_slot(), |cfg| {
+        let before = cfg.clone();
+        change(cfg);
+        (before, cfg.clone())
+    });
+    if let Ok(json) = serde_json::to_string(&WebLocalPrefs::from_config(&after)) {
+        let _ = nsh_core::storage::Storage::set_item(WEB_LOCAL_PREFS_KEY, json);
+    }
+    proxy::sync_web_config_diff(&before, &after);
+    Ok(())
 }

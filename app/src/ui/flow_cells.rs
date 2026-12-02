@@ -1,6 +1,38 @@
 #[allow(unused_imports)]
 use super::*;
 
+#[derive(Clone, Copy)]
+struct CellCtx {
+    rows: Signal<Vec<Arc<RowLine>>>,
+    selected: Signal<Option<u64>>,
+    baseline: Signal<Option<u64>>,
+    columns: Signal<ListColumns>,
+    index: usize,
+}
+
+impl CellCtx {
+    fn new(
+        rows: Signal<Vec<Arc<RowLine>>>,
+        selected: Signal<Option<u64>>,
+        baseline: Signal<Option<u64>>,
+        columns: Signal<ListColumns>,
+        index: usize,
+    ) -> Self {
+        Self {
+            rows,
+            selected,
+            baseline,
+            columns,
+            index,
+        }
+    }
+
+    fn text(self, get: fn(&RowLine) -> String) -> String {
+        self.rows
+            .with(|rows| rows.get(self.index).map(|r| get(r)).unwrap_or_default())
+    }
+}
+
 pub(crate) fn flow_cell(
     rows: Signal<Vec<Arc<RowLine>>>,
     selected: Signal<Option<u64>>,
@@ -10,10 +42,10 @@ pub(crate) fn flow_cell(
     hover: CellHover,
     cell: &DataTableCell,
 ) -> AnyElement {
-    let index = cell.row as usize;
+    let i = cell.row as usize;
     match cell.key.as_ref() {
-        "id" => id_cell(rows, selected, baseline, columns, index).into_element(),
-        "method" => method_cell(rows, selected, baseline, columns, index).into_element(),
+        "id" => id_cell(rows, selected, baseline, columns, i).into_element(),
+        "method" => method_cell(rows, selected, baseline, columns, i).into_element(),
         "path" => path_cell(
             rows,
             selected,
@@ -21,18 +53,16 @@ pub(crate) fn flow_cell(
             columns,
             effective_filter,
             hover,
-            index,
+            i,
         )
         .into_element(),
-        "status" => status_cell(rows, selected, baseline, columns, index).into_element(),
-        "protocol" => protocol_cell(rows, selected, baseline, columns, index).into_element(),
-        "gap" => time_cell(rows, selected, baseline, columns, hover, index).into_element(),
-        "elapsed" => elapsed_cell(rows, selected, baseline, columns, index).into_element(),
-        "host" => host_cell(rows, selected, baseline, columns, hover, index).into_element(),
-        "client_ip" => {
-            client_ip_cell(rows, selected, baseline, columns, hover, index).into_element()
-        }
-        "size" => size_cell(rows, selected, baseline, columns, index).into_element(),
+        "status" => status_cell(rows, selected, baseline, columns, i).into_element(),
+        "protocol" => protocol_cell(rows, selected, baseline, columns, i).into_element(),
+        "gap" => time_cell(rows, selected, baseline, columns, hover, i).into_element(),
+        "elapsed" => elapsed_cell(rows, selected, baseline, columns, i).into_element(),
+        "host" => host_cell(rows, selected, baseline, columns, hover, i).into_element(),
+        "client_ip" => client_ip_cell(rows, selected, baseline, columns, hover, i).into_element(),
+        "size" => size_cell(rows, selected, baseline, columns, i).into_element(),
         _ => view().into_element(),
     }
 }
@@ -47,30 +77,26 @@ pub(crate) fn column_pad_right(
         _ if align_right => 6.0,
         _ => 4.0,
     };
-    if column.is_some() && columns.last_visible() == column {
-        px(base + 8.0)
-    } else {
-        px(base)
-    }
+    px(base
+        + if column.is_some() && columns.last_visible() == column {
+            8.0
+        } else {
+            0.0
+        })
 }
 
 pub(crate) fn column_header_pad_left(column: Option<ListColumn>, columns: ListColumns) -> Points {
-    if column == Some(ListColumn::Method) || (column.is_some() && columns.first_visible() == column)
-    {
-        px(LIST_INSET)
-    } else {
-        px(4.0)
-    }
+    let first = column == Some(ListColumn::Method)
+        || (column.is_some() && columns.first_visible() == column);
+    px(if first { LIST_INSET } else { 4.0 })
 }
 
 pub(crate) fn column_cell_pad_left(column: ListColumn, columns: ListColumns) -> Points {
     let is_first = columns.first_visible() == Some(column);
-    if column == ListColumn::Method {
-        if is_first { px(2.0) } else { px(4.0) }
-    } else if is_first {
-        px(LIST_INSET - 2.0)
-    } else {
-        px(4.0)
+    match (column == ListColumn::Method, is_first) {
+        (true, true) => px(2.0),
+        (true, false) | (false, false) => px(4.0),
+        (false, true) => px(LIST_INSET - 2.0),
     }
 }
 
@@ -83,8 +109,7 @@ pub(crate) fn flow_header(
     let key = cell.key.to_string();
     let column = ListColumn::from_key(&key);
     let align_right = matches!(key.as_str(), "gap" | "elapsed" | "size");
-    let is_sorted =
-        move || column.is_some_and(|col| sort.get().is_some_and(|current| current.column == col));
+    let is_sorted = move || column.is_some_and(|col| sort.get().is_some_and(|s| s.column == col));
     let mut row = button()
         .w_full()
         .h(px(28.0))
@@ -104,7 +129,9 @@ pub(crate) fn flow_header(
             .hover(|s| s.bg(bg_control_hover()))
             .active(|s| s.bg(bg_control_active()));
     }
-    let row = if align_right { row.justify_end() } else { row };
+    if align_right {
+        row = row.justify_end();
+    }
     row.child(
         text(move || -> SharedString {
             let display = effective_path_display(columns.get(), &effective_filter.get());
@@ -113,23 +140,17 @@ pub(crate) fn flow_header(
         .number_of_lines(1)
         .text_size(move || scaled_px(11.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(move || {
-            if is_sorted() {
-                accent_blue_text()
-            } else {
-                fg_muted()
-            }
-        }),
+        .text_color(move || ui_pick(is_sorted(), accent_blue_text(), fg_muted())),
     )
     .child(when(is_sorted, move || {
         glyph_px(
             10.0,
             move || {
-                if sort.get().is_some_and(|current| current.desc) {
-                    Glyph::Chevron
-                } else {
-                    Glyph::ChevronUp
-                }
+                ui_pick(
+                    sort.get().is_some_and(|s| s.desc),
+                    Glyph::Chevron,
+                    Glyph::ChevronUp,
+                )
             },
             move || color(accent_blue_text()),
         )
@@ -142,8 +163,7 @@ pub(crate) fn row_edge_mark(
     baseline: Signal<Option<u64>>,
     index: usize,
 ) -> AdaptiveColor {
-    let row = rows.with(|rows| rows.get(index).map(|row| (row.id, row.is_marker)));
-    match row {
+    match rows.with(|rows| rows.get(index).map(|r| (r.id, r.is_marker))) {
         Some((id, _)) if selected.get() == Some(id) => accent_blue(),
         Some((_, true)) => accent_blue_border(),
         Some((id, _)) if baseline.get() == Some(id) => baseline_mark(),
@@ -151,20 +171,80 @@ pub(crate) fn row_edge_mark(
     }
 }
 
-fn marker_row_bg(rows: Signal<Vec<Arc<RowLine>>>, index: usize) -> AdaptiveColor {
-    if rows.with(|rows| rows.get(index).is_some_and(|row| row.is_marker)) {
-        accent_blue_soft()
-    } else {
-        AdaptiveColor::TRANSPARENT
-    }
+fn marker_row_color(
+    rows: Signal<Vec<Arc<RowLine>>>,
+    index: usize,
+    active: AdaptiveColor,
+) -> AdaptiveColor {
+    ui_pick(
+        rows.with(|rows| rows.get(index).is_some_and(|r| r.is_marker)),
+        active,
+        AdaptiveColor::TRANSPARENT,
+    )
 }
 
-fn marker_row_border(rows: Signal<Vec<Arc<RowLine>>>, index: usize) -> AdaptiveColor {
-    if rows.with(|rows| rows.get(index).is_some_and(|row| row.is_marker)) {
-        accent_blue_border()
-    } else {
-        AdaptiveColor::TRANSPARENT
-    }
+fn cell_frame(ctx: CellCtx, col: ListColumn, align_right: bool) -> View {
+    let v = ui_row()
+        .size_full()
+        .min_w(px(0.0))
+        .bg(move || marker_row_color(ctx.rows, ctx.index, accent_blue_soft()))
+        .border_t_1()
+        .border_b_1()
+        .border_t_color(move || marker_row_color(ctx.rows, ctx.index, accent_blue_border()))
+        .border_b_color(move || marker_row_color(ctx.rows, ctx.index, accent_blue_border()))
+        .pl(move || column_cell_pad_left(col, ctx.columns.get()))
+        .pr(move || column_pad_right(Some(col), align_right, ctx.columns.get()))
+        .border_l(move || {
+            ui_pick(
+                ctx.columns.get().first_visible() == Some(col),
+                px(2.0),
+                px(0.0),
+            )
+        })
+        .border_l_color(move || row_edge_mark(ctx.rows, ctx.selected, ctx.baseline, ctx.index))
+        .overflow_hidden();
+    if align_right { v.justify_end() } else { v }
+}
+
+fn cell_mono(label: impl Fn() -> String + 'static) -> Text {
+    mono(label)
+        .min_w(px(0.0))
+        .number_of_lines(1)
+        .text_overflow(EllipsizeMode::Tail)
+        .text_size(move || scaled_px(12.0))
+}
+
+fn with_cell_hover(view: View, hover: CellHover, tip: impl Fn() -> String + 'static) -> View {
+    view.on_mouse_move(move |ev: &MouseEvent| show_cell_hover(hover, ev, tip()))
+        .on_mouse_leave(move |_: &MouseEvent| hide_cell_hover(hover))
+}
+
+fn simple_cell(
+    ctx: CellCtx,
+    col: ListColumn,
+    right: bool,
+    color: AdaptiveColor,
+    tabular: bool,
+    get: fn(&RowLine) -> String,
+) -> View {
+    let txt = cell_mono(move || ctx.text(get)).text_color(color);
+    cell_frame(ctx, col, right).child(if tabular { txt.tabular_nums() } else { txt })
+}
+
+fn ellip_hover_cell(
+    ctx: CellCtx,
+    col: ListColumn,
+    hover: CellHover,
+    get: fn(&RowLine) -> String,
+    tip: fn(&RowLine) -> String,
+) -> View {
+    let txt = cell_mono(move || ctx.text(get))
+        .w_full()
+        .text_overflow(move || ctx.columns.get().ellipsize_mode())
+        .text_color(fg_secondary());
+    with_cell_hover(cell_frame(ctx, col, false).child(txt), hover, move || {
+        ctx.text(tip)
+    })
 }
 
 pub(crate) fn method_cell(
@@ -174,33 +254,16 @@ pub(crate) fn method_cell(
     columns: Signal<ListColumns>,
     index: usize,
 ) -> impl IntoElement {
-    let is_first = move || columns.get().first_visible() == Some(ListColumn::Method);
-    view()
-        .w_full()
-        .h_full()
-        .min_w(px(0.0))
-        .bg(move || marker_row_bg(rows, index))
-        .border_t_1()
-        .border_b_1()
-        .border_t_color(move || marker_row_border(rows, index))
-        .border_b_color(move || marker_row_border(rows, index))
-        .pl(move || column_cell_pad_left(ListColumn::Method, columns.get()))
-        .pr(move || column_pad_right(Some(ListColumn::Method), false, columns.get()))
-        .border_l(move || if is_first() { px(2.0) } else { px(0.0) })
-        .border_l_color(move || row_edge_mark(rows, selected, baseline, index))
-        .flex_row()
-        .items_center()
-        .overflow_hidden()
+    let ctx = CellCtx::new(rows, selected, baseline, columns, index);
+    cell_frame(ctx, ListColumn::Method, false)
         .child(
-            view()
+            ui_row()
                 .w(px(10.0))
                 .h_full()
                 .flex_shrink_0()
-                .flex_row()
-                .items_center()
                 .justify_center()
                 .child(when(
-                    move || rows.with(|rows| rows.get(index).is_some_and(|row| row.pinned)),
+                    move || rows.with(|rows| rows.get(index).is_some_and(|r| r.pinned)),
                     || {
                         view()
                             .w(px(6.0))
@@ -217,42 +280,32 @@ pub(crate) fn method_cell(
                 .py_0p5()
                 .rounded(px(RADIUS_SM))
                 .bg(move || {
-                    rows.with(|rows| {
-                        rows.get(index)
+                    rows.with(|r| {
+                        r.get(index)
                             .map(|row| {
-                                if row.is_marker {
-                                    accent_blue()
-                                } else {
-                                    method_bg(&row.method)
-                                }
+                                ui_pick(row.is_marker, accent_blue(), method_bg(&row.method))
                             })
                             .unwrap_or_else(bg_control)
                     })
                 })
                 .child(
-                    mono(move || {
-                        rows.with(|rows| {
-                            rows.get(index)
-                                .map(|row| row.method.clone())
-                                .unwrap_or_default()
-                        })
-                    })
-                    .number_of_lines(1)
-                    .text_size(move || scaled_px(10.5))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(move || {
-                        rows.with(|rows| {
-                            rows.get(index)
-                                .map(|row| {
-                                    if row.is_marker {
-                                        fg_on_accent()
-                                    } else {
-                                        method_fg(&row.method)
-                                    }
-                                })
-                                .unwrap_or_else(fg_secondary)
-                        })
-                    }),
+                    mono(move || ctx.text(|r| r.method.clone()))
+                        .number_of_lines(1)
+                        .text_size(move || scaled_px(10.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(move || {
+                            rows.with(|r| {
+                                r.get(index)
+                                    .map(|row| {
+                                        ui_pick(
+                                            row.is_marker,
+                                            fg_on_accent(),
+                                            method_fg(&row.method),
+                                        )
+                                    })
+                                    .unwrap_or_else(fg_secondary)
+                            })
+                        }),
                 ),
         )
 }
@@ -264,44 +317,20 @@ pub(crate) fn id_cell(
     columns: Signal<ListColumns>,
     index: usize,
 ) -> impl IntoElement {
-    let is_first = move || columns.get().first_visible() == Some(ListColumn::Id);
-    view()
-        .w_full()
-        .h_full()
-        .min_w(px(0.0))
-        .bg(move || marker_row_bg(rows, index))
-        .border_t_1()
-        .border_b_1()
-        .border_t_color(move || marker_row_border(rows, index))
-        .border_b_color(move || marker_row_border(rows, index))
-        .pl(move || column_cell_pad_left(ListColumn::Id, columns.get()))
-        .pr(move || column_pad_right(Some(ListColumn::Id), false, columns.get()))
-        .border_l(move || if is_first() { px(2.0) } else { px(0.0) })
-        .border_l_color(move || row_edge_mark(rows, selected, baseline, index))
-        .flex_row()
-        .items_center()
-        .overflow_hidden()
-        .child(
-            mono(move || {
-                rows.with(|rows| {
-                    rows.get(index)
-                        .map(|row| {
-                            if row.is_marker {
-                                "—".to_string()
-                            } else {
-                                row.id.to_string()
-                            }
-                        })
-                        .unwrap_or_default()
-                })
-            })
-            .min_w(px(0.0))
-            .tabular_nums()
-            .number_of_lines(1)
-            .text_overflow(EllipsizeMode::Tail)
-            .text_size(move || scaled_px(12.0))
-            .text_color(fg_muted()),
-        )
+    simple_cell(
+        CellCtx::new(rows, selected, baseline, columns, index),
+        ListColumn::Id,
+        false,
+        fg_muted(),
+        true,
+        |r| {
+            if r.is_marker {
+                "—".into()
+            } else {
+                r.id.to_string()
+            }
+        },
+    )
 }
 
 pub(crate) fn status_cell(
@@ -311,55 +340,36 @@ pub(crate) fn status_cell(
     columns: Signal<ListColumns>,
     index: usize,
 ) -> impl IntoElement {
-    let is_first = move || columns.get().first_visible() == Some(ListColumn::Status);
-    let langs = ui_langs();
-    view()
-        .w_full()
-        .h_full()
-        .min_w(px(0.0))
-        .bg(move || marker_row_bg(rows, index))
-        .border_t_1()
-        .border_b_1()
-        .border_t_color(move || marker_row_border(rows, index))
-        .border_b_color(move || marker_row_border(rows, index))
-        .pl(move || column_cell_pad_left(ListColumn::Status, columns.get()))
-        .pr(move || column_pad_right(Some(ListColumn::Status), false, columns.get()))
-        .border_l(move || if is_first() { px(2.0) } else { px(0.0) })
-        .border_l_color(move || row_edge_mark(rows, selected, baseline, index))
-        .flex_row()
-        .items_center()
-        .overflow_hidden()
-        .child(
-            mono(move || {
-                let lang = ui_lang(langs);
-                rows.with(|rows| {
-                    rows.get(index)
-                        .map(|row| list_status_for_row(row, lang))
-                        .unwrap_or_default()
+    let (ctx, langs) = (
+        CellCtx::new(rows, selected, baseline, columns, index),
+        ui_langs(),
+    );
+    let txt = cell_mono(move || {
+        let lang = ui_lang(langs);
+        rows.with(|r| {
+            r.get(index)
+                .map(|row| list_status_for_row(row, lang))
+                .unwrap_or_default()
+        })
+    })
+    .tabular_nums()
+    .font_weight(FontWeight::SEMIBOLD)
+    .text_color(move || {
+        rows.with(|r| {
+            r.get(index)
+                .map(|row| {
+                    if row.tunnel_open {
+                        accent_blue_text()
+                    } else if row.tunnel_passthrough {
+                        fg_secondary()
+                    } else {
+                        http_status_fg(row.status, row.failed)
+                    }
                 })
-            })
-            .min_w(px(0.0))
-            .tabular_nums()
-            .number_of_lines(1)
-            .text_overflow(EllipsizeMode::Tail)
-            .text_size(move || scaled_px(12.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(move || {
-                rows.with(|rows| {
-                    rows.get(index)
-                        .map(|row| {
-                            if row.tunnel_open {
-                                accent_blue_text()
-                            } else if row.tunnel_passthrough {
-                                fg_secondary()
-                            } else {
-                                http_status_fg(row.status, row.failed)
-                            }
-                        })
-                        .unwrap_or_else(fg_muted)
-                })
-            }),
-        )
+                .unwrap_or_else(fg_muted)
+        })
+    });
+    cell_frame(ctx, ListColumn::Status, false).child(txt)
 }
 
 pub(crate) fn time_cell(
@@ -370,49 +380,14 @@ pub(crate) fn time_cell(
     hover: CellHover,
     index: usize,
 ) -> impl IntoElement {
-    let clock_rows = rows;
-    let is_first = move || columns.get().first_visible() == Some(ListColumn::Gap);
-    view()
-        .w_full()
-        .h_full()
-        .min_w(px(0.0))
-        .bg(move || marker_row_bg(rows, index))
-        .border_t_1()
-        .border_b_1()
-        .border_t_color(move || marker_row_border(rows, index))
-        .border_b_color(move || marker_row_border(rows, index))
-        .pl(move || column_cell_pad_left(ListColumn::Gap, columns.get()))
-        .pr(move || column_pad_right(Some(ListColumn::Gap), true, columns.get()))
-        .border_l(move || if is_first() { px(2.0) } else { px(0.0) })
-        .border_l_color(move || row_edge_mark(rows, selected, baseline, index))
-        .flex_row()
-        .items_center()
-        .justify_end()
-        .overflow_hidden()
-        .on_mouse_move(move |event: &MouseEvent| {
-            let clock = clock_rows.with(|rows| {
-                rows.get(index)
-                    .map(|row| row.clock.clone())
-                    .unwrap_or_default()
-            });
-            show_cell_hover(hover, event, clock);
-        })
-        .on_mouse_leave(move |_: &MouseEvent| hide_cell_hover(hover))
-        .child(
-            mono(move || {
-                rows.with(|rows| {
-                    rows.get(index)
-                        .map(|row| row.time.clone())
-                        .unwrap_or_default()
-                })
-            })
-            .min_w(px(0.0))
-            .tabular_nums()
-            .number_of_lines(1)
-            .text_overflow(EllipsizeMode::Tail)
-            .text_size(move || scaled_px(12.0))
-            .text_color(fg_muted()),
-        )
+    let ctx = CellCtx::new(rows, selected, baseline, columns, index);
+    with_cell_hover(
+        simple_cell(ctx, ListColumn::Gap, true, fg_muted(), true, |r| {
+            r.time.clone()
+        }),
+        hover,
+        move || ctx.text(|r| r.clock.clone()),
+    )
 }
 
 pub(crate) fn elapsed_cell(
@@ -422,45 +397,17 @@ pub(crate) fn elapsed_cell(
     columns: Signal<ListColumns>,
     index: usize,
 ) -> impl IntoElement {
-    let is_first = move || columns.get().first_visible() == Some(ListColumn::Elapsed);
-    view()
-        .w_full()
-        .h_full()
-        .min_w(px(0.0))
-        .bg(move || marker_row_bg(rows, index))
-        .border_t_1()
-        .border_b_1()
-        .border_t_color(move || marker_row_border(rows, index))
-        .border_b_color(move || marker_row_border(rows, index))
-        .pl(move || column_cell_pad_left(ListColumn::Elapsed, columns.get()))
-        .pr(move || column_pad_right(Some(ListColumn::Elapsed), true, columns.get()))
-        .border_l(move || if is_first() { px(2.0) } else { px(0.0) })
-        .border_l_color(move || row_edge_mark(rows, selected, baseline, index))
-        .flex_row()
-        .items_center()
-        .justify_end()
-        .overflow_hidden()
-        .child(
-            mono(move || {
-                rows.with(|rows| {
-                    rows.get(index)
-                        .map(|row| row.elapsed.clone())
-                        .unwrap_or_default()
-                })
-            })
-            .min_w(px(0.0))
-            .tabular_nums()
-            .number_of_lines(1)
-            .text_overflow(EllipsizeMode::Tail)
-            .text_size(move || scaled_px(12.0))
-            .text_color(move || {
-                if rows.with(|rows| rows.get(index).is_some_and(|row| row.elapsed_slow)) {
-                    status_warn_fg()
-                } else {
-                    fg_muted()
-                }
-            }),
-        )
+    let ctx = CellCtx::new(rows, selected, baseline, columns, index);
+    let txt = cell_mono(move || ctx.text(|r| r.elapsed.clone()))
+        .tabular_nums()
+        .text_color(move || {
+            ui_pick(
+                rows.with(|r| r.get(index).is_some_and(|row| row.elapsed_slow)),
+                status_warn_fg(),
+                fg_muted(),
+            )
+        });
+    cell_frame(ctx, ListColumn::Elapsed, true).child(txt)
 }
 
 pub(crate) fn host_cell(
@@ -471,48 +418,13 @@ pub(crate) fn host_cell(
     hover: CellHover,
     index: usize,
 ) -> impl IntoElement {
-    let tip_rows = rows;
-    let is_first = move || columns.get().first_visible() == Some(ListColumn::Host);
-    view()
-        .w_full()
-        .h_full()
-        .min_w(px(0.0))
-        .bg(move || marker_row_bg(rows, index))
-        .border_t_1()
-        .border_b_1()
-        .border_t_color(move || marker_row_border(rows, index))
-        .border_b_color(move || marker_row_border(rows, index))
-        .pl(move || column_cell_pad_left(ListColumn::Host, columns.get()))
-        .pr(move || column_pad_right(Some(ListColumn::Host), false, columns.get()))
-        .border_l(move || if is_first() { px(2.0) } else { px(0.0) })
-        .border_l_color(move || row_edge_mark(rows, selected, baseline, index))
-        .overflow_hidden()
-        .flex_row()
-        .items_center()
-        .on_mouse_move(move |event: &MouseEvent| {
-            let host = tip_rows.with(|rows| {
-                rows.get(index)
-                    .map(|row| row.host.clone())
-                    .unwrap_or_default()
-            });
-            show_cell_hover(hover, event, host);
-        })
-        .on_mouse_leave(move |_: &MouseEvent| hide_cell_hover(hover))
-        .child(
-            mono(move || {
-                rows.with(|rows| {
-                    rows.get(index)
-                        .map(|row| row.host.clone())
-                        .unwrap_or_default()
-                })
-            })
-            .w_full()
-            .min_w(px(0.0))
-            .number_of_lines(1)
-            .text_overflow(move || columns.get().ellipsize_mode())
-            .text_size(move || scaled_px(12.0))
-            .text_color(fg_secondary()),
-        )
+    ellip_hover_cell(
+        CellCtx::new(rows, selected, baseline, columns, index),
+        ListColumn::Host,
+        hover,
+        |r| r.host.clone(),
+        |r| r.host.clone(),
+    )
 }
 
 pub(crate) fn client_ip_cell(
@@ -523,54 +435,19 @@ pub(crate) fn client_ip_cell(
     hover: CellHover,
     index: usize,
 ) -> impl IntoElement {
-    let tip_rows = rows;
-    let is_first = move || columns.get().first_visible() == Some(ListColumn::ClientIp);
-    view()
-        .w_full()
-        .h_full()
-        .min_w(px(0.0))
-        .bg(move || marker_row_bg(rows, index))
-        .border_t_1()
-        .border_b_1()
-        .border_t_color(move || marker_row_border(rows, index))
-        .border_b_color(move || marker_row_border(rows, index))
-        .pl(move || column_cell_pad_left(ListColumn::ClientIp, columns.get()))
-        .pr(move || column_pad_right(Some(ListColumn::ClientIp), false, columns.get()))
-        .border_l(move || if is_first() { px(2.0) } else { px(0.0) })
-        .border_l_color(move || row_edge_mark(rows, selected, baseline, index))
-        .overflow_hidden()
-        .flex_row()
-        .items_center()
-        .on_mouse_move(move |event: &MouseEvent| {
-            let ip = tip_rows.with(|rows| {
-                rows.get(index)
-                    .map(|row| {
-                        if row.client_ip == "—" {
-                            String::new()
-                        } else {
-                            row.client_ip.clone()
-                        }
-                    })
-                    .unwrap_or_default()
-            });
-            show_cell_hover(hover, event, ip);
-        })
-        .on_mouse_leave(move |_: &MouseEvent| hide_cell_hover(hover))
-        .child(
-            mono(move || {
-                rows.with(|rows| {
-                    rows.get(index)
-                        .map(|row| row.client_ip.clone())
-                        .unwrap_or_default()
-                })
-            })
-            .w_full()
-            .min_w(px(0.0))
-            .number_of_lines(1)
-            .text_overflow(move || columns.get().ellipsize_mode())
-            .text_size(move || scaled_px(12.0))
-            .text_color(fg_secondary()),
-        )
+    ellip_hover_cell(
+        CellCtx::new(rows, selected, baseline, columns, index),
+        ListColumn::ClientIp,
+        hover,
+        |r| r.client_ip.clone(),
+        |r| {
+            if r.client_ip == "—" {
+                String::new()
+            } else {
+                r.client_ip.clone()
+            }
+        },
+    )
 }
 
 pub(crate) fn protocol_cell(
@@ -580,37 +457,14 @@ pub(crate) fn protocol_cell(
     columns: Signal<ListColumns>,
     index: usize,
 ) -> impl IntoElement {
-    let is_first = move || columns.get().first_visible() == Some(ListColumn::Protocol);
-    view()
-        .w_full()
-        .h_full()
-        .min_w(px(0.0))
-        .bg(move || marker_row_bg(rows, index))
-        .border_t_1()
-        .border_b_1()
-        .border_t_color(move || marker_row_border(rows, index))
-        .border_b_color(move || marker_row_border(rows, index))
-        .pl(move || column_cell_pad_left(ListColumn::Protocol, columns.get()))
-        .pr(move || column_pad_right(Some(ListColumn::Protocol), false, columns.get()))
-        .border_l(move || if is_first() { px(2.0) } else { px(0.0) })
-        .border_l_color(move || row_edge_mark(rows, selected, baseline, index))
-        .flex_row()
-        .items_center()
-        .overflow_hidden()
-        .child(
-            mono(move || {
-                rows.with(|rows| {
-                    rows.get(index)
-                        .map(|row| row.protocol.clone())
-                        .unwrap_or_default()
-                })
-            })
-            .min_w(px(0.0))
-            .number_of_lines(1)
-            .text_overflow(EllipsizeMode::Tail)
-            .text_size(move || scaled_px(12.0))
-            .text_color(fg_secondary()),
-        )
+    simple_cell(
+        CellCtx::new(rows, selected, baseline, columns, index),
+        ListColumn::Protocol,
+        false,
+        fg_secondary(),
+        false,
+        |r| r.protocol.clone(),
+    )
 }
 
 pub(crate) fn size_cell(
@@ -620,39 +474,75 @@ pub(crate) fn size_cell(
     columns: Signal<ListColumns>,
     index: usize,
 ) -> impl IntoElement {
-    let is_first = move || columns.get().first_visible() == Some(ListColumn::Size);
-    view()
-        .w_full()
-        .h_full()
-        .min_w(px(0.0))
-        .bg(move || marker_row_bg(rows, index))
-        .border_t_1()
-        .border_b_1()
-        .border_t_color(move || marker_row_border(rows, index))
-        .border_b_color(move || marker_row_border(rows, index))
-        .pl(move || column_cell_pad_left(ListColumn::Size, columns.get()))
-        .pr(move || column_pad_right(Some(ListColumn::Size), true, columns.get()))
-        .border_l(move || if is_first() { px(2.0) } else { px(0.0) })
-        .border_l_color(move || row_edge_mark(rows, selected, baseline, index))
-        .flex_row()
-        .items_center()
-        .justify_end()
-        .overflow_hidden()
-        .child(
-            mono(move || {
-                rows.with(|rows| {
-                    rows.get(index)
-                        .map(|row| row.size.clone())
-                        .unwrap_or_default()
-                })
-            })
-            .min_w(px(0.0))
-            .tabular_nums()
-            .number_of_lines(1)
-            .text_overflow(EllipsizeMode::Tail)
-            .text_size(move || scaled_px(12.0))
-            .text_color(fg_muted()),
-        )
+    simple_cell(
+        CellCtx::new(rows, selected, baseline, columns, index),
+        ListColumn::Size,
+        true,
+        fg_muted(),
+        true,
+        |r| r.size.clone(),
+    )
+}
+
+fn path_badge_pill(px_pad: f32) -> View {
+    ui_row()
+        .h(move || scaled_px(18.0))
+        .mr(px(6.0))
+        .px(px(px_pad))
+        .rounded(px(RADIUS_SM))
+        .flex_shrink_0()
+        .justify_center()
+        .bg(accent_blue_soft())
+}
+
+fn path_hover_text(
+    ctx: CellCtx,
+    effective_filter: Signal<String>,
+    langs: Signal<Option<Lang>>,
+) -> String {
+    let (cols, eff_filter) = (ctx.columns.get(), effective_filter.get());
+    let (shown_display, tip_display) = (
+        effective_path_display(cols, &eff_filter),
+        effective_path_hover_display(cols, &eff_filter),
+    );
+    ctx.rows.with(|rows| {
+        let Some(row) = rows.get(ctx.index) else {
+            return String::new();
+        };
+        let effective = if tip_display == EffectivePathDisplay::FullUrl && row.url.is_empty() {
+            EffectivePathDisplay::HostAndPath
+        } else {
+            tip_display
+        };
+        let (shown, target) = (
+            row_target_display(row, shown_display),
+            row_target_display(row, effective),
+        );
+        let with_relay = if row.relay_short.is_empty() {
+            target
+        } else {
+            format!(
+                "{} {} · {target}",
+                t(ui_lang(langs), "中继", "relay"),
+                row.relay_short
+            )
+        };
+        let full = if row.rule_summary.is_empty() {
+            with_relay
+        } else {
+            format!("[{}] {with_relay}", row.rule_summary)
+        };
+        if !row.is_marker
+            && row.relay_short.is_empty()
+            && row.rule_summary.is_empty()
+            && full == shown
+            && shown.chars().count() <= 18
+        {
+            String::new()
+        } else {
+            full
+        }
+    })
 }
 
 pub(crate) fn path_cell(
@@ -664,159 +554,68 @@ pub(crate) fn path_cell(
     hover: CellHover,
     index: usize,
 ) -> impl IntoElement {
-    let langs = ui_langs();
-    let tip_rows = rows;
-    let is_first = move || columns.get().first_visible() == Some(ListColumn::Path);
-    view()
-        .w_full()
-        .h_full()
-        .min_w(px(0.0))
-        .bg(move || marker_row_bg(rows, index))
-        .border_t_1()
-        .border_b_1()
-        .border_t_color(move || marker_row_border(rows, index))
-        .border_b_color(move || marker_row_border(rows, index))
-        .pl(move || column_cell_pad_left(ListColumn::Path, columns.get()))
-        .pr(move || column_pad_right(Some(ListColumn::Path), false, columns.get()))
-        .border_l(move || if is_first() { px(2.0) } else { px(0.0) })
-        .border_l_color(move || row_edge_mark(rows, selected, baseline, index))
-        .overflow_hidden()
-        .flex_row()
-        .items_center()
+    let (ctx, langs) = (
+        CellCtx::new(rows, selected, baseline, columns, index),
+        ui_langs(),
+    );
+    let frame = cell_frame(ctx, ListColumn::Path, false)
         .child(when(
+            move || rows.with(|r| r.get(index).is_some_and(|row| !row.relay_short.is_empty())),
             move || {
-                rows.with(|rows| {
-                    rows.get(index)
-                        .is_some_and(|row| !row.relay_short.is_empty())
-                })
-            },
-            move || {
-                view()
-                    .h(move || scaled_px(18.0))
-                    .mr(px(6.0))
-                    .px(px(4.0))
-                    .rounded(px(RADIUS_SM))
-                    .flex_shrink_0()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .bg(accent_blue_soft())
-                    .child(
-                        text(move || {
-                            let short = rows.with(|rows| {
-                                rows.get(index)
-                                    .map(|row| row.relay_short.clone())
-                                    .unwrap_or_default()
-                            });
-                            format!("{} {short}", t(ui_lang(langs), "中继", "relay"))
-                        })
-                        .number_of_lines(1)
-                        .text_size(move || scaled_px(10.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(accent_blue_text()),
-                    )
+                path_badge_pill(4.0).child(
+                    text(move || {
+                        format!(
+                            "{} {}",
+                            t(ui_lang(langs), "中继", "relay"),
+                            ctx.text(|r| r.relay_short.clone())
+                        )
+                    })
+                    .number_of_lines(1)
+                    .text_size(move || scaled_px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(accent_blue_text()),
+                )
             },
         ))
         .child(when(
+            move || rows.with(|r| r.get(index).is_some_and(|row| !row.rule_marker.is_empty())),
             move || {
-                rows.with(|rows| {
-                    rows.get(index)
-                        .is_some_and(|row| !row.rule_marker.is_empty())
-                })
-            },
-            move || {
-                view()
-                    .h(move || scaled_px(18.0))
-                    .mr(px(6.0))
-                    .px(px(5.0))
-                    .rounded(px(RADIUS_SM))
-                    .flex_shrink_0()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .bg(accent_blue_soft())
-                    .child(icon::glyph_strip(
-                        move || scaled_px(12.0).0,
-                        move || scaled_px(3.5).0,
-                        move || {
-                            rows.with(|rows| {
-                                rows.get(index)
-                                    .map(|row| rule_marker_glyphs(&row.rule_marker))
-                                    .unwrap_or_default()
-                            })
-                        },
-                        || color(accent_blue_text()),
-                    ))
+                path_badge_pill(5.0).child(icon::glyph_strip(
+                    move || scaled_px(12.0).0,
+                    move || scaled_px(3.5).0,
+                    move || {
+                        rows.with(|r| {
+                            r.get(index)
+                                .map(|row| rule_marker_glyphs(&row.rule_marker))
+                                .unwrap_or_default()
+                        })
+                    },
+                    || color(accent_blue_text()),
+                ))
             },
         ))
         .child(
-            mono(move || {
+            cell_mono(move || {
                 let display = effective_path_display(columns.get(), &effective_filter.get());
-                rows.with(|rows| {
-                    rows.get(index)
+                rows.with(|r| {
+                    r.get(index)
                         .map(|row| row_target_display(row, display))
                         .unwrap_or_default()
                 })
             })
             .flex_1()
-            .min_w(px(0.0))
-            .number_of_lines(1)
             .text_overflow(move || columns.get().ellipsize_mode())
-            .text_size(move || scaled_px(12.0))
             .text_color(move || {
-                rows.with(|rows| match rows.get(index) {
+                rows.with(|r| match r.get(index) {
                     Some(row) if row.is_marker => accent_blue_text(),
                     Some(row) if row.failed => status_err_fg(),
                     _ => fg_secondary(),
                 })
             }),
-        )
-        .on_mouse_move(move |event: &MouseEvent| {
-            let cols = columns.get();
-            let eff_filter = effective_filter.get();
-            let shown_display = effective_path_display(cols, &eff_filter);
-            let tip_display = effective_path_hover_display(cols, &eff_filter);
-            let path = tip_rows.with(|rows| {
-                rows.get(index)
-                    .map(|row| {
-                        let effective =
-                            if tip_display == EffectivePathDisplay::FullUrl && row.url.is_empty() {
-                                EffectivePathDisplay::HostAndPath
-                            } else {
-                                tip_display
-                            };
-                        let shown = row_target_display(row, shown_display);
-                        let target = row_target_display(row, effective);
-                        let with_relay = if row.relay_short.is_empty() {
-                            target
-                        } else {
-                            format!(
-                                "{} {} · {target}",
-                                t(ui_lang(langs), "中继", "relay"),
-                                row.relay_short
-                            )
-                        };
-                        let full = if row.rule_summary.is_empty() {
-                            with_relay
-                        } else {
-                            format!("[{}] {with_relay}", row.rule_summary)
-                        };
-                        if !row.is_marker
-                            && row.relay_short.is_empty()
-                            && row.rule_summary.is_empty()
-                            && full == shown
-                            && shown.chars().count() <= 18
-                        {
-                            String::new()
-                        } else {
-                            full
-                        }
-                    })
-                    .unwrap_or_default()
-            });
-            show_cell_hover(hover, event, path);
-        })
-        .on_mouse_leave(move |_: &MouseEvent| hide_cell_hover(hover))
+        );
+    with_cell_hover(frame, hover, move || {
+        path_hover_text(ctx, effective_filter, langs)
+    })
 }
 
 pub(crate) fn row_target_text(row: &RowLine, display: EffectivePathDisplay) -> &str {
@@ -845,12 +644,16 @@ pub(crate) fn row_target_display(row: &RowLine, display: EffectivePathDisplay) -
     }
 }
 
-pub(crate) fn label_tip(zh: &'static str, en: &'static str) -> impl IntoTooltip {
-    tooltip().child(ui_tooltip_surface(
+fn scaled_tooltip_content(zh: &'static str, en: &'static str) -> View {
+    ui_tooltip_surface(
         text(tr(zh, en))
             .text_size(move || scaled_px(TEXT_SM))
             .text_color(fg_primary()),
-    ))
+    )
+}
+
+pub(crate) fn label_tip(zh: &'static str, en: &'static str) -> impl IntoTooltip {
+    tooltip().child(scaled_tooltip_content(zh, en))
 }
 
 /// Hover tooltip disabled while `open` is true so an open popup's trigger hint
@@ -862,33 +665,23 @@ pub(crate) fn label_tip_unless(
 ) -> impl IntoTooltip {
     tooltip()
         .disabled(move || open.get())
-        .child(ui_tooltip_surface(
-            text(tr(zh, en))
-                .text_size(move || scaled_px(TEXT_SM))
-                .text_color(fg_primary()),
-        ))
+        .child(scaled_tooltip_content(zh, en))
 }
 
 /// The list's one hover bubble. It lives beside the table, not inside a
 /// cell: DataTable disposes a cell when the row in that slot changes.
 pub(crate) fn cell_tip(full: impl Fn() -> String + 'static) -> impl IntoElement {
-    view()
-        .max_w(move || px((window().width.0 - 16.0).clamp(180.0, 420.0)))
-        .px_2p5()
-        .py_1p5()
-        .rounded(px(RADIUS_MD))
-        .border_1()
-        .border_color(border_strong())
-        .bg(bg_card())
-        .shadow_md()
-        .child(
-            mono(full)
-                .max_w(move || px((window().width.0 - 36.0).clamp(160.0, 396.0)))
-                .number_of_lines(8)
-                .text_overflow(EllipsizeMode::Tail)
-                .text_size(move || scaled_px(12.0))
-                .text_color(fg_primary()),
-        )
+    ui_tooltip_surface(
+        mono(full)
+            .max_w(move || px((window().width.0 - 36.0).clamp(160.0, 396.0)))
+            .number_of_lines(8)
+            .text_overflow(EllipsizeMode::Tail)
+            .text_size(move || scaled_px(12.0))
+            .text_color(fg_primary()),
+    )
+    .max_w(move || px((window().width.0 - 16.0).clamp(180.0, 420.0)))
+    .border_color(border_strong())
+    .shadow_md()
 }
 
 /// Opts an outer `scroll()`'s content subtree out of `nsh-core` 0.5's `cull_scope`
@@ -920,16 +713,10 @@ pub(crate) fn uncull_nested_scroll(el: View) -> View {
 /// to `PointerEvents::None` while `created == true`, guaranteeing `MountItem::ViewProps`.
 pub(crate) fn guard_culled_pointer_events(el: View) -> View {
     let ready = signal(false);
-    el.pointer_events(move || {
-        if ready.get() {
-            PointerEvents::Auto
-        } else {
-            PointerEvents::None
-        }
-    })
-    .on_layout(move |_: &Bounds<Points>| {
-        if !ready.get_untracked() {
-            ready.set(true);
-        }
-    })
+    el.pointer_events(move || ui_pick(ready.get(), PointerEvents::Auto, PointerEvents::None))
+        .on_layout(move |_: &Bounds<Points>| {
+            if !ready.get_untracked() {
+                ready.set(true);
+            }
+        })
 }

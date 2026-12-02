@@ -88,49 +88,53 @@ pub(crate) fn cli_info_output(args: &[String]) -> Option<String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn apply_global_cli_flags(args: &[String]) -> std::result::Result<(), String> {
-    let mut idx = 0usize;
+    let take_val = |idx: &mut usize, flag: &str, trim: bool, err: &str| {
+        let arg = args[*idx].as_str();
+        let raw = if let Some(v) = arg.strip_prefix(flag).and_then(|s| s.strip_prefix('=')) {
+            v
+        } else if arg == flag {
+            *idx += 1;
+            args.get(*idx)
+                .map(String::as_str)
+                .ok_or_else(|| err.to_string())?
+        } else {
+            return Ok(None);
+        };
+        let val = if trim { raw.trim() } else { raw };
+        (!trim || !val.is_empty())
+            .then_some(Some(val))
+            .ok_or_else(|| err.to_string())
+    };
+    let mut idx = 0;
     while idx < args.len() {
-        let arg = args[idx].as_str();
-        if let Some(rest) = arg.strip_prefix("--data-dir=") {
-            let trimmed = rest.trim();
-            if trimmed.is_empty() {
-                return Err("缺少数据目录路径 (--data-dir)".to_string());
+        if let Some(v) = take_val(
+            &mut idx,
+            "--data-dir",
+            true,
+            "缺少数据目录路径 (--data-dir)",
+        )? {
+            ca::set_data_dir_override(v);
+        } else if let Some(v) = take_val(
+            &mut idx,
+            "--proxy-auth",
+            false,
+            "缺少代理认证参数 (--proxy-auth <user:pass>)",
+        )? {
+            config::set_proxy_auth_override(v);
+        } else if let Some(v) = take_val(
+            &mut idx,
+            "--allow-hosts",
+            true,
+            "缺少允许域名列表 (--allow-hosts <hosts>)",
+        )? {
+            config::set_allow_hosts_override(v);
+        } else {
+            let arg = args[idx].as_str();
+            if arg == "--strict-allow-hosts" {
+                config::set_strict_allow_hosts_override(true);
+            } else if matches!(arg, "--reverse" | "--reverse-port" | "--reverse-bind") {
+                idx += 1;
             }
-            ca::set_data_dir_override(trimmed);
-        } else if arg == "--data-dir" {
-            idx += 1;
-            let next = args
-                .get(idx)
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "缺少数据目录路径 (--data-dir)".to_string())?;
-            ca::set_data_dir_override(next);
-        } else if let Some(rest) = arg.strip_prefix("--proxy-auth=") {
-            config::set_proxy_auth_override(rest);
-        } else if arg == "--proxy-auth" {
-            idx += 1;
-            let next = args
-                .get(idx)
-                .ok_or_else(|| "缺少代理认证参数 (--proxy-auth <user:pass>)".to_string())?;
-            config::set_proxy_auth_override(next);
-        } else if let Some(rest) = arg.strip_prefix("--allow-hosts=") {
-            let trimmed = rest.trim();
-            if trimmed.is_empty() {
-                return Err("缺少允许域名列表 (--allow-hosts <hosts>)".to_string());
-            }
-            config::set_allow_hosts_override(trimmed);
-        } else if arg == "--allow-hosts" {
-            idx += 1;
-            let next = args
-                .get(idx)
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "缺少允许域名列表 (--allow-hosts <hosts>)".to_string())?;
-            config::set_allow_hosts_override(next);
-        } else if arg == "--strict-allow-hosts" {
-            config::set_strict_allow_hosts_override(true);
-        } else if arg == "--reverse" || arg == "--reverse-port" || arg == "--reverse-bind" {
-            idx += 1;
         }
         idx += 1;
     }
@@ -141,6 +145,34 @@ pub(crate) fn apply_global_cli_flags(args: &[String]) -> std::result::Result<(),
 pub fn apply_runtime_cli_flags_best_effort() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let _ = apply_global_cli_flags(&args);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_mcp_port(args: &[String], default_port: u16) -> u16 {
+    let mut port = default_port;
+    let mut idx = 0usize;
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        if let Some(raw) = arg.strip_prefix("--port=").or_else(|| {
+            matches!(arg, "--port" | "-p")
+                .then(|| {
+                    idx += 1;
+                    args.get(idx).map(String::as_str)
+                })
+                .flatten()
+        }) {
+            if let Some(parsed) = present::parse_port(raw) {
+                port = parsed;
+            }
+        } else if matches!(
+            arg,
+            "--data-dir" | "--proxy-auth" | "--reverse" | "--reverse-port" | "--reverse-bind"
+        ) {
+            idx += 1;
+        }
+        idx += 1;
+    }
+    port
 }
 
 /// Headless modes exit before the desktop window. `--web` serves the operator
@@ -156,10 +188,9 @@ pub fn maybe_run_cli_mode() -> Option<i32> {
         eprintln!("{err}");
         return Some(2);
     }
-    let web = args.iter().any(|arg| arg == "--web");
-    let relay_mode = args.iter().any(|arg| arg == "--relay");
-    let mcp = args.iter().any(|arg| arg == "--mcp");
-    if args.iter().any(|arg| arg == "--no-capture") && !web {
+    let has = |flag: &str| args.iter().any(|arg| arg == flag);
+    let (web, relay_mode, mcp) = (has("--web"), has("--relay"), has("--mcp"));
+    if has("--no-capture") && !web {
         eprintln!("--no-capture 只用于 zniff --web --relay 或 zniff --web --reverse");
         return Some(2);
     }
@@ -167,12 +198,11 @@ pub fn maybe_run_cli_mode() -> Option<i32> {
         eprintln!("zniff --mcp 不能和 --web 或 --relay 一起用");
         return Some(2);
     }
+    let saved = saved_config();
     if web {
-        let saved = saved_config();
         return Some(web::run_cli(&args, saved.listen_port));
     }
     if relay_mode {
-        let saved = saved_config();
         return Some(relay::run_cli(
             &args,
             saved.listen_port,
@@ -180,35 +210,7 @@ pub fn maybe_run_cli_mode() -> Option<i32> {
             &saved.relay_view_auth,
         ));
     }
-    if !mcp {
-        return None;
-    }
-    let mut port = saved_config().listen_port;
-    let mut idx = 0usize;
-    while idx < args.len() {
-        let arg = args[idx].as_str();
-        if let Some(rest) = arg.strip_prefix("--port=") {
-            if let Some(parsed) = present::parse_port(rest) {
-                port = parsed;
-            }
-        } else if arg == "--port" || arg == "-p" {
-            if let Some(next) = args.get(idx + 1)
-                && let Some(parsed) = present::parse_port(next)
-            {
-                port = parsed;
-            }
-            idx += 1;
-        } else if arg == "--data-dir"
-            || arg == "--proxy-auth"
-            || arg == "--reverse"
-            || arg == "--reverse-port"
-            || arg == "--reverse-bind"
-        {
-            idx += 1;
-        }
-        idx += 1;
-    }
-    Some(mcp::run_stdio_bridge(port))
+    mcp.then(|| mcp::run_stdio_bridge(parse_mcp_port(&args, saved.listen_port)))
 }
 
 #[derive(Clone, Copy)]
@@ -382,6 +384,84 @@ pub(crate) struct ProfileSignals {
     pub(crate) deselect_rev: Signal<u64>,
 }
 
+impl ProfileSignals {
+    pub(crate) fn from_runtime(
+        rt: &AppRuntime,
+        saved: &config::Config,
+        snap: &WorkspaceInitialSnapshot,
+        default_json_tree: Signal<bool>,
+    ) -> Self {
+        let saved_sig = signal(saved.saved_profiles.clone());
+        let name = if !saved.active_profile.trim().is_empty() {
+            saved.active_profile.clone()
+        } else {
+            matched_saved_profile(
+                &saved_sig.get(),
+                &saved.filter,
+                &saved.bypass_hosts,
+                &saved.rules,
+                &saved.upstream_proxy,
+            )
+            .unwrap_or_default()
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let (rules_val, groups_val) = (rt.controls.hub.rules_text(), rt.controls.hub.rule_groups());
+        #[cfg(target_arch = "wasm32")]
+        let (rules_val, groups_val) = (saved.rules.clone(), saved.rule_groups.clone());
+        let allow_rt = config::runtime_allow_hosts(&saved.allow_hosts);
+        Self {
+            saved: saved_sig,
+            history: signal(saved.profile_history.clone()),
+            name: signal(name),
+            filter: rt.filter,
+            filter_enabled: rt.filter_enabled,
+            bypass: signal(saved.bypass_hosts.clone()),
+            rules: signal(rules_val),
+            rule_groups: signal(groups_val),
+            editing_group: signal(None),
+            focused_rule_line: signal(None),
+            upstream: signal(saved.upstream_proxy.clone()),
+            rules_on: signal(saved.rules_enabled),
+            breaks_on: signal(saved.breaks_enabled),
+            show_tunnels: signal(saved.show_tunnel_failures),
+            show_non_http: rt.show_non_http,
+            hidden_non_http: signal(snap.hidden_non_http),
+            proxy_auth: signal(config::runtime_proxy_auth(&saved.proxy_auth)),
+            allow_hosts: signal(allow_rt.text),
+            allow_hosts_strict: signal(allow_rt.strict),
+            allow_hosts_locked: signal(allow_rt.locked),
+            allow_denied: signal(snap.allow_denied.clone()),
+            relay_url: signal(saved.relay_url.clone()),
+            relay_accept: signal(saved.relay_accept),
+            list_width: signal(saved.list_width as f32),
+            list_height: signal(saved.list_height as f32),
+            sidebar_width: signal(config::clamp_sidebar_width(saved.sidebar_width) as f32),
+            sidebar_collapsed: signal(saved.sidebar_collapsed),
+            layout_mode: signal(saved.layout_mode),
+            panel_open: signal(false),
+            rules_panel_tab: signal(0),
+            filter_panel_open: signal(false),
+            preset_panel_open: signal(false),
+            import_open: signal(false),
+            access_open: signal(false),
+            quick_rule_prefill: signal(None),
+            machine_settings_open: signal(false),
+            settings_open: rt.settings_open,
+            settings_tab: signal(SettingsTab::General),
+            scripts_open: rt.scripts_open,
+            shortcuts_open: signal(false),
+            marker_modal_open: signal(false),
+            watch_open: signal(false),
+            about_open: rt.about_open,
+            default_json_tree,
+            show_tray: rt.show_tray,
+            minimize_to_tray: rt.minimize_to_tray,
+            onboarding_strip_dismissed: signal(saved.onboarding_strip_dismissed),
+            deselect_rev: signal(0),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct DiagramResumeRows(pub(crate) Signal<Vec<Arc<RowLine>>>);
 
@@ -402,6 +482,37 @@ pub(crate) struct Compose {
     pub(crate) draft_saved: Signal<ComposeDraft>,
     pub(crate) recent: Signal<Vec<ComposeDraft>>,
     pub(crate) inline_mock: InlineMockSignals,
+}
+
+impl Compose {
+    pub(crate) fn from_config(saved: &config::Config) -> Self {
+        Self {
+            composing: signal(false),
+            response: signal(false),
+            paused_id: signal(None),
+            method: signal(String::new()),
+            url: signal(String::new()),
+            headers: signal(String::new()),
+            body: signal(String::new()),
+            status: signal(String::new()),
+            draft_saved: signal(Default::default()),
+            recent: signal(
+                saved
+                    .compose_history
+                    .iter()
+                    .map(|i| {
+                        (
+                            i.method.clone(),
+                            i.url.clone(),
+                            i.headers.clone(),
+                            i.body.clone(),
+                        )
+                    })
+                    .collect(),
+            ),
+            inline_mock: InlineMockSignals::new(),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Default)]
@@ -441,6 +552,35 @@ pub(crate) struct SeqBuilder {
     pub(crate) track_w: Signal<f32>,
     pub(crate) layout: Memo<(Vec<f32>, f32)>,
     pub(crate) flat_rows: Memo<Vec<DepFlatRow>>,
+}
+
+impl SeqBuilder {
+    pub(crate) fn from_config(saved: &config::Config) -> Self {
+        let diagram = signal(present::SequenceDiagramData::default());
+        let viewport_w = signal(0.0_f32);
+        Self {
+            open: signal(false),
+            items: signal(Vec::new()),
+            resume_ids: signal(Vec::new()),
+            resume_view_mode: signal(0),
+            include_response: signal(true),
+            include_query: signal(false),
+            output: signal(String::new()),
+            diagram,
+            view_mode: signal(0),
+            source_flowchart: signal(false),
+            hover_bar: signal(None),
+            redact_open: signal(false),
+            redact_export: signal(saved.redact_export),
+            redact_strict: signal(saved.redact_strict),
+            redact_fields: signal(saved.redact_fields.clone()),
+            redact_flow_id: signal(None),
+            viewport_w,
+            track_w: signal(0.0_f32),
+            layout: computed(move || diagram.with(|d| swimlane_layout(d, viewport_w.get()))),
+            flat_rows: computed(move || diagram.with(build_dep_flat_rows)),
+        }
+    }
 }
 
 /// Header and rows keep a 2pt selection bar plus `px_3` (12pt). The filter uses the same inset.

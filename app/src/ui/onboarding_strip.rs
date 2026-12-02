@@ -102,31 +102,36 @@ fn copyable_checklist_input(
     }
 }
 
+fn eval_strip_summary(
+    props: &OnboardingProps,
+    phase: Signal<Phase>,
+    lang: Lang,
+) -> Option<OnboardingStripSummary> {
+    let input = copyable_checklist_input(
+        props.running,
+        props.listen,
+        props.ca_ui,
+        props.onboarding_traffic,
+    );
+    onboarding_strip_state(
+        &input,
+        props.profiles.onboarding_strip_dismissed.get(),
+        props.flow_total.get(),
+        phase.get(),
+        lang,
+    )
+}
+
 /// Persistent compact setup progress banner shown above the workspace while setup
 /// steps remain incomplete after the full empty-state onboarding screen disappears.
 pub(crate) fn onboarding_progress_strip(
     props: OnboardingProps,
     phase: Signal<Phase>,
 ) -> impl IntoElement {
-    let running = props.running;
-    let listen = props.listen;
-    let ca_ui = props.ca_ui;
-    let traffic = props.onboarding_traffic;
-    let dismissed = props.profiles.onboarding_strip_dismissed;
-    let flow_total = props.flow_total;
     let langs = ui_langs();
+    let check_props = props.clone();
     when(
-        move || {
-            let input = copyable_checklist_input(running, listen, ca_ui, traffic);
-            onboarding_strip_state(
-                &input,
-                dismissed.get(),
-                flow_total.get(),
-                phase.get(),
-                ui_lang(langs),
-            )
-            .is_some()
-        },
+        move || eval_strip_summary(&check_props, phase, ui_lang(langs)).is_some(),
         move || strip_bar(props.clone(), phase, langs),
     )
 }
@@ -136,45 +141,24 @@ fn strip_bar(
     phase: Signal<Phase>,
     langs: Signal<Option<Lang>>,
 ) -> impl IntoElement {
-    let running = props.running;
-    let listen = props.listen;
-    let ca_ui = props.ca_ui;
-    let traffic = props.onboarding_traffic;
     let dismissed = props.profiles.onboarding_strip_dismissed;
-    let flow_total = props.flow_total;
-
-    let summary = computed(move || {
-        let input = copyable_checklist_input(running, listen, ca_ui, traffic);
-        onboarding_strip_state(
-            &input,
-            dismissed.get(),
-            flow_total.get(),
-            phase.get(),
-            ui_lang(langs),
-        )
-    });
+    let sum_props = props.clone();
+    let summary = computed(move || eval_strip_summary(&sum_props, phase, ui_lang(langs)));
     let next_id = move || summary.with(|s| s.as_ref().map(|v| v.step.id));
 
-    view()
-        .w_full()
+    ui_row_between()
         .min_h(px(34.0))
         .px_3()
         .py_1()
         .flex_shrink_0()
-        .flex_row()
         .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap_2()
         .bg(bg_chrome())
         .border_b_1()
         .border_b_color(border_subtle())
         .child(
-            view()
+            ui_row()
                 .flex_1()
                 .min_w(px(0.0))
-                .flex_row()
-                .items_center()
                 .gap_2()
                 .child(strip_progress_badge(move || {
                     summary.with(|s| {
@@ -184,7 +168,7 @@ fn strip_bar(
                     })
                 }))
                 .child(
-                    text(move || -> SharedString {
+                    ui_xs(move || -> SharedString {
                         summary.with(|s| {
                             s.as_ref()
                                 .map(|v| v.step.title.clone())
@@ -193,12 +177,11 @@ fn strip_bar(
                         })
                     })
                     .number_of_lines(1)
-                    .text_size(px(TEXT_XS))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg_primary()),
                 )
                 .child(
-                    text(move || -> SharedString {
+                    ui_muted_xs(move || -> SharedString {
                         summary.with(|s| {
                             s.as_ref()
                                 .map(|v| v.step.hint.clone())
@@ -209,16 +192,12 @@ fn strip_bar(
                     .flex_1()
                     .min_w(px(0.0))
                     .number_of_lines(1)
-                    .text_overflow(EllipsizeMode::Tail)
-                    .text_size(px(TEXT_XS))
-                    .text_color(fg_muted()),
+                    .text_overflow(EllipsizeMode::Tail),
                 ),
         )
         .child(
-            view()
+            ui_row()
                 .flex_shrink_0()
-                .flex_row()
-                .items_center()
                 .gap_1p5()
                 .child(strip_actions(&props, next_id, langs))
                 .child(strip_dismiss_button(dismissed, props.controls.clone())),
@@ -226,7 +205,7 @@ fn strip_bar(
 }
 
 fn strip_progress_badge(label: impl Fn() -> String + 'static) -> impl IntoElement {
-    view()
+    ui_row()
         .h(px(20.0))
         .px_1p5()
         .flex_shrink_0()
@@ -234,12 +213,10 @@ fn strip_progress_badge(label: impl Fn() -> String + 'static) -> impl IntoElemen
         .border_1()
         .border_color(accent_blue_border())
         .bg(accent_blue_soft())
-        .items_center()
         .justify_center()
         .child(
-            mono(move || SharedString::from(label()))
+            ui_mono_xs(move || SharedString::from(label()))
                 .tabular_nums()
-                .text_size(px(TEXT_XS))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(accent_blue_text()),
         )
@@ -250,22 +227,11 @@ fn strip_dismiss_button(dismissed: Signal<bool>, controls: Arc<Controls>) -> imp
         .flex_shrink_0()
         .tooltip(label_tip("不再显示顶部引导条", "Dismiss setup guide strip"))
         .child(
-            button()
-                .w(px(22.0))
-                .h(px(22.0))
-                .rounded(px(RADIUS_SM))
-                .hover(|s| s.bg(bg_control_hover()))
-                .active(|s| s.bg(bg_control_active()))
-                .transition_colors()
-                .duration(move || motion_ms(MOTION_INSTANT_MS))
-                .ease_out()
-                .focus_visible(apply_focus_ring)
-                .items_center()
-                .justify_center()
+            ui_icon_button(ButtonVariant::Ghost, ControlSize::Xs)
                 .accessibility_label(tr_opt("关闭引导条", "Dismiss setup strip"))
-                .on_press(move |_: &()| {
+                .on_press(move || {
                     dismissed.set(true);
-                    save_config_or_notify(&controls, PrefName::Onboarding, |cfg| {
+                    ui_save_pref(&controls, PrefName::Onboarding, |cfg| {
                         cfg.onboarding_strip_dismissed = true;
                     });
                 })
@@ -274,195 +240,170 @@ fn strip_dismiss_button(dismissed: Signal<bool>, controls: Arc<Controls>) -> imp
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn append_desktop_ca_actions(
+    props: &OnboardingProps,
+    next_id: impl Fn() -> Option<ChecklistStepId> + Copy + 'static,
+    langs: Signal<Option<Lang>>,
+    row: View,
+) -> View {
+    let (ca_ui, ext_c, install_ca) = (
+        props.ca_ui,
+        props.controls.clone(),
+        Rc::clone(&props.install_ca),
+    );
+    row.child(when(
+        move || {
+            next_id() == Some(ChecklistStepId::RootCaTrusted)
+                && ca_ui.detected_external.with(|items| !items.is_empty())
+        },
+        move || {
+            let c = ext_c.clone();
+            checklist_action_chip(
+                move || -> SharedString {
+                    let tool = ca_ui
+                        .detected_external
+                        .with(|items| items.first().map(|i| i.tool_name.clone()))
+                        .unwrap_or_default();
+                    format!("{} {tool}", t(ui_lang(langs), "复用", "Reuse")).into()
+                },
+                true,
+                move || {
+                    if let Some(first) =
+                        ca_ui.detected_external.with(|items| items.first().cloned())
+                    {
+                        use_external_ca(c.clone(), first.id);
+                    }
+                },
+            )
+        },
+    ))
+    .child(when(
+        move || next_id() == Some(ChecklistStepId::RootCaTrusted),
+        move || {
+            let cb = Rc::clone(&install_ca);
+            checklist_action_chip(
+                move || -> SharedString {
+                    let (zh, en) = if ca_ui.status.get() == ca::CaStatus::InstalledUntrusted {
+                        ("信任本机证书", "Trust Host CA")
+                    } else {
+                        ("安装本机证书", "Install Host CA")
+                    };
+                    t(ui_lang(langs), zh, en).into()
+                },
+                ca_ui.detected_external.with(Vec::is_empty),
+                move || cb.as_ref()(),
+            )
+        },
+    ))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn append_platform_strip_actions(
+    props: &OnboardingProps,
+    next_id: impl Fn() -> Option<ChecklistStepId> + Copy + 'static,
+    langs: Signal<Option<Lang>>,
+    row: View,
+) -> View {
+    let row = append_desktop_ca_actions(props, next_id, langs, row);
+    let (selected, browser_c, term_c) = (
+        props.selected,
+        props.controls.clone(),
+        props.controls.clone(),
+    );
+    row.child(when(
+        move || {
+            matches!(
+                next_id(),
+                Some(ChecklistStepId::FirstHttp | ChecklistStepId::FirstHttps)
+            )
+        },
+        move || {
+            let (b_controls, t_controls) = (browser_c.clone(), term_c.clone());
+            ui_row()
+                .gap_1()
+                .child(checklist_action_chip(
+                    tr("隔离浏览器", "Isolated Browser"),
+                    true,
+                    move || {
+                        let url = selected_browser_start_url(&b_controls, selected.get());
+                        launch_browser_action(b_controls.clone(), url);
+                    },
+                ))
+                .child(checklist_action_chip(
+                    tr("代理终端", "Proxied Terminal"),
+                    false,
+                    move || {
+                        launch_terminal_action(t_controls.clone());
+                    },
+                ))
+        },
+    ))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn append_platform_strip_actions(
+    props: &OnboardingProps,
+    next_id: impl Fn() -> Option<ChecklistStepId> + Copy + 'static,
+    _langs: Signal<Option<Lang>>,
+    row: View,
+) -> View {
+    let copy_controls = props.controls.clone();
+    row.child(when(
+        move || {
+            matches!(
+                next_id(),
+                Some(
+                    ChecklistStepId::RootCaTrusted
+                        | ChecklistStepId::FirstHttp
+                        | ChecklistStepId::FirstHttps
+                )
+            )
+        },
+        move || {
+            let c = copy_controls.clone();
+            checklist_action_chip(tr("复制代理地址", "Copy Proxy"), true, move || {
+                set_clipboard(client_proxy_url(&c));
+                set_status(&c, StatusMsg::CopiedUrl);
+            })
+        },
+    ))
+}
+
 fn strip_actions(
     props: &OnboardingProps,
     next_id: impl Fn() -> Option<ChecklistStepId> + Copy + 'static,
     langs: Signal<Option<Lang>>,
 ) -> impl IntoElement {
-    let ca_ui = props.ca_ui;
-    let running = props.running;
-    let start_controls = props.controls.clone();
-    let ext_controls = props.controls.clone();
-    let browser_controls = props.controls.clone();
-    let term_controls = props.controls.clone();
-    let qr_controls = props.controls.clone();
-    let selected = props.selected;
-    let pending_qr = props.pending_qr;
-    let qr_open = props.qr_open;
-    let install_ca = Rc::clone(&props.install_ca);
-
-    view()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .child(when(
-            move || next_id() == Some(ChecklistStepId::ProxyListening),
-            move || {
-                let c = start_controls.clone();
-                checklist_action_chip(tr("开始", "Start"), true, move || {
-                    toggle_capture(c.clone())
-                })
-            },
-        ))
-        .child(when(
-            move || {
-                next_id() == Some(ChecklistStepId::RootCaTrusted)
-                    && ca_ui.detected_external.with(|items| !items.is_empty())
-            },
-            move || {
-                let c = ext_controls.clone();
-                checklist_action_chip(
-                    move || -> SharedString {
-                        let lang = ui_lang(langs);
-                        let tool = ca_ui
-                            .detected_external
-                            .with(|items| items.first().map(|i| i.tool_name.clone()))
-                            .unwrap_or_default();
-                        match lang {
-                            Lang::Zh => format!("复用 {tool}").into(),
-                            Lang::En => format!("Reuse {tool}").into(),
-                        }
-                    },
-                    true,
-                    move || {
-                        if let Some(first) =
-                            ca_ui.detected_external.with(|items| items.first().cloned())
-                        {
-                            use_external_ca(c.clone(), first.id);
-                        }
-                    },
+    let (running, pending_qr, qr_open) = (props.running, props.pending_qr, props.qr_open);
+    let (start_c, qr_c) = (props.controls.clone(), props.controls.clone());
+    let row = ui_row().gap_1().child(when(
+        move || next_id() == Some(ChecklistStepId::ProxyListening),
+        move || {
+            let c = start_c.clone();
+            checklist_action_chip(tr("开始", "Start"), true, move || {
+                toggle_capture(c.clone())
+            })
+        },
+    ));
+    let row = append_platform_strip_actions(props, next_id, langs, row);
+    row.child(when(
+        move || {
+            matches!(
+                next_id(),
+                Some(
+                    ChecklistStepId::RootCaTrusted
+                        | ChecklistStepId::FirstHttp
+                        | ChecklistStepId::FirstHttps
                 )
-            },
-        ))
-        .child(when(
-            move || next_id() == Some(ChecklistStepId::RootCaTrusted),
-            move || {
-                let cb = Rc::clone(&install_ca);
-                checklist_action_chip(
-                    move || -> SharedString {
-                        let lang = ui_lang(langs);
-                        match ca_ui.status.get() {
-                            ca::CaStatus::InstalledUntrusted => {
-                                t(lang, "信任本机证书", "Trust Host CA").into()
-                            }
-                            ca::CaStatus::NotInstalled | ca::CaStatus::Trusted => {
-                                t(lang, "安装本机证书", "Install Host CA").into()
-                            }
-                        }
-                    },
-                    ca_ui.detected_external.with(Vec::is_empty),
-                    move || cb.as_ref()(),
-                )
-            },
-        ))
-        .child(when(
-            move || {
-                matches!(
-                    next_id(),
-                    Some(ChecklistStepId::FirstHttp | ChecklistStepId::FirstHttps)
-                )
-            },
-            move || {
-                let b_controls = browser_controls.clone();
-                let t_controls = term_controls.clone();
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .child(checklist_action_chip(
-                        tr("隔离浏览器", "Isolated Browser"),
-                        true,
-                        move || {
-                            let url = selected_browser_start_url(&b_controls, selected.get());
-                            launch_browser_action(b_controls.clone(), url);
-                        },
-                    ))
-                    .child(checklist_action_chip(
-                        tr("代理终端", "Proxied Terminal"),
-                        false,
-                        move || launch_terminal_action(t_controls.clone()),
-                    ))
-            },
-        ))
-        .child(when(
-            move || {
-                matches!(
-                    next_id(),
-                    Some(
-                        ChecklistStepId::RootCaTrusted
-                            | ChecklistStepId::FirstHttp
-                            | ChecklistStepId::FirstHttps
-                    )
-                )
-            },
-            move || {
-                let q_controls = qr_controls.clone();
-                checklist_action_chip(tr("手机扫码", "Mobile QR"), false, move || {
-                    trigger_mobile_qr(&q_controls, running, pending_qr, qr_open);
-                })
-            },
-        ))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn strip_actions(
-    props: &OnboardingProps,
-    next_id: impl Fn() -> Option<ChecklistStepId> + Copy + 'static,
-    _langs: Signal<Option<Lang>>,
-) -> impl IntoElement {
-    let running = props.running;
-    let start_controls = props.controls.clone();
-    let copy_controls = props.controls.clone();
-    let qr_controls = props.controls.clone();
-    let pending_qr = props.pending_qr;
-    let qr_open = props.qr_open;
-
-    view()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .child(when(
-            move || next_id() == Some(ChecklistStepId::ProxyListening),
-            move || {
-                let c = start_controls.clone();
-                checklist_action_chip(tr("开始", "Start"), true, move || {
-                    toggle_capture(c.clone())
-                })
-            },
-        ))
-        .child(when(
-            move || {
-                matches!(
-                    next_id(),
-                    Some(
-                        ChecklistStepId::RootCaTrusted
-                            | ChecklistStepId::FirstHttp
-                            | ChecklistStepId::FirstHttps
-                    )
-                )
-            },
-            move || {
-                let c = copy_controls.clone();
-                let q = qr_controls.clone();
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .child(checklist_action_chip(
-                        tr("复制代理地址", "Copy Proxy"),
-                        true,
-                        move || {
-                            set_clipboard(client_proxy_url(&c));
-                            set_status(&c, StatusMsg::CopiedUrl);
-                        },
-                    ))
-                    .child(checklist_action_chip(
-                        tr("手机扫码", "Mobile QR"),
-                        false,
-                        move || trigger_mobile_qr(&q, running, pending_qr, qr_open),
-                    ))
-            },
-        ))
+            )
+        },
+        move || {
+            let q = qr_c.clone();
+            checklist_action_chip(tr("手机扫码", "Mobile QR"), false, move || {
+                trigger_mobile_qr(&q, running, pending_qr, qr_open);
+            })
+        },
+    ))
 }
 
 #[cfg(test)]

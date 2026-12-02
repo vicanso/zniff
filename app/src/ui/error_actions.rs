@@ -26,28 +26,25 @@ pub(crate) enum ErrorAction {
 }
 
 impl ErrorAction {
-    pub(crate) fn label(self, lang: Lang, bypassed: bool) -> &'static str {
+    fn meta(self, bypassed: bool) -> (Glyph, &'static str, &'static str) {
         match self {
-            Self::BypassTls if bypassed => t(lang, "已在直通名单", "In bypass list"),
-            Self::BypassTls => t(lang, "加入直通", "Bypass TLS"),
-            Self::InstallCa => t(lang, "安装证书", "Install CA"),
-            Self::OpenInBrowser => t(lang, "隔离浏览器打开", "Open in Browser"),
-            Self::CheckUpstream => t(lang, "检查上游", "Check Upstream"),
-            Self::AddResolve => t(lang, "添加 resolve", "Add resolve"),
-            Self::OpenSecurity => t(lang, "打开安全设置", "Open Security"),
+            Self::BypassTls if bypassed => (Glyph::Check, "已在直通名单", "In bypass list"),
+            Self::BypassTls => (Glyph::Shield, "加入直通", "Bypass TLS"),
+            Self::InstallCa => (Glyph::Badge, "安装证书", "Install CA"),
+            Self::OpenInBrowser => (Glyph::Globe, "隔离浏览器打开", "Open in Browser"),
+            Self::CheckUpstream => (Glyph::Sliders, "检查上游", "Check Upstream"),
+            Self::AddResolve => (Glyph::Prompt, "添加 resolve", "Add resolve"),
+            Self::OpenSecurity => (Glyph::Shield, "打开安全设置", "Open Security"),
         }
     }
 
+    pub(crate) fn label(self, lang: Lang, bypassed: bool) -> &'static str {
+        let (_, zh, en) = self.meta(bypassed);
+        t(lang, zh, en)
+    }
+
     pub(crate) fn glyph(self, bypassed: bool) -> Glyph {
-        match self {
-            Self::BypassTls if bypassed => Glyph::Check,
-            Self::BypassTls => Glyph::Shield,
-            Self::InstallCa => Glyph::Badge,
-            Self::OpenInBrowser => Glyph::Globe,
-            Self::CheckUpstream => Glyph::Sliders,
-            Self::AddResolve => Glyph::Prompt,
-            Self::OpenSecurity => Glyph::Shield,
-        }
+        self.meta(bypassed).0
     }
 }
 
@@ -441,74 +438,64 @@ pub(crate) fn error_summary_banner(
     };
     when(visible, move || {
         let controls = controls.clone();
-        view()
-            .w_full()
-            .overflow_hidden()
-            .px_3()
-            .py_2()
-            .gap_2()
-            .rounded(px(RADIUS_MD))
-            .bg(move || {
-                if is_neutral() {
-                    bg_control()
-                } else {
-                    status_err_bg()
-                }
-            })
-            .border_1()
-            .border_color(move || {
-                if is_neutral() {
-                    border_control()
-                } else {
-                    status_err_fg()
-                }
-            })
-            .child(ui_selectable_text(
-                text(move || -> SharedString {
-                    let lang = ui_lang(langs);
-                    let err = shown.error.get();
-                    if !err.is_empty() {
-                        localize_error(lang, &err).into()
-                    } else {
-                        t(
-                            lang,
-                            "代理认证失败（HTTP 407），请检查代理认证配置。",
-                            "Proxy authentication required (HTTP 407). Check proxy auth settings.",
-                        )
-                        .into()
-                    }
-                })
-                .text_size(px(TEXT_SM))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || {
-                    if is_neutral() {
-                        fg_secondary()
-                    } else {
-                        status_err_fg()
-                    }
-                }),
-            ))
-            .child(when(
-                move || !actions.with(Vec::is_empty),
-                move || {
-                    let controls = controls.clone();
-                    view()
-                        .w_full()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_1p5()
-                        .child(each(
-                            move || actions.get(),
-                            |act| *act as u8,
-                            move |item, _| {
-                                let action = item.get_untracked();
-                                error_action_chip(action, shown, controls.clone(), profiles, langs)
-                            },
-                        ))
+        ui_reactive_banner(
+            move || ui_pick(is_neutral(), BadgeTone::Neutral, BadgeTone::Err),
+            ui_col()
+                .w_full()
+                .gap_2()
+                .child(ui_selectable_text(
+                    text(move || -> SharedString {
+                        let lang = ui_lang(langs);
+                        let err = shown.error.get();
+                        if !err.is_empty() {
+                            localize_error(lang, &err).into()
+                        } else {
+                            t(
+                                lang,
+                                "代理认证失败（HTTP 407），请检查代理认证配置。",
+                                "Proxy authentication required (HTTP 407). Check proxy auth settings.",
+                            )
+                            .into()
+                        }
+                    })
+                    .text_size(px(TEXT_SM))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || ui_pick(is_neutral(), fg_secondary(), status_err_fg())),
+                ))
+                .child(error_actions_row(
+                    actions,
+                    shown,
+                    controls,
+                    profiles,
+                    langs,
+                )),
+        )
+        .overflow_hidden()
+        .border_color(move || ui_pick(is_neutral(), border_control(), status_err_fg()))
+    })
+}
+
+fn error_actions_row(
+    actions: Memo<Vec<ErrorAction>>,
+    shown: Shown,
+    controls: Arc<Controls>,
+    profiles: ProfileSignals,
+    langs: Signal<Option<Lang>>,
+) -> impl IntoElement {
+    when(
+        move || !actions.with(Vec::is_empty),
+        move || {
+            let controls = controls.clone();
+            ui_row().w_full().flex_wrap().gap_1p5().child(each(
+                move || actions.get(),
+                |act| *act as u8,
+                move |item, _| {
+                    let action = item.get_untracked();
+                    error_action_chip(action, shown, controls.clone(), profiles, langs)
                 },
             ))
-    })
+        },
+    )
 }
 
 fn error_action_chip(
@@ -524,43 +511,13 @@ fn error_action_chip(
             bypass_contains_host(&profiles.bypass.get(), &host)
         }
     };
-    button()
-        .h(px(24.0))
+    ui_button(ButtonVariant::Outline, ControlSize::Xs)
         .px_2()
-        .flex_shrink_0()
-        .flex_row()
-        .items_center()
         .gap_1()
         .rounded(px(RADIUS_MD))
-        .border_1()
-        .border_color(move || {
-            if is_bypassed() {
-                status_ok_fg()
-            } else {
-                border_control()
-            }
-        })
-        .bg(move || {
-            if is_bypassed() {
-                status_ok_bg()
-            } else {
-                bg_card()
-            }
-        })
-        .hover(|style| {
-            style.bg(move || {
-                if is_bypassed() {
-                    status_ok_bg()
-                } else {
-                    bg_control_hover()
-                }
-            })
-        })
-        .active(|style| style.bg(bg_control_active()))
-        .transition_colors()
-        .duration(MOTION_INSTANT_MS)
-        .ease_out()
-        .focus_visible(apply_focus_ring)
+        .border_color(move || ui_pick(is_bypassed(), status_ok_fg(), border_control()))
+        .bg(move || ui_pick(is_bypassed(), status_ok_bg(), bg_card()))
+        .hover(|style| style.bg(move || ui_pick(is_bypassed(), status_ok_bg(), bg_control_hover())))
         .disabled(is_bypassed)
         .disabled_style(|style| style.opacity(0.6))
         .on_press(move |_: &()| {
@@ -571,26 +528,13 @@ fn error_action_chip(
         .child(glyph_px(
             12.0,
             move || action.glyph(is_bypassed()),
-            move || {
-                color(if is_bypassed() {
-                    status_ok_fg()
-                } else {
-                    fg_secondary()
-                })
-            },
+            move || color(ui_pick(is_bypassed(), status_ok_fg(), fg_secondary())),
         ))
         .child(
-            text(move || -> SharedString { action.label(ui_lang(langs), is_bypassed()).into() })
+            ui_xs(move || -> SharedString { action.label(ui_lang(langs), is_bypassed()).into() })
                 .number_of_lines(1)
-                .text_size(px(TEXT_XS))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(move || {
-                    if is_bypassed() {
-                        status_ok_fg()
-                    } else {
-                        fg_primary()
-                    }
-                }),
+                .text_color(move || ui_pick(is_bypassed(), status_ok_fg(), fg_primary())),
         )
 }
 
