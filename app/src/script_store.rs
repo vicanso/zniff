@@ -111,7 +111,9 @@ pub fn ensure_script_types(data_dir: &Path) -> std::io::Result<PathBuf> {
 }
 
 pub(crate) fn script_circuit_key(script_path: &Path) -> String {
-    format!("script:{}", script_path.display())
+    // Normalize Windows vs forward separators so `scripts_dir().join(...)` matches joined literals.
+    let normalized = script_path.to_string_lossy().replace('\\', "/");
+    format!("script:{normalized}")
 }
 
 fn scan_disk_script_files(dir: &Path) -> Vec<String> {
@@ -1082,5 +1084,13 @@ export function inspect(ctx: InspectContext) {
         let resolved = resolve_script_by_id(&dir.path, &enabled_cfg, "orders").unwrap();
         assert_eq!(resolved.script_id, "orders");
         assert!(load_and_compile_script_cached(&resolved.script_path).is_ok());
+    }
+
+    #[test]
+    fn script_circuit_key_normalizes_windows_and_posix_separators() {
+        assert_eq!(
+            script_circuit_key(Path::new(r"C:\tmp\scripts\orders.tsx")),
+            script_circuit_key(Path::new("C:/tmp/scripts/orders.tsx"))
+        );
     }
 }

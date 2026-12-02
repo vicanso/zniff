@@ -519,7 +519,11 @@ mod tests {
         assert_eq!(status, 200, "{init_res}");
         assert_eq!(init_res["init_status"]["dir_exists"], json!(true));
         assert_eq!(init_res["init_status"]["dts_up_to_date"], json!(true));
-        assert!(dir.join("scripts/zniff-script.d.ts").is_file());
+        assert!(
+            crate::script_store::scripts_dir(&dir)
+                .join("zniff-script.d.ts")
+                .is_file()
+        );
         assert!(legacy_dir.join("old.tsx").is_file());
 
         // Validate reports syntax errors and extracts meta/roles cleanly.
@@ -602,10 +606,8 @@ export function onAction(ctx: ActionContext) {
         );
 
         // Toggle updates enabled without rewriting source file.
-        let mtime_before = std::fs::metadata(dir.join("scripts/orders.tsx"))
-            .unwrap()
-            .modified()
-            .unwrap();
+        let orders_path = crate::script_store::scripts_dir(&dir).join("orders.tsx");
+        let mtime_before = std::fs::metadata(&orders_path).unwrap().modified().unwrap();
         let (status, toggled) = post_json(
             addr,
             "/api/scripts",
@@ -615,10 +617,7 @@ export function onAction(ctx: ActionContext) {
         assert_eq!(status, 200, "{toggled}");
         assert_eq!(toggled["scripts"][0]["enabled"], json!(false));
         assert!(!hub.scripts()[0].enabled);
-        let mtime_after = std::fs::metadata(dir.join("scripts/orders.tsx"))
-            .unwrap()
-            .modified()
-            .unwrap();
+        let mtime_after = std::fs::metadata(&orders_path).unwrap().modified().unwrap();
         assert_eq!(mtime_before, mtime_after);
 
         // Run invokes onAction(ctx) and returns camelCase ScriptActionReport.
@@ -660,8 +659,7 @@ export function onAction(ctx: ActionContext) {
         assert!(no_act["error"].as_str().unwrap().contains("onAction"));
 
         // Circuit reset clears tripped state cleanly.
-        let script_path = dir.join("scripts/orders.tsx");
-        let ckey = crate::script_store::script_circuit_key(&script_path);
+        let ckey = crate::script_store::script_circuit_key(&orders_path);
         for _ in 0..3 {
             crate::script_worker::record_hook_eval_outcome(&ckey, true);
         }
@@ -686,7 +684,7 @@ export function onAction(ctx: ActionContext) {
             assert_eq!(status, 200, "{deleted}");
         }
         assert!(hub.scripts().is_empty());
-        assert!(!dir.join("scripts/orders.tsx").exists());
+        assert!(!orders_path.exists());
 
         drop(server);
     }
