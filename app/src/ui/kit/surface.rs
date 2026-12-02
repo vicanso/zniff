@@ -106,6 +106,34 @@ pub(crate) fn ui_modal_close_button(on_close: impl Fn() + 'static) -> impl IntoE
         .child(glyph_px(12.0, || Glyph::Close, || color(fg_muted())))
 }
 
+/// Shared `28x16` compact track and `12x12` animated thumb styling for `nsh_base::switch()`.
+pub(super) fn style_compact_switch(sw: nsh_base::SwitchElement) -> nsh_base::SwitchElement {
+    sw.track_style(|s| {
+        s.w(px(28.0))
+            .h(px(16.0))
+            .p(px(2.0))
+            .flex_shrink_0()
+            .flex_row()
+            .items_center()
+            .rounded_full()
+            .bg(switch_track_off())
+            .checked(|c| c.bg(accent_blue()))
+            .transition_colors()
+            .duration(move || motion_ms(MOTION_INSTANT_MS))
+            .ease_bezier(0.22, 1.0, 0.36, 1.0)
+    })
+    .thumb_style(|s| {
+        s.w(px(12.0))
+            .h(px(12.0))
+            .rounded_full()
+            .bg(switch_thumb())
+            .checked(|c| c.translate_x(px(12.0)))
+            .transition_transform()
+            .duration(move || motion_ms(MOTION_INSTANT_MS))
+            .ease_bezier(0.22, 1.0, 0.36, 1.0)
+    })
+}
+
 /// Full-width semantic toggle switch row built on `nsh_base::switch()`.
 #[allow(dead_code)]
 pub(crate) fn ui_switch_row(
@@ -114,60 +142,38 @@ pub(crate) fn ui_switch_row(
     on_toggle: impl Fn(bool) + 'static,
 ) -> impl IntoElement {
     let checked_text = checked.clone();
-    switch()
-        .w_full()
-        .min_h(px(ControlSize::Md.height()))
-        .px_2p5()
-        .py_1()
-        .gap_2p5()
-        .rounded(px(RADIUS_MD))
-        .flex_row()
-        .items_center()
-        .hover(|s| s.bg(bg_control_hover()))
-        .active(|s| s.bg(bg_control_active()))
-        .transition_colors()
-        .duration(move || motion_ms(MOTION_INSTANT_MS))
-        .ease_bezier(0.22, 1.0, 0.36, 1.0)
-        .focus_visible(apply_focus_ring)
-        .checked(checked)
-        .on_change(move |next: &bool| on_toggle(*next))
-        .track_style(|s| {
-            s.w(px(28.0))
-                .h(px(16.0))
-                .p(px(2.0))
-                .flex_shrink_0()
-                .flex_row()
-                .items_center()
-                .rounded_full()
-                .bg(switch_track_off())
-                .checked(|c| c.bg(accent_blue()))
-                .transition_colors()
-                .duration(move || motion_ms(MOTION_INSTANT_MS))
-                .ease_bezier(0.22, 1.0, 0.36, 1.0)
-        })
-        .thumb_style(|s| {
-            s.w(px(12.0))
-                .h(px(12.0))
-                .rounded_full()
-                .bg(switch_thumb())
-                .checked(|c| c.translate_x(px(12.0)))
-                .transition_transform()
-                .duration(move || motion_ms(MOTION_INSTANT_MS))
-                .ease_bezier(0.22, 1.0, 0.36, 1.0)
-        })
-        .child(
-            text(label)
-                .flex_1()
-                .min_w(px(0.0))
-                .text_size(px(TEXT_SM))
-                .text_color(move || {
-                    if checked_text() {
-                        fg_primary()
-                    } else {
-                        fg_secondary()
-                    }
-                }),
-        )
+    style_compact_switch(
+        switch()
+            .w_full()
+            .min_h(px(ControlSize::Md.height()))
+            .px_2p5()
+            .py_1()
+            .gap_2p5()
+            .rounded(px(RADIUS_MD))
+            .flex_row()
+            .items_center()
+            .hover(|s| s.bg(bg_control_hover()))
+            .active(|s| s.bg(bg_control_active()))
+            .transition_colors()
+            .duration(move || motion_ms(MOTION_INSTANT_MS))
+            .ease_bezier(0.22, 1.0, 0.36, 1.0)
+            .focus_visible(apply_focus_ring)
+            .checked(checked)
+            .on_change(move |next: &bool| on_toggle(*next)),
+    )
+    .child(
+        text(label)
+            .flex_1()
+            .min_w(px(0.0))
+            .text_size(px(TEXT_SM))
+            .text_color(move || {
+                if checked_text() {
+                    fg_primary()
+                } else {
+                    fg_secondary()
+                }
+            }),
+    )
 }
 
 /// Shared popup container treatment for every `Popover` and `Menu`.
@@ -281,16 +287,21 @@ pub(crate) fn ui_divider() -> View {
     view().w_full().h(px(1.0)).bg(border_strong())
 }
 
-/// Compact semantic badge with restrained neutral or status coloring.
-#[allow(dead_code)]
-pub(crate) fn ui_badge(label: impl IntoReactive<SharedString>, tone: BadgeTone) -> View {
-    let (bg, fg) = match tone {
+/// Semantic background and foreground colors for a [`BadgeTone`].
+pub(super) fn badge_tone_colors(tone: BadgeTone) -> (AdaptiveColor, AdaptiveColor) {
+    match tone {
         BadgeTone::Neutral => (bg_control(), fg_secondary()),
         BadgeTone::Accent => (accent_blue_soft(), accent_blue_text()),
         BadgeTone::Ok => (status_ok_bg(), status_ok_fg()),
         BadgeTone::Warn => (status_warn_bg(), status_warn_fg()),
         BadgeTone::Err => (status_err_bg(), status_err_fg()),
-    };
+    }
+}
+
+/// Compact semantic badge with restrained neutral or status coloring.
+#[allow(dead_code)]
+pub(crate) fn ui_badge(label: impl IntoReactive<SharedString>, tone: BadgeTone) -> View {
+    let (bg, fg) = badge_tone_colors(tone);
     view()
         .px_1p5()
         .py(px(1.0))

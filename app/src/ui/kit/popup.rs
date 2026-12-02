@@ -1,0 +1,362 @@
+//! Reusable popover, menu, menu-row, and trigger-pill primitives built on `nsh_base::{popover, menu}`.
+//!
+//! Example (`popover`):
+//! ```ignore
+//! ui_popover(open, Placement::Top, Align::End)
+//!     .trigger(ui_footer_trigger_pill(move || open.get()).child(control_text(...)))
+//!     .child(panel)
+//! ```
+//! Example (`menu`):
+//! ```ignore
+//! ui_menu(open, Placement::Bottom, Align::End)
+//!     .trigger(trigger_view)
+//!     .child(ui_menu_scroll_body(208.0, items))
+//! ```
+
+#[allow(unused_imports)]
+use super::super::*;
+
+use super::button::no_drag;
+use super::surface::{
+    bind_escape_while, bind_popover_dismiss, ui_popup_ending_style, ui_popup_starting_style,
+    ui_popup_style,
+};
+use super::tokens::{ControlSize, MOTION_INSTANT_MS, RADIUS_MD, RADIUS_SM, TEXT_XS, motion_ms};
+
+/// Controlled `nsh_base::popover()` with popup chrome, animations, Esc & outside-input dismiss.
+#[allow(dead_code)]
+pub(crate) fn ui_popover(
+    open: Signal<bool>,
+    placement: Placement,
+    align: Align,
+) -> nsh_base::PopoverElement {
+    ui_popover_with(open, placement, align, |_| {})
+}
+
+/// Controlled `nsh_base::popover()` with an extra callback on `OpenChange(next, _)`.
+#[allow(dead_code)]
+pub(crate) fn ui_popover_with(
+    open: Signal<bool>,
+    placement: Placement,
+    align: Align,
+    on_toggle: impl Fn(bool) + 'static,
+) -> nsh_base::PopoverElement {
+    bind_popover_dismiss(open);
+    popover()
+        .open(move || Some(open.get()))
+        .popup_style(ui_popup_style)
+        .popup_starting_style(ui_popup_starting_style)
+        .popup_ending_style(ui_popup_ending_style)
+        .placement(placement)
+        .align(align)
+        .offset(px(6.0))
+        .margin(px(8.0))
+        .on_open_change(move |event: &nsh_base::PopoverEvent| {
+            if let nsh_base::PopoverEvent::OpenChange(next, _) = event {
+                on_toggle(*next);
+                open.set(*next);
+            }
+        })
+}
+
+/// Controlled `nsh_base::menu()` with popup chrome, animations, and `When::Always` Escape handling.
+#[allow(dead_code)]
+pub(crate) fn ui_menu(
+    open: Signal<bool>,
+    placement: Placement,
+    align: Align,
+) -> nsh_base::MenuElement {
+    ui_menu_with(open, placement, align, |_| {})
+}
+
+/// Controlled `nsh_base::menu()` with an extra callback on `OpenChange(next, _)`.
+#[allow(dead_code)]
+pub(crate) fn ui_menu_with(
+    open: Signal<bool>,
+    placement: Placement,
+    align: Align,
+    on_toggle: impl Fn(bool) + 'static,
+) -> nsh_base::MenuElement {
+    bind_escape_while(
+        move || open.get(),
+        nsh_core::keymap::When::Always,
+        move || open.set(false),
+    );
+    menu()
+        .open(move || Some(open.get()))
+        .popup_style(ui_popup_style)
+        .popup_starting_style(ui_popup_starting_style)
+        .popup_ending_style(ui_popup_ending_style)
+        .placement(placement)
+        .align(align)
+        .offset(px(6.0))
+        .margin(px(8.0))
+        .on_open_change(move |event: &nsh_base::MenuEvent| {
+            if let nsh_base::MenuEvent::OpenChange(next, _) = event {
+                on_toggle(*next);
+                open.set(*next);
+            }
+        })
+}
+
+/// Bounded auto-height scroll frame for `menu()` / `popover()` item lists.
+#[allow(dead_code)]
+pub(crate) fn ui_menu_scroll_body(width: f32, content: impl IntoElement) -> View {
+    view()
+        .w(px(width))
+        .max_w(move || px((window().width.0 - 16.0).max(160.0)))
+        .max_h(move || px((window().height.0 - 96.0).max(160.0)))
+        .overflow_hidden()
+        .child(
+            scroll()
+                .w_full()
+                .max_h(move || px((window().height.0 - 98.0).max(158.0)))
+                .child(content),
+        )
+}
+
+/// Shared base styling for an interactive `nsh_base::menu_item()` row.
+#[allow(dead_code)]
+pub(crate) fn ui_menu_item_base() -> nsh_base::MenuItemElement {
+    menu_item()
+        .h(px(ControlSize::Md.height()))
+        .px_2p5()
+        .gap_2()
+        .rounded(px(RADIUS_MD))
+        .flex_row()
+        .items_center()
+        .hover(|style| style.bg(bg_control_hover()))
+        .active(|style| style.bg(bg_control_active()))
+        .transition_colors()
+        .duration(move || motion_ms(MOTION_INSTANT_MS))
+        .ease_out()
+        .focus_visible(apply_focus_ring)
+}
+
+/// Uppercase/muted section label inside dropdown menus (`More`, `Detail`, `Profile`).
+#[allow(dead_code)]
+pub(crate) fn ui_menu_group_label(zh: &'static str, en: &'static str) -> View {
+    view().px_2p5().pt_1().pb_0p5().child(
+        text(tr(zh, en))
+            .number_of_lines(1)
+            .text_size(px(TEXT_XS))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(fg_muted()),
+    )
+}
+
+/// 1px horizontal separator inside a menu list.
+#[allow(dead_code)]
+pub(crate) fn ui_menu_divider() -> View {
+    view().w_full().h(px(1.0)).my_0p5().bg(border_subtle())
+}
+
+/// Standard menu action row with leading icon and label.
+#[allow(dead_code)]
+pub(crate) fn ui_menu_action(
+    icon: Glyph,
+    label: impl IntoReactive<SharedString>,
+    on_select: impl Fn() + 'static,
+) -> impl IntoElement {
+    ui_menu_item_base()
+        .on_select(on_select)
+        .child(glyph(move || icon, || color(fg_secondary())))
+        .child(control_text(label).text_color(fg_secondary()))
+}
+
+/// Menu action row with leading icon, expanding label, and right-aligned tabular monospace metadata.
+#[allow(dead_code)]
+pub(crate) fn ui_menu_action_meta(
+    icon: Glyph,
+    label: impl IntoReactive<SharedString>,
+    meta: impl Fn() -> SharedString + 'static,
+    on_select: impl Fn() + 'static,
+) -> impl IntoElement {
+    ui_menu_item_base()
+        .on_select(on_select)
+        .child(glyph(move || icon, || color(fg_secondary())))
+        .child(control_text(label).flex_1().text_color(fg_secondary()))
+        .child(
+            mono(meta)
+                .tabular_nums()
+                .flex_shrink_0()
+                .number_of_lines(1)
+                .text_size(px(TEXT_XS))
+                .text_color(fg_muted()),
+        )
+}
+
+/// Menu action row with dynamic `enabled` state, dimmed colors, and right-aligned metadata.
+#[allow(dead_code)]
+pub(crate) fn ui_menu_action_enabled(
+    icon: Glyph,
+    label: impl IntoReactive<SharedString>,
+    meta: impl Fn() -> SharedString + 'static,
+    enabled: impl Fn() -> bool + 'static + Clone,
+    on_select: impl Fn() + 'static,
+) -> impl IntoElement {
+    let enabled_off = enabled.clone();
+    let enabled_run = enabled.clone();
+    let enabled_hover = enabled.clone();
+    let enabled_active = enabled.clone();
+    let enabled_icon = enabled.clone();
+    let enabled_text = enabled;
+    menu_item()
+        .disabled(move || !enabled_off())
+        .disabled_style(|style| style.opacity(0.45))
+        .on_select(move || {
+            if enabled_run() {
+                on_select();
+            }
+        })
+        .h(px(ControlSize::Md.height()))
+        .px_2p5()
+        .gap_2()
+        .rounded(px(RADIUS_MD))
+        .flex_row()
+        .items_center()
+        .hover(move |style| {
+            let eh = enabled_hover.clone();
+            style.bg(move || {
+                if eh() {
+                    bg_control_hover()
+                } else {
+                    AdaptiveColor::TRANSPARENT
+                }
+            })
+        })
+        .active(move |style| {
+            let ea = enabled_active.clone();
+            style.bg(move || {
+                if ea() {
+                    bg_control_active()
+                } else {
+                    AdaptiveColor::TRANSPARENT
+                }
+            })
+        })
+        .transition_colors()
+        .duration(move || motion_ms(MOTION_INSTANT_MS))
+        .ease_out()
+        .focus_visible(apply_focus_ring)
+        .child(glyph(
+            move || icon,
+            move || {
+                color(if enabled_icon() {
+                    fg_secondary()
+                } else {
+                    fg_muted()
+                })
+            },
+        ))
+        .child(control_text(label).flex_1().text_color(move || {
+            if enabled_text() {
+                fg_secondary()
+            } else {
+                fg_muted()
+            }
+        }))
+        .child(
+            mono(meta)
+                .tabular_nums()
+                .flex_shrink_0()
+                .number_of_lines(1)
+                .text_size(px(TEXT_XS))
+                .text_color(fg_muted()),
+        )
+}
+
+/// Small 6px circular status indicator dot used inside trigger pills and badges.
+#[allow(dead_code)]
+pub(crate) fn ui_status_dot(color_fn: impl Fn() -> AdaptiveColor + 'static) -> View {
+    view().w(px(6.0)).h(px(6.0)).rounded_full().bg(color_fn)
+}
+
+/// Compact footer trigger `View` for `popover().trigger(...)` / `menu().trigger(...)` hosts.
+#[allow(dead_code)]
+pub(crate) fn ui_footer_trigger_pill(active: impl Fn() -> bool + Copy + 'static) -> View {
+    view()
+        .role(AccessibilityRole::Button)
+        .h(px(ControlSize::Xs.height()))
+        .px(px(ControlSize::Xs.padding_x()))
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .gap(px(ControlSize::Xs.gap()))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(move || {
+            if active() {
+                accent_blue_border()
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .bg(move || {
+            if active() {
+                accent_blue_soft()
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .hover(move |style| {
+            style.bg(move || {
+                if active() {
+                    accent_blue_soft_hover()
+                } else {
+                    bg_control_hover()
+                }
+            })
+        })
+        .active(|style| style.bg(bg_control_active()))
+        .transition_colors()
+        .duration(move || motion_ms(MOTION_INSTANT_MS))
+        .ease_out()
+        .focus_visible(apply_focus_ring)
+}
+
+/// Desktop title-bar trigger `View` opting out of `window_drag` for `popover().trigger(...)`.
+#[allow(dead_code)]
+pub(crate) fn ui_toolbar_trigger(active: impl Fn() -> bool + Copy + 'static) -> View {
+    no_drag(
+        view()
+            .role(AccessibilityRole::Button)
+            .h(px(ControlSize::Sm.height()))
+            .px_2()
+            .gap_1p5()
+            .flex_shrink_0()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(move || {
+                if active() {
+                    accent_blue_border()
+                } else {
+                    AdaptiveColor::TRANSPARENT
+                }
+            })
+            .bg(move || {
+                if active() {
+                    accent_blue_soft()
+                } else {
+                    AdaptiveColor::TRANSPARENT
+                }
+            })
+            .hover(move |style| {
+                style.bg(move || {
+                    if active() {
+                        accent_blue_soft_hover()
+                    } else {
+                        bg_control_hover()
+                    }
+                })
+            })
+            .active(|style| style.bg(bg_control_active()))
+            .transition_colors()
+            .duration(move || motion_ms(MOTION_INSTANT_MS))
+            .ease_out()
+            .focus_visible(apply_focus_ring),
+    )
+}

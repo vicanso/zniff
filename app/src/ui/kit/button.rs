@@ -224,3 +224,223 @@ pub(crate) fn ui_radio_pill(
             }
         }))
 }
+
+const COPY_FEEDBACK_MS: u64 = 1800;
+const CONFIRM_TIMEOUT_MS: u64 = 3500;
+
+pub(super) fn toggle_palette(
+    on: bool,
+    rest_border: AdaptiveColor,
+    rest_bg: AdaptiveColor,
+) -> (AdaptiveColor, AdaptiveColor, AdaptiveColor, AdaptiveColor) {
+    if on {
+        (
+            accent_blue_border(),
+            accent_blue_soft(),
+            accent_blue_soft_hover(),
+            accent_blue_text(),
+        )
+    } else {
+        (rest_border, rest_bg, bg_control_hover(), fg_secondary())
+    }
+}
+
+fn danger_palette(armed: bool) -> (AdaptiveColor, AdaptiveColor, AdaptiveColor) {
+    if armed {
+        (status_err_fg(), status_err_bg(), status_err_fg())
+    } else {
+        (border_control(), bg_card(), fg_secondary())
+    }
+}
+
+/// Compact `ControlSize::Xs` pill button with active accent tint and keyboard focus ring.
+#[allow(dead_code)]
+pub(crate) fn ui_pill_button(
+    label: impl IntoReactive<SharedString>,
+    active: impl Fn() -> bool + 'static + Copy,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    ui_chip_button(ControlSize::Xs, active, label, on_press)
+}
+
+/// Toggleable chip/pill button parameterized by [`ControlSize`].
+#[allow(dead_code)]
+pub(crate) fn ui_chip_button(
+    size: ControlSize,
+    active: impl Fn() -> bool + 'static + Copy,
+    label: impl IntoReactive<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .selected(active)
+        .h(px(size.height()))
+        .px(px(size.padding_x()))
+        .gap(px(size.gap()))
+        .rounded(px(size.radius()))
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(move || toggle_palette(active(), border_control(), bg_control()).0)
+        .bg(move || toggle_palette(active(), border_control(), bg_control()).1)
+        .hover(move |s| s.bg(move || toggle_palette(active(), border_control(), bg_control()).2))
+        .active(|s| s.bg(bg_control_active()))
+        .transition_colors()
+        .duration(move || motion_ms(MOTION_INSTANT_MS))
+        .ease_out()
+        .focus_visible(apply_focus_ring)
+        .on_press(move |_: &()| on_press())
+        .child(
+            compact_control_text(label, size.text_size())
+                .text_color(move || toggle_palette(active(), border_control(), bg_control()).3),
+        )
+}
+
+/// Full-width selectable row button for lists, settings navigation, and popovers.
+#[allow(dead_code)]
+pub(crate) fn ui_row_button(
+    selected: impl Fn() -> bool + 'static + Copy,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let rest_b = AdaptiveColor::TRANSPARENT;
+    let rest_bg = AdaptiveColor::TRANSPARENT;
+    button()
+        .selected(selected)
+        .w_full()
+        .px_2p5()
+        .py_1p5()
+        .gap_2()
+        .rounded(px(RADIUS_MD))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .border_1()
+        .border_color(move || toggle_palette(selected(), rest_b, rest_bg).0)
+        .bg(move || toggle_palette(selected(), rest_b, rest_bg).1)
+        .hover(move |s| s.bg(move || toggle_palette(selected(), rest_b, rest_bg).2))
+        .active(|s| s.bg(bg_control_active()))
+        .transition_colors()
+        .duration(move || motion_ms(MOTION_INSTANT_MS))
+        .ease_out()
+        .focus_visible(apply_focus_ring)
+        .on_press(move |_: &()| on_press())
+}
+
+/// Copy action button bound to an external `done` signal (`✓ 已复制` / `✓ Copied`).
+#[allow(dead_code)]
+pub(crate) fn ui_copy_button(
+    size: ControlSize,
+    variant: ButtonVariant,
+    done: Signal<bool>,
+    label_zh: &'static str,
+    label_en: &'static str,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let langs = ui_langs();
+    ui_button(variant, size)
+        .accessibility_label(tr_opt(label_zh, label_en))
+        .on_press(on_press)
+        .child(
+            compact_control_text(
+                move || -> SharedString {
+                    let (zh, en) = if done.get() {
+                        ("✓ 已复制", "✓ Copied")
+                    } else {
+                        (label_zh, label_en)
+                    };
+                    t(ui_lang(langs), zh, en).into()
+                },
+                size.text_size(),
+            )
+            .text_color(move || {
+                if done.get() {
+                    status_ok_fg()
+                } else {
+                    fg_secondary()
+                }
+            }),
+        )
+}
+
+/// Self-managed copy button calling `set_clipboard(get_text())` with 1.8s `✓` feedback.
+#[allow(dead_code)]
+pub(crate) fn ui_timed_copy_button(
+    size: ControlSize,
+    variant: ButtonVariant,
+    label_zh: &'static str,
+    label_en: &'static str,
+    get_text: impl Fn() -> String + 'static,
+) -> impl IntoElement {
+    let done = signal(false);
+    let timer = stored(None::<Spawned<()>>);
+    ui_copy_button(size, variant, done, label_zh, label_en, move || {
+        set_clipboard(get_text());
+        done.set(true);
+        timer.replace(Some(set_timeout(
+            Duration::from_millis(COPY_FEEDBACK_MS),
+            move || done.set(false),
+        )));
+    })
+}
+
+/// Destructive 2-step confirmation button driven by an external `armed` predicate.
+#[allow(dead_code)]
+pub(crate) fn ui_confirm_danger_button(
+    size: ControlSize,
+    armed: impl Fn() -> bool + Copy + 'static,
+    idle_label: impl IntoReactive<SharedString>,
+    confirm_label: impl IntoReactive<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let idle_rx = idle_label.into_reactive();
+    let confirm_rx = confirm_label.into_reactive();
+    ui_button(ButtonVariant::Outline, size)
+        .border_color(move || danger_palette(armed()).0)
+        .bg(move || danger_palette(armed()).1)
+        .on_press(on_press)
+        .child(
+            compact_control_text(
+                move || {
+                    if armed() {
+                        confirm_rx.get()
+                    } else {
+                        idle_rx.get()
+                    }
+                },
+                size.text_size(),
+            )
+            .text_color(move || danger_palette(armed()).2),
+        )
+}
+
+/// Self-managed 2-step timed destructive button (3.5s confirmation window, `wasm32`-safe).
+#[allow(dead_code)]
+pub(crate) fn ui_timed_confirm_danger_button(
+    size: ControlSize,
+    idle_label: impl IntoReactive<SharedString>,
+    confirm_label: impl IntoReactive<SharedString>,
+    on_confirm: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let confirm = signal(false);
+    let timer = stored(None::<Spawned<()>>);
+    ui_confirm_danger_button(
+        size,
+        move || confirm.get(),
+        idle_label,
+        confirm_label,
+        move || {
+            if confirm.get_untracked() {
+                timer.replace(None);
+                confirm.set(false);
+                on_confirm();
+            } else {
+                confirm.set(true);
+                timer.replace(Some(set_timeout(
+                    Duration::from_millis(CONFIRM_TIMEOUT_MS),
+                    move || confirm.set(false),
+                )));
+            }
+        },
+    )
+}
