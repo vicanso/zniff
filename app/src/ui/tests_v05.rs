@@ -20,11 +20,12 @@ thread_local! {
 }
 
 #[derive(Default)]
-struct HeadlessTree {
-    kinds: HashMap<NodeId, ViewKind>,
-    parent: HashMap<NodeId, NodeId>,
-    children: HashMap<NodeId, Vec<NodeId>>,
-    texts: HashMap<NodeId, String>,
+pub(super) struct HeadlessTree {
+    pub(super) kinds: HashMap<NodeId, ViewKind>,
+    pub(super) parent: HashMap<NodeId, NodeId>,
+    pub(super) children: HashMap<NodeId, Vec<NodeId>>,
+    pub(super) frames: HashMap<NodeId, Bounds<Points>>,
+    pub(super) texts: HashMap<NodeId, String>,
     text_selectable: HashMap<NodeId, Option<bool>>,
     placeholders: HashMap<NodeId, String>,
     pressed: HashMap<NodeId, Option<nsh_core::Checked>>,
@@ -38,7 +39,7 @@ struct HeadlessTree {
 }
 
 impl HeadlessTree {
-    fn pump(&mut self, core: &mut Core<ApproxTextEngine>) -> bool {
+    pub(super) fn pump(&mut self, core: &mut Core<ApproxTextEngine>) -> bool {
         let mut any_commit = false;
         let mut evs = Vec::new();
         let mut scroll_echoes = Vec::new();
@@ -84,6 +85,7 @@ impl HeadlessTree {
                             }
                             self.children.remove(id);
                             self.kinds.remove(id);
+                            self.frames.remove(id);
                             self.texts.remove(id);
                             self.text_selectable.remove(id);
                             self.placeholders.remove(id);
@@ -93,6 +95,9 @@ impl HeadlessTree {
                             self.elements_hidden.remove(id);
                             self.focusable.remove(id);
                             self.selectable_views.remove(id);
+                        }
+                        MountItem::Frame { id, frame } => {
+                            self.frames.insert(*id, *frame);
                         }
                         MountItem::Text { id, text, .. } => {
                             self.texts.insert(*id, text.text.clone());
@@ -149,10 +154,9 @@ impl HeadlessTree {
         any_commit
     }
 
-    /// Collects all live text nodes reachable from `ROOT_ID` (including overlays/popovers).
-    fn all_live_texts(&self) -> Vec<String> {
+    pub(super) fn collect_live_texts(&self, root: NodeId) -> Vec<String> {
         let mut out = Vec::new();
-        let mut stack = vec![ROOT_ID];
+        let mut stack = vec![root];
         while let Some(id) = stack.pop() {
             if let Some(s) = self.texts.get(&id) {
                 out.push(s.clone());
@@ -164,6 +168,68 @@ impl HeadlessTree {
             }
         }
         out
+    }
+
+    pub(super) fn abs_frame(&self, id: NodeId) -> Bounds<Points> {
+        let mut frame = self.frames[&id];
+        let mut cur = self.parent.get(&id).copied();
+        while let Some(p) = cur {
+            if let Some(pf) = self.frames.get(&p) {
+                frame.origin.x = Points(frame.origin.x.0 + pf.origin.x.0);
+                frame.origin.y = Points(frame.origin.y.0 + pf.origin.y.0);
+            }
+            cur = self.parent.get(&p).copied();
+        }
+        frame
+    }
+
+    /// Collects all live text nodes reachable from `ROOT_ID` (including overlays/popovers).
+    fn all_live_texts(&self) -> Vec<String> {
+        self.collect_live_texts(ROOT_ID)
+    }
+
+    pub(super) fn press_node(&mut self, core: &mut Core<ApproxTextEngine>, id: NodeId) -> bool {
+        core.component_event(
+            id,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent::default()),
+        );
+        self.pump(core)
+    }
+
+    pub(super) fn set_input_text(
+        &mut self,
+        core: &mut Core<ApproxTextEngine>,
+        id: NodeId,
+        kind: EventKind,
+        text: &str,
+        count: u32,
+    ) {
+        core.component_event(
+            id,
+            kind,
+            &EventPayload::Text {
+                text: text.into(),
+                count,
+            },
+        );
+        self.pump(core);
+    }
+
+    fn send_close_press(&mut self, core: &mut Core<ApproxTextEngine>, msg: &str) {
+        let modal_id = self
+            .kinds
+            .iter()
+            .find_map(|(id, kind)| (*kind == ViewKind::Modal).then_some(*id))
+            .expect(msg);
+        core.component_event(
+            modal_id,
+            EventKind::Window,
+            &EventPayload::Window(Box::new(nsh_core::desktop::WindowEvent::ClosePress {
+                reason: nsh_core::desktop::CloseReason::CloseButton,
+            })),
+        );
+        self.pump(core);
     }
 
     fn has_text(&self, needle: &str) -> bool {
@@ -264,7 +330,24 @@ impl HeadlessTree {
     }
 }
 
-fn mount<C: Component + 'static>(size: Size<Points>) -> (Core<ApproxTextEngine>, HeadlessTree) {
+pub(super) struct TempCleanup(pub(super) std::path::PathBuf);
+impl Drop for TempCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(super) fn desktop_env(size: Size<Points>) -> nsh_core::element::Environment {
+    nsh_core::element::Environment {
+        window: size,
+        os: nsh_core::platform::Os::MacOs,
+        idiom: nsh_core::platform::Idiom::Desktop,
+        reduce_motion: true,
+        ..Default::default()
+    }
+}
+
+pub(super) fn init_core<C: Component + 'static>(size: Size<Points>) -> Core<ApproxTextEngine> {
     let mut core = Core::new(ApproxTextEngine, size);
     let mut registry = Registry::new();
     registry.register::<C>();
@@ -286,9 +369,44 @@ fn mount<C: Component + 'static>(size: Size<Points>) -> (Core<ApproxTextEngine>,
     ] {
         core.apply(op).expect("apply op");
     }
+    core
+}
+
+pub(super) fn mount_env<C: Component + 'static>(
+    size: Size<Points>,
+    env: Option<nsh_core::element::Environment>,
+) -> (Core<ApproxTextEngine>, HeadlessTree) {
+    let mut core = init_core::<C>(size);
+    if let Some(env) = env {
+        core.set_environment(env);
+    }
     let mut tree = HeadlessTree::default();
     tree.pump(&mut core);
     (core, tree)
+}
+
+pub(super) fn mount<C: Component + 'static>(
+    size: Size<Points>,
+) -> (Core<ApproxTextEngine>, HeadlessTree) {
+    mount_env::<C>(size, None)
+}
+
+fn mount_reduced<C: Component + 'static>(
+    size: Size<Points>,
+) -> (Core<ApproxTextEngine>, HeadlessTree) {
+    mount_env::<C>(
+        size,
+        Some(nsh_core::element::Environment {
+            reduce_motion: true,
+            ..Default::default()
+        }),
+    )
+}
+
+fn mount_desktop<C: Component + 'static>(
+    size: Size<Points>,
+) -> (Core<ApproxTextEngine>, HeadlessTree) {
+    mount_env::<C>(size, Some(desktop_env(size)))
 }
 
 fn provide_base_contexts(lang: Lang) -> (AppearancePrefs, Signal<FilterSuggestionsCatalog>) {
@@ -300,7 +418,7 @@ fn provide_base_contexts(lang: Lang) -> (AppearancePrefs, Signal<FilterSuggestio
     (appearance, catalog)
 }
 
-fn make_controls(tag: &str) -> Arc<Controls> {
+pub(super) fn make_controls_at(tag: &str, listen: &str, port: u16) -> Arc<Controls> {
     reset_test_config();
     let n = TEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("zniff-v05-{tag}-{}-{n}", std::process::id()));
@@ -313,8 +431,8 @@ fn make_controls(tag: &str) -> Arc<Controls> {
         capture: Mutex::new(None),
         status: Mutex::new(StatusMsg::Idle),
         running: Mutex::new(false),
-        listen: Mutex::new("127.0.0.1:8877".into()),
-        listen_port: Mutex::new(8877),
+        listen: Mutex::new(listen.into()),
+        listen_port: Mutex::new(port),
         ca_status: Mutex::new(crate::ca::CaStatus::NotInstalled),
         active_external_ca: Mutex::new(None),
         external_cas: Mutex::new(Vec::new()),
@@ -341,7 +459,11 @@ fn make_controls(tag: &str) -> Arc<Controls> {
     })
 }
 
-fn make_profiles() -> ProfileSignals {
+fn make_controls(tag: &str) -> Arc<Controls> {
+    make_controls_at(tag, "127.0.0.1:8877", 8877)
+}
+
+pub(super) fn make_profiles() -> ProfileSignals {
     ProfileSignals {
         saved: signal(Vec::new()),
         history: signal(Vec::new()),
@@ -394,7 +516,7 @@ fn make_profiles() -> ProfileSignals {
     }
 }
 
-fn make_compose() -> Compose {
+pub(super) fn make_compose() -> Compose {
     Compose {
         composing: signal(false),
         response: signal(false),
@@ -410,7 +532,7 @@ fn make_compose() -> Compose {
     }
 }
 
-fn make_seq_builder() -> SeqBuilder {
+pub(super) fn make_seq_builder() -> SeqBuilder {
     let seq_diagram = signal(present::SequenceDiagramData::default());
     let seq_viewport_w = signal(0.0_f32);
     SeqBuilder {
@@ -462,7 +584,7 @@ fn make_rule_draft() -> QuickRuleDraftSignals {
     }
 }
 
-fn make_shown(url: &str, status: Option<u16>, error: &str) -> Shown {
+pub(super) fn make_shown(url: &str, status: Option<u16>, error: &str) -> Shown {
     Shown {
         phase: signal(Phase::Ready),
         method: signal("GET".into()),
@@ -539,6 +661,69 @@ fn make_shown(url: &str, status: Option<u16>, error: &str) -> Shown {
         res_body_loading: signal(false),
         messages_loading: signal(false),
         diff_loading: signal(false),
+    }
+}
+
+pub(super) fn make_empty_shown() -> Shown {
+    let s = make_shown("", None, "");
+    s.phase.set(Phase::Empty);
+    s.method.set(String::new());
+    s.protocol.set(String::new());
+    s.response_body.set(String::new());
+    s.response_body_bytes.set(0);
+    s.pane_width.set(0.0);
+    s.response_language.set(String::new());
+    s
+}
+
+pub(super) fn make_empty_filter_state(
+    effective_filter: Signal<String>,
+    main_filter: Signal<String>,
+    filter_enabled: Signal<bool>,
+    list_filter: Signal<String>,
+    diagnosis: Signal<EmptyFilterDiagnosis>,
+    running: Signal<bool>,
+) -> EmptyFilterState {
+    EmptyFilterState {
+        effective_filter,
+        main_filter,
+        filter_enabled,
+        list_filter,
+        diagnosis,
+        running,
+        non_http: None,
+        on_clear_primary: None,
+    }
+}
+
+pub(super) fn make_row(id: u64, host: &str, path: &str) -> RowLine {
+    RowLine {
+        id,
+        method: "GET".into(),
+        status: Some(200),
+        time: "0 ms".into(),
+        gap_nanos: 0,
+        clock: "12:00:00.000".into(),
+        elapsed: "10 ms".into(),
+        elapsed_nanos: Some(10_000_000),
+        elapsed_slow: false,
+        host: host.into(),
+        client_ip: "127.0.0.1".into(),
+        path: path.into(),
+        host_path: format!("{host}{path}"),
+        url: format!("https://{host}{path}"),
+        comment: String::new(),
+        protocol: "HTTP/1.1".into(),
+        size: "128 B".into(),
+        size_bytes: 128,
+        failed: false,
+        tunnel_passthrough: false,
+        tunnel_open: false,
+        pinned: false,
+        is_marker: false,
+        rule_marker: String::new(),
+        rule_summary: String::new(),
+        relay_short: String::new(),
     }
 }
 
@@ -849,32 +1034,13 @@ fn a3_more_menu_has_three_groups_each_at_most_six_items_zh_en() {
 fn more_menu_clear_unstarred_requires_two_step_confirm_and_disables_when_empty_zh_en() {
     fn sample_unpinned_row(id: u64) -> Arc<RowLine> {
         Arc::new(RowLine {
-            id,
-            method: "GET".into(),
-            status: Some(200),
             time: "00:00:00".into(),
-            gap_nanos: 0,
             clock: String::new(),
             elapsed: "1ms".into(),
             elapsed_nanos: Some(1_000_000),
-            elapsed_slow: false,
-            host: "api.example.com".into(),
-            client_ip: "127.0.0.1".into(),
-            path: "/v1/ping".into(),
-            host_path: "api.example.com/v1/ping".into(),
-            url: "https://api.example.com/v1/ping".into(),
-            comment: String::new(),
-            protocol: "HTTP/1.1".into(),
             size: "12B".into(),
             size_bytes: 12,
-            failed: false,
-            tunnel_passthrough: false,
-            tunnel_open: false,
-            pinned: false,
-            is_marker: false,
-            rule_marker: String::new(),
-            rule_summary: String::new(),
-            relay_short: String::new(),
+            ..make_row(id, "api.example.com", "/v1/ping")
         })
     }
 
@@ -1281,16 +1447,14 @@ fn d1_d2_d4_d5_d6_d8_ux_polish_features_zh_en() {
             .h(px(720.0))
             .flex_col()
             .gap_2()
-            .child(list_empty(EmptyFilterState {
-                effective_filter: eff_filter,
+            .child(list_empty(make_empty_filter_state(
+                eff_filter,
                 main_filter,
                 filter_enabled,
                 list_filter,
                 diagnosis,
-                running: signal(true),
-                non_http: None,
-                on_clear_primary: None,
-            }))
+                signal(true),
+            )))
             .child(filter_assist_input(
                 filter_val,
                 tr("过滤流量", "Filter traffic"),
@@ -2324,12 +2488,8 @@ fn facet_drawer_overlay_dismisses_on_press_outside_and_toggles_tabs() {
 
     for lang in [Lang::Zh, Lang::En] {
         TEST_LANG.set(lang);
-        let (mut core, mut tree) = mount::<FacetOverlayHarness>(Size::new(px(520.0), px(640.0)));
-        core.set_environment(nsh_core::element::Environment {
-            reduce_motion: true,
-            ..Default::default()
-        });
-        tree.pump(&mut core);
+        let (mut core, mut tree) =
+            mount_reduced::<FacetOverlayHarness>(Size::new(px(520.0), px(640.0)));
         let domains_btn = t(lang, "域名 (1)", "Domains (1)");
         let sheet_apps_tab = t(lang, "应用", "Apps");
 
@@ -3241,12 +3401,8 @@ async fn popover_trigger_tooltips_stay_suppressed_while_open_and_single_escape_c
 
     for lang in [Lang::Zh, Lang::En] {
         TEST_LANG.set(lang);
-        let (mut core, mut tree) = mount::<PopoverEscapeHarness>(Size::new(px(960.0), px(640.0)));
-        core.set_environment(nsh_core::element::Environment {
-            reduce_motion: true,
-            ..Default::default()
-        });
-        tree.pump(&mut core);
+        let (mut core, mut tree) =
+            mount_reduced::<PopoverEscapeHarness>(Size::new(px(960.0), px(640.0)));
         let cases = [
             (
                 t(lang, "过滤", "Filter"),
@@ -3383,12 +3539,8 @@ fn batch3_collapsible_headers_and_onboarding_disclosure_toggle_zh_en() {
 
     for lang in [Lang::Zh, Lang::En] {
         TEST_LANG.set(lang);
-        let (mut core, mut tree) = mount::<CollapsibleHarness>(Size::new(px(640.0), px(720.0)));
-        core.set_environment(nsh_core::element::Environment {
-            reduce_motion: true,
-            ..Default::default()
-        });
-        tree.pump(&mut core);
+        let (mut core, mut tree) =
+            mount_reduced::<CollapsibleHarness>(Size::new(px(640.0), px(720.0)));
 
         assert!(tree.has_text("FOLDED:0"));
         assert!(tree.has_text("val-alpha"));
@@ -3610,12 +3762,7 @@ fn facet_drawer_sheet_escape_closes_even_while_editing_zh_en() {
     for lang in [Lang::Zh, Lang::En] {
         TEST_LANG.set(lang);
         let (mut core, mut tree) =
-            mount::<FacetSheetEscapeHarness>(Size::new(px(520.0), px(640.0)));
-        core.set_environment(nsh_core::element::Environment {
-            reduce_motion: true,
-            ..Default::default()
-        });
-        tree.pump(&mut core);
+            mount_reduced::<FacetSheetEscapeHarness>(Size::new(px(520.0), px(640.0)));
         let domains_btn = t(lang, "域名 (1)", "Domains (1)");
 
         assert!(!tree.has_text("api.vicanso.dev"));
@@ -3667,12 +3814,8 @@ fn rules_select_escape_closes_dropdown_before_parent_modal_zh_en() {
 
     for lang in [Lang::Zh, Lang::En] {
         TEST_LANG.set(lang);
-        let (mut core, mut tree) = mount::<SelectEscapeHarness>(Size::new(px(640.0), px(640.0)));
-        core.set_environment(nsh_core::element::Environment {
-            reduce_motion: true,
-            ..Default::default()
-        });
-        tree.pump(&mut core);
+        let (mut core, mut tree) =
+            mount_reduced::<SelectEscapeHarness>(Size::new(px(640.0), px(640.0)));
         let (kind_zh, kind_en) = quick_kind(6).label();
         let trigger_label = match lang {
             Lang::Zh => kind_zh,
@@ -3741,12 +3884,8 @@ fn nested_overlay_escape_closes_innermost_first_zh_en() {
 
     for lang in [Lang::Zh, Lang::En] {
         TEST_LANG.set(lang);
-        let (mut core, mut tree) = mount::<NestedEscapeHarness>(Size::new(px(640.0), px(480.0)));
-        core.set_environment(nsh_core::element::Environment {
-            reduce_motion: true,
-            ..Default::default()
-        });
-        tree.pump(&mut core);
+        let (mut core, mut tree) =
+            mount_reduced::<NestedEscapeHarness>(Size::new(px(640.0), px(480.0)));
         assert!(tree.has_text("ROOT|0"));
         assert!(tree.has_text("OVERLAY|true|true"));
 
@@ -3787,12 +3926,8 @@ fn shortcuts_modal_escape_closes_via_own_binding_zh_en() {
 
     for lang in [Lang::Zh, Lang::En] {
         TEST_LANG.set(lang);
-        let (mut core, mut tree) = mount::<ShortcutsEscapeHarness>(Size::new(px(800.0), px(640.0)));
-        core.set_environment(nsh_core::element::Environment {
-            reduce_motion: true,
-            ..Default::default()
-        });
-        tree.pump(&mut core);
+        let (mut core, mut tree) =
+            mount_reduced::<ShortcutsEscapeHarness>(Size::new(px(800.0), px(640.0)));
         let title = t(lang, "导航与视图", "Navigation & View");
         assert!(tree.has_text(title));
 
@@ -3910,12 +4045,8 @@ fn folded_header_and_message_sections_stay_hidden_after_async_hydration() {
 
     for lang in [Lang::Zh, Lang::En] {
         TEST_LANG.set(lang);
-        let (mut core, mut tree) = mount::<FoldedHydrationHarness>(Size::new(px(640.0), px(600.0)));
-        core.set_environment(nsh_core::element::Environment {
-            reduce_motion: true,
-            ..Default::default()
-        });
-        tree.pump(&mut core);
+        let (mut core, mut tree) =
+            mount_reduced::<FoldedHydrationHarness>(Size::new(px(640.0), px(600.0)));
 
         let hdr_title = t(lang, "响应头", "Response headers");
         let msg_title = t(lang, "消息", "Messages");
@@ -4067,12 +4198,7 @@ fn escape_closes_marker_command_palette_and_watch_while_editing_and_toast_visibl
     for lang in [Lang::Zh, Lang::En] {
         TEST_LANG.set(lang);
         let (mut core, mut tree) =
-            mount::<EscapeWhileEditingAndToastHarness>(Size::new(px(900.0), px(640.0)));
-        core.set_environment(nsh_core::element::Environment {
-            reduce_motion: true,
-            ..Default::default()
-        });
-        tree.pump(&mut core);
+            mount_reduced::<EscapeWhileEditingAndToastHarness>(Size::new(px(900.0), px(640.0)));
 
         // 1. Session Marker closes on Escape even while editing an input AND toast is visible.
         assert!(tree.has_text("STATE|m=true|p=false|w=false"));
@@ -4185,12 +4311,8 @@ fn marker_modal_submit_and_detached_spawn_survive_immediate_modal_close() {
 
     for lang in [Lang::Zh, Lang::En] {
         TEST_LANG.set(lang);
-        let (mut core, mut tree) = mount::<MarkerSubmitHarness>(Size::new(px(720.0), px(520.0)));
-        core.set_environment(nsh_core::element::Environment {
-            reduce_motion: true,
-            ..Default::default()
-        });
-        tree.pump(&mut core);
+        let (mut core, mut tree) =
+            mount_reduced::<MarkerSubmitHarness>(Size::new(px(720.0), px(520.0)));
 
         assert!(tree.has_text("MARKERS|open=true|count=0|last=|attached=false|detached=false"));
         let submit_label = t(lang, "插入标记", "Add marker");
@@ -4656,15 +4778,8 @@ fn font_settings_preset_override_partial_preservation_blur_and_escape_zh_en() {
 
     for lang in [Lang::Zh, Lang::En] {
         TEST_LANG.set(lang);
-        let (mut core, mut tree) = mount::<FontSettingsHarness>(Size::new(px(760.0), px(720.0)));
-        core.set_environment(nsh_core::element::Environment {
-            window: Size::new(px(760.0), px(720.0)),
-            os: nsh_core::platform::Os::MacOs,
-            idiom: nsh_core::platform::Idiom::Desktop,
-            reduce_motion: true,
-            ..Default::default()
-        });
-        tree.pump(&mut core);
+        let (mut core, mut tree) =
+            mount_desktop::<FontSettingsHarness>(Size::new(px(760.0), px(720.0)));
 
         let customized_badge = t(lang, "已自定义", "Customized");
         let dev_pill = t(lang, "开发者", "Developer");
@@ -4679,23 +4794,20 @@ fn font_settings_preset_override_partial_preservation_blur_and_escape_zh_en() {
         // 1. Enter custom UI and Mono stacks and submit both.
         let custom_ui = "Inter, PingFang SC, sans-serif";
         let custom_mono = "Fira Code, Menlo, monospace";
-        core.component_event(
+        tree.set_input_text(
+            &mut core,
             ui_input_id,
             EventKind::SubmitEditing,
-            &EventPayload::Text {
-                text: custom_ui.into(),
-                count: 1,
-            },
+            custom_ui,
+            1,
         );
-        core.component_event(
+        tree.set_input_text(
+            &mut core,
             mono_input_id,
             EventKind::SubmitEditing,
-            &EventPayload::Text {
-                text: custom_mono.into(),
-                count: 1,
-            },
+            custom_mono,
+            1,
         );
-        tree.pump(&mut core);
         assert!(tree.has_text(customized_badge));
         assert!(tree.has_text_containing(&format!(
             "ui={custom_ui}|mono={custom_mono}|sans_tok={custom_ui}|mono_tok={custom_mono}"
@@ -4703,15 +4815,13 @@ fn font_settings_preset_override_partial_preservation_blur_and_escape_zh_en() {
 
         // 2. Dirty A -> B + late blur guard: type uncommitted text into mono input,
         // click Developer preset, then emit a late Blur on mono input.
-        core.component_event(
+        tree.set_input_text(
+            &mut core,
             mono_input_id,
             EventKind::ChangeText,
-            &EventPayload::Text {
-                text: "Cascadia Mono".into(),
-                count: 2,
-            },
+            "Cascadia Mono",
+            2,
         );
-        tree.pump(&mut core);
         assert!(tree.press_text(&mut core, dev_pill));
         core.component_event(mono_input_id, EventKind::Blur, &EventPayload::None);
         tree.pump(&mut core);
@@ -4726,14 +4836,7 @@ fn font_settings_preset_override_partial_preservation_blur_and_escape_zh_en() {
         assert!(saved_after_dev.mono_font.is_empty());
 
         // 3. Partial override A -> A' via Blur: set UI font only, keep Developer mono stack intact.
-        core.component_event(
-            ui_input_id,
-            EventKind::ChangeText,
-            &EventPayload::Text {
-                text: "Georgia".into(),
-                count: 3,
-            },
-        );
+        tree.set_input_text(&mut core, ui_input_id, EventKind::ChangeText, "Georgia", 3);
         core.component_event(ui_input_id, EventKind::Blur, &EventPayload::None);
         tree.pump(&mut core);
         assert!(tree.has_text(customized_badge));
@@ -4952,37 +5055,8 @@ fn tray_close_destroys_workspace_and_reopen_restores_session_and_live_state() {
         let disposals = Rc::new(Cell::new(0_u32));
         TEST_COUNTERS.with(|c| *c.borrow_mut() = (mounts.clone(), disposals.clone()));
 
-        let mut core = Core::new(ApproxTextEngine, Size::new(px(1200.0), px(760.0)));
-        let mut registry = Registry::new();
-        registry.register::<TrayLifecycleHarness>();
-        core.set_components(registry);
-        core.set_environment(nsh_core::element::Environment {
-            window: Size::new(px(1200.0), px(760.0)),
-            os: nsh_core::platform::Os::MacOs,
-            idiom: nsh_core::platform::Idiom::Desktop,
-            reduce_motion: true,
-            ..Default::default()
-        });
-        let comp_name = std::any::type_name::<TrayLifecycleHarness>();
-        for op in [
-            Op::Create {
-                id: 2,
-                tag: Tag::View,
-            },
-            Op::SetProp {
-                id: 2,
-                prop: Prop::Component(comp_name.into()),
-            },
-            Op::Insert {
-                parent: ROOT_ID,
-                child: 2,
-                before: None,
-            },
-        ] {
-            core.apply(op).expect("apply root op");
-        }
-        let mut tree = HeadlessTree::default();
-        tree.pump(&mut core);
+        let (mut core, mut tree) =
+            mount_desktop::<TrayLifecycleHarness>(Size::new(px(1200.0), px(760.0)));
 
         assert!(tree.press_text(&mut core, "OPEN_MODALS"));
         assert!(tree.has_text("ROOT_STATE|open=true|settings=true|about=true|mounts=1|disposals=0|running=true|listen=127.0.0.1:8877"));
@@ -4995,19 +5069,7 @@ fn tray_close_destroys_workspace_and_reopen_restores_session_and_live_state() {
             .expect("controls");
 
         // 1. Simulate pressing main window close while minimize_to_tray is enabled -> unmounts workspace cleanly.
-        let modal_id = tree
-            .kinds
-            .iter()
-            .find_map(|(id, kind)| (*kind == ViewKind::Modal).then_some(*id))
-            .expect("main window Modal node");
-        core.component_event(
-            modal_id,
-            EventKind::Window,
-            &EventPayload::Window(Box::new(nsh_core::desktop::WindowEvent::ClosePress {
-                reason: nsh_core::desktop::CloseReason::CloseButton,
-            })),
-        );
-        tree.pump(&mut core);
+        tree.send_close_press(&mut core, "main window Modal node");
 
         assert!(tree.has_text("ROOT_STATE|open=false|settings=false|about=false|mounts=1|disposals=1|running=true|listen=127.0.0.1:8877"));
         assert!(!tree.has_text_containing("WORKSPACE_LIVE|"));
@@ -5041,6 +5103,204 @@ fn tray_close_destroys_workspace_and_reopen_restores_session_and_live_state() {
     }
 }
 
+struct LayoutHostFixture {
+    controls: Arc<Controls>,
+    profiles: ProfileSignals,
+    standalone_summary: Signal<bool>,
+    workspace_host: WorkspaceLayoutHost,
+}
+
+struct LayoutHostSpec {
+    tag: &'static str,
+    url: &'static str,
+    tab_count: usize,
+    flow_count: usize,
+    filtered_stats: session::FilteredStats,
+}
+
+fn setup_layout_host_fixture<T>(
+    spec: LayoutHostSpec,
+    init_layout: impl FnOnce(
+        ProfileSignals,
+        Arc<Controls>,
+        Signal<bool>,
+    ) -> (
+        Signal<std::collections::BTreeMap<String, u32>>,
+        Rc<dyn Fn(String, u32)>,
+        T,
+    ),
+) -> (LayoutHostFixture, T) {
+    let controls = make_controls(spec.tag);
+    let profiles = make_profiles();
+    let compose = make_compose();
+    let seq_builder = make_seq_builder();
+    let shown = make_shown(spec.url, None, "");
+    shown.phase.set(Phase::Empty);
+    let rows = signal(Vec::<Arc<RowLine>>::new());
+    let selected = signal(None::<u64>);
+    let paused = signal(None::<(u64, BreakSide)>);
+    let baseline = signal(None::<u64>);
+    let folded = signal(0_u8);
+    let facets = signal(session::SessionFacets::default());
+    let facets_open = signal(false);
+    let columns = signal(ListColumns::from_config(&config::Config::default()));
+    let sort = signal(None::<ListSort>);
+    let list_filter = signal(String::new());
+    let effective_filter = signal(String::new());
+    let empty_diagnosis = signal(EmptyFilterDiagnosis::default());
+    let filter_focus = element_ref();
+    let detail_scroll = element_ref();
+    let workspace_ref = element_ref();
+    let pane_px = Rc::new(Cell::new(500.0_f32));
+    let filtered_stats = signal(spec.filtered_stats);
+    let standalone_summary = signal(false);
+
+    provide_context(profiles);
+    provide_context(StandaloneSummaryContext(standalone_summary));
+    provide_context(SessionTabBarProps {
+        controls: controls.clone(),
+        tabs: signal(session_tab_summaries(&controls, spec.tab_count)),
+        active_tab: signal(LIVE_TAB_ID),
+        selected,
+        baseline,
+        compose,
+        seq_builder,
+    });
+    provide_context(seq_builder);
+    provide_context(DiagramResumeRows(rows));
+
+    let (pane_overrides, on_save_pane_size, extra) =
+        init_layout(profiles, controls.clone(), standalone_summary);
+
+    let onboarding = OnboardingProps {
+        controls: controls.clone(),
+        running: signal(false),
+        listen: signal("127.0.0.1:8877".into()),
+        ca_ui: make_ca_signals(false),
+        use_system_proxy: signal(false),
+        adb_count: signal(0),
+        flow_total: signal(spec.flow_count),
+        onboarding_traffic: signal(OnboardingTraffic {
+            total_flows: spec.flow_count,
+            has_decrypted_https: false,
+            has_tls_error: false,
+        }),
+        compose,
+        selected,
+        profiles,
+        install_ca: Rc::new(|| {}),
+        toggle_system_proxy: Rc::new(|| {}),
+        qr_open: signal(false),
+        pending_qr: signal(false),
+    };
+
+    let workspace_host = WorkspaceLayoutHost {
+        workspace_ref,
+        profiles,
+        list_width: profiles.list_width,
+        controls: controls.clone(),
+        pane_overrides,
+        on_save_pane_size,
+        modules: WorkspaceModules {
+            sidebar: Rc::new(move || {
+                facet_sidebar(
+                    facets,
+                    list_filter,
+                    profiles.sidebar_width,
+                    profiles.sidebar_collapsed,
+                )
+                .into_element()
+            }),
+            flow_list: Rc::new({
+                let c = controls.clone();
+                move || {
+                    flow_list(
+                        rows,
+                        facets,
+                        facets_open,
+                        selected,
+                        paused,
+                        compose,
+                        make_empty_filter_state(
+                            effective_filter,
+                            profiles.filter,
+                            profiles.filter_enabled,
+                            list_filter,
+                            empty_diagnosis,
+                            signal(false),
+                        ),
+                        profiles,
+                        columns,
+                        sort,
+                        c.clone(),
+                        shown,
+                        baseline,
+                        filter_focus,
+                        Rc::new(|| {}),
+                    )
+                    .into_element()
+                }
+            }),
+            detail: Rc::new({
+                let c = controls.clone();
+                let onb = onboarding.clone();
+                move || {
+                    detail_pane(
+                        shown,
+                        c.clone(),
+                        selected,
+                        paused,
+                        compose,
+                        seq_builder,
+                        rows,
+                        list_filter,
+                        effective_filter,
+                        baseline,
+                        folded,
+                        Rc::clone(&pane_px),
+                        filtered_stats,
+                        detail_scroll,
+                        profiles.layout_mode,
+                        onb.clone(),
+                    )
+                    .into_element()
+                }
+            }),
+            summary: Rc::new({
+                let c = controls.clone();
+                move || {
+                    view()
+                        .flex_1()
+                        .w_full()
+                        .h_full()
+                        .min_w(px(0.0))
+                        .min_h(px(0.0))
+                        .child(text("STANDALONE_SUMMARY_SLOT"))
+                        .child(summary_pane(
+                            filtered_stats,
+                            selected,
+                            c.clone(),
+                            rows,
+                            seq_builder,
+                            compose,
+                            shown.phase,
+                        ))
+                        .into_element()
+                }
+            }),
+        },
+    };
+    (
+        LayoutHostFixture {
+            controls,
+            profiles,
+            standalone_summary,
+            workspace_host,
+        },
+        extra,
+    )
+}
+
 #[test]
 fn layout_render_switches_builtin_and_custom_trees_with_standalone_summary_and_footer_dock() {
     #[component]
@@ -5049,174 +5309,39 @@ fn layout_render_switches_builtin_and_custom_trees_with_standalone_summary_and_f
 
         let lang = TEST_LANG.with(Cell::get);
         provide_base_contexts(lang);
-        let controls = make_controls("layout-render");
-        let profiles = make_profiles();
-        let compose = make_compose();
-        let seq_builder = make_seq_builder();
-        let shown = make_shown("https://api.vicanso.dev/v1/health", None, "");
-        shown.phase.set(Phase::Empty);
-        let rows = signal(Vec::<Arc<RowLine>>::new());
-        let selected = signal(None::<u64>);
-        let paused = signal(None::<(u64, BreakSide)>);
-        let baseline = signal(None::<u64>);
-        let folded = signal(0_u8);
-        let facets = signal(session::SessionFacets::default());
-        let facets_open = signal(false);
-        let columns = signal(ListColumns::from_config(&config::Config::default()));
-        let sort = signal(None::<ListSort>);
-        let list_filter = signal(String::new());
-        let effective_filter = signal(String::new());
-        let empty_diagnosis = signal(EmptyFilterDiagnosis::default());
-        let filter_focus = element_ref();
-        let detail_scroll = element_ref();
-        let workspace_ref = element_ref();
-        let pane_px = Rc::new(Cell::new(500.0_f32));
-        let filtered_stats = signal(session::FilteredStats {
-            total_count: 3,
-            s2xx: 3,
-            total_req_bytes: 120,
-            total_res_bytes: 480,
-            total_bytes: 600,
-            avg_elapsed_ms: Some(42),
-            ..Default::default()
-        });
-        let standalone_summary = signal(false);
-        let active_layout = signal(LayoutSpec::builtin_split());
-
-        provide_context(profiles);
-        provide_context(StandaloneSummaryContext(standalone_summary));
-        provide_context(SessionTabBarProps {
-            controls: controls.clone(),
-            tabs: signal(session_tab_summaries(&controls, 3)),
-            active_tab: signal(LIVE_TAB_ID),
-            selected,
-            baseline,
-            compose,
-            seq_builder,
-        });
-        provide_context(seq_builder);
-        provide_context(DiagramResumeRows(rows));
-
-        let onboarding = OnboardingProps {
-            controls: controls.clone(),
-            running: signal(false),
-            listen: signal("127.0.0.1:8877".into()),
-            ca_ui: make_ca_signals(false),
-            use_system_proxy: signal(false),
-            adb_count: signal(0),
-            flow_total: signal(3),
-            onboarding_traffic: signal(OnboardingTraffic {
-                total_flows: 3,
-                has_decrypted_https: false,
-                has_tls_error: false,
-            }),
-            compose,
-            selected,
-            profiles,
-            install_ca: Rc::new(|| {}),
-            toggle_system_proxy: Rc::new(|| {}),
-            qr_open: signal(false),
-            pending_qr: signal(false),
-        };
-
-        let workspace_host = WorkspaceLayoutHost {
-            workspace_ref,
-            profiles,
-            list_width: profiles.list_width,
-            controls: controls.clone(),
-            pane_overrides: signal(std::collections::BTreeMap::new()),
-            on_save_pane_size: Rc::new(|_, _| {}),
-            modules: WorkspaceModules {
-                sidebar: Rc::new(move || {
-                    facet_sidebar(
-                        facets,
-                        list_filter,
-                        profiles.sidebar_width,
-                        profiles.sidebar_collapsed,
-                    )
-                    .into_element()
-                }),
-                flow_list: Rc::new({
-                    let c = controls.clone();
-                    move || {
-                        flow_list(
-                            rows,
-                            facets,
-                            facets_open,
-                            selected,
-                            paused,
-                            compose,
-                            EmptyFilterState {
-                                effective_filter,
-                                main_filter: profiles.filter,
-                                filter_enabled: profiles.filter_enabled,
-                                list_filter,
-                                diagnosis: empty_diagnosis,
-                                running: signal(false),
-                                non_http: None,
-                                on_clear_primary: None,
-                            },
-                            profiles,
-                            columns,
-                            sort,
-                            c.clone(),
-                            shown,
-                            baseline,
-                            filter_focus,
-                            Rc::new(|| {}),
-                        )
-                        .into_element()
-                    }
-                }),
-                detail: Rc::new({
-                    let c = controls.clone();
-                    let onb = onboarding.clone();
-                    move || {
-                        detail_pane(
-                            shown,
-                            c.clone(),
-                            selected,
-                            paused,
-                            compose,
-                            seq_builder,
-                            rows,
-                            list_filter,
-                            effective_filter,
-                            baseline,
-                            folded,
-                            Rc::clone(&pane_px),
-                            filtered_stats,
-                            detail_scroll,
-                            profiles.layout_mode,
-                            onb.clone(),
-                        )
-                        .into_element()
-                    }
-                }),
-                summary: Rc::new({
-                    let c = controls.clone();
-                    move || {
-                        view()
-                            .flex_1()
-                            .w_full()
-                            .h_full()
-                            .min_w(px(0.0))
-                            .min_h(px(0.0))
-                            .child(text("STANDALONE_SUMMARY_SLOT"))
-                            .child(summary_pane(
-                                filtered_stats,
-                                selected,
-                                c.clone(),
-                                rows,
-                                seq_builder,
-                                compose,
-                                shown.phase,
-                            ))
-                            .into_element()
-                    }
-                }),
+        let (
+            LayoutHostFixture {
+                controls: _controls,
+                profiles,
+                standalone_summary,
+                workspace_host,
             },
-        };
+            (),
+        ) = setup_layout_host_fixture(
+            LayoutHostSpec {
+                tag: "layout-render",
+                url: "https://api.vicanso.dev/v1/health",
+                tab_count: 3,
+                flow_count: 3,
+                filtered_stats: session::FilteredStats {
+                    total_count: 3,
+                    s2xx: 3,
+                    total_req_bytes: 120,
+                    total_res_bytes: 480,
+                    total_bytes: 600,
+                    avg_elapsed_ms: Some(42),
+                    ..Default::default()
+                },
+            },
+            |_, _, _| {
+                (
+                    signal(std::collections::BTreeMap::new()),
+                    Rc::new(|_, _| {}),
+                    (),
+                )
+            },
+        );
+        let active_layout = signal(LayoutSpec::builtin_split());
 
         let set_spec = move |spec: LayoutSpec| {
             standalone_summary.set(spec.has_standalone_summary());
@@ -5310,37 +5435,8 @@ fn layout_render_switches_builtin_and_custom_trees_with_standalone_summary_and_f
                 "Clear session",
             ),
         };
-        let mut core = Core::new(ApproxTextEngine, Size::new(px(1200.0), px(760.0)));
-        let mut registry = Registry::new();
-        registry.register::<LayoutRenderHarness>();
-        core.set_components(registry);
-        core.set_environment(nsh_core::element::Environment {
-            window: Size::new(px(1200.0), px(760.0)),
-            os: nsh_core::platform::Os::MacOs,
-            idiom: nsh_core::platform::Idiom::Desktop,
-            reduce_motion: true,
-            ..Default::default()
-        });
-        let comp_name = std::any::type_name::<LayoutRenderHarness>();
-        for op in [
-            Op::Create {
-                id: 2,
-                tag: Tag::View,
-            },
-            Op::SetProp {
-                id: 2,
-                prop: Prop::Component(comp_name.into()),
-            },
-            Op::Insert {
-                parent: ROOT_ID,
-                child: 2,
-                before: None,
-            },
-        ] {
-            core.apply(op).expect("apply harness root");
-        }
-        let mut tree = HeadlessTree::default();
-        tree.pump(&mut core);
+        let (mut core, mut tree) =
+            mount_desktop::<LayoutRenderHarness>(Size::new(px(1200.0), px(760.0)));
 
         let count_summary = |tree: &HeadlessTree| -> usize {
             tree.all_live_texts()
@@ -5477,180 +5573,50 @@ export default () => (
 "#;
             let lang = TEST_LANG.with(Cell::get);
             provide_base_contexts(lang);
-            let controls = make_controls("tsx-layout");
-            let profiles = make_profiles();
-            let compose = make_compose();
-            let seq_builder = make_seq_builder();
-            let shown = make_shown("https://api.vicanso.dev/v1/items", None, "");
-            shown.phase.set(Phase::Empty);
-            let rows = signal(Vec::<Arc<RowLine>>::new());
-            let selected = signal(None::<u64>);
-            let paused = signal(None::<(u64, BreakSide)>);
-            let baseline = signal(None::<u64>);
-            let folded = signal(0_u8);
-            let facets = signal(session::SessionFacets::default());
-            let facets_open = signal(false);
-            let columns = signal(ListColumns::from_config(&config::Config::default()));
-            let sort = signal(None::<ListSort>);
-            let list_filter = signal(String::new());
-            let effective_filter = signal(String::new());
-            let empty_diagnosis = signal(EmptyFilterDiagnosis::default());
-            let filter_focus = element_ref();
-            let detail_scroll = element_ref();
-            let workspace_ref = element_ref();
-            let pane_px = Rc::new(Cell::new(500.0_f32));
-            let filtered_stats = signal(session::FilteredStats::default());
-            let layout_ui = init_layout_ui_state(
-                "",
-                &std::collections::BTreeMap::new(),
-                profiles.layout_mode.get_untracked(),
-            );
-            let active_layout = layout_ui.active_spec;
-            let standalone_summary = signal(active_layout.get_untracked().has_standalone_summary());
-            effect(move || {
-                let id = layout_ui.active_id.get();
-                let mode = profiles.layout_mode.get();
-                let rev = layout_ui.reload_rev.get();
-                let _ = (id, mode, rev);
-                evaluate_active_layout(layout_ui, mode, current_layout_context());
-                standalone_summary
-                    .set(active_layout.with_untracked(|s| s.has_standalone_summary()));
-            });
-
-            provide_context(profiles);
-            provide_context(layout_ui);
-            provide_context(StandaloneSummaryContext(standalone_summary));
-            provide_context(SessionTabBarProps {
-                controls: controls.clone(),
-                tabs: signal(session_tab_summaries(&controls, 1)),
-                active_tab: signal(LIVE_TAB_ID),
-                selected,
-                baseline,
-                compose,
-                seq_builder,
-            });
-            provide_context(seq_builder);
-            provide_context(DiagramResumeRows(rows));
-
-            let onboarding = OnboardingProps {
-                controls: controls.clone(),
-                running: signal(false),
-                listen: signal("127.0.0.1:8877".into()),
-                ca_ui: make_ca_signals(false),
-                use_system_proxy: signal(false),
-                adb_count: signal(0),
-                flow_total: signal(0),
-                onboarding_traffic: signal(OnboardingTraffic::default()),
-                compose,
-                selected,
-                profiles,
-                install_ca: Rc::new(|| {}),
-                toggle_system_proxy: Rc::new(|| {}),
-                qr_open: signal(false),
-                pending_qr: signal(false),
-            };
-
-            let controls_pane = controls.clone();
-            let workspace_host = WorkspaceLayoutHost {
-                workspace_ref,
-                profiles,
-                list_width: profiles.list_width,
-                controls: controls.clone(),
-                pane_overrides: layout_ui.active_pane_overrides,
-                on_save_pane_size: Rc::new(move |path, px_val| {
-                    save_pane_size_override(layout_ui, path, px_val, &controls_pane);
-                }),
-                modules: WorkspaceModules {
-                    sidebar: Rc::new(move || {
-                        facet_sidebar(
-                            facets,
-                            list_filter,
-                            profiles.sidebar_width,
-                            profiles.sidebar_collapsed,
-                        )
-                        .into_element()
-                    }),
-                    flow_list: Rc::new({
-                        let c = controls.clone();
-                        move || {
-                            flow_list(
-                                rows,
-                                facets,
-                                facets_open,
-                                selected,
-                                paused,
-                                compose,
-                                EmptyFilterState {
-                                    effective_filter,
-                                    main_filter: profiles.filter,
-                                    filter_enabled: profiles.filter_enabled,
-                                    list_filter,
-                                    diagnosis: empty_diagnosis,
-                                    running: signal(false),
-                                    non_http: None,
-                                    on_clear_primary: None,
-                                },
-                                profiles,
-                                columns,
-                                sort,
-                                c.clone(),
-                                shown,
-                                baseline,
-                                filter_focus,
-                                Rc::new(|| {}),
-                            )
-                            .into_element()
-                        }
-                    }),
-                    detail: Rc::new({
-                        let c = controls.clone();
-                        let onb = onboarding.clone();
-                        move || {
-                            detail_pane(
-                                shown,
-                                c.clone(),
-                                selected,
-                                paused,
-                                compose,
-                                seq_builder,
-                                rows,
-                                list_filter,
-                                effective_filter,
-                                baseline,
-                                folded,
-                                Rc::clone(&pane_px),
-                                filtered_stats,
-                                detail_scroll,
-                                profiles.layout_mode,
-                                onb.clone(),
-                            )
-                            .into_element()
-                        }
-                    }),
-                    summary: Rc::new({
-                        let c = controls.clone();
-                        move || {
-                            view()
-                                .flex_1()
-                                .w_full()
-                                .h_full()
-                                .min_w(px(0.0))
-                                .min_h(px(0.0))
-                                .child(text("STANDALONE_SUMMARY_SLOT"))
-                                .child(summary_pane(
-                                    filtered_stats,
-                                    selected,
-                                    c.clone(),
-                                    rows,
-                                    seq_builder,
-                                    compose,
-                                    shown.phase,
-                                ))
-                                .into_element()
-                        }
-                    }),
+            let (
+                LayoutHostFixture {
+                    controls,
+                    profiles,
+                    standalone_summary: _,
+                    workspace_host,
                 },
-            };
+                (layout_ui, active_layout),
+            ) = setup_layout_host_fixture(
+                LayoutHostSpec {
+                    tag: "tsx-layout",
+                    url: "https://api.vicanso.dev/v1/items",
+                    tab_count: 1,
+                    flow_count: 0,
+                    filtered_stats: session::FilteredStats::default(),
+                },
+                |profiles, controls, standalone_summary| {
+                    let layout_ui = init_layout_ui_state(
+                        "",
+                        &std::collections::BTreeMap::new(),
+                        profiles.layout_mode.get_untracked(),
+                    );
+                    let active_layout = layout_ui.active_spec;
+                    standalone_summary.set(active_layout.get_untracked().has_standalone_summary());
+                    effect(move || {
+                        let id = layout_ui.active_id.get();
+                        let mode = profiles.layout_mode.get();
+                        let rev = layout_ui.reload_rev.get();
+                        let _ = (id, mode, rev);
+                        evaluate_active_layout(layout_ui, mode, current_layout_context());
+                        standalone_summary
+                            .set(active_layout.with_untracked(|s| s.has_standalone_summary()));
+                    });
+                    provide_context(layout_ui);
+                    let controls_pane = controls;
+                    (
+                        layout_ui.active_pane_overrides,
+                        Rc::new(move |path, px_val| {
+                            save_pane_size_override(layout_ui, path, px_val, &controls_pane);
+                        }),
+                        (layout_ui, active_layout),
+                    )
+                },
+            );
 
             let draft_controls = controls.clone();
             view()
@@ -5746,37 +5712,8 @@ export default () => (
             ),
         };
 
-        let mut core = Core::new(ApproxTextEngine, Size::new(px(1200.0), px(760.0)));
-        let mut registry = Registry::new();
-        registry.register::<CustomTsxLayoutHarness>();
-        core.set_components(registry);
-        core.set_environment(nsh_core::element::Environment {
-            window: Size::new(px(1200.0), px(760.0)),
-            os: nsh_core::platform::Os::MacOs,
-            idiom: nsh_core::platform::Idiom::Desktop,
-            reduce_motion: true,
-            ..Default::default()
-        });
-        let comp_name = std::any::type_name::<CustomTsxLayoutHarness>();
-        for op in [
-            Op::Create {
-                id: 2,
-                tag: Tag::View,
-            },
-            Op::SetProp {
-                id: 2,
-                prop: Prop::Component(comp_name.into()),
-            },
-            Op::Insert {
-                parent: ROOT_ID,
-                child: 2,
-                before: None,
-            },
-        ] {
-            core.apply(op).expect("apply harness");
-        }
-        let mut tree = HeadlessTree::default();
-        tree.pump(&mut core);
+        let (mut core, mut tree) =
+            mount_desktop::<CustomTsxLayoutHarness>(Size::new(px(1200.0), px(760.0)));
 
         let has_sidebar_toggle = |tree: &HeadlessTree| -> bool {
             tree.labels.values().any(|l| {
@@ -5811,15 +5748,7 @@ export default () => (
                     && tree.labels.get(id).and_then(|l| l.as_deref()) == Some(id_lbl)
             })
             .expect("layout id input mounted");
-        core.component_event(
-            input_id,
-            EventKind::ChangeText,
-            &EventPayload::Text {
-                text: "minimal".into(),
-                count: 1,
-            },
-        );
-        tree.pump(&mut core);
+        tree.set_input_text(&mut core, input_id, EventKind::ChangeText, "minimal", 1);
         assert!(tree.press_text(&mut core, "FILL_MINIMAL_TSX"));
         assert!(tree.press_text(&mut core, validate_lbl));
         assert!(tree.has_text_containing("Minimal QA"));
@@ -6016,16 +5945,14 @@ fn tray_close_reopen_restores_real_flow_table_and_dirty_filter_state() {
                 selected,
                 paused,
                 compose,
-                EmptyFilterState {
+                make_empty_filter_state(
                     effective_filter,
-                    main_filter: filter,
+                    filter,
                     filter_enabled,
                     list_filter,
-                    diagnosis: empty_diagnosis,
-                    running: rt_running_sig(false),
-                    non_http: None,
-                    on_clear_primary: None,
-                },
+                    empty_diagnosis,
+                    rt_running_sig(false),
+                ),
                 profiles,
                 columns,
                 sort,
@@ -6204,37 +6131,8 @@ fn tray_close_reopen_restores_real_flow_table_and_dirty_filter_state() {
 
     for lang in [Lang::Zh, Lang::En] {
         TEST_LANG.set(lang);
-        let mut core = Core::new(ApproxTextEngine, Size::new(px(1200.0), px(760.0)));
-        let mut registry = Registry::new();
-        registry.register::<RealFlowListTrayHarness>();
-        core.set_components(registry);
-        core.set_environment(nsh_core::element::Environment {
-            window: Size::new(px(1200.0), px(760.0)),
-            os: nsh_core::platform::Os::MacOs,
-            idiom: nsh_core::platform::Idiom::Desktop,
-            reduce_motion: true,
-            ..Default::default()
-        });
-        let comp_name = std::any::type_name::<RealFlowListTrayHarness>();
-        for op in [
-            Op::Create {
-                id: 2,
-                tag: Tag::View,
-            },
-            Op::SetProp {
-                id: 2,
-                prop: Prop::Component(comp_name.into()),
-            },
-            Op::Insert {
-                parent: ROOT_ID,
-                child: 2,
-                before: None,
-            },
-        ] {
-            core.apply(op).expect("apply root op");
-        }
-        let mut tree = HeadlessTree::default();
-        tree.pump(&mut core);
+        let (mut core, mut tree) =
+            mount_desktop::<RealFlowListTrayHarness>(Size::new(px(1200.0), px(760.0)));
 
         let rt = TEST_RT.with(|slot| slot.borrow().clone()).expect("rt");
         let ids_cell = TEST_IDS.with(|slot| slot.borrow().clone()).expect("ids");
@@ -6255,19 +6153,7 @@ fn tray_close_reopen_restores_real_flow_table_and_dirty_filter_state() {
         )));
 
         // 3. Close main window via red X -> unmounts DataTable, keeps live session in memory.
-        let modal_id = tree
-            .kinds
-            .iter()
-            .find_map(|(id, kind)| (*kind == ViewKind::Modal).then_some(*id))
-            .expect("main window modal");
-        core.component_event(
-            modal_id,
-            EventKind::Window,
-            &EventPayload::Window(Box::new(nsh_core::desktop::WindowEvent::ClosePress {
-                reason: nsh_core::desktop::CloseReason::CloseButton,
-            })),
-        );
-        tree.pump(&mut core);
+        tree.send_close_press(&mut core, "main window modal");
         assert!(tree.has_text_containing("ROOT_VIS|open=false"));
         assert!(!tree.has_text_containing("/v1/before-api"));
         assert!(!tree.has_text_containing("/v1/before-other"));
@@ -6299,19 +6185,7 @@ fn tray_close_reopen_restores_real_flow_table_and_dirty_filter_state() {
         //    imported tab, row, and selection restore immediately on frame 1.
         assert!(tree.press_text(&mut core, "TRAY_SHOW"));
         assert!(tree.press_text(&mut core, "OPEN_IMPORTED_AND_SELECT"));
-        let modal_id2 = tree
-            .kinds
-            .iter()
-            .find_map(|(id, kind)| (*kind == ViewKind::Modal).then_some(*id))
-            .expect("reopened main window modal");
-        core.component_event(
-            modal_id2,
-            EventKind::Window,
-            &EventPayload::Window(Box::new(nsh_core::desktop::WindowEvent::ClosePress {
-                reason: nsh_core::desktop::CloseReason::CloseButton,
-            })),
-        );
-        tree.pump(&mut core);
+        tree.send_close_press(&mut core, "reopened main window modal");
         assert!(tree.press_text(&mut core, "TRAY_SHOW"));
         assert!(tree.has_text_containing("/v1/imported-item"));
         assert!(tree.has_text_containing("shown_url=https://import.vicanso.dev/v1/imported-item"));
@@ -6324,19 +6198,7 @@ fn tray_close_reopen_restores_real_flow_table_and_dirty_filter_state() {
             .switch_to(LIVE_TAB_ID);
         assert!(tree.press_text(&mut core, "TRAY_CLEAR"));
         assert!(tree.press_text(&mut core, "SET_EVICTED_SELECTION"));
-        let modal_id3 = tree
-            .kinds
-            .iter()
-            .find_map(|(id, kind)| (*kind == ViewKind::Modal).then_some(*id))
-            .expect("reopened main window modal 3");
-        core.component_event(
-            modal_id3,
-            EventKind::Window,
-            &EventPayload::Window(Box::new(nsh_core::desktop::WindowEvent::ClosePress {
-                reason: nsh_core::desktop::CloseReason::CloseButton,
-            })),
-        );
-        tree.pump(&mut core);
+        tree.send_close_press(&mut core, "reopened main window modal 3");
         let _id4 = record_flow_for(&rt.controls, "sub.vicanso.dev", "/v1/fresh-after-clear");
         assert!(tree.press_text(&mut core, "TRAY_SHOW"));
         assert!(tree.has_text_containing("/v1/fresh-after-clear"));
@@ -6647,13 +6509,6 @@ export default () => (
 
 #[test]
 fn inspect_cards_transition_from_inspected_flow_to_plain_flow_resets_cards() {
-    struct TempCleanup(std::path::PathBuf);
-    impl Drop for TempCleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     let controls = make_controls("inspect-preview-cards");
     let dir = controls.hub.ca.dir().to_path_buf();
     let _cleanup = TempCleanup(dir.clone());
@@ -6799,13 +6654,6 @@ export function inspect(ctx: InspectContext) {
 #[test]
 fn inspect_pure_insertion_components_actions_and_modal_transitions() {
     use crate::script_spec::{HookViewAction, PreviewCardNode, PreviewTone};
-
-    struct TempCleanup(std::path::PathBuf);
-    impl Drop for TempCleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     let controls = make_controls("inspect-pure-insert");
     let dir = controls.hub.ca.dir().to_path_buf();
@@ -7575,12 +7423,6 @@ async fn non_http_visibility_toggle_hides_by_default_and_toggles_cleanly_zh_en()
                 paused,
                 compose,
                 EmptyFilterState {
-                    effective_filter,
-                    main_filter: profiles.filter,
-                    filter_enabled: profiles.filter_enabled,
-                    list_filter,
-                    diagnosis: empty_diagnosis,
-                    running: signal(false),
                     non_http: Some(NonHttpEmptyHint {
                         hidden: hidden_non_http,
                         on_show: Rc::new({
@@ -7588,7 +7430,14 @@ async fn non_http_visibility_toggle_hides_by_default_and_toggles_cleanly_zh_en()
                             move || set_show_non_http(show_non_http, selected, &c, true)
                         }),
                     }),
-                    on_clear_primary: None,
+                    ..make_empty_filter_state(
+                        effective_filter,
+                        profiles.filter,
+                        profiles.filter_enabled,
+                        list_filter,
+                        empty_diagnosis,
+                        signal(false),
+                    )
                 },
                 profiles,
                 columns,
@@ -7748,17 +7597,18 @@ fn non_http_visibility_empty_state_button_reacts_with_active_filter_zh_en() {
                     })),
             )
             .child(list_empty(EmptyFilterState {
-                effective_filter: eff_filter,
-                main_filter,
-                filter_enabled,
-                list_filter,
-                diagnosis,
-                running: signal(true),
                 non_http: Some(NonHttpEmptyHint {
                     hidden,
                     on_show: Rc::new(move || show_clicks.update(|n| *n += 1)),
                 }),
-                on_clear_primary: None,
+                ..make_empty_filter_state(
+                    eff_filter,
+                    main_filter,
+                    filter_enabled,
+                    list_filter,
+                    diagnosis,
+                    signal(true),
+                )
             }))
     }
 
@@ -8123,13 +7973,6 @@ async fn wait_preview_rev_gt(controls: &Controls, rev_before: u64) {
 
 #[tokio::test]
 async fn inspect_completion_bumps_detail_stamp_and_republishes_without_reselecting_zh_en() {
-    struct TempCleanup(std::path::PathBuf);
-    impl Drop for TempCleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     for (idx, lang) in [Lang::Zh, Lang::En].into_iter().enumerate() {
         TEST_LANG.set(lang);
         let (controls, id_a, id_b) = setup_inspect_stamp_fixture(idx);
@@ -8197,13 +8040,6 @@ async fn inspect_completion_bumps_detail_stamp_and_republishes_without_reselecti
 
 #[tokio::test]
 async fn scripts_dir_init_outdated_legacy_banner_and_synced_in_ui_zh_en() {
-    struct TempCleanup(std::path::PathBuf);
-    impl Drop for TempCleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     thread_local! {
         static INIT_CONTROLS: RefCell<Option<Arc<Controls>>> = const { RefCell::new(None) };
     }
@@ -8282,13 +8118,6 @@ async fn scripts_dir_init_outdated_legacy_banner_and_synced_in_ui_zh_en() {
 
 #[tokio::test]
 async fn scripts_window_dirty_a_to_b_a_to_a_prime_toggle_circuit_and_delete_zh_en() {
-    struct TempCleanup(std::path::PathBuf);
-    impl Drop for TempCleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     fn press_last_matching_text(
         tree: &mut HeadlessTree,
         core: &mut Core<ApproxTextEngine>,
@@ -8557,13 +8386,6 @@ export function inspect(ctx: InspectContext) {
 
 #[tokio::test]
 async fn scripts_entries_and_escape_close_sync_without_rules_button_zh_en() {
-    struct TempCleanup(std::path::PathBuf);
-    impl Drop for TempCleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     thread_local! {
         static ENTRY_DIR: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
     }
@@ -8655,13 +8477,6 @@ async fn scripts_entries_and_escape_close_sync_without_rules_button_zh_en() {
 
 #[tokio::test]
 async fn rules_quick_add_webhook_only_and_switch_clears_dirty_fields_zh_en() {
-    struct TempCleanup(std::path::PathBuf);
-    impl Drop for TempCleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     thread_local! {
         static PICKER_DIR: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
     }
@@ -8766,13 +8581,6 @@ async fn rules_quick_add_webhook_only_and_switch_clears_dirty_fields_zh_en() {
 
 #[tokio::test]
 async fn script_inspect_renders_jose_card_in_response_slot_with_code_and_tree_zh_en() {
-    struct TempCleanup(std::path::PathBuf);
-    impl Drop for TempCleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     thread_local! {
         static SYNC_PREVIEW_CTX: RefCell<Option<Arc<Controls>>> = const { RefCell::new(None) };
     }
@@ -8971,15 +8779,8 @@ export function inspect(ctx: InspectContext) {
 #[test]
 fn reverse_proxy_settings_save_start_restart_stop_zh_en() {
     use nsh_core::prelude::*;
-    use nsh_core::{EventKind, EventPayload, NodeId};
+    use nsh_core::{EventKind, NodeId};
     use std::cell::{Cell, RefCell};
-
-    struct TempCleanup(std::path::PathBuf);
-    impl Drop for TempCleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     thread_local! {
         static TEST_LANG: Cell<Lang> = const { Cell::new(Lang::Zh) };
@@ -9055,36 +8856,31 @@ fn reverse_proxy_settings_save_start_restart_stop_zh_en() {
         let port_input = find_input_by_placeholder(&tree, "8880");
 
         // 1. Dirty invalid route syntax shows validation error immediately.
-        core.component_event(
+        tree.set_input_text(
+            &mut core,
             routes_input,
             EventKind::ChangeText,
-            &EventPayload::Text {
-                text: "vicanso.dev -> ftp://bad.vicanso.dev".into(),
-                count: 1,
-            },
+            "vicanso.dev -> ftp://bad.vicanso.dev",
+            1,
         );
-        tree.pump(&mut core);
         assert!(tree.has_text_containing(t(lang, "路由格式有误", "Invalid route syntax")));
 
         // 2. Fix route + set ephemeral port -> click Save -> syncs Hub & shows saved badge.
         let port1 = reserve_ephemeral_port();
-        core.component_event(
+        tree.set_input_text(
+            &mut core,
             port_input,
             EventKind::ChangeText,
-            &EventPayload::Text {
-                text: port1.to_string(),
-                count: 2,
-            },
+            &port1.to_string(),
+            2,
         );
-        core.component_event(
+        tree.set_input_text(
+            &mut core,
             routes_input,
             EventKind::ChangeText,
-            &EventPayload::Text {
-                text: "vicanso.dev -> https://origin.vicanso.dev".into(),
-                count: 3,
-            },
+            "vicanso.dev -> https://origin.vicanso.dev",
+            3,
         );
-        tree.pump(&mut core);
         assert!(tree.has_text(t(lang, "1 条路由", "1 route")));
         assert!(tree.press_text(&mut core, t(lang, "保存配置", "Save")));
         assert!(tree.has_text(t(lang, "✓ 已保存", "✓ Saved")));
@@ -9103,15 +8899,13 @@ fn reverse_proxy_settings_save_start_restart_stop_zh_en() {
 
         // 4. Edit port while running -> shows Restart banner.
         let port2 = reserve_ephemeral_port();
-        core.component_event(
+        tree.set_input_text(
+            &mut core,
             port_input,
             EventKind::ChangeText,
-            &EventPayload::Text {
-                text: port2.to_string(),
-                count: 4,
-            },
+            &port2.to_string(),
+            4,
         );
-        tree.pump(&mut core);
         assert!(tree.has_text(t(
             lang,
             "反向代理端口或绑定范围已修改，重启后生效",

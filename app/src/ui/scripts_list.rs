@@ -68,11 +68,9 @@ fn dir_action_row(state: ScriptsUiState, controls: Arc<Controls>) -> impl IntoEl
         };
         t(ui_lang(langs), zh, en).into()
     };
-    let row = view()
+    let row = ui_row()
         .w_full()
-        .flex_row()
         .flex_wrap()
-        .items_center()
         .gap_1p5()
         .child(xs_label_button(
             ButtonVariant::Outline,
@@ -112,24 +110,15 @@ fn dir_action_row(state: ScriptsUiState, controls: Arc<Controls>) -> impl IntoEl
 }
 
 fn scripts_dir_top_row(state: ScriptsUiState, controls: Arc<Controls>) -> impl IntoElement {
-    view()
-        .w_full()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_2()
+    ui_row_between()
         .child(
-            view()
-                .flex_row()
-                .items_center()
+            ui_row()
                 .gap_1p5()
                 .child(glyph_px(13.0, || Glyph::Code, || color(accent_blue_text())))
                 .child(ui_section_header(tr("脚本", "Scripts"))),
         )
         .child(
-            view()
-                .flex_row()
-                .items_center()
+            ui_row()
                 .gap_1()
                 .child(xs_label_button(
                     ButtonVariant::Ghost,
@@ -154,14 +143,12 @@ fn scripts_dir_top_row(state: ScriptsUiState, controls: Arc<Controls>) -> impl I
 
 fn scripts_dir_header(state: ScriptsUiState, controls: Arc<Controls>) -> impl IntoElement {
     let langs = ui_langs();
-    let status_row = view()
+    let status_row = ui_row()
         .w_full()
-        .flex_row()
-        .items_center()
         .gap_1p5()
         .child(init_status_badge(state))
         .child(
-            text(move || -> SharedString {
+            ui_muted_xs(move || -> SharedString {
                 let n = state
                     .init_status
                     .with(|s: &ScriptInitStatus| s.script_count);
@@ -170,25 +157,20 @@ fn scripts_dir_header(state: ScriptsUiState, controls: Arc<Controls>) -> impl In
                     Lang::En => format!("{n} scripts").into(),
                 }
             })
-            .tabular_nums()
-            .text_size(px(TEXT_XS))
-            .text_color(fg_muted()),
+            .tabular_nums(),
         );
 
-    view()
+    ui_col()
         .w_full()
         .p_3()
         .gap_2()
         .border_b_1()
         .border_b_color(border_subtle())
-        .flex_col()
         .child(scripts_dir_top_row(state, controls.clone()))
         .child(status_row)
         .child(
-            mono(move || SharedString::from(state.init_status.with(|s| s.dir_path.clone())))
-                .number_of_lines(1)
+            ui_mono_xs(move || SharedString::from(state.init_status.with(|s| s.dir_path.clone())))
                 .text_overflow(EllipsizeMode::Middle)
-                .text_size(px(TEXT_XS))
                 .text_color(fg_muted()),
         )
         .child(dir_action_row(state, controls))
@@ -215,11 +197,10 @@ fn legacy_hooks_banner(state: ScriptsUiState) -> impl IntoElement {
             .border_b_1()
             .border_b_color(border_subtle())
             .child(
-                text(tr(
+                ui_xs(tr(
                     "现已统一使用 scripts/ 与源码内 export const meta；请迁移旧脚本至 scripts/。",
                     "Scripts now live in scripts/ with export const meta; migrate legacy files when ready.",
                 ))
-                .text_size(px(TEXT_XS))
                 .text_color(fg_secondary()),
             )
         },
@@ -232,19 +213,14 @@ fn script_row_badges(
     entry: &ScriptEntry,
 ) -> impl IntoElement {
     let disabled_id = entry.id.clone();
-    let mut row = view()
-        .w_full()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap_1();
+    let mut row = ui_row().w_full().flex_wrap().gap_1();
     if entry.roles.is_empty() {
-        let label = if entry.has_file {
-            tr("无导出", "No exports")
+        let (zh, en) = if entry.has_file {
+            ("无导出", "No exports")
         } else {
-            tr("文件缺失", "Missing file")
+            ("文件缺失", "Missing file")
         };
-        row = row.child(ui_badge(label, BadgeTone::Neutral));
+        row = row.child(ui_badge(tr(zh, en), BadgeTone::Neutral));
     } else {
         for &role in &entry.roles {
             let (zh, en) = script_role_label(role);
@@ -252,11 +228,11 @@ fn script_row_badges(
             if role == ScriptRole::Interceptor {
                 let row_id = entry.id.clone();
                 badge = badge.bg(move || {
-                    if is_selected_existing(state, &row_id) {
-                        accent_blue_soft_hover()
-                    } else {
-                        accent_blue_soft()
-                    }
+                    ui_pick(
+                        is_selected_existing(state, &row_id),
+                        accent_blue_soft_hover(),
+                        accent_blue_soft(),
+                    )
                 });
             }
             row = row.child(badge);
@@ -322,19 +298,14 @@ fn script_row_title_button(state: ScriptsUiState, entry: &ScriptEntry) -> impl I
                 .text_size(px(TEXT_SM))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(move || {
-                    if is_selected_existing(state, &id_sel) {
-                        accent_blue_text()
-                    } else {
-                        fg_primary()
-                    }
+                    ui_pick(
+                        is_selected_existing(state, &id_sel),
+                        accent_blue_text(),
+                        fg_primary(),
+                    )
                 }),
         )
-        .child(
-            mono(format!("@{id}"))
-                .number_of_lines(1)
-                .text_size(px(TEXT_XS))
-                .text_color(fg_muted()),
-        )
+        .child(ui_mono_xs(format!("@{id}")).text_color(fg_muted()))
         .child(when(
             move || is_selected_existing(state, &id_dirty) && is_draft_dirty_tracked(state),
             move || ui_status_dot(status_warn_fg),
@@ -348,12 +319,7 @@ fn script_row_header(
 ) -> impl IntoElement {
     let (id_enabled, toggle_id, a11y_id) = (entry.id.clone(), entry.id.clone(), entry.id.clone());
     let langs = ui_langs();
-    view()
-        .w_full()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_2()
+    ui_row_between()
         .child(script_row_title_button(state, entry))
         .child(
             ui_compact_switch(
@@ -399,18 +365,18 @@ fn script_list_row(
         .gap_1p5()
         .rounded(px(RADIUS_MD))
         .border_color(move || {
-            if is_selected_existing(state, &border_id) {
-                accent_blue_border()
-            } else {
-                border_subtle()
-            }
+            ui_pick(
+                is_selected_existing(state, &border_id),
+                accent_blue_border(),
+                border_subtle(),
+            )
         })
         .bg(move || {
-            if is_selected_existing(state, &bg_id) {
-                accent_blue_soft()
-            } else {
-                bg_card()
-            }
+            ui_pick(
+                is_selected_existing(state, &bg_id),
+                accent_blue_soft(),
+                bg_card(),
+            )
         })
         .child(script_row_header(state, controls.clone(), &entry))
         .child(script_row_badges(state, controls, &entry))
@@ -423,11 +389,10 @@ pub(crate) fn scripts_list_pane(
 ) -> impl IntoElement {
     ensure_scripts_loaded(state, &controls);
     let list_controls = controls.clone();
-    view()
+    ui_col()
         .w_full()
         .h_full()
         .bg(bg_chrome())
-        .flex_col()
         .child(scripts_dir_header(state, controls))
         .child(legacy_hooks_banner(state))
         .child(
@@ -451,14 +416,10 @@ pub(crate) fn scripts_list_pane(
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(fg_secondary()),
                                     )
-                                    .child(
-                                        text(tr(
-                                            "点击上方「+ 新建脚本」编写 TSX，系统会从导出函数自动识别 Interceptor / Inspector / Action 角色。",
-                                            "Click + New Script above to create a TSX script. Roles are inferred automatically from exported functions.",
-                                        ))
-                                        .text_size(px(TEXT_XS))
-                                        .text_color(fg_muted()),
-                                    )
+                                    .child(ui_muted_xs(tr(
+                                        "点击上方「+ 新建脚本」编写 TSX，系统会从导出函数自动识别 Interceptor / Inspector / Action 角色。",
+                                        "Click + New Script above to create a TSX script. Roles are inferred automatically from exported functions.",
+                                    )))
                             },
                         ))
                         .child(each(
@@ -498,9 +459,7 @@ pub(crate) fn toolbar_scripts_button(
 ) -> impl IntoElement {
     let scripts_ui = use_context::<ScriptsUiState>();
     let open = profiles.scripts_open;
-    let tint = move |rest: AdaptiveColor| {
-        if open.get() { accent_blue_text() } else { rest }
-    };
+    let tint = move |rest| ui_pick(open.get(), accent_blue_text(), rest);
     let (check_controls, text_controls, click_controls) =
         (controls.clone(), controls.clone(), controls);
     no_drag(
@@ -534,9 +493,8 @@ pub(crate) fn toolbar_scripts_button(
                         move || scripts_badge_count(scripts_ui, &check_controls) > 0,
                         move || {
                             let tc = text_controls.clone();
-                            mono(move || scripts_badge_count(scripts_ui, &tc).to_string())
+                            ui_mono_xs(move || scripts_badge_count(scripts_ui, &tc).to_string())
                                 .tabular_nums()
-                                .text_size(px(TEXT_XS))
                                 .text_color(move || tint(fg_muted()))
                         },
                     )),

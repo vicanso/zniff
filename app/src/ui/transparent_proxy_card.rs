@@ -93,11 +93,11 @@ pub(crate) fn transparent_proxy_card(
         .rounded(px(RADIUS_MD))
         .border_1()
         .border_color(move || {
-            if state.tp_status.with(|st| st.is_on_or_starting()) {
-                accent_blue_border()
-            } else {
-                border_subtle()
-            }
+            ui_pick(
+                state.tp_status.with(|st| st.is_on_or_starting()),
+                accent_blue_border(),
+                border_subtle(),
+            )
         })
         .bg(bg_code())
         .overflow_hidden()
@@ -110,39 +110,31 @@ fn tp_header_title_block(state: TpCardState) -> impl IntoElement {
     let langs = ui_langs();
     let no_targets =
         move || tp_has_no_effective_targets(state.capture_all.get(), &state.targets.get());
-    view()
+    ui_row()
         .flex_1()
         .min_w(px(0.0))
-        .flex_row()
-        .items_center()
         .gap_1p5()
         .child(glyph_px(
             12.0,
             || Glyph::Shield,
             move || {
-                color(if state.tp_status.with(|st| st.is_on_or_starting()) {
-                    accent_blue_text()
-                } else {
-                    fg_secondary()
-                })
+                color(ui_pick(
+                    state.tp_status.with(|st| st.is_on_or_starting()),
+                    accent_blue_text(),
+                    fg_secondary(),
+                ))
             },
         ))
         .child(
-            view()
+            ui_col()
                 .flex_1()
                 .min_w(px(0.0))
-                .flex_col()
                 .gap(px(1.0))
                 .child(
-                    text(tr("透明按进程抓包", "Transparent Proxy"))
-                        .number_of_lines(1)
-                        .text_overflow(EllipsizeMode::Tail)
-                        .text_size(px(TEXT_SM))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(fg_primary()),
+                    ui_sm_text(tr("透明按进程抓包", "Transparent Proxy")).text_color(fg_primary()),
                 )
                 .child(
-                    text(move || -> SharedString {
+                    ui_xs(move || -> SharedString {
                         tp_status_subtitle(
                             ui_lang(langs),
                             &state.tp_status.get(),
@@ -153,7 +145,6 @@ fn tp_header_title_block(state: TpCardState) -> impl IntoElement {
                     })
                     .number_of_lines(1)
                     .text_overflow(EllipsizeMode::Tail)
-                    .text_size(px(TEXT_XS))
                     .text_color(move || {
                         let prompt = state.needs_target_prompt.get();
                         state
@@ -193,19 +184,17 @@ fn tp_header_row(
         })
         .child(tp_header_title_block(state))
         .child(
-            view()
+            ui_row()
                 .flex_shrink_0()
-                .flex_row()
-                .items_center()
                 .gap_1()
                 .child(ui_pill_button(
                     move || {
-                        let lang = ui_lang(langs);
-                        SharedString::from(if state.tp_status.with(|st| st.is_on_or_starting()) {
-                            t(lang, "停止", "Stop")
-                        } else {
-                            t(lang, "开启", "Start")
-                        })
+                        let on = state.tp_status.with(|st| st.is_on_or_starting());
+                        SharedString::from(t(
+                            ui_lang(langs),
+                            ui_pick(on, "停止", "开启"),
+                            ui_pick(on, "Stop", "Start"),
+                        ))
                     },
                     move || state.tp_status.with(|st| st.is_on_or_starting()),
                     move || {
@@ -339,6 +328,10 @@ fn tp_inline_notice_text(lang: Lang, state: TpCardState) -> SharedString {
     })
 }
 
+fn tp_inline_action_row(action: impl IntoElement) -> impl IntoElement {
+    ui_row().w_full().justify_end().child(action)
+}
+
 fn tp_inline_notice(state: TpCardState) -> impl IntoElement {
     when(
         move || {
@@ -354,12 +347,11 @@ fn tp_inline_notice(state: TpCardState) -> impl IntoElement {
         },
         move || {
             let langs = ui_langs();
-            view()
+            ui_col()
                 .w_full()
                 .px_2p5()
                 .py_1p5()
                 .gap_1p5()
-                .flex_col()
                 .border_t_1()
                 .border_color(border_subtle())
                 .bg(status_warn_bg())
@@ -377,15 +369,11 @@ fn tp_inline_notice(state: TpCardState) -> impl IntoElement {
                                 .with(|st| st.state == TpState::NeedsApproval)
                     },
                     move || {
-                        view()
-                            .w_full()
-                            .flex_row()
-                            .justify_end()
-                            .child(ui_pill_button(
-                                tr("打开系统设置", "Open System Settings"),
-                                || true,
-                                transparent_proxy::open_system_settings,
-                            ))
+                        tp_inline_action_row(ui_pill_button(
+                            tr("打开系统设置", "Open System Settings"),
+                            || true,
+                            transparent_proxy::open_system_settings,
+                        ))
                     },
                 ))
                 .child(when(
@@ -395,21 +383,17 @@ fn tp_inline_notice(state: TpCardState) -> impl IntoElement {
                             .with(|st| st.state == TpState::Error && !st.setcap_command.is_empty())
                     },
                     move || {
-                        view()
-                            .w_full()
-                            .flex_row()
-                            .justify_end()
-                            .child(ui_timed_copy_button(
-                                ControlSize::Xs,
-                                ButtonVariant::Outline,
-                                "复制免密命令",
-                                "Copy setcap cmd",
-                                move || {
-                                    state
-                                        .tp_status
-                                        .with_untracked(|st| st.setcap_command.clone())
-                                },
-                            ))
+                        tp_inline_action_row(ui_timed_copy_button(
+                            ControlSize::Xs,
+                            ButtonVariant::Outline,
+                            "复制免密命令",
+                            "Copy setcap cmd",
+                            move || {
+                                state
+                                    .tp_status
+                                    .with_untracked(|st| st.setcap_command.clone())
+                            },
+                        ))
                     },
                 ))
         },
@@ -421,11 +405,7 @@ fn tp_scope_row(controls: Arc<Controls>, state: TpCardState) -> impl IntoElement
         (false, "指定应用", "Selected Apps"),
         (true, "全部应用", "All Apps"),
     ];
-    view()
-        .w_full()
-        .flex_row()
-        .items_center()
-        .justify_between()
+    ui_row_between()
         .gap_1p5()
         .child(
             text(tr("拦截范围", "Capture Scope"))
@@ -452,11 +432,7 @@ fn tp_scope_row(controls: Arc<Controls>, state: TpCardState) -> impl IntoElement
 
 fn tp_block_quic_row(controls: Arc<Controls>, state: TpCardState) -> impl IntoElement {
     let langs = ui_langs();
-    view()
-        .w_full()
-        .flex_row()
-        .items_center()
-        .justify_between()
+    ui_row_between()
         .gap_1p5()
         .child(
             text(tr(
@@ -470,22 +446,18 @@ fn tp_block_quic_row(controls: Arc<Controls>, state: TpCardState) -> impl IntoEl
         )
         .child(ui_pill_button(
             move || {
-                let lang = ui_lang(langs);
+                let on = state.block_quic.get();
                 SharedString::from(t(
-                    lang,
-                    if state.block_quic.get() {
-                        "已开启"
-                    } else {
-                        "已关闭"
-                    },
-                    if state.block_quic.get() { "On" } else { "Off" },
+                    ui_lang(langs),
+                    ui_pick(on, "已开启", "已关闭"),
+                    ui_pick(on, "On", "Off"),
                 ))
             },
             move || state.block_quic.get(),
             move || {
                 let next = !state.block_quic.get_untracked();
                 state.block_quic.set(next);
-                save_config_or_notify(&controls, PrefName::TransparentProxy, |cfg| {
+                ui_save_pref(&controls, PrefName::TransparentProxy, |cfg| {
                     cfg.tp_block_quic = next;
                 });
                 sync_transparent_proxy_config(&controls);
@@ -507,13 +479,12 @@ fn tp_expanded_body(controls: Arc<Controls>, state: TpCardState) -> impl IntoEle
         "Automatically excludes zniff and core macOS daemons; attaches source app names.",
     );
 
-    view()
+    ui_col()
         .w_full()
         .px_2p5()
         .pb_2p5()
         .pt_2()
         .gap_2()
-        .flex_col()
         .border_t_1()
         .border_color(border_subtle())
         .child(tp_scope_row(scope_controls, state))
@@ -522,12 +493,7 @@ fn tp_expanded_body(controls: Arc<Controls>, state: TpCardState) -> impl IntoEle
             move || tp_targets_section(target_controls.clone(), state),
         ))
         .child(tp_block_quic_row(quic_controls, state))
-        .child(
-            text(note)
-                .text_size(px(TEXT_XS))
-                .line_height(Points(14.0))
-                .text_color(fg_muted()),
-        )
+        .child(ui_muted_xs(note).line_height(Points(14.0)))
         .child(when(
             move || {
                 state.tp_status.with(|st| {
@@ -539,18 +505,16 @@ fn tp_expanded_body(controls: Arc<Controls>, state: TpCardState) -> impl IntoEle
 }
 
 fn tp_linux_auth_section(tp_status: Signal<TransparentProxyStatus>) -> impl IntoElement {
-    view()
+    ui_col()
         .w_full()
-        .flex_col()
         .gap_1()
         .child(when(
             move || tp_status.with(|st| st.passwordless_ready),
             move || {
-                text(tr(
+                ui_xs(tr(
                     "免密授权已就绪（已授予 eBPF capability，无需每次输入密码）",
                     "Passwordless ready (eBPF capabilities granted)",
                 ))
-                .text_size(px(TEXT_XS))
                 .line_height(Points(14.0))
                 .text_color(status_ok_fg())
             },
@@ -563,20 +527,15 @@ fn tp_linux_auth_section(tp_status: Signal<TransparentProxyStatus>) -> impl Into
                     .gap_1()
                     .rounded(px(RADIUS_MD))
                     .child(
-                        view()
-                            .w_full()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
+                        ui_row_between()
                             .gap_1()
                             .child(
-                                text(tr(
+                                ui_xs(tr(
                                     "免密启动（可选，避免每次 pkexec 弹窗）",
                                     "Passwordless start (optional, skips pkexec prompt)",
                                 ))
                                 .number_of_lines(1)
                                 .text_overflow(EllipsizeMode::Tail)
-                                .text_size(px(TEXT_XS))
                                 .text_color(fg_secondary()),
                             )
                             .child(ui_timed_copy_button(
@@ -640,16 +599,11 @@ fn tp_targets_section(controls: Arc<Controls>, state: TpCardState) -> impl IntoE
         "Process names or bundle IDs, comma-separated (e.g. Safari, curl)",
     );
 
-    view()
+    ui_col()
         .w_full()
         .gap_1p5()
-        .flex_col()
         .child(
-            view()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .justify_between()
+            ui_row_between()
                 .child(ui_group_label(tr(
                     "运行中应用（点击快速加入）",
                     "Running Apps (click to toggle)",
@@ -686,11 +640,7 @@ fn tp_targets_section(controls: Arc<Controls>, state: TpCardState) -> impl IntoE
                 let warn = empty
                     && (state.needs_target_prompt.get()
                         || state.tp_status.with(|st| st.state == TpState::Running));
-                if warn {
-                    status_warn_fg()
-                } else {
-                    border_control()
-                }
+                ui_pick(warn, status_warn_fg(), border_control())
             }),
         )
 }
@@ -700,7 +650,7 @@ fn set_tp_capture_all(controls: &Controls, state: TpCardState, next: bool) {
     if next {
         state.needs_target_prompt.set(false);
     }
-    save_config_or_notify(controls, PrefName::TransparentProxy, |cfg| {
+    ui_save_pref(controls, PrefName::TransparentProxy, |cfg| {
         cfg.tp_capture_all = next;
     });
     sync_transparent_proxy_config(controls);
@@ -712,7 +662,7 @@ fn set_tp_targets(controls: &Controls, state: TpCardState, raw: &str) {
         state.needs_target_prompt.set(false);
     }
     let stored = raw.trim().to_string();
-    save_config_or_notify(controls, PrefName::TransparentProxy, |cfg| {
+    ui_save_pref(controls, PrefName::TransparentProxy, |cfg| {
         cfg.tp_targets = stored;
     });
     sync_transparent_proxy_config(controls);

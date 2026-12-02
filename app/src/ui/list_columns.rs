@@ -119,6 +119,34 @@ pub(crate) enum ListColumn {
     ClientIp,
 }
 
+type ColMeta = (ListColumn, &'static str, &'static str, &'static str, bool);
+
+const COLUMNS_META: [ColMeta; 10] = [
+    (ListColumn::Id, "id", "序号", "#", true),
+    (ListColumn::Method, "method", "方法", "Method", true),
+    (ListColumn::Path, "path", "路径", "Path", true),
+    (ListColumn::Status, "status", "状态", "Status", false),
+    (ListColumn::Gap, "gap", "间隔", "Gap", false),
+    (ListColumn::Elapsed, "elapsed", "耗时", "Elapsed", false),
+    (ListColumn::Size, "size", "大小", "Size", false),
+    (ListColumn::Protocol, "protocol", "协议", "Protocol", false),
+    (ListColumn::Host, "host", "主机", "Host", false),
+    (
+        ListColumn::ClientIp,
+        "client_ip",
+        "来源 IP",
+        "Client IP",
+        false,
+    ),
+];
+
+fn col_meta(col: ListColumn) -> &'static ColMeta {
+    COLUMNS_META
+        .iter()
+        .find(|meta| meta.0 == col)
+        .expect("known column")
+}
+
 impl ListColumn {
     pub(crate) const ORDERED: [Self; 10] = [
         Self::Id,
@@ -134,23 +162,12 @@ impl ListColumn {
     ];
 
     pub(crate) fn from_key(key: &str) -> Option<Self> {
-        match key.trim() {
-            "id" => Some(Self::Id),
-            "method" => Some(Self::Method),
-            "path" => Some(Self::Path),
-            "status" => Some(Self::Status),
-            "gap" => Some(Self::Gap),
-            "elapsed" => Some(Self::Elapsed),
-            "size" => Some(Self::Size),
-            "protocol" => Some(Self::Protocol),
-            "host" => Some(Self::Host),
-            "client_ip" => Some(Self::ClientIp),
-            _ => None,
-        }
+        let key = key.trim();
+        COLUMNS_META.iter().find(|m| m.1 == key).map(|m| m.0)
     }
 
     pub(crate) fn is_fixed(self) -> bool {
-        matches!(self, Self::Id | Self::Method | Self::Path)
+        col_meta(self).4
     }
 
     pub(crate) fn order_from_keys(keys: &[String]) -> [Self; 10] {
@@ -165,33 +182,12 @@ impl ListColumn {
     }
 
     pub(crate) fn key(self) -> &'static str {
-        match self {
-            Self::Id => "id",
-            Self::Method => "method",
-            Self::Path => "path",
-            Self::Status => "status",
-            Self::Gap => "gap",
-            Self::Elapsed => "elapsed",
-            Self::Size => "size",
-            Self::Protocol => "protocol",
-            Self::Host => "host",
-            Self::ClientIp => "client_ip",
-        }
+        col_meta(self).1
     }
 
     pub(crate) fn labels(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Id => ("序号", "#"),
-            Self::Method => ("方法", "Method"),
-            Self::Path => ("路径", "Path"),
-            Self::Status => ("状态", "Status"),
-            Self::Gap => ("间隔", "Gap"),
-            Self::Elapsed => ("耗时", "Elapsed"),
-            Self::Size => ("大小", "Size"),
-            Self::Protocol => ("协议", "Protocol"),
-            Self::Host => ("主机", "Host"),
-            Self::ClientIp => ("来源 IP", "Client IP"),
-        }
+        let m = col_meta(self);
+        (m.2, m.3)
     }
 }
 
@@ -215,19 +211,23 @@ impl ListColumns {
         }
     }
 
-    pub(crate) fn on(self, column: ListColumn) -> bool {
+    fn flag_mut(&mut self, column: ListColumn) -> &mut bool {
         match column {
-            ListColumn::Id => self.id,
-            ListColumn::Method => self.method,
-            ListColumn::Path => self.path,
-            ListColumn::Status => self.status,
-            ListColumn::Gap => self.gap,
-            ListColumn::Elapsed => self.elapsed,
-            ListColumn::Size => self.size,
-            ListColumn::Protocol => self.protocol,
-            ListColumn::Host => self.host,
-            ListColumn::ClientIp => self.client_ip,
+            ListColumn::Id => &mut self.id,
+            ListColumn::Method => &mut self.method,
+            ListColumn::Path => &mut self.path,
+            ListColumn::Status => &mut self.status,
+            ListColumn::Gap => &mut self.gap,
+            ListColumn::Elapsed => &mut self.elapsed,
+            ListColumn::Size => &mut self.size,
+            ListColumn::Protocol => &mut self.protocol,
+            ListColumn::Host => &mut self.host,
+            ListColumn::ClientIp => &mut self.client_ip,
         }
+    }
+
+    pub(crate) fn on(mut self, column: ListColumn) -> bool {
+        *self.flag_mut(column)
     }
 
     pub(crate) fn first_visible(self) -> Option<ListColumn> {
@@ -244,18 +244,8 @@ impl ListColumns {
 
     pub(crate) fn toggle(self, column: ListColumn) -> Self {
         let mut next = self;
-        match column {
-            ListColumn::Id => next.id = !next.id,
-            ListColumn::Method => next.method = !next.method,
-            ListColumn::Path => next.path = !next.path,
-            ListColumn::Status => next.status = !next.status,
-            ListColumn::Gap => next.gap = !next.gap,
-            ListColumn::Elapsed => next.elapsed = !next.elapsed,
-            ListColumn::Size => next.size = !next.size,
-            ListColumn::Protocol => next.protocol = !next.protocol,
-            ListColumn::Host => next.host = !next.host,
-            ListColumn::ClientIp => next.client_ip = !next.client_ip,
-        }
+        let flag = next.flag_mut(column);
+        *flag = !*flag;
         if next.visible_count() == 0 {
             return self;
         }
@@ -393,6 +383,107 @@ pub(crate) fn flow_table_columns(
     flow_table_columns_for_layout(shown, widths, false, 0.0)
 }
 
+fn col_limit_max(col: ListColumn) -> u32 {
+    config::column_width_limit(col.key())
+        .expect("known column")
+        .max
+}
+
+fn shrink_split_core_columns(
+    visible: &[ListColumn],
+    resolved: &mut [u32],
+    widths: &HashMap<String, u32>,
+    available_w: f32,
+) {
+    let Some(status_idx) = visible.iter().position(|col| *col == ListColumn::Status) else {
+        return;
+    };
+    let core_total: u32 = resolved[..=status_idx].iter().sum();
+    let target = (available_w - 8.0).max(0.0) as u32;
+    if core_total <= target {
+        return;
+    }
+    let mut excess = core_total - target;
+    for (idx, col) in visible[..=status_idx].iter().enumerate() {
+        if excess == 0 {
+            break;
+        }
+        if !matches!(col, ListColumn::Path | ListColumn::Host) || widths.contains_key(col.key()) {
+            continue;
+        }
+        let min_w = config::column_width_limit(col.key())
+            .expect("known column")
+            .min;
+        let cut = resolved[idx].saturating_sub(min_w).min(excess);
+        resolved[idx] -= cut;
+        excess -= cut;
+    }
+}
+
+fn expand_top_bottom_columns(
+    visible: &[ListColumn],
+    resolved: &mut [u32],
+    widths: &HashMap<String, u32>,
+    available_w: f32,
+) {
+    let total: u32 = resolved.iter().sum();
+    let target = (available_w - 16.0).max(0.0) as u32;
+    if target <= total {
+        return;
+    }
+    let mut extra = target - total;
+    // First give ~75% of spare width to unset flexible text columns (`path`, `host`).
+    let flex_share = (extra * 3) / 4;
+    let mut flex_used = 0_u32;
+    for (idx, col) in visible.iter().enumerate() {
+        if !matches!(col, ListColumn::Path | ListColumn::Host) || widths.contains_key(col.key()) {
+            continue;
+        }
+        let room = col_limit_max(*col).saturating_sub(resolved[idx]);
+        let add = (flex_share.saturating_sub(flex_used)).min(room);
+        resolved[idx] += add;
+        flex_used += add;
+    }
+    extra = extra.saturating_sub(flex_used);
+    // Distribute remaining extra evenly across all unset columns, then pass any leftover to `path`/`host`.
+    let unset_indices: Vec<usize> = visible
+        .iter()
+        .enumerate()
+        .filter(|(_, col)| !widths.contains_key(col.key()))
+        .map(|(i, _)| i)
+        .collect();
+    if extra == 0 || unset_indices.is_empty() {
+        return;
+    }
+    let per = (extra / unset_indices.len() as u32).max(1);
+    for cap in [per, u32::MAX] {
+        for &idx in &unset_indices {
+            if extra == 0 {
+                break;
+            }
+            let room = col_limit_max(visible[idx]).saturating_sub(resolved[idx]);
+            let add = cap.min(room).min(extra);
+            resolved[idx] += add;
+            extra -= add;
+        }
+    }
+}
+
+fn build_data_table_column(col: ListColumn, width: u32) -> DataTableColumn {
+    let key = col.key();
+    let limit = config::column_width_limit(key).expect("known column");
+    let mut column = DataTableColumn::default();
+    column.key = key.into();
+    column.width = Some(px(width as f32));
+    column.min_width = Some(px(limit.min as f32));
+    column.max_width = Some(px(limit.max as f32));
+    column.fixed = ColumnFixed::from(col.is_fixed());
+    column.resizable = Some(true);
+    column.movable = Some(true);
+    column.selectable = Some(false);
+    column
+}
+
 pub(crate) fn flow_table_columns_for_layout(
     shown: ListColumns,
     widths: &HashMap<String, u32>,
@@ -412,109 +503,17 @@ pub(crate) fn flow_table_columns_for_layout(
             widths.get(key).copied().unwrap_or(limit.default)
         })
         .collect();
-    if !top_bottom
-        && available_w.is_finite()
-        && available_w > 0.0
-        && let Some(status_idx) = visible.iter().position(|col| *col == ListColumn::Status)
-    {
-        let core_total: u32 = resolved[..=status_idx].iter().sum();
-        let target = (available_w - 8.0).max(0.0) as u32;
-        if core_total > target {
-            let mut excess = core_total - target;
-            for (idx, col) in visible[..=status_idx].iter().enumerate() {
-                if excess == 0 {
-                    break;
-                }
-                if !matches!(col, ListColumn::Path | ListColumn::Host)
-                    || widths.contains_key(col.key())
-                {
-                    continue;
-                }
-                let limit = config::column_width_limit(col.key()).expect("known column");
-                let spare = resolved[idx].saturating_sub(limit.min);
-                let cut = spare.min(excess);
-                resolved[idx] -= cut;
-                excess -= cut;
-            }
-        }
-    }
-    if top_bottom && available_w.is_finite() && available_w > 0.0 {
-        let total: u32 = resolved.iter().sum();
-        let target = (available_w - 16.0).max(0.0) as u32;
-        if target > total {
-            let mut extra = target - total;
-            // First give ~75% of spare width to unset flexible text columns (`path`, `host`).
-            let flex_share = (extra * 3) / 4;
-            let mut flex_used = 0_u32;
-            for (idx, col) in visible.iter().enumerate() {
-                if !matches!(col, ListColumn::Path | ListColumn::Host)
-                    || widths.contains_key(col.key())
-                {
-                    continue;
-                }
-                let limit = config::column_width_limit(col.key()).expect("known column");
-                let room = limit.max.saturating_sub(resolved[idx]);
-                let add = (flex_share.saturating_sub(flex_used)).min(room);
-                resolved[idx] += add;
-                flex_used += add;
-            }
-            extra = extra.saturating_sub(flex_used);
-            // Distribute remaining extra evenly across all unset columns, then pass any leftover to `path`/`host`.
-            if extra > 0 {
-                let unset_indices: Vec<usize> = visible
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, col)| !widths.contains_key(col.key()))
-                    .map(|(i, _)| i)
-                    .collect();
-                if !unset_indices.is_empty() {
-                    let per = (extra / unset_indices.len() as u32).max(1);
-                    for &idx in &unset_indices {
-                        if extra == 0 {
-                            break;
-                        }
-                        let limit =
-                            config::column_width_limit(visible[idx].key()).expect("known column");
-                        let room = limit.max.saturating_sub(resolved[idx]);
-                        let add = per.min(room).min(extra);
-                        resolved[idx] += add;
-                        extra -= add;
-                    }
-                    if extra > 0 {
-                        for &idx in &unset_indices {
-                            if extra == 0 {
-                                break;
-                            }
-                            let limit = config::column_width_limit(visible[idx].key())
-                                .expect("known column");
-                            let room = limit.max.saturating_sub(resolved[idx]);
-                            let add = room.min(extra);
-                            resolved[idx] += add;
-                            extra -= add;
-                        }
-                    }
-                }
-            }
+    if available_w.is_finite() && available_w > 0.0 {
+        if top_bottom {
+            expand_top_bottom_columns(&visible, &mut resolved, widths, available_w);
+        } else {
+            shrink_split_core_columns(&visible, &mut resolved, widths, available_w);
         }
     }
     visible
         .into_iter()
         .zip(resolved)
-        .map(|(col, width)| {
-            let key = col.key();
-            let fixed = col.is_fixed();
-            let limit = config::column_width_limit(key).expect("known column");
-            let mut column = DataTableColumn::default();
-            column.key = key.into();
-            column.width = Some(px(width as f32));
-            column.min_width = Some(px(limit.min as f32));
-            column.max_width = Some(px(limit.max as f32));
-            column.fixed = ColumnFixed::from(fixed);
-            column.resizable = Some(true);
-            column.movable = Some(true);
-            column.selectable = Some(false);
-            column
-        })
+        .map(|(col, width)| build_data_table_column(col, width))
         .collect()
 }
 
@@ -572,24 +571,15 @@ pub(crate) fn effective_path_hover_display(
 /// Column titles follow the same `tr` pair as the rest of the window.
 /// Called while the `.columns` prop runs, so a language change rebuilds them.
 pub(crate) fn flow_column_title(key: &str, display: EffectivePathDisplay) -> String {
-    match key {
-        "method" => tr("方法", "Method")(),
-        "id" => tr("序号", "#")(),
-        "path" => match display {
-            EffectivePathDisplay::FullUrl => "URL".to_string(),
-            EffectivePathDisplay::PathOnly | EffectivePathDisplay::HostAndPath => {
-                tr("路径", "Path")()
-            }
-        },
-        "status" => tr("状态", "Status")(),
-        "protocol" => tr("协议", "Protocol")(),
-        "gap" => tr("间隔", "Gap")(),
-        "elapsed" => tr("耗时", "Elapsed")(),
-        "host" => tr("主机", "Host")(),
-        "client_ip" => tr("来源 IP", "Client IP")(),
-        "size" => tr("大小", "Size")(),
-        _ => String::new(),
+    if key == "path" && display == EffectivePathDisplay::FullUrl {
+        return "URL".to_string();
     }
+    ListColumn::from_key(key)
+        .map(|col| {
+            let (zh, en) = col.labels();
+            tr(zh, en)()
+        })
+        .unwrap_or_default()
 }
 
 pub(crate) fn flow_table_classes() -> DataTableClasses {

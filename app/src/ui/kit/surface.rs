@@ -20,7 +20,6 @@ fn apple_ease_timing(duration_ms: f32) -> KeyframeTiming {
 /// Modal backdrop scrim chrome paired inside `nsh_base::dialog()` that dismisses on press.
 /// Hidden from assistive technology and keyboard focus so it never exposes an unnamed
 /// `role="button"` backdrop node while keeping pointer click-to-dismiss active.
-#[allow(dead_code)]
 pub(crate) fn ui_modal_backdrop(on_close: impl Fn() + 'static) -> View {
     let fade = motion().entering(
         MotionSpec::new(apple_ease_timing(MOTION_FAST_MS))
@@ -40,7 +39,6 @@ pub(crate) fn ui_modal_backdrop(on_close: impl Fn() + 'static) -> View {
 /// to an `nsh_core::Input`. On `wasm32`, `nsh.js` renders a native `<input>`/`<textarea>`
 /// inside the wrapper and projects `aria-label` onto the field; adding `role="textbox"` on
 /// the outer wrapper would create nested textbox nodes.
-#[allow(dead_code)]
 pub(crate) fn ui_input_a11y(
     field: Input,
     label: impl IntoReactive<SharedString> + 'static,
@@ -52,7 +50,6 @@ pub(crate) fn ui_input_a11y(
 }
 
 /// Modal card surface chrome hosted inside `nsh_base::dialog()`.
-#[allow(dead_code)]
 pub(crate) fn ui_modal_card() -> View {
     let spec = MotionSpec::new(apple_ease_timing(MOTION_FAST_MS))
         .values(MotionChannel::Opacity, [0.0, 1.0]);
@@ -75,7 +72,6 @@ pub(crate) fn ui_modal_card() -> View {
 }
 
 /// Shared accessible icon close button for modal dialog headers.
-#[allow(dead_code)]
 pub(crate) fn ui_modal_close_button(on_close: impl Fn() + 'static) -> impl IntoElement {
     button()
         .w(px(24.0))
@@ -136,7 +132,6 @@ pub(super) fn style_compact_switch(sw: nsh_base::SwitchElement) -> nsh_base::Swi
 }
 
 /// Full-width semantic toggle switch row built on `nsh_base::switch()`.
-#[allow(dead_code)]
 pub(crate) fn ui_switch_row(
     label: impl IntoReactive<SharedString>,
     checked: impl Fn() -> bool + 'static + Clone,
@@ -178,7 +173,6 @@ pub(crate) fn ui_switch_row(
 }
 
 /// Shared popup container treatment for every `Popover` and `Menu`.
-#[allow(dead_code)]
 pub(crate) fn ui_popup_style(s: StyleRefinement) -> StyleRefinement {
     s.rounded(px(RADIUS_LG))
         .border_1()
@@ -192,7 +186,6 @@ pub(crate) fn ui_popup_style(s: StyleRefinement) -> StyleRefinement {
 }
 
 /// Shared popup reveal starting state honoring reduced-motion preferences.
-#[allow(dead_code)]
 pub(crate) fn ui_popup_starting_style(s: StyleRefinement) -> StyleRefinement {
     if reduce_motion() {
         s
@@ -202,7 +195,6 @@ pub(crate) fn ui_popup_starting_style(s: StyleRefinement) -> StyleRefinement {
 }
 
 /// Shared popup dismissal ending state (faster than entrance, no-op under reduced motion).
-#[allow(dead_code)]
 pub(crate) fn ui_popup_ending_style(s: StyleRefinement) -> StyleRefinement {
     if reduce_motion() {
         s
@@ -216,11 +208,9 @@ pub(crate) fn ui_popup_ending_style(s: StyleRefinement) -> StyleRefinement {
 
 /// Handle passed via context so toolbar/command actions can trigger scoped layout animation on the workspace container.
 #[derive(Clone, Copy)]
-#[allow(dead_code)]
 pub(crate) struct SidebarLayoutRef(pub(crate) ElementRef);
 
 impl SidebarLayoutRef {
-    #[allow(dead_code)]
     pub(crate) fn animate(self) {
         if !reduce_motion() {
             self.0.animate_layout(nsh_core::LayoutTransition::new(
@@ -232,7 +222,6 @@ impl SidebarLayoutRef {
 }
 
 /// Smooth 60fps pulse keyframe animation shared by skeleton loaders and live status dots.
-#[allow(dead_code)]
 pub(crate) fn ui_pulse_animation(duration_ms: f32) -> KeyframeAnimation {
     KeyframeAnimation::new(Keyframes::Pulse)
         .duration(duration_ms)
@@ -241,7 +230,6 @@ pub(crate) fn ui_pulse_animation(duration_ms: f32) -> KeyframeAnimation {
 }
 
 /// Rotating disclosure chevron (`0°` collapsed → `90°` expanded) honoring reduced motion.
-#[allow(dead_code)]
 pub(crate) fn ui_rotating_chevron(
     size: f32,
     open: impl Fn() -> bool + Copy + 'static,
@@ -259,7 +247,6 @@ pub(crate) fn ui_rotating_chevron(
 }
 
 /// Shared surface for anchored tooltips.
-#[allow(dead_code)]
 pub(crate) fn ui_tooltip_surface(content: impl IntoElement) -> View {
     view()
         .max_w(px(420.0))
@@ -274,7 +261,6 @@ pub(crate) fn ui_tooltip_surface(content: impl IntoElement) -> View {
 }
 
 /// Semantic section heading inside panels and popovers.
-#[allow(dead_code)]
 pub(crate) fn ui_section_header(title: impl IntoReactive<SharedString>) -> Text {
     text(title)
         .text_size(px(TEXT_MD))
@@ -283,7 +269,6 @@ pub(crate) fn ui_section_header(title: impl IntoReactive<SharedString>) -> Text 
 }
 
 /// Single 1px horizontal divider owned by the enclosing container.
-#[allow(dead_code)]
 pub(crate) fn ui_divider() -> View {
     view().w_full().h(px(1.0)).bg(border_strong())
 }
@@ -300,7 +285,6 @@ pub(super) fn badge_tone_colors(tone: BadgeTone) -> (AdaptiveColor, AdaptiveColo
 }
 
 /// Compact semantic badge with restrained neutral or status coloring.
-#[allow(dead_code)]
 pub(crate) fn ui_badge(label: impl IntoReactive<SharedString>, tone: BadgeTone) -> View {
     let (bg, fg) = badge_tone_colors(tone);
     view()
@@ -332,7 +316,6 @@ impl PopoverDismiss {
 
 /// While `active` holds, Escape runs `on_escape`. Registered when it opens, so the
 /// newest overlay wins over older ones and over the root-level Escape binding.
-#[allow(dead_code)]
 pub(crate) fn bind_escape_while(
     active: impl Fn() -> bool + 'static,
     when: nsh_core::keymap::When,
@@ -356,7 +339,6 @@ pub(crate) fn bind_escape_while(
 }
 
 /// Provides the root-level [`PopoverDismiss`] bus to descendant UI components.
-#[allow(dead_code)]
 pub(crate) fn provide_popover_dismiss() -> PopoverDismiss {
     let handle = PopoverDismiss(signal(0));
     provide_context(handle);
@@ -431,44 +413,36 @@ pub(crate) fn ui_selectable_area(v: View) -> View {
     )
 }
 
-#[allow(dead_code)]
 pub(crate) fn ui_row() -> View {
     view().flex_row().items_center()
 }
 
-#[allow(dead_code)]
 pub(crate) fn ui_row_between() -> View {
     ui_row().w_full().justify_between().gap_2()
 }
 
-#[allow(dead_code)]
 pub(crate) fn ui_col() -> View {
     view().flex_col()
 }
 
-#[allow(dead_code)]
 pub(crate) fn ui_xs(label: impl IntoReactive<SharedString>) -> Text {
     text(label).text_size(px(TEXT_XS))
 }
 
-#[allow(dead_code)]
 pub(crate) fn ui_muted_xs(label: impl IntoReactive<SharedString>) -> Text {
     ui_xs(label).text_color(fg_muted())
 }
 
-#[allow(dead_code)]
 pub(crate) fn ui_mono_xs(label: impl IntoReactive<SharedString>) -> Text {
     mono(label).number_of_lines(1).text_size(px(TEXT_XS))
 }
 
-#[allow(dead_code)]
 pub(crate) fn ui_tooltip(label: impl IntoReactive<SharedString>) -> nsh_base::TooltipElement {
     tooltip().child(ui_tooltip_surface(
         text(label).text_size(px(TEXT_SM)).text_color(fg_primary()),
     ))
 }
 
-#[allow(dead_code)]
 pub(crate) fn ui_tooltip_disabled(
     disabled: impl Fn() -> bool + 'static,
     label: impl IntoReactive<SharedString>,
@@ -476,7 +450,6 @@ pub(crate) fn ui_tooltip_disabled(
     ui_tooltip(label).disabled(disabled)
 }
 
-#[allow(dead_code)]
 pub(crate) fn ui_save_pref(
     controls: &Controls,
     pref: PrefName,

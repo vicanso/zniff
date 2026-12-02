@@ -180,19 +180,11 @@ pub(crate) fn flow_quick_rule_section_opts(
     enabled: impl Fn() -> bool + Clone + 'static,
     on_pick: impl Fn(FlowQuickRuleAction) + Clone + 'static,
 ) -> impl IntoElement {
-    view()
+    ui_col()
         .w_full()
         .gap_0p5()
         .child(menu_rule())
-        .child(
-            view().px_2p5().py_0p5().child(
-                text(tr("快速规则", "Quick rule"))
-                    .number_of_lines(1)
-                    .text_size(px(TEXT_XS))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg_muted()),
-            ),
-        )
+        .child(ui_menu_group_label("快速规则", "Quick rule"))
         .children(
             FlowQuickRuleAction::ALL
                 .into_iter()

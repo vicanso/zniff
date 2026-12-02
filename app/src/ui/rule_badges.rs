@@ -1,79 +1,65 @@
 #[allow(unused_imports)]
 use super::*;
 
+const RULE_MARKERS: [(char, Glyph); 5] = [
+    ('⏸', Glyph::RuleBreak),
+    ('⛔', Glyph::RuleBlock),
+    ('↪', Glyph::RuleMap),
+    ('✎', Glyph::RuleRewrite),
+    ('⏱', Glyph::RuleTiming),
+];
+
+fn rule_verb_slot(verb: &str) -> Option<usize> {
+    match verb {
+        "" => None,
+        "break" | "break-res" => Some(0),
+        "block" => Some(1),
+        "map-local" | "map-remote" | "resolve" => Some(2),
+        "delay" | "throttle" => Some(4),
+        _ => Some(3),
+    }
+}
+
 /// Maps a rule verb to a compact vector icon for the traffic list and detail badges.
 pub(crate) fn rule_glyph_for_verb(verb: &str) -> Glyph {
-    match verb {
-        "break" | "break-res" => Glyph::RuleBreak,
-        "block" => Glyph::RuleBlock,
-        "map-local" | "map-remote" | "resolve" => Glyph::RuleMap,
-        "delay" | "throttle" => Glyph::RuleTiming,
-        _ => Glyph::RuleRewrite,
-    }
+    rule_verb_slot(verb).map_or(Glyph::RuleRewrite, |slot| RULE_MARKERS[slot].1)
 }
 
 /// Converts a compact flow rule marker string (e.g. `"✎⏱"`) into ordered vector glyphs.
 pub(crate) fn rule_marker_glyphs(marker: &str) -> Vec<Glyph> {
     marker
         .chars()
-        .filter_map(|ch| match ch {
-            '⏸' => Some(Glyph::RuleBreak),
-            '⛔' => Some(Glyph::RuleBlock),
-            '↪' => Some(Glyph::RuleMap),
-            '✎' => Some(Glyph::RuleRewrite),
-            '⏱' => Some(Glyph::RuleTiming),
-            _ => None,
-        })
+        .filter_map(|ch| RULE_MARKERS.iter().find(|(m, _)| *m == ch).map(|(_, g)| *g))
         .collect()
 }
 
 /// Builds a compact, deduplicated icon string (e.g. `✎`, `↪⏱`, `⏸`) for a flow row.
 /// Returns an empty string when no rules matched.
 pub(crate) fn rule_marker_for_flow(hits: &[session::RuleHit], fallback_summary: &str) -> String {
-    let mut has_break = false;
-    let mut has_block = false;
-    let mut has_map = false;
-    let mut has_rewrite = false;
-    let mut has_timing = false;
-
-    let mut classify = |verb: &str| match verb {
-        "" => {}
-        "break" | "break-res" => has_break = true,
-        "block" => has_block = true,
-        "map-local" | "map-remote" | "resolve" => has_map = true,
-        "delay" | "throttle" => has_timing = true,
-        _ => has_rewrite = true,
+    let mut seen = [false; 5];
+    let mut mark = |verb: &str| {
+        if let Some(slot) = rule_verb_slot(verb) {
+            seen[slot] = true;
+        }
     };
 
     if !hits.is_empty() {
         for hit in hits {
-            classify(&hit.verb);
+            mark(&hit.verb);
         }
     } else if !fallback_summary.is_empty() {
         for token in fallback_summary.split_whitespace() {
-            classify(token);
+            mark(token);
         }
     } else {
         return String::new();
     }
 
-    let mut out = String::new();
-    if has_break {
-        out.push('⏸');
-    }
-    if has_block {
-        out.push('⛔');
-    }
-    if has_map {
-        out.push('↪');
-    }
-    if has_rewrite {
-        out.push('✎');
-    }
-    if has_timing {
-        out.push('⏱');
-    }
-    out
+    RULE_MARKERS
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, (ch, _))| seen[slot].then_some(*ch))
+        .collect()
 }
 
 /// Formats a compact hover summary of matched rules for the path cell's hover bubble.
@@ -124,16 +110,77 @@ fn rule_badge_colors(verb: &str) -> (AdaptiveColor, AdaptiveColor, AdaptiveColor
     }
 }
 
+fn detail_rule_hit_badge(
+    hit: session::RuleHit,
+    profiles: ProfileSignals,
+    controls: Arc<Controls>,
+) -> impl IntoElement {
+    let (bg_col, border_col, fg_col) = rule_badge_colors(&hit.verb);
+    let glyph = rule_glyph_for_verb(&hit.verb);
+    let label = hit.format_badge();
+    view()
+        .max_w(px(220.0))
+        .overflow_hidden()
+        .tooltip(label_tip(
+            "点击在规则编辑器中定位此规则",
+            "Click to jump to this rule in editor",
+        ))
+        .child(
+            button()
+                .max_w(px(220.0))
+                .overflow_hidden()
+                .px_2()
+                .py_0p5()
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(border_col)
+                .bg(bg_col)
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .hover(|style| style.bg(bg_control_hover()))
+                .active(|style| style.bg(bg_control_active()))
+                .transition_colors()
+                .duration(MOTION_INSTANT_MS)
+                .ease_out()
+                .focus_visible(apply_focus_ring)
+                .on_press(move |_: &()| focus_rule_hit(profiles, &controls, &hit))
+                .child(glyph_px(11.0, move || glyph, move || color(fg_col)))
+                .child(
+                    ui_mono_xs(label)
+                        .min_w(px(0.0))
+                        .flex_shrink(1.0)
+                        .text_overflow(EllipsizeMode::Tail)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(fg_col),
+                ),
+        )
+}
+
+fn detail_text_badge(label: impl IntoReactive<SharedString>) -> View {
+    view()
+        .max_w(px(180.0))
+        .overflow_hidden()
+        .px_2()
+        .py_0p5()
+        .rounded(px(RADIUS_SM))
+        .bg(accent_blue_soft())
+        .child(
+            ui_mono_xs(label)
+                .text_overflow(EllipsizeMode::Tail)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(accent_blue_text()),
+        )
+}
+
 /// Renders clickable per-rule hit badges (plus optional GraphQL op badge) in the detail summary.
 pub(crate) fn detail_rule_badges(
     shown: Shown,
     profiles: ProfileSignals,
     controls: Arc<Controls>,
 ) -> impl IntoElement {
-    view()
-        .flex_row()
+    ui_row()
         .flex_wrap()
-        .items_center()
         .gap_1()
         .child(when(
             move || shown.rule_hits.with(|hits| !hits.is_empty()),
@@ -158,52 +205,7 @@ pub(crate) fn detail_rule_badges(
                     },
                     move |entry, _| {
                         let (_, hit) = entry.get_untracked();
-                        let (bg_col, border_col, fg_col) = rule_badge_colors(&hit.verb);
-                        let glyph = rule_glyph_for_verb(&hit.verb);
-                        let label = hit.format_badge();
-                        let click_hit = hit.clone();
-                        let click_controls = badge_controls.clone();
-                        view()
-                            .max_w(px(220.0))
-                            .overflow_hidden()
-                            .tooltip(label_tip(
-                                "点击在规则编辑器中定位此规则",
-                                "Click to jump to this rule in editor",
-                            ))
-                            .child(
-                                button()
-                                    .max_w(px(220.0))
-                                    .overflow_hidden()
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded(px(RADIUS_SM))
-                                    .border_1()
-                                    .border_color(border_col)
-                                    .bg(bg_col)
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_1()
-                                    .hover(|style| style.bg(bg_control_hover()))
-                                    .active(|style| style.bg(bg_control_active()))
-                                    .transition_colors()
-                                    .duration(MOTION_INSTANT_MS)
-                                    .ease_out()
-                                    .focus_visible(apply_focus_ring)
-                                    .on_press(move |_: &()| {
-                                        focus_rule_hit(profiles, &click_controls, &click_hit)
-                                    })
-                                    .child(glyph_px(11.0, move || glyph, move || color(fg_col)))
-                                    .child(
-                                        mono(label)
-                                            .min_w(px(0.0))
-                                            .flex_shrink(1.0)
-                                            .number_of_lines(1)
-                                            .text_overflow(EllipsizeMode::Tail)
-                                            .text_size(px(TEXT_XS))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(fg_col),
-                                    ),
-                            )
+                        detail_rule_hit_badge(hit, profiles, badge_controls.clone())
                     },
                 )
             },
@@ -215,53 +217,23 @@ pub(crate) fn detail_rule_badges(
                     && shown.rules.get() != shown.gql_badge.get()
             },
             move || {
-                view()
-                    .max_w(px(180.0))
-                    .overflow_hidden()
-                    .px_2()
-                    .py_0p5()
-                    .rounded(px(RADIUS_SM))
-                    .bg(accent_blue_soft())
-                    .child(
-                        mono(move || {
-                            let all = shown.rules.get();
-                            let gql = shown.gql_badge.get();
-                            if gql.is_empty() {
-                                all
-                            } else {
-                                all.split_whitespace()
-                                    .filter(|tok| *tok != gql)
-                                    .collect::<Vec<_>>()
-                                    .join(" ")
-                            }
-                        })
-                        .number_of_lines(1)
-                        .text_overflow(EllipsizeMode::Tail)
-                        .text_size(px(TEXT_XS))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(accent_blue_text()),
-                    )
+                detail_text_badge(move || {
+                    let all = shown.rules.get();
+                    let gql = shown.gql_badge.get();
+                    if gql.is_empty() {
+                        all
+                    } else {
+                        all.split_whitespace()
+                            .filter(|tok| *tok != gql)
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    }
+                })
             },
         ))
         .child(when(
             move || !shown.gql_badge.get().is_empty(),
-            move || {
-                view()
-                    .max_w(px(180.0))
-                    .overflow_hidden()
-                    .px_2()
-                    .py_0p5()
-                    .rounded(px(RADIUS_SM))
-                    .bg(accent_blue_soft())
-                    .child(
-                        mono(move || shown.gql_badge.get())
-                            .number_of_lines(1)
-                            .text_overflow(EllipsizeMode::Tail)
-                            .text_size(px(TEXT_XS))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(accent_blue_text()),
-                    )
-            },
+            move || detail_text_badge(move || shown.gql_badge.get()),
         ))
 }
 

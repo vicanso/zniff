@@ -126,11 +126,9 @@ pub(super) fn is_selected_existing(state: ScriptsUiState, id: &str) -> bool {
 }
 
 pub(super) fn is_script_enabled(state: ScriptsUiState, id: &str) -> bool {
-    state.scripts.with(|list| {
-        list.iter()
-            .find(|item| item.id.eq_ignore_ascii_case(id))
-            .is_some_and(|item| item.enabled)
-    })
+    state
+        .scripts
+        .with(|list| find_entry_by_id(list, id).is_some_and(|item| item.enabled))
 }
 
 /// Untracked dirty check for event handlers (`transition_script_selection`).

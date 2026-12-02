@@ -108,10 +108,8 @@ fn editor_action_buttons(ctx: ScriptsEditorCtx) -> impl IntoElement {
     );
     let is_tripped = move || selected_script_entry(state).is_some_and(|e| e.circuit_tripped);
 
-    view()
-        .flex_row()
+    ui_row()
         .flex_wrap()
-        .items_center()
         .gap_1p5()
         .child(
             xs_label_button(
@@ -168,10 +166,8 @@ fn editor_top_bar(ctx: ScriptsEditorCtx) -> impl IntoElement {
     .rounded(px(RADIUS_SM))
     .text_size(move || scaled_px(TEXT_XS));
 
-    let left = view()
-        .flex_row()
+    let left = ui_row()
         .flex_wrap()
-        .items_center()
         .gap_1p5()
         .child(when(
             move || narrow_web,
@@ -188,12 +184,11 @@ fn editor_top_bar(ctx: ScriptsEditorCtx) -> impl IntoElement {
         .child(compact_control_text(tr("ID", "ID"), TEXT_XS).text_color(fg_muted()))
         .child(id_input)
         .child(
-            mono(move || {
+            ui_mono_xs(move || {
                 let raw = state.draft_id.get();
                 let ext = state.draft_file_name.with(|f| script_ts_ext(f));
                 SharedString::from(format!("{}.{ext}", raw.trim()))
             })
-            .text_size(px(TEXT_XS))
             .text_color(fg_muted()),
         )
         .child(when(
@@ -201,17 +196,12 @@ fn editor_top_bar(ctx: ScriptsEditorCtx) -> impl IntoElement {
             move || ui_badge(tr("未保存", "Unsaved"), BadgeTone::Warn),
         ));
 
-    view()
-        .w_full()
+    ui_row_between()
         .px_3()
         .py_2p5()
-        .gap_2()
         .border_b_1()
         .border_b_color(border_subtle())
-        .flex_row()
         .flex_wrap()
-        .items_center()
-        .justify_between()
         .child(left)
         .child(editor_action_buttons(ctx))
 }
@@ -229,12 +219,7 @@ fn editor_capabilities_strip(state: ScriptsUiState) -> impl IntoElement {
             let lang = ui_lang(langs);
             let roles = state.inferred_roles.get();
             let meta = state.inferred_meta.get();
-            let mut strip = view()
-                .w_full()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_1p5();
+            let mut strip = ui_row().w_full().flex_wrap().gap_1p5();
             if roles.is_empty() {
                 strip = strip.child(ui_badge(
                     t(
@@ -255,10 +240,8 @@ fn editor_capabilities_strip(state: ScriptsUiState) -> impl IntoElement {
             }
             if !meta.match_patterns.is_empty() {
                 strip = strip.child(
-                    mono(format!("match: {}", meta.match_patterns.join(", ")))
-                        .number_of_lines(1)
+                    ui_mono_xs(format!("match: {}", meta.match_patterns.join(", ")))
                         .text_overflow(EllipsizeMode::Tail)
-                        .text_size(px(TEXT_XS))
                         .text_color(fg_secondary()),
                 );
             }
@@ -317,12 +300,15 @@ fn editor_feedback_banner(state: ScriptsUiState) -> impl IntoElement {
             ui_reactive_banner(
                 move || editor_feedback(state).0,
                 ui_selectable_text(
-                    text(move || SharedString::from(editor_feedback(state).1))
-                        .text_size(px(TEXT_XS))
-                        .text_color(move || match editor_feedback(state).0 {
-                            BadgeTone::Ok => status_ok_fg(),
-                            _ => status_err_fg(),
-                        }),
+                    ui_xs(move || SharedString::from(editor_feedback(state).1)).text_color(
+                        move || {
+                            ui_pick(
+                                matches!(editor_feedback(state).0, BadgeTone::Ok),
+                                status_ok_fg(),
+                                status_err_fg(),
+                            )
+                        },
+                    ),
                 ),
             )
             .py_1p5()
@@ -335,21 +321,16 @@ fn editor_feedback_banner(state: ScriptsUiState) -> impl IntoElement {
 }
 
 fn editor_vars_panel(state: ScriptsUiState) -> impl IntoElement {
-    view()
+    ui_col()
         .w_full()
         .px_3()
         .pb_2p5()
         .pt_1()
         .gap_1()
-        .flex_col()
-        .child(
-            text(tr(
-                "每行一个 KEY=VALUE，在脚本中通过 ctx.vars.<KEY> 读取",
-                "One KEY=VALUE per line, exposed inside scripts as ctx.vars.<KEY>",
-            ))
-            .text_size(px(TEXT_XS))
-            .text_color(fg_muted()),
-        )
+        .child(ui_muted_xs(tr(
+            "每行一个 KEY=VALUE，在脚本中通过 ctx.vars.<KEY> 读取",
+            "One KEY=VALUE per line, exposed inside scripts as ctx.vars.<KEY>",
+        )))
         .child(view().w_full().h(px(84.0)).child(resetting_code_editor(
             state.editor_reset_rev,
             state.draft_vars_text,
@@ -372,14 +353,12 @@ fn editor_vars_collapsible(state: ScriptsUiState) -> impl IntoElement {
                 .count()
         })
     };
-    let header_content = view()
-        .w_full()
-        .flex_row()
-        .items_center()
+    let header_content = ui_row()
+        .flex_1()
+        .min_w(px(0.0))
         .gap_1p5()
         .child(
-            text(tr("环境变量（Vars）", "Variables (Vars)"))
-                .text_size(px(TEXT_XS))
+            ui_xs(tr("环境变量（Vars）", "Variables (Vars)"))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(fg_primary()),
         )
@@ -399,11 +378,7 @@ fn editor_vars_collapsible(state: ScriptsUiState) -> impl IntoElement {
             },
         ))
         .child(view().flex_1())
-        .child(
-            mono("KEY=VALUE")
-                .text_size(px(TEXT_XS))
-                .text_color(fg_muted()),
-        );
+        .child(ui_mono_xs("KEY=VALUE").text_color(fg_muted()));
 
     ui_collapsible_section(
         move || state.vars_open.get(),
@@ -420,20 +395,18 @@ pub(crate) fn scripts_editor_pane(ctx: ScriptsEditorCtx) -> impl IntoElement {
         line_height: 18.0,
         ..CodeEditorOpts::default()
     };
-    view()
+    ui_col()
         .w_full()
         .h_full()
         .bg(bg_card())
-        .flex_col()
         .child(
             when(
                 move || !matches!(state.selected.get(), ScriptSelection::None),
                 move || {
-                    view()
+                    ui_col()
                         .flex_1()
                         .min_h(px(0.0))
                         .w_full()
-                        .flex_col()
                         .child(editor_top_bar(ctx.clone()))
                         .child(editor_capabilities_strip(state))
                         .child(
@@ -459,14 +432,13 @@ pub(crate) fn scripts_editor_pane(ctx: ScriptsEditorCtx) -> impl IntoElement {
                 },
             )
             .otherwise(move || {
-                view()
+                ui_col()
                     .flex_1()
                     .w_full()
                     .items_center()
                     .justify_center()
                     .p_6()
                     .gap_2()
-                    .flex_col()
                     .child(
                         text(tr(
                             "在左侧选择脚本，或点击「+ 新建脚本」创建 TSX 脚本",
@@ -475,14 +447,10 @@ pub(crate) fn scripts_editor_pane(ctx: ScriptsEditorCtx) -> impl IntoElement {
                         .text_size(px(TEXT_SM))
                         .text_color(fg_secondary()),
                     )
-                    .child(
-                        text(tr(
-                            "通过源码导出的 meta.match、onRequest / onResponse / inspect / onAction 声明职责",
-                            "Export meta.match and onRequest / onResponse / inspect / onAction directly in TSX",
-                        ))
-                        .text_size(px(TEXT_XS))
-                        .text_color(fg_muted()),
-                    )
+                    .child(ui_muted_xs(tr(
+                        "通过源码导出的 meta.match、onRequest / onResponse / inspect / onAction 声明职责",
+                        "Export meta.match and onRequest / onResponse / inspect / onAction directly in TSX",
+                    )))
             }),
         )
 }

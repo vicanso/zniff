@@ -85,16 +85,17 @@ pub(crate) fn reverse_needs_restart(state: ReverseUiState) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn lock_or_recover<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn desktop_reverse_status(controls: &Controls) -> ReverseRuntimeStatus {
     let saved = saved_config().reverse_proxy.sanitized();
-    let cap = lock_or_recover(&controls.reverse_capture);
-    let listen = cap.as_ref().map(|c| c.addr.to_string()).unwrap_or_default();
-    let error = lock_or_recover(&controls.reverse_error).clone();
+    let (running, listen, bind_ip) = lock_with(&controls.reverse_capture, |cap| {
+        let listen = cap.as_ref().map(|c| c.addr.to_string()).unwrap_or_default();
+        let bind_ip = cap.as_ref().map_or_else(
+            || ui_pick(saved.listen_all, "0.0.0.0", "127.0.0.1").to_string(),
+            |c| c.addr.ip().to_string(),
+        );
+        (cap.is_some(), listen, bind_ip)
+    });
+    let error = lock_string(&controls.reverse_error);
     let routes_text = controls.hub.reverse_routes_text();
     let routes = if routes_text.is_empty() && !saved.routes.is_empty() {
         controls.hub.set_reverse_routes(&saved.routes);
@@ -102,19 +103,8 @@ fn desktop_reverse_status(controls: &Controls) -> ReverseRuntimeStatus {
     } else {
         routes_text
     };
-    let bind_ip = cap.as_ref().map_or_else(
-        || {
-            if saved.listen_all {
-                "0.0.0.0"
-            } else {
-                "127.0.0.1"
-            }
-            .to_string()
-        },
-        |c| c.addr.ip().to_string(),
-    );
     ReverseRuntimeStatus {
-        running: cap.is_some(),
+        running,
         listen,
         port: saved.port,
         listen_all: saved.listen_all,
@@ -160,10 +150,10 @@ fn validate_and_save_desktop(
         routes: routes.clone(),
     }
     .sanitized();
-    save_config_or_notify(controls, PrefName::ReverseProxy, |cfg| {
+    ui_save_pref(controls, PrefName::ReverseProxy, |cfg| {
         cfg.reverse_proxy = next_cfg;
     });
-    *lock_or_recover(&controls.reverse_error) = String::new();
+    lock_set(&controls.reverse_error, String::new());
     Some((port, listen_all, routes))
 }
 
@@ -183,35 +173,30 @@ fn desktop_start_reverse(state: ReverseUiState, controls: &Controls, lang: Lang)
         );
         return;
     }
-    if lock_or_recover(&controls.capture)
-        .as_ref()
-        .map(|c| c.addr.port())
-        == Some(port)
-    {
-        *lock_or_recover(&controls.reverse_error) = match lang {
-            Lang::Zh => format!("端口 {port} 已被抓包监听占用，请更换反向代理端口"),
-            Lang::En => format!("Port {port} is already used by forward capture"),
-        };
+    if lock_with(&controls.capture, |c| c.as_ref().map(|c| c.addr.port())) == Some(port) {
+        lock_set(
+            &controls.reverse_error,
+            match lang {
+                Lang::Zh => format!("端口 {port} 已被抓包监听占用，请更换反向代理端口"),
+                Lang::En => format!("Port {port} is already used by forward capture"),
+            },
+        );
         apply_reverse_status(state, desktop_reverse_status(controls), false);
         return;
     }
-    let ip: [u8; 4] = if listen_all {
-        [0, 0, 0, 0]
-    } else {
-        [127, 0, 0, 1]
-    };
+    let ip: [u8; 4] = ui_pick(listen_all, [0, 0, 0, 0], [127, 0, 0, 1]);
     match crate::proxy::ReverseCapture::spawn(
         Arc::clone(&controls.hub),
         std::net::SocketAddr::from((ip, port)),
     ) {
         Ok(cap) => {
-            *lock_or_recover(&controls.reverse_capture) = Some(cap);
-            *lock_or_recover(&controls.reverse_error) = String::new();
+            lock_set(&controls.reverse_capture, Some(cap));
+            lock_set(&controls.reverse_error, String::new());
             state.saved_notice.set(false);
             apply_reverse_status(state, desktop_reverse_status(controls), true);
         }
         Err(err) => {
-            *lock_or_recover(&controls.reverse_error) = format!("{err:#}");
+            lock_set(&controls.reverse_error, format!("{err:#}"));
             apply_reverse_status(state, desktop_reverse_status(controls), false);
         }
     }
@@ -219,10 +204,10 @@ fn desktop_start_reverse(state: ReverseUiState, controls: &Controls, lang: Lang)
 
 #[cfg(not(target_arch = "wasm32"))]
 fn desktop_stop_reverse(controls: &Controls) {
-    if let Some(cap) = lock_or_recover(&controls.reverse_capture).take() {
+    if let Some(cap) = lock_with(&controls.reverse_capture, Option::take) {
         cap.stop();
     }
-    *lock_or_recover(&controls.reverse_error) = String::new();
+    lock_set(&controls.reverse_error, String::new());
 }
 
 pub(crate) fn save_reverse_action(
@@ -352,21 +337,12 @@ fn reverse_toggle_button(state: ReverseUiState, controls: Arc<Controls>) -> impl
     ui_button(ButtonVariant::Secondary, ControlSize::Xs)
         .disabled(move || state.busy.get())
         .accessibility_label(move || {
-            let lang = ui_lang(langs);
-            let running = state.running.get();
+            let on = state.running.get();
             Some(
                 t(
-                    lang,
-                    if running {
-                        "停止反向代理"
-                    } else {
-                        "启动反向代理"
-                    },
-                    if running {
-                        "Stop reverse proxy"
-                    } else {
-                        "Start reverse proxy"
-                    },
+                    ui_lang(langs),
+                    ui_pick(on, "停止反向代理", "启动反向代理"),
+                    ui_pick(on, "Stop reverse proxy", "Start reverse proxy"),
                 )
                 .into(),
             )
@@ -375,12 +351,11 @@ fn reverse_toggle_button(state: ReverseUiState, controls: Arc<Controls>) -> impl
         .child(
             compact_control_text(
                 move || {
-                    let lang = ui_lang(langs);
-                    let running = state.running.get();
+                    let on = state.running.get();
                     SharedString::from(t(
-                        lang,
-                        if running { "停止" } else { "启动" },
-                        if running { "Stop" } else { "Start" },
+                        ui_lang(langs),
+                        ui_pick(on, "停止", "启动"),
+                        ui_pick(on, "Stop", "Start"),
                     ))
                 },
                 TEXT_XS,
@@ -391,33 +366,20 @@ fn reverse_toggle_button(state: ReverseUiState, controls: Arc<Controls>) -> impl
 
 fn reverse_status_header(state: ReverseUiState, controls: Arc<Controls>) -> impl IntoElement {
     let langs = ui_langs();
-    view()
-        .w_full()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_2()
+    ui_row_between()
         .child(
-            view()
+            ui_row()
                 .flex_1()
                 .min_w(px(0.0))
-                .flex_row()
-                .items_center()
                 .gap_2()
                 .child(
-                    ui_status_dot(move || {
-                        if state.running.get() {
-                            status_ok_fg()
-                        } else {
-                            fg_muted()
-                        }
-                    })
-                    .w(px(7.0))
-                    .h(px(7.0))
-                    .flex_shrink_0(),
+                    ui_status_dot(move || ui_pick(state.running.get(), status_ok_fg(), fg_muted()))
+                        .w(px(7.0))
+                        .h(px(7.0))
+                        .flex_shrink_0(),
                 )
                 .child(
-                    text(move || -> SharedString {
+                    ui_sm_text(move || -> SharedString {
                         let lang = ui_lang(langs);
                         if state.running.get() {
                             let addr = state.listen.get();
@@ -430,17 +392,8 @@ fn reverse_status_header(state: ReverseUiState, controls: Arc<Controls>) -> impl
                             t(lang, "未启动", "Stopped").into()
                         }
                     })
-                    .number_of_lines(1)
                     .tabular_nums()
-                    .text_size(px(TEXT_SM))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(move || {
-                        if state.running.get() {
-                            fg_primary()
-                        } else {
-                            fg_secondary()
-                        }
-                    }),
+                    .text_color(move || ui_pick(state.running.get(), fg_primary(), fg_secondary())),
                 ),
         )
         .child(reverse_toggle_button(state, controls))
@@ -448,27 +401,17 @@ fn reverse_status_header(state: ReverseUiState, controls: Arc<Controls>) -> impl
 
 fn reverse_port_and_lan_row(state: ReverseUiState) -> impl IntoElement {
     let port_invalid = move || !present::is_valid_port_input(&state.draft_port.get());
-    view()
+    ui_col()
         .w_full()
         .gap_2()
-        .flex_col()
         .child(
-            view()
+            ui_row()
                 .w_full()
-                .flex_row()
                 .flex_wrap()
-                .items_center()
                 .gap_2p5()
                 .child(
-                    text(tr("端口", "Port"))
-                        .text_size(px(TEXT_XS))
-                        .text_color(move || {
-                            if port_invalid() {
-                                status_err_fg()
-                            } else {
-                                fg_muted()
-                            }
-                        }),
+                    ui_xs(tr("端口", "Port"))
+                        .text_color(move || ui_pick(port_invalid(), status_err_fg(), fg_muted())),
                 )
                 .child(
                     ui_validated_input(
@@ -486,11 +429,7 @@ fn reverse_port_and_lan_row(state: ReverseUiState) -> impl IntoElement {
                     .px_2()
                     .focus(move |s| {
                         s.border_color(move || {
-                            if port_invalid() {
-                                status_err_fg()
-                            } else {
-                                accent_blue()
-                            }
+                            ui_pick(port_invalid(), status_err_fg(), accent_blue())
                         })
                     }),
                 )
@@ -504,11 +443,10 @@ fn reverse_port_and_lan_row(state: ReverseUiState) -> impl IntoElement {
                 ))),
         )
         .child(when(port_invalid, || {
-            text(tr(
+            ui_xs(tr(
                 "反向代理端口无效：请输入 1–65535 之间的数字",
                 "Invalid reverse proxy port: enter 1–65535",
             ))
-            .text_size(px(TEXT_XS))
             .text_color(status_err_fg())
         }))
 }
@@ -520,10 +458,8 @@ fn reverse_save_bar(
     port_invalid: impl Fn() -> bool + Copy + 'static,
     routes_invalid: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
-    view()
+    ui_row()
         .w_full()
-        .flex_row()
-        .items_center()
         .gap_1p5()
         .child(
             ui_button(ButtonVariant::Secondary, ControlSize::Xs)
@@ -556,11 +492,7 @@ fn reverse_save_bar(
         ))
         .child(when(
             move || state.saved_notice.get(),
-            || {
-                text(tr("✓ 已保存", "✓ Saved"))
-                    .text_size(px(TEXT_XS))
-                    .text_color(status_ok_fg())
-            },
+            || ui_xs(tr("✓ 已保存", "✓ Saved")).text_color(status_ok_fg()),
         ))
 }
 
@@ -570,27 +502,17 @@ fn reverse_routes_section(state: ReverseUiState, controls: Arc<Controls>) -> imp
     let routes_invalid = move || !route_parse.with(|p| p.errors.is_empty());
     let port_invalid = move || !present::is_valid_port_input(&state.draft_port.get());
 
-    view()
+    ui_col()
         .w_full()
         .gap_1p5()
-        .flex_col()
         .child(
-            view()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
+            ui_row_between()
+                .child(ui_muted_xs(tr(
+                    "路由映射（每行一条，支持默认地址或按 Host 分发）",
+                    "Routes (one per line: default URL or host -> upstream [preserve-host])",
+                )))
                 .child(
-                    text(tr(
-                        "路由映射（每行一条，支持默认地址或按 Host 分发）",
-                        "Routes (one per line: default URL or host -> upstream [preserve-host])",
-                    ))
-                    .text_size(px(TEXT_XS))
-                    .text_color(fg_muted()),
-                )
-                .child(
-                    text(move || -> SharedString {
+                    ui_muted_xs(move || -> SharedString {
                         let n = route_parse.with(|p| p.routes.len());
                         match ui_lang(langs) {
                             Lang::Zh => format!("{n} 条路由"),
@@ -599,9 +521,7 @@ fn reverse_routes_section(state: ReverseUiState, controls: Arc<Controls>) -> imp
                         }
                         .into()
                     })
-                    .tabular_nums()
-                    .text_size(px(TEXT_XS))
-                    .text_color(fg_muted()),
+                    .tabular_nums(),
                 ),
         )
         .child(
@@ -617,13 +537,13 @@ fn reverse_routes_section(state: ReverseUiState, controls: Arc<Controls>) -> imp
                 },
             )
             .text_size(px(TEXT_XS))
-            .border_color(move || if routes_invalid() { status_err_fg() } else { border_control() })
+            .border_color(move || ui_pick(routes_invalid(), status_err_fg(), border_control()))
             .focus(move |s| {
-                s.border_color(move || if routes_invalid() { status_err_fg() } else { accent_blue() })
+                s.border_color(move || ui_pick(routes_invalid(), status_err_fg(), accent_blue()))
             }),
         )
         .child(when(routes_invalid, move || {
-            text(move || -> SharedString {
+            ui_xs(move || -> SharedString {
                 let err_summary = route_parse.with(|p| format_reverse_errors(&p.errors));
                 match ui_lang(langs) {
                     Lang::Zh => format!("路由格式有误：{err_summary}"),
@@ -631,7 +551,6 @@ fn reverse_routes_section(state: ReverseUiState, controls: Arc<Controls>) -> imp
                 }
                 .into()
             })
-            .text_size(px(TEXT_XS))
             .text_color(status_err_fg())
         }))
         .child(reverse_save_bar(state, controls, langs, port_invalid, routes_invalid))
@@ -647,10 +566,9 @@ pub(crate) fn reverse_proxy_card(controls: Arc<Controls>) -> impl IntoElement {
     settings_card(
         "反向代理",
         "Reverse Proxy",
-        view()
+        ui_col()
             .w_full()
             .gap_2()
-            .flex_col()
             .child(reverse_status_header(state, controls))
             .child(reverse_port_and_lan_row(state))
             .child(when(move || reverse_needs_restart(state), move || {
@@ -670,8 +588,7 @@ pub(crate) fn reverse_proxy_card(controls: Arc<Controls>) -> impl IntoElement {
             .child(when(
                 move || !state.action_error.get().is_empty(),
                 move || {
-                    text(move || SharedString::from(state.action_error.get()))
-                        .text_size(px(TEXT_XS))
+                    ui_xs(move || SharedString::from(state.action_error.get()))
                         .text_color(status_err_fg())
                 },
             ))

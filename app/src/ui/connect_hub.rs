@@ -123,33 +123,20 @@ fn connect_hub_trigger(
     };
 
     ui_footer_trigger_pill(active)
-        .tooltip(
-            tooltip()
-                .disabled(move || open.get())
-                .child(ui_tooltip_surface(
-                    text(move || {
-                        hub_tooltip_text(
-                            ui_lang(langs),
-                            use_system_proxy.get(),
-                            running.get(),
-                            ca_warn(),
-                        )
-                    })
-                    .text_size(px(TEXT_SM))
-                    .text_color(fg_primary()),
-                )),
-        )
+        .tooltip(ui_tooltip_disabled(
+            move || open.get(),
+            move || {
+                hub_tooltip_text(
+                    ui_lang(langs),
+                    use_system_proxy.get(),
+                    running.get(),
+                    ca_warn(),
+                )
+            },
+        ))
         .child(when(
             move || ca_warn() || use_system_proxy.get(),
-            move || {
-                ui_status_dot(move || {
-                    if ca_warn() {
-                        status_warn_fg()
-                    } else {
-                        accent_blue()
-                    }
-                })
-            },
+            move || ui_status_dot(move || ui_pick(ca_warn(), status_warn_fg(), accent_blue())),
         ))
         .child(glyph_px(
             ControlSize::Xs.icon_size(),
@@ -157,15 +144,13 @@ fn connect_hub_trigger(
             move || {
                 color(if active() {
                     accent_blue_text()
-                } else if running.get() {
-                    fg_secondary()
                 } else {
-                    fg_muted()
+                    ui_pick(running.get(), fg_secondary(), fg_muted())
                 })
             },
         ))
         .child(
-            text(move || {
+            ui_xs(move || {
                 SharedString::from(connect_hub_trigger_label(
                     ui_lang(langs),
                     adb_count.get(),
@@ -174,36 +159,19 @@ fn connect_hub_trigger(
             })
             .tabular_nums()
             .number_of_lines(1)
-            .text_size(px(TEXT_XS))
-            .text_color(move || {
-                if active() {
-                    accent_blue_text()
-                } else {
-                    fg_secondary()
-                }
-            }),
+            .text_color(move || ui_pick(active(), accent_blue_text(), fg_secondary())),
         )
 }
 
 fn connect_hub_panel(props: ConnectHubProps, open: Signal<bool>) -> impl IntoElement {
-    let body = view()
+    let body = ui_col()
         .w_full()
         .p_3()
         .gap_2p5()
-        .flex_col()
         .child(
-            view()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
+            ui_row_between()
                 .child(ui_section_header(tr("接入中心", "Connect Hub")))
-                .child(
-                    text(tr("免配一键抓包", "Zero-config capture"))
-                        .text_size(px(TEXT_XS))
-                        .text_color(fg_muted()),
-                ),
+                .child(ui_muted_xs(tr("免配一键抓包", "Zero-config capture"))),
         )
         .child(hub_status_strip(
             props.controls.clone(),
@@ -241,33 +209,21 @@ fn hub_status_strip(
 ) -> impl IntoElement {
     let langs = ui_langs();
     let cap_controls = controls.clone();
-    let strip = view()
+    let strip = ui_col()
         .w_full()
         .p_2()
         .gap_1p5()
-        .flex_col()
         .rounded(px(RADIUS_MD))
         .bg(bg_code())
         .child(
-            view()
-                .w_full()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
+            ui_row_between()
                 .child(
-                    view()
+                    ui_row()
                         .flex_1()
                         .min_w(px(0.0))
-                        .flex_row()
-                        .items_center()
                         .gap_1p5()
                         .child(ui_status_dot(move || {
-                            if running.get() {
-                                status_ok_fg()
-                            } else {
-                                fg_muted()
-                            }
+                            ui_pick(running.get(), status_ok_fg(), fg_muted())
                         }))
                         .child(
                             mono(move || -> SharedString {
@@ -286,11 +242,11 @@ fn hub_status_strip(
                 )
                 .child(ui_pill_button(
                     move || {
-                        let lang = ui_lang(langs);
+                        let on = running.get();
                         SharedString::from(t(
-                            lang,
-                            if running.get() { "停止" } else { "开始" },
-                            if running.get() { "Stop" } else { "Start" },
+                            ui_lang(langs),
+                            ui_pick(on, "停止", "开始"),
+                            ui_pick(on, "Stop", "Start"),
                         ))
                     },
                     move || running.get(),
@@ -347,9 +303,7 @@ fn hub_ca_actions(
             move || {
                 let reuse_cb = reuse_cb.clone();
                 let install = Rc::clone(&install);
-                view()
-                    .flex_row()
-                    .items_center()
+                ui_row()
                     .gap_1()
                     .child(when(
                         move || ca_ui.detected_external.with(|items| !items.is_empty()),
@@ -379,12 +333,11 @@ fn hub_ca_actions(
                     ))
                     .child(ui_pill_button(
                         move || {
-                            let (zh, en) = if ca_ui.status.get() == ca::CaStatus::InstalledUntrusted
-                            {
-                                ("信任", "Trust")
-                            } else {
-                                ("安装", "Install")
-                            };
+                            let (zh, en) = ui_pick(
+                                ca_ui.status.get() == ca::CaStatus::InstalledUntrusted,
+                                ("信任", "Trust"),
+                                ("安装", "Install"),
+                            );
                             SharedString::from(t(ui_lang(langs), zh, en))
                         },
                         move || ca_ui.detected_external.with(Vec::is_empty),
@@ -402,24 +355,18 @@ fn hub_ca_row(
     install_ca: Rc<dyn Fn()>,
 ) -> impl IntoElement {
     let langs = ui_langs();
-    view()
-        .w_full()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_2()
+    ui_row_between()
         .child(
-            view()
+            ui_row()
                 .flex_1()
                 .min_w(px(0.0))
-                .flex_row()
-                .items_center()
                 .gap_1p5()
-                .child(ui_status_dot(move || match ca_ui.status.get() {
-                    ca::CaStatus::Trusted => status_ok_fg(),
-                    ca::CaStatus::InstalledUntrusted | ca::CaStatus::NotInstalled => {
-                        status_warn_fg()
-                    }
+                .child(ui_status_dot(move || {
+                    ui_pick(
+                        ca_ui.status.get() == ca::CaStatus::Trusted,
+                        status_ok_fg(),
+                        status_warn_fg(),
+                    )
                 }))
                 .child(
                     text(move || ca_status_label(ui_lang(langs), ca_ui))
@@ -427,13 +374,12 @@ fn hub_ca_row(
                         .text_overflow(EllipsizeMode::Tail)
                         .text_size(px(TEXT_SM))
                         .text_color(move || {
-                            if ca_ui.active_external.get().is_none()
-                                && ca_ui.status.get() == ca::CaStatus::InstalledUntrusted
-                            {
-                                status_warn_fg()
-                            } else {
-                                fg_secondary()
-                            }
+                            ui_pick(
+                                ca_ui.active_external.get().is_none()
+                                    && ca_ui.status.get() == ca::CaStatus::InstalledUntrusted,
+                                status_warn_fg(),
+                                fg_secondary(),
+                            )
                         }),
                 ),
         )
@@ -468,10 +414,9 @@ fn hub_desktop_section(props: &ConnectHubProps, open: Signal<bool>) -> impl Into
         props.controls.clone(),
     );
     let (tp_status, tp_apps, selected) = (props.tp_status, props.tp_apps, props.selected);
-    view()
+    ui_col()
         .w_full()
         .gap_1p5()
-        .flex_col()
         .child(ui_group_label(tr("桌面免配抓包", "Desktop Zero-Config")))
         .child(when(
             move || tp_status.with(|st| st.embedded),
@@ -510,14 +455,11 @@ fn hub_sys_proxy_row(sys_proxy_on: Signal<bool>, toggle_sys: Rc<dyn Fn()>) -> im
         Glyph::Shield,
         move || -> SharedString {
             let lang = ui_lang(langs);
+            let on = sys_proxy_on.get();
             let st = t(
                 lang,
-                if sys_proxy_on.get() {
-                    "已开启"
-                } else {
-                    "未开启"
-                },
-                if sys_proxy_on.get() { "On" } else { "Off" },
+                ui_pick(on, "已开启", "未开启"),
+                ui_pick(on, "On", "Off"),
             );
             format!("{} · {st}", t(lang, "系统代理", "System Proxy")).into()
         },
@@ -540,10 +482,9 @@ fn hub_mobile_section(props: &ConnectHubProps, open: Signal<bool>) -> impl IntoE
     let toggle_sys = Rc::clone(&props.toggle_system_proxy);
     let langs = ui_langs();
 
-    let sec = view()
+    let sec = ui_col()
         .w_full()
         .gap_1p5()
-        .flex_col()
         .child(ui_group_label(tr("移动端与系统", "Mobile & System")))
         .child(hub_action_row(
             Glyph::DeviceMobile,
@@ -596,23 +537,18 @@ fn hub_mobile_section(props: &ConnectHubProps, open: Signal<bool>) -> impl IntoE
 fn hub_android_cert_guide_body(controls: Arc<Controls>) -> impl IntoElement {
     let langs = ui_langs();
     let (xml_cb, all_cb) = (controls.clone(), controls);
-    view()
+    ui_col()
         .w_full()
         .px_2p5()
         .pb_2()
         .pt_1()
         .gap_1p5()
-        .flex_col()
         .border_t_1()
         .border_color(border_subtle())
-        .child(
-            text(tr(
-                "Android 7+ 应用默认忽略用户 CA。在 Debug 构建添加 res/xml/network_security_config.xml 并在 AndroidManifest.xml 引用：",
-                "Android 7+ apps ignore user CAs by default. Add res/xml/network_security_config.xml for debug builds and reference it in AndroidManifest.xml:",
-            ))
-            .text_size(px(TEXT_XS))
-            .text_color(fg_muted()),
-        )
+        .child(ui_muted_xs(tr(
+            "Android 7+ 应用默认忽略用户 CA。在 Debug 构建添加 res/xml/network_security_config.xml 并在 AndroidManifest.xml 引用：",
+            "Android 7+ apps ignore user CAs by default. Add res/xml/network_security_config.xml for debug builds and reference it in AndroidManifest.xml:",
+        )))
         .child(
             ui_card().p_2().rounded(px(RADIUS_MD)).child(
                 mono(crate::android_guide::connect_hub_preview())
@@ -626,10 +562,8 @@ fn hub_android_cert_guide_body(controls: Arc<Controls>) -> impl IntoElement {
                 .text_color(fg_secondary()),
         )
         .child(
-            view()
+            ui_row()
                 .w_full()
-                .flex_row()
-                .items_center()
                 .gap_1p5()
                 .child(ui_pill_button(tr("复制 XML", "Copy XML"), || true, move || {
                     set_clipboard(crate::android_guide::NETWORK_SECURITY_CONFIG_XML.to_string());
@@ -661,11 +595,9 @@ fn hub_android_cert_guide(controls: Arc<Controls>) -> impl IntoElement {
                 move || expanded.get(),
                 move || expanded.update(|v| *v = !*v),
                 tr_opt("Android 7+ 证书配置", "Android 7+ Cert Guide"),
-                view()
+                ui_row()
                     .flex_1()
                     .min_w(px(0.0))
-                    .flex_row()
-                    .items_center()
                     .gap_1p5()
                     .child(glyph_px(
                         ControlSize::Xs.icon_size(),
@@ -673,13 +605,12 @@ fn hub_android_cert_guide(controls: Arc<Controls>) -> impl IntoElement {
                         || color(fg_secondary()),
                     ))
                     .child(
-                        text(tr(
+                        ui_xs(tr(
                             "Android 7+ 证书配置（network_security_config）",
                             "Android 7+ Cert Guide (network_security_config)",
                         ))
                         .number_of_lines(1)
                         .text_overflow(EllipsizeMode::Tail)
-                        .text_size(px(TEXT_XS))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(fg_secondary()),
                     ),
@@ -694,10 +625,9 @@ fn hub_android_cert_guide(controls: Arc<Controls>) -> impl IntoElement {
 fn hub_web_section(props: &ConnectHubProps, open: Signal<bool>) -> impl IntoElement {
     let (controls, qr_controls) = (props.controls.clone(), props.controls.clone());
     let (running, qr_open, pending_qr) = (props.running, props.qr_open, props.pending_qr);
-    view()
+    ui_col()
         .w_full()
         .gap_1p5()
-        .flex_col()
         .child(ui_group_label(tr("客户端接入", "Client Setup")))
         .child(hub_close_action(
             open,
@@ -750,40 +680,21 @@ fn hub_action_row(
         .child(glyph_px(
             ControlSize::Sm.icon_size(),
             move || icon,
-            move || {
-                color(if active() {
-                    accent_blue_text()
-                } else {
-                    fg_secondary()
-                })
-            },
+            move || color(ui_pick(active(), accent_blue_text(), fg_secondary())),
         ))
         .child(
-            view()
+            ui_col()
                 .flex_1()
                 .min_w(px(0.0))
-                .flex_col()
                 .gap(px(1.0))
                 .child(
-                    text(title)
-                        .number_of_lines(1)
-                        .text_overflow(EllipsizeMode::Tail)
-                        .text_size(px(TEXT_SM))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || {
-                            if active() {
-                                accent_blue_text()
-                            } else {
-                                fg_primary()
-                            }
-                        }),
+                    ui_sm_text(title)
+                        .text_color(move || ui_pick(active(), accent_blue_text(), fg_primary())),
                 )
                 .child(
-                    text(subtitle)
+                    ui_muted_xs(subtitle)
                         .number_of_lines(1)
-                        .text_overflow(EllipsizeMode::Tail)
-                        .text_size(px(TEXT_XS))
-                        .text_color(fg_muted()),
+                        .text_overflow(EllipsizeMode::Tail),
                 ),
         )
 }

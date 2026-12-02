@@ -175,16 +175,11 @@ fn push_text_change(out: &mut Vec<PresetChange>, field: PresetChangeField, old: 
 
 fn push_toggle_change(out: &mut Vec<PresetChange>, field: PresetChangeField, old: bool, new: bool) {
     if old != new {
-        let on_off = |zh: bool, v: bool| match (zh, v) {
-            (true, true) => "开",
-            (true, false) => "关",
-            (false, true) => "On",
-            (false, false) => "Off",
-        };
+        let on_off = |lang: Lang, v: bool| t(lang, ui_pick(v, "开", "关"), ui_pick(v, "On", "Off"));
         out.push(PresetChange {
             field,
-            detail_zh: format!("{} → {}", on_off(true, old), on_off(true, new)),
-            detail_en: format!("{} → {}", on_off(false, old), on_off(false, new)),
+            detail_zh: format!("{} → {}", on_off(Lang::Zh, old), on_off(Lang::Zh, new)),
+            detail_en: format!("{} → {}", on_off(Lang::En, old), on_off(Lang::En, new)),
         });
     }
 }
@@ -272,13 +267,9 @@ pub(crate) fn preset_unsaved_changes(
         return Vec::new();
     };
     let mut out = Vec::new();
-    if !snap.typed_name.trim().is_empty() {
-        push_text_change(
-            &mut out,
-            PresetChangeField::Name,
-            &preset.name,
-            snap.typed_name.trim(),
-        );
+    let typed = snap.typed_name.trim();
+    if !typed.is_empty() {
+        push_text_change(&mut out, PresetChangeField::Name, &preset.name, typed);
     }
     push_text_change(
         &mut out,
@@ -287,36 +278,35 @@ pub(crate) fn preset_unsaved_changes(
         snap.filter,
     );
     push_rules_change(&mut out, &preset.rules, snap.rules, has_rule_draft);
-    push_text_change(
-        &mut out,
-        PresetChangeField::Bypass,
-        &preset.bypass_hosts,
-        snap.bypass,
-    );
-    push_text_change(
-        &mut out,
-        PresetChangeField::Upstream,
-        &preset.upstream_proxy,
-        snap.upstream,
-    );
-    push_toggle_change(
-        &mut out,
-        PresetChangeField::RulesToggle,
-        preset.rules_enabled,
-        snap.rules_enabled,
-    );
-    push_toggle_change(
-        &mut out,
-        PresetChangeField::BreaksToggle,
-        preset.breaks_enabled,
-        snap.breaks_enabled,
-    );
-    push_toggle_change(
-        &mut out,
-        PresetChangeField::TunnelFailures,
-        preset.show_tunnel_failures,
-        snap.show_tunnel_failures,
-    );
+    for (field, old, new) in [
+        (PresetChangeField::Bypass, &preset.bypass_hosts, snap.bypass),
+        (
+            PresetChangeField::Upstream,
+            &preset.upstream_proxy,
+            snap.upstream,
+        ),
+    ] {
+        push_text_change(&mut out, field, old, new);
+    }
+    for (field, old, new) in [
+        (
+            PresetChangeField::RulesToggle,
+            preset.rules_enabled,
+            snap.rules_enabled,
+        ),
+        (
+            PresetChangeField::BreaksToggle,
+            preset.breaks_enabled,
+            snap.breaks_enabled,
+        ),
+        (
+            PresetChangeField::TunnelFailures,
+            preset.show_tunnel_failures,
+            snap.show_tunnel_failures,
+        ),
+    ] {
+        push_toggle_change(&mut out, field, old, new);
+    }
     out
 }
 
@@ -521,21 +511,7 @@ pub(crate) fn commit_and_save_profile(
     controls: &Controls,
 ) {
     let current = profiles.rules.get();
-    let kind_now = draft.kind.get();
-    let rules_now = if profiles.editing_group.with_untracked(|g| g.is_some()) {
-        current.clone()
-    } else {
-        draft_rules_with_op(
-            &current,
-            &draft.host.get(),
-            &draft.path.get(),
-            &draft.op.get(),
-            &draft.from.get(),
-            &draft.to.get(),
-            draft.modes.mode_for(kind_now),
-            kind_now,
-        )
-    };
+    let (rules_now, _) = effective_live_rules(profiles, draft);
     if rules_now != current {
         profiles.rules.set(rules_now.clone());
         controls.hub.set_rules(&rules_now);
@@ -619,24 +595,17 @@ pub(crate) fn preset_sync_bar(
         move || state.with(PresetSaveState::show_bar),
         move || {
             let (status_ctx, discard_ctx, action_ctx) = (ctx.clone(), ctx.clone(), ctx.clone());
-            view()
-                .w_full()
+            ui_row_between()
                 .h(px(40.0))
                 .px_3()
                 .flex_shrink_0()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
                 .border_t_1()
                 .border_t_color(border_subtle())
                 .bg(bg_canvas())
                 .child(preset_sync_status(&status_ctx))
                 .child(
-                    view()
+                    ui_row()
                         .flex_shrink_0()
-                        .flex_row()
-                        .items_center()
                         .gap_1p5()
                         .child(when(
                             move || matches!(state.get(), PresetSaveState::UpdateExisting(_)),
@@ -648,46 +617,39 @@ pub(crate) fn preset_sync_bar(
     )
 }
 
-fn sync_tooltip(
+fn sync_wrapped_tooltip(
     msg: impl IntoReactive<SharedString>,
-    max_w: Option<f32>,
+    max_w: f32,
 ) -> nsh_base::TooltipElement {
-    let label = text(msg).text_size(px(TEXT_SM)).text_color(fg_primary());
-    let label = match max_w {
-        Some(ceil) => label.max_w(move || px((window().width.0 - 32.0).clamp(220.0, ceil))),
-        None => label,
-    };
-    tooltip().child(ui_tooltip_surface(label))
+    tooltip().child(ui_tooltip_surface(
+        text(msg)
+            .text_size(px(TEXT_SM))
+            .text_color(fg_primary())
+            .max_w(move || px((window().width.0 - 32.0).clamp(220.0, max_w))),
+    ))
 }
 
 fn preset_sync_status(ctx: &SyncBarCtx) -> impl IntoElement {
     let (state, changes, langs) = (ctx.state, ctx.changes, ctx.langs);
     let is_dirty = move || state.with(PresetSaveState::is_dirty);
-    view()
+    ui_row()
         .flex_1()
         .min_w(px(0.0))
-        .flex_row()
-        .items_center()
         .gap_1p5()
         .overflow_hidden()
-        .tooltip(sync_tooltip(
+        .tooltip(sync_wrapped_tooltip(
             move || -> SharedString {
                 state
                     .with(|s| changes.with(|c| sync_tooltip_text(s, c, ui_lang(langs))))
                     .into()
             },
-            Some(380.0),
+            380.0,
         ))
         .child(when(is_dirty, move || {
-            view()
-                .w(px(6.0))
-                .h(px(6.0))
-                .rounded_full()
-                .flex_shrink_0()
-                .bg(status_warn_fg())
+            ui_status_dot(status_warn_fg).flex_shrink_0()
         }))
         .child(
-            text(move || -> SharedString {
+            ui_xs(move || -> SharedString {
                 state
                     .with(|s| changes.with(|c| sync_status_text_with_changes(s, c, ui_lang(langs))))
                     .into()
@@ -696,14 +658,7 @@ fn preset_sync_status(ctx: &SyncBarCtx) -> impl IntoElement {
             .min_w(px(0.0))
             .number_of_lines(1)
             .text_overflow(EllipsizeMode::Tail)
-            .text_size(px(TEXT_XS))
-            .text_color(move || {
-                if is_dirty() {
-                    fg_secondary()
-                } else {
-                    fg_muted()
-                }
-            }),
+            .text_color(move || ui_pick(is_dirty(), fg_secondary(), fg_muted())),
         )
 }
 
@@ -719,36 +674,32 @@ fn preset_sync_discard_button(ctx: SyncBarCtx) -> impl IntoElement {
     );
     let confirm_label = move || -> SharedString {
         let lang = ui_lang(langs);
-        if confirm.get() {
-            t(lang, "确认丢弃", "Confirm")
-        } else {
-            t(lang, "丢弃", "Discard")
-        }
+        ui_pick(
+            confirm.get(),
+            t(lang, "确认丢弃", "Confirm"),
+            t(lang, "丢弃", "Discard"),
+        )
         .into()
     };
     view()
         .flex_shrink_0()
-        .tooltip(sync_tooltip(
-            move || -> SharedString {
-                let lang = ui_lang(langs);
-                if confirm.get() {
-                    t(
-                        lang,
-                        "再次点击以丢弃全部未保存修改并恢复当前预设",
-                        "Click again to discard all unsaved changes and restore preset",
-                    )
-                    .into()
-                } else {
-                    t(
-                        lang,
-                        "丢弃未保存修改并恢复至已保存的预设",
-                        "Discard unsaved changes and restore saved preset",
-                    )
-                    .into()
-                }
-            },
-            None,
-        ))
+        .tooltip(ui_tooltip(move || -> SharedString {
+            let lang = ui_lang(langs);
+            ui_pick(
+                confirm.get(),
+                t(
+                    lang,
+                    "再次点击以丢弃全部未保存修改并恢复当前预设",
+                    "Click again to discard all unsaved changes and restore preset",
+                ),
+                t(
+                    lang,
+                    "丢弃未保存修改并恢复至已保存的预设",
+                    "Discard unsaved changes and restore saved preset",
+                ),
+            )
+            .into()
+        }))
         .child(
             ui_confirm_danger_button(
                 ControlSize::Sm,
@@ -764,12 +715,10 @@ fn preset_sync_discard_button(ctx: SyncBarCtx) -> impl IntoElement {
                         }
                     } else {
                         confirm.set(true);
-                        confirm_job.replace(Some(set_timeout(
-                            Duration::from_millis(3500),
-                            move || {
-                                confirm.set(false);
-                            },
-                        )));
+                        confirm_job
+                            .replace(Some(set_timeout(Duration::from_millis(3500), move || {
+                                confirm.set(false)
+                            })));
                     }
                 },
             )

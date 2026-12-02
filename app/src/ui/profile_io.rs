@@ -229,6 +229,20 @@ fn merge_bypass_hosts(existing: &str, hosts: &[String]) -> String {
     items.join(", ")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn import_ok_or_status<T, E: std::fmt::Display>(
+    controls: &Controls,
+    res: Result<T, E>,
+) -> Option<T> {
+    match res {
+        Ok(value) => Some(value),
+        Err(err) => {
+            set_status(controls, StatusMsg::ImportFailed(err.to_string()));
+            None
+        }
+    }
+}
+
 pub(crate) fn import_profiles_text(
     controls: &Controls,
     raw_text: &str,
@@ -239,7 +253,8 @@ pub(crate) fn import_profiles_text(
         let report = import_charles::convert_charles_xml(trimmed, "Charles XML");
         return apply_rule_import_report(controls, report, profiles);
     }
-    if let Ok(incoming) = parse_profiles_from_text_or_path(raw_text) {
+    let toml_res = parse_profiles_from_text_or_path(raw_text);
+    if let Ok(incoming) = toml_res {
         apply_imported_profiles(controls, incoming, profiles);
         return true;
     }
@@ -247,33 +262,21 @@ pub(crate) fn import_profiles_text(
         let report = import_whistle::convert_whistle_rules(trimmed, "Whistle");
         return apply_rule_import_report(controls, report, profiles);
     }
-    match parse_profiles_from_text_or_path(raw_text) {
-        Ok(incoming) => {
-            apply_imported_profiles(controls, incoming, profiles);
-            true
-        }
-        Err(err) => {
-            set_status(controls, StatusMsg::ImportFailed(err));
-            false
-        }
+    if let Err(err) = toml_res {
+        set_status(controls, StatusMsg::ImportFailed(err));
     }
+    false
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn import_profiles_file(controls: &Controls, path_text: &str, profiles: ProfileSignals) {
-    let content = match std::fs::read_to_string(path_text.trim()) {
-        Ok(content) => content,
-        Err(err) => {
-            set_status(controls, StatusMsg::ImportFailed(err.to_string()));
-            return;
-        }
+    let Some(content) = import_ok_or_status(controls, std::fs::read_to_string(path_text.trim()))
+    else {
+        return;
     };
-    let incoming = match config::parse_profiles_toml(&content) {
-        Ok(incoming) => incoming,
-        Err(err) => {
-            set_status(controls, StatusMsg::ImportFailed(err));
-            return;
-        }
+    let Some(incoming) = import_ok_or_status(controls, config::parse_profiles_toml(&content))
+    else {
+        return;
     };
     apply_imported_profiles(controls, incoming, profiles);
 }
@@ -333,6 +336,27 @@ pub(crate) fn apply_imported_profiles(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+const IMPORT_EXTS: [&str; 5] = ["har", "chlsj", "toml", "xml", "txt"];
+
+#[cfg(not(target_arch = "wasm32"))]
+fn dispatch_import_path(
+    controls: &Controls,
+    path_str: &str,
+    ext: &str,
+    profiles: ProfileSignals,
+) -> bool {
+    match ext {
+        "har" => import_har_file(controls, path_str),
+        "chlsj" => import_chlsj_file(controls, path_str),
+        "toml" => import_profiles_file(controls, path_str, profiles),
+        "xml" => import_charles_xml_file(controls, path_str, profiles),
+        "txt" => import_whistle_file(controls, path_str, profiles),
+        _ => return false,
+    }
+    true
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn import_dropped(
     controls: &Controls,
     event: &FileDropEvent,
@@ -341,21 +365,11 @@ pub(crate) fn import_dropped(
 ) {
     let mut found = false;
     for uri in &event.uris {
-        if let Some(path) = dropped_har_path(uri) {
-            found = true;
-            import_har_file(controls, &path);
-        } else if let Some(path) = dropped_ext_path(uri, "chlsj") {
-            found = true;
-            import_chlsj_file(controls, &path);
-        } else if let Some(path) = dropped_toml_path(uri) {
-            found = true;
-            import_profiles_file(controls, &path, profiles);
-        } else if let Some(path) = dropped_ext_path(uri, "xml") {
-            found = true;
-            import_charles_xml_file(controls, &path, profiles);
-        } else if let Some(path) = dropped_ext_path(uri, "txt") {
-            found = true;
-            import_whistle_file(controls, &path, profiles);
+        if let Some((ext, path)) = IMPORT_EXTS
+            .into_iter()
+            .find_map(|ext| dropped_ext_path(uri, ext).map(|path| (ext, path)))
+        {
+            found |= dispatch_import_path(controls, &path, ext, profiles);
         }
     }
     if !found {
@@ -381,7 +395,7 @@ pub(crate) fn prompt_import_migration(controls: Arc<Controls>, profiles: Profile
                 .multiple(true)
                 .filter(nsh_core::file_dialog::FileFilter::new(
                     "HAR / Charles / Whistle / TOML",
-                    ["har", "chlsj", "toml", "xml", "txt"],
+                    IMPORT_EXTS,
                 ));
         match pick_paths_after_paint(dialog).await {
             DialogOutcome::Picked(paths) => {
@@ -392,14 +406,7 @@ pub(crate) fn prompt_import_migration(controls: Arc<Controls>, profiles: Profile
                         .and_then(|e| e.to_str())
                         .map(str::to_ascii_lowercase)
                         .unwrap_or_default();
-                    match ext.as_str() {
-                        "har" => import_har_file(&controls, &path_str),
-                        "chlsj" => import_chlsj_file(&controls, &path_str),
-                        "toml" => import_profiles_file(&controls, &path_str, profiles),
-                        "xml" => import_charles_xml_file(&controls, &path_str, profiles),
-                        "txt" => import_whistle_file(&controls, &path_str, profiles),
-                        _ => {}
-                    }
+                    dispatch_import_path(&controls, &path_str, &ext, profiles);
                 }
             }
             DialogOutcome::Cancelled | DialogOutcome::Busy => {}
@@ -409,64 +416,75 @@ pub(crate) fn prompt_import_migration(controls: Arc<Controls>, profiles: Profile
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn import_rule_text_file(
+    controls: &Controls,
+    path_text: &str,
+    default_label: &str,
+    profiles: ProfileSignals,
+    convert: fn(&str, &str) -> import_whistle::RuleImportReport,
+) {
+    let path = std::path::Path::new(path_text.trim());
+    let Some(content) = import_ok_or_status(controls, std::fs::read_to_string(path)) else {
+        return;
+    };
+    let label = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(default_label);
+    let _ = apply_rule_import_report(controls, convert(&content, label), profiles);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn import_charles_xml_file(
     controls: &Controls,
     path_text: &str,
     profiles: ProfileSignals,
 ) {
-    let path = std::path::Path::new(path_text.trim());
-    let content = match std::fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(err) => {
-            set_status(controls, StatusMsg::ImportFailed(err.to_string()));
-            return;
-        }
-    };
-    let label = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("Charles XML");
-    let report = import_charles::convert_charles_xml(&content, label);
-    let _ = apply_rule_import_report(controls, report, profiles);
+    import_rule_text_file(
+        controls,
+        path_text,
+        "Charles XML",
+        profiles,
+        import_charles::convert_charles_xml,
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn import_whistle_file(controls: &Controls, path_text: &str, profiles: ProfileSignals) {
-    let path = std::path::Path::new(path_text.trim());
-    let content = match std::fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(err) => {
-            set_status(controls, StatusMsg::ImportFailed(err.to_string()));
-            return;
-        }
+    import_rule_text_file(
+        controls,
+        path_text,
+        "Whistle",
+        profiles,
+        import_whistle::convert_whistle_rules,
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn import_json_flows_file(
+    controls: &Controls,
+    path: std::path::PathBuf,
+    extract: fn(&serde_json::Value) -> Vec<crate::har::Imported>,
+) {
+    let Some(bytes) = import_ok_or_status(controls, std::fs::read(&path)) else {
+        return;
     };
-    let label = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("Whistle");
-    let report = import_whistle::convert_whistle_rules(&content, label);
-    let _ = apply_rule_import_report(controls, report, profiles);
+    let Some(value) = import_ok_or_status(
+        controls,
+        serde_json::from_slice::<serde_json::Value>(&bytes),
+    ) else {
+        return;
+    };
+    open_imported_flows_tab(controls, &path.display().to_string(), extract(&value));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn import_chlsj_file(controls: &Controls, path_text: &str) {
-    let path = std::path::PathBuf::from(path_text.trim());
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            set_status(controls, StatusMsg::ImportFailed(err.to_string()));
-            return;
-        }
-    };
-    let value = match serde_json::from_slice::<serde_json::Value>(&bytes) {
-        Ok(value) => value,
-        Err(err) => {
-            set_status(controls, StatusMsg::ImportFailed(err.to_string()));
-            return;
-        }
-    };
-    let items = import_charles::import_charles_chlsj(&value);
-    open_imported_flows_tab(controls, &path.display().to_string(), items);
+    import_json_flows_file(
+        controls,
+        std::path::PathBuf::from(path_text.trim()),
+        import_charles::import_charles_chlsj,
+    );
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -491,7 +509,7 @@ pub(crate) fn import_dropped(
 
 /// `file:` URL of a `.har`, or nothing. Encoded names are decoded. A Windows
 /// `file:///C:/...` drops the extra slash. Other schemes are ignored.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn dropped_har_path(uri: &str) -> Option<String> {
     dropped_ext_path(uri, "har")
 }
@@ -573,20 +591,5 @@ pub(crate) fn import_har_file(controls: &Controls, path_text: &str) {
     } else {
         std::path::PathBuf::from(path_text.trim())
     };
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            set_status(controls, StatusMsg::ImportFailed(err.to_string()));
-            return;
-        }
-    };
-    let value = match serde_json::from_slice::<serde_json::Value>(&bytes) {
-        Ok(value) => value,
-        Err(err) => {
-            set_status(controls, StatusMsg::ImportFailed(err.to_string()));
-            return;
-        }
-    };
-    let items = crate::har::import_har(&value);
-    open_imported_flows_tab(controls, &path.display().to_string(), items);
+    import_json_flows_file(controls, path, crate::har::import_har);
 }

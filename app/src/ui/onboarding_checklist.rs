@@ -379,60 +379,36 @@ pub(crate) fn onboarding_checklist(props: &OnboardingProps) -> impl IntoElement 
         compute_onboarding_checklist(&current_checklist_input(&props_memo), ui_lang(langs))
     });
 
-    let header = view()
-        .w_full()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_2()
+    let header = ui_row_between()
         .child(section_title(tr("准备清单", "Setup Checklist")))
         .child(
-            mono(move || -> SharedString {
+            ui_mono_xs(move || -> SharedString {
                 let done = steps.with(completed_checklist_count);
                 match ui_lang(langs) {
                     Lang::Zh => format!("{done}/{VERIFIABLE_CHECKLIST_TOTAL} 已完成").into(),
                     Lang::En => format!("{done}/{VERIFIABLE_CHECKLIST_TOTAL} ready").into(),
                 }
             })
-            .text_size(px(TEXT_XS))
             .tabular_nums()
             .font_weight(FontWeight::MEDIUM)
             .text_color(fg_muted()),
         );
 
-    let card = ui_card()
-        .gap_2()
-        .px_3p5()
-        .border_color(border_strong())
-        .child(checklist_step_row(
-            props,
-            steps,
-            0,
-            ChecklistStepId::ProxyListening,
-        ))
-        .child(ui_divider().bg(border_subtle()))
-        .child(checklist_step_row(
-            props,
-            steps,
-            1,
-            ChecklistStepId::RootCaTrusted,
-        ))
-        .child(ui_divider().bg(border_subtle()))
-        .child(checklist_step_row(
-            props,
-            steps,
-            2,
-            ChecklistStepId::FirstHttp,
-        ))
-        .child(ui_divider().bg(border_subtle()))
-        .child(checklist_step_row(
-            props,
-            steps,
-            3,
-            ChecklistStepId::FirstHttps,
-        ));
+    let step_ids = [
+        ChecklistStepId::ProxyListening,
+        ChecklistStepId::RootCaTrusted,
+        ChecklistStepId::FirstHttp,
+        ChecklistStepId::FirstHttps,
+    ];
+    let mut card = ui_card().gap_2().px_3p5().border_color(border_strong());
+    for (index, step_id) in step_ids.into_iter().enumerate() {
+        if index > 0 {
+            card = card.child(ui_divider().bg(border_subtle()));
+        }
+        card = card.child(checklist_step_row(props, steps, index, step_id));
+    }
 
-    view().w_full().flex_col().gap_2().child(header).child(card)
+    ui_col().w_full().gap_2().child(header).child(card)
 }
 
 fn checklist_step_row(
@@ -441,10 +417,9 @@ fn checklist_step_row(
     index: usize,
     step_id: ChecklistStepId,
 ) -> impl IntoElement {
-    let content = view()
+    let content = ui_col()
         .flex_1()
         .min_w(px(0.0))
-        .flex_col()
         .gap_0p5()
         .child(
             text(move || -> SharedString { steps.with(|s| s[index].title.clone().into()) })
@@ -453,16 +428,11 @@ fn checklist_step_row(
                 .text_color(fg_primary()),
         )
         .child(
-            text(move || -> SharedString { steps.with(|s| s[index].hint.clone().into()) })
-                .text_size(px(TEXT_XS))
+            ui_xs(move || -> SharedString { steps.with(|s| s[index].hint.clone().into()) })
                 .text_color(move || {
                     let action_req = step_id == ChecklistStepId::FirstHttps
                         && steps.with(|s| s[index].status) == StepStatus::ActionRequired;
-                    if action_req {
-                        status_warn_fg()
-                    } else {
-                        fg_muted()
-                    }
+                    ui_pick(action_req, status_warn_fg(), fg_muted())
                 }),
         );
 
@@ -516,8 +486,7 @@ fn checklist_step_badge(
                 Some((glyph, fg)) => {
                     glyph_px(11.0, move || glyph, move || color(fg)).into_element()
                 }
-                None => mono(num_label)
-                    .text_size(px(TEXT_XS))
+                None => ui_mono_xs(num_label)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg_muted())
                     .into_element(),
@@ -575,12 +544,10 @@ fn step_ca_actions(props: &OnboardingProps) -> impl IntoElement {
     let langs = ui_langs();
     let untrusted = move || ca_ui.status.get() != ca::CaStatus::Trusted;
 
-    view()
+    ui_row()
         .w_full()
         .pt_1()
-        .flex_row()
         .flex_wrap()
-        .items_center()
         .gap_1p5()
         .child(when(
             move || untrusted() && ca_ui.detected_external.with(|items| !items.is_empty()),
@@ -631,12 +598,10 @@ fn step_ca_actions(props: &OnboardingProps) -> impl IntoElement {
 
 #[cfg(target_arch = "wasm32")]
 fn step_ca_actions(props: &OnboardingProps) -> impl IntoElement {
-    view()
+    ui_row()
         .w_full()
         .pt_1()
-        .flex_row()
         .flex_wrap()
-        .items_center()
         .gap_1p5()
         .child(mobile_qr_chip(props))
 }

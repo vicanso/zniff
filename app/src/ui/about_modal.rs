@@ -109,11 +109,11 @@ fn renderer_label() -> &'static str {
 fn system_info_rows(lang: Lang) -> Vec<(&'static str, String)> {
     let win = window();
     let ratio = pixel_ratio();
-    let theme = if dark() {
-        t(lang, "深色（Dark）", "Dark")
-    } else {
-        t(lang, "浅色（Light）", "Light")
-    };
+    let theme = ui_pick(
+        dark(),
+        t(lang, "深色（Dark）", "Dark"),
+        t(lang, "浅色（Light）", "Light"),
+    );
     let (os_major, os_minor) = os_version();
     let os_line = if os_major > 0 {
         format!("{} {os_major}.{os_minor}", platform_name())
@@ -315,10 +315,8 @@ pub(crate) fn update_banner_visuals(
 }
 
 fn about_hero_section() -> View {
-    view()
+    ui_row()
         .w_full()
-        .flex_row()
-        .items_center()
         .gap_3p5()
         .child(
             view()
@@ -338,13 +336,11 @@ fn about_hero_section() -> View {
                 ),
         )
         .child(
-            view()
+            ui_col()
                 .flex_1()
                 .gap_1()
                 .child(
-                    view()
-                        .flex_row()
-                        .items_center()
+                    ui_row()
                         .gap_2()
                         .child(
                             text("zniff")
@@ -417,7 +413,7 @@ fn about_update_banner(
         move || {
             let controls_up = controls.clone();
             let visuals = move || update_banner_visuals(&update_state.get());
-            view()
+            ui_row()
                 .w_full()
                 .px_3()
                 .py_2()
@@ -428,8 +424,6 @@ fn about_update_banner(
                 .transition_colors()
                 .duration(MOTION_INSTANT_MS)
                 .ease_out()
-                .flex_row()
-                .items_center()
                 .gap_2()
                 .child(glyph_px(
                     14.0,
@@ -503,11 +497,7 @@ fn start_gpu_probe_polling(about_open: Signal<bool>, gpu_label: Signal<String>) 
 
 fn about_system_card(lang: Lang, gpu_label: Signal<String>, controls_copy: Arc<Controls>) -> View {
     let langs = ui_langs();
-    let sys_header = view()
-        .w_full()
-        .flex_row()
-        .items_center()
-        .justify_between()
+    let sys_header = ui_row_between()
         .child(ui_group_label(tr("系统与运行环境", "System & Runtime")))
         .child(
             ui_button(ButtonVariant::Outline, ControlSize::Xs)
@@ -525,7 +515,7 @@ fn about_system_card(lang: Lang, gpu_label: Signal<String>, controls_copy: Arc<C
     let rows_list =
         system_info_rows(lang)
             .into_iter()
-            .fold(view().w_full().gap_1(), |col, (key, val)| {
+            .fold(ui_col().w_full().gap_1(), |col, (key, val)| {
                 let is_gpu = key == "GPU";
                 col.child(
                     view()
@@ -533,20 +523,10 @@ fn about_system_card(lang: Lang, gpu_label: Signal<String>, controls_copy: Arc<C
                         .flex_row()
                         .items_baseline()
                         .gap_2()
-                        .child(
-                            text(key)
-                                .w(px(76.0))
-                                .flex_shrink_0()
-                                .text_size(px(TEXT_XS))
-                                .text_color(fg_muted()),
-                        )
+                        .child(ui_muted_xs(key).w(px(76.0)).flex_shrink_0())
                         .child(ui_selectable_text(
                             mono(move || {
-                                if is_gpu {
-                                    SharedString::from(gpu_label.get())
-                                } else {
-                                    SharedString::from(val.clone())
-                                }
+                                SharedString::from(ui_pick(is_gpu, gpu_label.get(), val.clone()))
                             })
                             .flex_1()
                             .text_size(px(TEXT_XS))
@@ -570,7 +550,7 @@ fn about_modal_footer(
     let (langs, controls_check) = (ui_langs(), controls_footer.clone());
     #[cfg(target_arch = "wasm32")]
     let _ = (update_state, controls_footer);
-    let actions = view().flex_row().items_center().gap_2();
+    let actions = ui_row().gap_2();
     #[cfg(not(target_arch = "wasm32"))]
     let actions = actions.child(
         ui_button(ButtonVariant::Outline, ControlSize::Sm)
@@ -582,25 +562,20 @@ fn about_modal_footer(
             .child(
                 control_text(move || -> SharedString {
                     let lang = ui_lang(langs);
-                    if matches!(update_state.get().phase, UpdatePhase::Checking) {
-                        t(lang, "检查中…", "Checking…").into()
-                    } else {
-                        t(lang, "检查更新", "Check for Updates").into()
-                    }
+                    let checking = matches!(update_state.get().phase, UpdatePhase::Checking);
+                    t(
+                        lang,
+                        ui_pick(checking, "检查中…", "检查更新"),
+                        ui_pick(checking, "Checking…", "Check for Updates"),
+                    )
+                    .into()
                 })
                 .text_color(fg_primary()),
             ),
     );
-    let actions = actions.child(
-        ui_button(ButtonVariant::Secondary, ControlSize::Sm)
-            .px_3p5()
-            .border_color(accent_blue_border())
-            .bg(accent_blue_soft())
-            .hover(|s| s.bg(accent_blue_soft_hover()))
-            .accessibility_label(tr_opt("关闭", "Close"))
-            .on_press(move || profiles.about_open.set(false))
-            .child(control_text(tr("关闭", "Close")).text_color(accent_blue_text())),
-    );
+    let actions = actions.child(ui_modal_close_action("关闭", "Close", move || {
+        profiles.about_open.set(false)
+    }));
     ui_modal_footer(None, actions).py_3().into_element()
 }
 
@@ -651,11 +626,10 @@ pub(crate) fn about_modal(
     .footer(move || about_modal_footer(profiles, update_state, &controls_footer))
     .render(move || {
         let langs = ui_langs();
-        let body = view()
+        let body = ui_col()
             .w_full()
             .p_4()
             .gap_3p5()
-            .flex_col()
             .child(about_hero_section())
             .child(about_links_row(&controls_body))
             .child(about_system_card(
@@ -663,11 +637,7 @@ pub(crate) fn about_modal(
                 gpu_label,
                 controls_body.clone(),
             ))
-            .child(
-                text(copyright_notice(BUILD_YEAR))
-                    .text_size(px(TEXT_XS))
-                    .text_color(fg_muted()),
-            );
+            .child(ui_muted_xs(copyright_notice(BUILD_YEAR)));
         #[cfg(not(target_arch = "wasm32"))]
         let body = body.child(about_update_banner(
             profiles,

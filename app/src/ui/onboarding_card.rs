@@ -36,10 +36,9 @@ pub(crate) fn onboarding_grid_cols(pane_width: f32) -> u16 {
 
 /// Frameless empty-state onboarding view rendered directly on the detail canvas.
 pub(crate) fn onboarding_card(props: OnboardingProps, pane_width: Signal<f32>) -> impl IntoElement {
-    let root = view()
+    let root = ui_col()
         .w_full()
         .max_w(px(580.0))
-        .flex_col()
         .gap_5()
         .child(onboarding_header(&props))
         .child(onboarding_checklist(&props));
@@ -55,16 +54,13 @@ pub(crate) fn onboarding_card(props: OnboardingProps, pane_width: Signal<f32>) -
 
 fn onboarding_header(props: &OnboardingProps) -> impl IntoElement {
     let (running, listen) = (props.running, props.listen);
-    view()
+    ui_col()
         .w_full()
-        .flex_col()
         .gap_1()
         .child(
-            view()
+            ui_row()
                 .w_full()
-                .flex_row()
                 .flex_wrap()
-                .items_center()
                 .justify_between()
                 .gap_2()
                 .child(
@@ -76,28 +72,17 @@ fn onboarding_header(props: &OnboardingProps) -> impl IntoElement {
                 .child(when(
                     move || running.get() && !listen.with(String::is_empty),
                     move || {
-                        view()
-                            .flex_row()
-                            .items_center()
+                        ui_row()
                             .gap_1p5()
+                            .child(ui_status_dot(status_ok_fg).style_with(|s| {
+                                if reduce_motion() {
+                                    s
+                                } else {
+                                    s.animation(ui_pulse_animation(MOTION_PULSE_MS))
+                                }
+                            }))
                             .child(
-                                view()
-                                    .w(px(6.0))
-                                    .h(px(6.0))
-                                    .rounded_full()
-                                    .bg(status_ok_fg())
-                                    .style_with(|s| {
-                                        if reduce_motion() {
-                                            s
-                                        } else {
-                                            s.animation(ui_pulse_animation(MOTION_PULSE_MS))
-                                        }
-                                    }),
-                            )
-                            .child(
-                                mono(move || SharedString::from(listen.get()))
-                                    .number_of_lines(1)
-                                    .text_size(px(TEXT_XS))
+                                ui_mono_xs(move || SharedString::from(listen.get()))
                                     .text_color(fg_muted()),
                             )
                     },
@@ -221,9 +206,8 @@ pub(crate) fn load_sample_traffic(controls: &Controls, lang: Lang) -> usize {
 }
 
 fn capture_section_wrapper(title_zh: &'static str, title_en: &'static str, grid: View) -> View {
-    view()
+    ui_col()
         .w_full()
-        .flex_col()
         .gap_2()
         .child(section_title(tr(title_zh, title_en)))
         .child(grid)
@@ -237,22 +221,12 @@ fn onboarding_grid(pane_width: Signal<f32>) -> View {
         .gap_2p5()
 }
 
-fn onboarding_secondary_section(
-    props: &OnboardingProps,
-    pane_width: Signal<f32>,
-) -> impl IntoElement {
-    let (compose, selected, sample_ctrl, langs) = (
-        props.compose,
-        props.selected,
-        props.controls.clone(),
-        ui_langs(),
-    );
+fn onboarding_import_tile(props: &OnboardingProps) -> impl IntoElement {
     #[cfg(not(target_arch = "wasm32"))]
     let (import_ctrl, import_profiles) = (props.controls.clone(), props.profiles);
     #[cfg(target_arch = "wasm32")]
     let web_profiles = props.profiles;
     let _ = props.profiles;
-
     let import_sub = if cfg!(target_arch = "wasm32") {
         tr(
             "Whistle / Charles XML / TOML",
@@ -264,6 +238,34 @@ fn onboarding_secondary_section(
             "Whistle / Charles / HAR / TOML",
         )
     };
+    onboarding_tile(
+        false,
+        Glyph::Download,
+        tr("导入规则 / 会话", "Import Rules / Sessions"),
+        import_sub,
+        || false,
+        move || {
+            #[cfg(not(target_arch = "wasm32"))]
+            prompt_import_migration(import_ctrl.clone(), import_profiles);
+            #[cfg(target_arch = "wasm32")]
+            {
+                web_profiles.import_open.set(true);
+                web_profiles.preset_panel_open.set(true);
+            }
+        },
+    )
+}
+
+fn onboarding_secondary_section(
+    props: &OnboardingProps,
+    pane_width: Signal<f32>,
+) -> impl IntoElement {
+    let (compose, selected, sample_ctrl, langs) = (
+        props.compose,
+        props.selected,
+        props.controls.clone(),
+        ui_langs(),
+    );
 
     let workflow_grid = onboarding_grid(pane_width)
         .child(onboarding_tile(
@@ -277,22 +279,7 @@ fn onboarding_secondary_section(
             || false,
             move || begin_new_request(compose, selected),
         ))
-        .child(onboarding_tile(
-            false,
-            Glyph::Download,
-            tr("导入规则 / 会话", "Import Rules / Sessions"),
-            import_sub,
-            || false,
-            move || {
-                #[cfg(not(target_arch = "wasm32"))]
-                prompt_import_migration(import_ctrl.clone(), import_profiles);
-                #[cfg(target_arch = "wasm32")]
-                {
-                    web_profiles.import_open.set(true);
-                    web_profiles.preset_panel_open.set(true);
-                }
-            },
-        ));
+        .child(onboarding_import_tile(props));
 
     let sample_tile = onboarding_tile(
         false,
@@ -308,7 +295,7 @@ fn onboarding_secondary_section(
         },
     );
 
-    let section = view().w_full().flex_col().gap_2p5().child(
+    let section = ui_col().w_full().gap_2p5().child(
         capture_section_wrapper("调试与更多", "Tools & More", workflow_grid).child(sample_tile),
     );
 
@@ -355,8 +342,7 @@ pub(crate) fn onboarding_more_connection_disclosure(props: &OnboardingProps) -> 
                     || color(fg_muted()),
                 ))
                 .child(
-                    text(tr("更多连接方式", "More connection options"))
-                        .text_size(px(TEXT_XS))
+                    ui_xs(tr("更多连接方式", "More connection options"))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(fg_muted()),
                 ),
@@ -370,21 +356,19 @@ fn onboarding_utility_strip(props: OnboardingProps) -> impl IntoElement {
     let env_ctrl = props.controls.clone();
     let langs = ui_langs();
 
-    let strip = view()
+    let strip = ui_row()
         .w_full()
-        .flex_row()
         .flex_wrap()
-        .items_center()
         .gap_2()
         .child(onboarding_utility_chip(
             Glyph::Shield,
             move || -> SharedString {
                 let lang = ui_lang(langs);
-                let st = if sys_proxy_on.get() {
-                    t(lang, "开", "On")
-                } else {
-                    t(lang, "关", "Off")
-                };
+                let st = ui_pick(
+                    sys_proxy_on.get(),
+                    t(lang, "开", "On"),
+                    t(lang, "关", "Off"),
+                );
                 format!("{} · {st}", t(lang, "系统代理", "System Proxy")).into()
             },
             move || sys_proxy_on.get(),
@@ -532,10 +516,9 @@ fn onboarding_card_labels(
     subtitle: impl IntoReactive<SharedString>,
     active: impl Fn() -> bool + 'static,
 ) -> impl IntoElement {
-    view()
+    ui_col()
         .flex_1()
         .min_w(px(0.0))
-        .flex_col()
         .gap_0p5()
         .child(
             text(title)
@@ -543,20 +526,12 @@ fn onboarding_card_labels(
                 .text_overflow(EllipsizeMode::Tail)
                 .text_size(px(TEXT_MD))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(move || {
-                    if active() {
-                        accent_blue_text()
-                    } else {
-                        fg_primary()
-                    }
-                }),
+                .text_color(move || ui_pick(active(), accent_blue_text(), fg_primary())),
         )
         .child(
-            text(subtitle)
+            ui_muted_xs(subtitle)
                 .number_of_lines(1)
-                .text_overflow(EllipsizeMode::Tail)
-                .text_size(px(TEXT_XS))
-                .text_color(fg_muted()),
+                .text_overflow(EllipsizeMode::Tail),
         )
 }
 
@@ -575,26 +550,14 @@ fn onboarding_utility_chip(
         .child(glyph_px(
             12.0,
             move || icon,
-            move || {
-                color(if active() {
-                    accent_blue_text()
-                } else {
-                    fg_muted()
-                })
-            },
+            move || color(ui_pick(active(), accent_blue_text(), fg_muted())),
         ))
         .child(
             text(label)
                 .number_of_lines(1)
                 .text_size(px(TEXT_SM))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(move || {
-                    if active() {
-                        accent_blue_text()
-                    } else {
-                        fg_secondary()
-                    }
-                }),
+                .text_color(move || ui_pick(active(), accent_blue_text(), fg_secondary())),
         )
 }
 
@@ -615,5 +578,5 @@ fn onboarding_footer_hint() -> impl IntoElement {
         .pt_3()
         .border_t_1()
         .border_t_color(border_subtle())
-        .child(text(tip).text_size(px(TEXT_XS)).text_color(fg_muted()))
+        .child(ui_muted_xs(tip))
 }

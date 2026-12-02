@@ -81,13 +81,7 @@ pub(crate) fn footer_config_error_button(
         move || {
             view()
                 .flex_shrink_0()
-                .tooltip(
-                    tooltip().child(ui_tooltip_surface(
-                        text(move || config_broken.get().unwrap_or_default())
-                            .text_size(px(TEXT_SM))
-                            .text_color(fg_primary()),
-                    )),
-                )
+                .tooltip(ui_tooltip(move || config_broken.get().unwrap_or_default()))
                 .child(
                     ui_button(ButtonVariant::Outline, ControlSize::Xs)
                         .rounded(px(RADIUS_SM))
@@ -114,62 +108,46 @@ fn footer_listen_status(
     config_broken: Signal<Option<String>>,
     config_broken_dismissed: Signal<bool>,
 ) -> impl IntoElement {
-    view()
+    ui_row()
         .flex_1()
-        .flex_row()
-        .items_center()
         .gap_2()
         .min_w(px(0.0))
         .overflow_hidden()
         .child(
-            ui_status_dot(move || {
-                if running.get() {
-                    status_ok_fg()
-                } else {
-                    fg_muted()
-                }
-            })
-            .flex_shrink_0()
-            .style_with(move |s| {
-                if running.get() && !reduce_motion() {
-                    s.animation(ui_pulse_animation(MOTION_PULSE_MS))
-                } else {
-                    s
-                }
-            }),
+            ui_status_dot(move || ui_pick(running.get(), status_ok_fg(), fg_muted()))
+                .flex_shrink_0()
+                .style_with(move |s| {
+                    if running.get() && !reduce_motion() {
+                        s.animation(ui_pulse_animation(MOTION_PULSE_MS))
+                    } else {
+                        s
+                    }
+                }),
         )
         .child(
             when(
                 move || listen.get().is_empty(),
                 move || {
-                    text(tr("监听尚未开始", "Not listening"))
+                    ui_muted_xs(tr("监听尚未开始", "Not listening"))
                         .number_of_lines(1)
                         .text_overflow(EllipsizeMode::Tail)
-                        .text_size(px(TEXT_XS))
-                        .text_color(fg_muted())
                 },
             )
             .otherwise(move || {
-                view()
-                    .flex_row()
-                    .items_center()
+                ui_row()
                     .gap_1p5()
                     .min_w(px(0.0))
                     .overflow_hidden()
                     .child(
-                        text(tr("监听", "Listening"))
+                        ui_muted_xs(tr("监听", "Listening"))
                             .flex_shrink_0()
-                            .number_of_lines(1)
-                            .text_size(px(TEXT_XS))
-                            .text_color(fg_muted()),
+                            .number_of_lines(1),
                     )
                     .child(
-                        mono(move || listen.get())
+                        ui_mono_xs(move || listen.get())
                             .min_w(px(0.0))
                             .tabular_nums()
-                            .number_of_lines(1)
                             .text_overflow(EllipsizeMode::Tail)
-                            .text_size(px(TEXT_XS))
                             .text_color(fg_muted()),
                     )
             }),
@@ -181,35 +159,23 @@ fn footer_listen_status(
 }
 
 fn footer_mem_stats(memory: Signal<String>, dropped: Signal<u64>) -> impl IntoElement {
-    view()
+    ui_row()
         .flex_shrink_0()
-        .flex_row()
-        .items_center()
         .gap_1()
         .tooltip(label_tip(
             "当前会话占用的估计内存；超过上限时优先淘汰未星标旧流量",
             "Estimated session memory footprint; oldest unstarred flows evict first at the cap",
         ))
+        .child(ui_muted_xs(tr("内存", "Mem")))
         .child(
-            text(tr("内存", "Mem"))
-                .text_size(px(TEXT_XS))
-                .text_color(fg_muted()),
-        )
-        .child(
-            mono(move || memory.get())
+            ui_mono_xs(move || memory.get())
                 .tabular_nums()
-                .text_size(px(TEXT_XS))
                 .text_color(fg_muted()),
         )
+        .child(ui_muted_xs(tr("· 已丢弃", "· dropped")))
         .child(
-            text(tr("· 已丢弃", "· dropped"))
-                .text_size(px(TEXT_XS))
-                .text_color(fg_muted()),
-        )
-        .child(
-            mono(move || present::format_thousands(dropped.get()))
+            ui_mono_xs(move || present::format_thousands(dropped.get()))
                 .tabular_nums()
-                .text_size(px(TEXT_XS))
                 .text_color(fg_muted()),
         )
 }
@@ -235,13 +201,11 @@ pub(crate) fn footer(
 ) -> impl IntoElement {
     let (port_controls, lan_controls, qr_controls) = (controls.clone(), controls.clone(), controls);
     let qr_open = connect_hub.qr_open;
-    view()
+    ui_row()
         .h(px(32.0))
         .pl(px(LIST_INSET))
         .pr_3()
         .gap_3()
-        .flex_row()
-        .items_center()
         .bg(bg_chrome())
         .border_t_1()
         .border_t_color(border_strong())
@@ -269,9 +233,7 @@ pub(crate) fn footer(
         .child(when(
             move || !running.get(),
             move || {
-                view()
-                    .flex_row()
-                    .items_center()
+                ui_row()
                     .gap_3()
                     .child(port_field(port_text, port_controls.clone()))
                     .child(lan_toggle(listen_all, lan_controls.clone()))
@@ -312,10 +274,10 @@ pub(crate) fn qr_trigger(
     let langs = ui_langs();
     ui_footer_trigger_pill(is_tinted)
         .child(ui_status_dot(move || {
-            if has_lan() { accent_blue() } else { fg_muted() }
+            ui_pick(has_lan(), accent_blue(), fg_muted())
         }))
         .child(
-            text(move || -> SharedString {
+            ui_xs(move || -> SharedString {
                 let label = t(ui_lang(langs), "扫码", "Scan");
                 if has_lan() {
                     format!("{label} {}", choice.get()).into()
@@ -325,14 +287,45 @@ pub(crate) fn qr_trigger(
             })
             .tabular_nums()
             .number_of_lines(1)
-            .text_size(px(TEXT_XS))
-            .text_color(move || {
-                if is_tinted() {
-                    accent_blue_text()
-                } else {
-                    fg_secondary()
-                }
-            }),
+            .text_color(move || ui_pick(is_tinted(), accent_blue_text(), fg_secondary())),
+        )
+}
+
+fn qr_panel_lan_body(
+    listen: Signal<String>,
+    lan_url: Signal<String>,
+    lan_choice: Signal<String>,
+    lan_addrs: Signal<Vec<LanAddr>>,
+    qr_path: Signal<String>,
+) -> impl IntoElement {
+    view()
+        .w_full()
+        .gap_2()
+        .items_center()
+        .child(
+            ui_card()
+                .p_2()
+                .rounded(px(RADIUS_MD))
+                .border_color(border_strong())
+                .bg(bg_code())
+                .child(ui_selectable_text(
+                    mono(move || lan_url.get())
+                        .number_of_lines(1)
+                        .text_overflow(EllipsizeMode::Middle)
+                        .text_size(px(TEXT_SM))
+                        .text_color(fg_primary()),
+                )),
+        )
+        .child(
+            ui_row()
+                .w_full()
+                .flex_wrap()
+                .items_stretch()
+                .gap_3()
+                .child(qr_code_side(
+                    listen, lan_url, lan_choice, lan_addrs, qr_path,
+                ))
+                .child(qr_phone_steps()),
         )
 }
 
@@ -349,11 +342,7 @@ pub(crate) fn qr_panel(
         .w(move || {
             px((window().width.0 - 20.0).clamp(
                 280.0,
-                if is_listening_lan(&listen.get()) {
-                    612.0
-                } else {
-                    380.0
-                },
+                ui_pick(is_listening_lan(&listen.get()), 612.0, 380.0),
             ))
         })
         .max_h(move || px((window().height.0 - 50.0).max(200.0)))
@@ -380,36 +369,7 @@ pub(crate) fn qr_panel(
                                 move || qr_local_only_notice(listen, listen_all, controls.clone()),
                             )
                             .otherwise(move || {
-                                view()
-                                    .w_full()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(
-                                        ui_card()
-                                            .p_2()
-                                            .rounded(px(RADIUS_MD))
-                                            .border_color(border_strong())
-                                            .bg(bg_code())
-                                            .child(ui_selectable_text(
-                                                mono(move || lan_url.get())
-                                                    .number_of_lines(1)
-                                                    .text_overflow(EllipsizeMode::Middle)
-                                                    .text_size(px(TEXT_SM))
-                                                    .text_color(fg_primary()),
-                                            )),
-                                    )
-                                    .child(
-                                        view()
-                                            .w_full()
-                                            .flex_row()
-                                            .flex_wrap()
-                                            .items_stretch()
-                                            .gap_3()
-                                            .child(qr_code_side(
-                                                listen, lan_url, lan_choice, lan_addrs, qr_path,
-                                            ))
-                                            .child(qr_phone_steps()),
-                                    )
+                                qr_panel_lan_body(listen, lan_url, lan_choice, lan_addrs, qr_path)
                             }),
                         ),
                 ),
@@ -432,9 +392,7 @@ pub(crate) fn qr_local_only_notice(
                     .w_full()
                     .gap_1p5()
                     .child(
-                        view()
-                            .flex_row()
-                            .items_center()
+                        ui_row()
                             .gap_1p5()
                             .child(glyph_px(ControlSize::Sm.icon_size(), || Glyph::Alert, || color(status_warn_fg())))
                             .child(
@@ -642,21 +600,9 @@ pub(crate) fn lan_choice_row(
     .px_2()
     .py_0()
     .justify_start()
-    .border_color(move || {
-        if picked() {
-            accent_blue_border()
-        } else {
-            border_control()
-        }
-    })
-    .bg(move || {
-        if picked() {
-            accent_blue_soft()
-        } else {
-            bg_control()
-        }
-    })
-    .child(ui_status_dot(move || if picked() { accent_blue() } else { fg_muted() }).flex_shrink_0())
+    .border_color(move || ui_pick(picked(), accent_blue_border(), border_control()))
+    .bg(move || ui_pick(picked(), accent_blue_soft(), bg_control()))
+    .child(ui_status_dot(move || ui_pick(picked(), accent_blue(), fg_muted())).flex_shrink_0())
     .child(
         mono(move || -> SharedString {
             let item = addr.get();
@@ -679,44 +625,31 @@ fn port_field_tooltip(
     port_invalid: impl Fn() -> bool + Copy + 'static,
 ) -> nsh_base::TooltipElement {
     let langs = ui_langs();
-    tooltip().child(ui_tooltip_surface(
-        text(move || -> SharedString {
-            let lang = ui_lang(langs);
-            if port_invalid() {
-                t(
-                    lang,
-                    "端口无效：请输入 1–65535 之间的数字（当前沿用旧端口）",
-                    "Invalid port: enter 1–65535 (previous port remains active)",
-                )
-            } else {
-                t(lang, "监听端口（1–65535）", "Listen port (1–65535)")
-            }
-            .into()
-        })
-        .text_size(px(TEXT_SM))
-        .text_color(fg_primary()),
-    ))
+    ui_tooltip(move || -> SharedString {
+        let lang = ui_lang(langs);
+        if port_invalid() {
+            t(
+                lang,
+                "端口无效：请输入 1–65535 之间的数字（当前沿用旧端口）",
+                "Invalid port: enter 1–65535 (previous port remains active)",
+            )
+        } else {
+            t(lang, "监听端口（1–65535）", "Listen port (1–65535)")
+        }
+        .into()
+    })
 }
 
 pub(crate) fn port_field(port_text: Signal<String>, controls: Arc<Controls>) -> impl IntoElement {
     let dismiss = popover_dismiss_context();
     let port_invalid = move || !present::is_valid_port_input(&port_text.get());
-    view()
-        .flex_row()
-        .items_center()
+    ui_row()
         .gap_1p5()
         .flex_shrink_0()
         .tooltip(port_field_tooltip(port_invalid))
         .child(
-            text(tr("端口", "Port"))
-                .text_size(px(TEXT_XS))
-                .text_color(move || {
-                    if port_invalid() {
-                        status_err_fg()
-                    } else {
-                        fg_muted()
-                    }
-                }),
+            ui_xs(tr("端口", "Port"))
+                .text_color(move || ui_pick(port_invalid(), status_err_fg(), fg_muted())),
         )
         .child(
             ui_validated_input(
@@ -747,13 +680,7 @@ pub(crate) fn port_field(port_text: Signal<String>, controls: Arc<Controls>) -> 
             .rounded(px(RADIUS_SM))
             .text_size(px(TEXT_XS))
             .focus(move |s| {
-                s.border_color(move || {
-                    if port_invalid() {
-                        status_err_fg()
-                    } else {
-                        accent_blue()
-                    }
-                })
+                s.border_color(move || ui_pick(port_invalid(), status_err_fg(), accent_blue()))
             })
             .on_focus(move || {
                 if let Some(d) = dismiss {

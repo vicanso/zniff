@@ -127,6 +127,23 @@ fn spawn_bundled_font_loader(font: MonoFont) {
     }
 }
 
+fn effective_system_mono(
+    preset: config::FontPreset,
+    mono_override: &str,
+    legacy_system: bool,
+) -> bool {
+    if mono_override.eq_ignore_ascii_case(MONO_SENTINEL_SYSTEM) {
+        true
+    } else if mono_override.eq_ignore_ascii_case(MONO_SENTINEL_BUNDLED) {
+        false
+    } else if mono_override.is_empty() {
+        preset == config::FontPreset::System
+            || (preset == config::FontPreset::Default && legacy_system)
+    } else {
+        false
+    }
+}
+
 /// Registers the bundled faces and keeps theme `font-sans` and `font-mono`
 /// synchronized with user preferences. Called once from `App`.
 pub(crate) fn provide_font_prefs(
@@ -137,15 +154,7 @@ pub(crate) fn provide_font_prefs(
 ) -> MonoFont {
     let ui_font = config::sanitize_font_family(&ui_font);
     let mono_font = config::sanitize_font_family(&mono_font);
-    let effective_system = if mono_font.eq_ignore_ascii_case(MONO_SENTINEL_SYSTEM) {
-        true
-    } else if mono_font.eq_ignore_ascii_case(MONO_SENTINEL_BUNDLED) {
-        false
-    } else if mono_font.is_empty() {
-        preset == config::FontPreset::System || (preset == config::FontPreset::Default && system)
-    } else {
-        false
-    };
+    let effective_system = effective_system_mono(preset, &mono_font, system);
     let font = MonoFont {
         preset: signal(preset),
         ui_font: signal(ui_font),
@@ -390,6 +399,39 @@ pub(crate) fn resolve_ui_family(
     Some(SharedString::from(preset_stack))
 }
 
+fn with_mono_lang_fallback(base: &str, lang: Lang) -> String {
+    match lang {
+        Lang::Zh => format!("{base}, {}", cjk_mono_fallback()),
+        Lang::En => format!("{base}, monospace"),
+    }
+}
+
+fn resolve_mono_override(
+    cleaned: &str,
+    bundled: Option<SharedString>,
+    lang: Lang,
+) -> Option<SharedString> {
+    if cleaned.eq_ignore_ascii_case(MONO_SENTINEL_BUNDLED)
+        || cleaned.eq_ignore_ascii_case("jetbrains mono")
+        || cleaned.eq_ignore_ascii_case("jetbrains mono nl")
+    {
+        return mono_family_for_lang(false, bundled, lang);
+    }
+    if cleaned.eq_ignore_ascii_case(MONO_SENTINEL_SYSTEM) {
+        return mono_family_for_lang(true, None, lang);
+    }
+    if cleaned.contains(',') {
+        return Some(SharedString::from(replace_bundled_token(
+            cleaned,
+            bundled.as_deref(),
+        )));
+    }
+    if is_generic_font_keyword(cleaned) {
+        return Some(SharedString::from(cleaned.to_string()));
+    }
+    Some(SharedString::from(with_mono_lang_fallback(cleaned, lang)))
+}
+
 /// Resolves the active `font-mono` value from font set, legacy flag, override, and bundled status.
 pub(crate) fn resolve_mono_family(
     preset: config::FontPreset,
@@ -399,67 +441,32 @@ pub(crate) fn resolve_mono_family(
     lang: Lang,
 ) -> Option<SharedString> {
     let cleaned = config::sanitize_font_family(mono_override);
-    let bundled_ref = bundled.as_deref();
     if !cleaned.is_empty() {
-        if cleaned.eq_ignore_ascii_case(MONO_SENTINEL_BUNDLED) {
-            return mono_family_for_lang(false, bundled, lang);
-        }
-        if cleaned.eq_ignore_ascii_case(MONO_SENTINEL_SYSTEM) {
-            return mono_family_for_lang(true, None, lang);
-        }
-        if cleaned.contains(',') {
-            return Some(SharedString::from(replace_bundled_token(
-                &cleaned,
-                bundled_ref,
-            )));
-        }
-        if is_generic_font_keyword(&cleaned) {
-            return Some(SharedString::from(cleaned));
-        }
-        if cleaned.eq_ignore_ascii_case("jetbrains mono")
-            || cleaned.eq_ignore_ascii_case("jetbrains mono nl")
-        {
-            return mono_family_for_lang(false, bundled, lang);
-        }
-        let stack = match lang {
-            Lang::Zh => format!("{cleaned}, {}", cjk_mono_fallback()),
-            Lang::En => format!("{cleaned}, monospace"),
-        };
-        return Some(SharedString::from(stack));
+        return resolve_mono_override(&cleaned, bundled, lang);
     }
-
+    let bundled_ref = bundled.as_deref();
     match preset {
         config::FontPreset::Default => mono_family_for_lang(system, bundled, lang),
         config::FontPreset::System => mono_family_for_lang(true, None, lang),
         config::FontPreset::ModernSans => mono_family_for_lang(false, bundled, lang),
         config::FontPreset::Developer => {
-            let base = "Fira Code, JetBrains Mono NL, SF Mono, Cascadia Mono, Menlo, Consolas";
-            let stack = match lang {
-                Lang::Zh => format!("{base}, {}", cjk_mono_fallback()),
-                Lang::En => format!("{base}, monospace"),
-            };
+            let stack = with_mono_lang_fallback(
+                "Fira Code, JetBrains Mono NL, SF Mono, Cascadia Mono, Menlo, Consolas",
+                lang,
+            );
             Some(SharedString::from(replace_bundled_token(
                 &stack,
                 bundled_ref,
             )))
         }
-        config::FontPreset::CjkReading => {
-            let stack = "Sarasa Mono SC, JetBrains Mono NL, PingFang SC, Noto Sans Mono CJK SC, Menlo, Consolas, monospace";
-            Some(SharedString::from(replace_bundled_token(
-                stack,
-                bundled_ref,
-            )))
-        }
-        config::FontPreset::Classic => {
-            let stack = match lang {
-                Lang::Zh => format!(
-                    "Menlo, Monaco, Consolas, DejaVu Sans Mono, {}",
-                    cjk_mono_fallback()
-                ),
-                Lang::En => "Menlo, Monaco, Consolas, DejaVu Sans Mono, monospace".to_string(),
-            };
-            Some(SharedString::from(stack))
-        }
+        config::FontPreset::CjkReading => Some(SharedString::from(replace_bundled_token(
+            "Sarasa Mono SC, JetBrains Mono NL, PingFang SC, Noto Sans Mono CJK SC, Menlo, Consolas, monospace",
+            bundled_ref,
+        ))),
+        config::FontPreset::Classic => Some(SharedString::from(with_mono_lang_fallback(
+            "Menlo, Monaco, Consolas, DejaVu Sans Mono",
+            lang,
+        ))),
     }
 }
 
@@ -509,15 +516,7 @@ pub(crate) fn set_mono_font(controls: &Controls, raw: &str) {
         return;
     }
     font.mono_font.set(cleaned.clone());
-    let next_sys = if cleaned.eq_ignore_ascii_case(MONO_SENTINEL_SYSTEM) {
-        true
-    } else if cleaned.eq_ignore_ascii_case(MONO_SENTINEL_BUNDLED) {
-        false
-    } else if cleaned.is_empty() {
-        font.preset.get_untracked() == config::FontPreset::System
-    } else {
-        false
-    };
+    let next_sys = effective_system_mono(font.preset.get_untracked(), &cleaned, false);
     font.system.set(next_sys);
     save_config_or_notify(controls, PrefName::Font, move |cfg| {
         cfg.mono_font = cleaned;

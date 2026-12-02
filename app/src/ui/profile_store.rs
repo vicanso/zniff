@@ -88,21 +88,7 @@ pub(crate) fn clear_working_setup_config(config: &mut config::Config) {
     config.show_tunnel_failures = false;
 }
 
-pub(crate) fn deselect_active_profile(profiles: ProfileSignals, controls: &Controls) {
-    record_profile_history(
-        &profiles.name.get(),
-        &profiles.filter.get(),
-        &profiles.bypass.get(),
-        &profiles.rules.get(),
-        &profiles.upstream.get(),
-        profiles.rules_on.get(),
-        profiles.breaks_on.get(),
-        profiles.show_tunnels.get(),
-        profiles.history,
-    );
-    profiles
-        .deselect_rev
-        .update(|rev| *rev = rev.wrapping_add(1));
+fn reset_working_profile_state(profiles: ProfileSignals, controls: &Controls) {
     profiles.name.set(String::new());
     profiles.filter.set(String::new());
     profiles.filter_enabled.set(true);
@@ -121,30 +107,33 @@ pub(crate) fn deselect_active_profile(profiles: ProfileSignals, controls: &Contr
     save_config_or_notify(controls, PrefName::Profiles, clear_working_setup_config);
 }
 
+pub(crate) fn deselect_active_profile(profiles: ProfileSignals, controls: &Controls) {
+    record_profile_history(
+        &profiles.name.get(),
+        &profiles.filter.get(),
+        &profiles.bypass.get(),
+        &profiles.rules.get(),
+        &profiles.upstream.get(),
+        profiles.rules_on.get(),
+        profiles.breaks_on.get(),
+        profiles.show_tunnels.get(),
+        profiles.history,
+    );
+    profiles
+        .deselect_rev
+        .update(|rev| *rev = rev.wrapping_add(1));
+    reset_working_profile_state(profiles, controls);
+}
+
 pub(crate) fn blank_working_setup(
     profiles: ProfileSignals,
     draft: QuickRuleDraftSignals,
     controls: &Controls,
 ) {
-    profiles.name.set(String::new());
-    profiles.filter.set(String::new());
-    profiles.filter_enabled.set(true);
-    profiles.bypass.set(String::new());
-    profiles.rules.set(String::new());
-    profiles.upstream.set(String::new());
     profiles.editing_group.set(None);
     profiles.focused_rule_line.set(None);
     clear_quick_draft(draft);
-    profiles.rules_on.set(true);
-    profiles.breaks_on.set(true);
-    profiles.show_tunnels.set(false);
-    controls.hub.set_bypass("");
-    controls.hub.set_rules("");
-    controls.hub.set_upstream("");
-    controls.hub.set_rules_enabled(true);
-    controls.hub.set_breaks_enabled(true);
-    controls.hub.set_show_tunnel_failures(false);
-    save_config_or_notify(controls, PrefName::Profiles, clear_working_setup_config);
+    reset_working_profile_state(profiles, controls);
 }
 
 #[cfg(test)]
@@ -273,6 +262,55 @@ pub(crate) fn profile_preview(profile: &config::SavedProfile) -> String {
     parts.join(" · ")
 }
 
+fn write_active_profile_to_config(config: &mut config::Config, entry: config::SavedProfile) {
+    config.active_profile = entry.name;
+    config.filter = entry.filter;
+    config.bypass_hosts = entry.bypass_hosts;
+    config.rules = entry.rules;
+    config.upstream_proxy = entry.upstream_proxy;
+    config.rules_enabled = entry.rules_enabled;
+    config.breaks_enabled = entry.breaks_enabled;
+    config.show_tunnel_failures = entry.show_tunnel_failures;
+}
+
+fn record_saved_entry_history(
+    entry: &config::SavedProfile,
+    history: Signal<Vec<config::SavedProfile>>,
+) {
+    record_profile_history(
+        &entry.name,
+        &entry.filter,
+        &entry.bypass_hosts,
+        &entry.rules,
+        &entry.upstream_proxy,
+        entry.rules_enabled,
+        entry.breaks_enabled,
+        entry.show_tunnel_failures,
+        history,
+    );
+}
+
+fn persist_saved_profile_config(
+    persisted_rules: String,
+    saved_entry: Option<config::SavedProfile>,
+    next: Vec<config::SavedProfile>,
+    changed: bool,
+) -> std::io::Result<()> {
+    if let Some(entry) = saved_entry {
+        save_config(move |config| {
+            config.saved_profiles = next;
+            write_active_profile_to_config(config, entry);
+        })
+    } else if changed {
+        save_config(move |config| {
+            config.rules = persisted_rules;
+            config.saved_profiles = next;
+        })
+    } else {
+        save_config(move |config| config.rules = persisted_rules)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn store_saved_profile(
     name: &str,
@@ -292,17 +330,7 @@ pub(crate) fn store_saved_profile(
         .into_iter()
         .find(|item| item.name.eq_ignore_ascii_case(&resolved_name))
     {
-        record_profile_history(
-            &old.name,
-            &old.filter,
-            &old.bypass_hosts,
-            &old.rules,
-            &old.upstream_proxy,
-            old.rules_enabled,
-            old.breaks_enabled,
-            old.show_tunnel_failures,
-            history,
-        );
+        record_saved_entry_history(&old, history);
     }
     record_profile_history(
         &resolved_name,
@@ -334,28 +362,7 @@ pub(crate) fn store_saved_profile(
     if changed {
         saved.set(next.clone());
     }
-    let persisted_rules = rules.to_string();
-    if let Some(entry) = saved_entry {
-        save_config(move |config| {
-            config.saved_profiles = next;
-            config.active_profile = entry.name;
-            config.filter = entry.filter;
-            config.bypass_hosts = entry.bypass_hosts;
-            config.rules = entry.rules;
-            config.upstream_proxy = entry.upstream_proxy;
-            config.rules_enabled = entry.rules_enabled;
-            config.breaks_enabled = entry.breaks_enabled;
-            config.show_tunnel_failures = entry.show_tunnel_failures;
-        })?;
-    } else if changed {
-        save_config(move |config| {
-            config.rules = persisted_rules;
-            config.saved_profiles = next;
-        })?;
-    } else {
-        save_config(move |config| config.rules = persisted_rules)?;
-    }
-    Ok(())
+    persist_saved_profile_config(rules.to_string(), saved_entry, next, changed)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -456,14 +463,7 @@ pub(crate) fn apply_saved_profile(
         .set_show_tunnel_failures(profile.show_tunnel_failures);
     let profile = profile.clone();
     save_config_or_notify(controls, PrefName::Profiles, move |config| {
-        config.active_profile = profile.name.clone();
-        config.filter = profile.filter.clone();
-        config.bypass_hosts = profile.bypass_hosts.clone();
-        config.rules = profile.rules.clone();
-        config.upstream_proxy = profile.upstream_proxy.clone();
-        config.rules_enabled = profile.rules_enabled;
-        config.breaks_enabled = profile.breaks_enabled;
-        config.show_tunnel_failures = profile.show_tunnel_failures;
+        write_active_profile_to_config(config, profile);
     })
 }
 
@@ -474,17 +474,7 @@ pub(crate) fn drop_saved_profile(
     history: Signal<Vec<config::SavedProfile>>,
     controls: &Controls,
 ) {
-    record_profile_history(
-        &target.name,
-        &target.filter,
-        &target.bypass_hosts,
-        &target.rules,
-        &target.upstream_proxy,
-        target.rules_enabled,
-        target.breaks_enabled,
-        target.show_tunnel_failures,
-        history,
-    );
+    record_saved_entry_history(target, history);
     if rule_name.get().trim().eq_ignore_ascii_case(&target.name) {
         rule_name.set(String::new());
     }

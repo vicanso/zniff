@@ -150,26 +150,20 @@ pub(crate) fn lan_rank(addr: &LanAddr) -> u8 {
         return 9;
     }
     let name = addr.name.to_ascii_lowercase();
-    if name.starts_with("en")
-        || name.starts_with("eth")
-        || name.starts_with("wlan")
-        || name.starts_with("wl")
+    if ["en", "eth", "wlan", "wl"]
+        .iter()
+        .any(|p| name.starts_with(p))
     {
         return 0;
     }
-    if name.starts_with("bridge") {
-        return 2;
-    }
-    5
+    if name.starts_with("bridge") { 2 } else { 5 }
 }
 
 pub(crate) fn tunnel_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    name.starts_with("utun")
-        || name.starts_with("tun")
-        || name.starts_with("tap")
-        || name.starts_with("tailscale")
-        || name.starts_with("wg")
+    ["utun", "tun", "tap", "tailscale", "wg"]
+        .iter()
+        .any(|p| name.starts_with(p))
 }
 
 pub(crate) fn fake_ip(ip: Ipv4Addr) -> bool {

@@ -393,32 +393,8 @@ fn list_columns_round_trip_and_the_pane_clamps() {
     assert_eq!(super::ListColumns::from_config(&config), columns);
     assert_eq!(columns.ellipsize_mode(), super::EllipsizeMode::Tail);
     let row = super::RowLine {
-        id: 1,
-        method: "GET".to_string(),
-        status: Some(200),
-        time: "0 ms".to_string(),
-        gap_nanos: 0,
-        clock: "12:00:00.000".to_string(),
-        elapsed: "10 ms".to_string(),
-        elapsed_nanos: Some(10_000_000),
-        elapsed_slow: false,
-        host: "api.example.com".to_string(),
-        client_ip: "127.0.0.1".to_string(),
-        path: "/v1/users".to_string(),
-        host_path: "api.example.com/v1/users".to_string(),
-        url: "https://api.example.com/v1/users".to_string(),
-        comment: String::new(),
         protocol: "HTTP/2".to_string(),
-        size: "128 B".to_string(),
-        size_bytes: 128,
-        failed: false,
-        tunnel_passthrough: false,
-        tunnel_open: false,
-        pinned: false,
-        is_marker: false,
-        rule_marker: String::new(),
-        rule_summary: String::new(),
-        relay_short: String::new(),
+        ..super::tests_v05::make_row(1, "api.example.com", "/v1/users")
     };
     assert_eq!(
         super::row_target_text(&row, super::EffectivePathDisplay::PathOnly),
@@ -1237,32 +1213,15 @@ fn list_sort_cycles_asc_desc_none_and_orders_rows() {
                     elapsed_nanos: Option<u128>,
                     host: &str,
                     path: &str| super::RowLine {
-        id,
+        gap_nanos: id as u128 * 10,
+        elapsed: "—".to_string(),
+        size: "0 B".to_string(),
         method: method.to_string(),
         status,
-        time: "0 ms".to_string(),
-        gap_nanos: id as u128 * 10,
-        clock: "12:00:00.000".to_string(),
-        elapsed: "—".to_string(),
-        elapsed_nanos,
-        elapsed_slow: false,
-        host: host.to_string(),
-        client_ip: "127.0.0.1".to_string(),
-        path: path.to_string(),
-        host_path: format!("{host}{path}"),
-        url: format!("https://{host}{path}"),
-        comment: String::new(),
-        protocol: "HTTP/1.1".to_string(),
-        size: "0 B".to_string(),
-        size_bytes,
         failed,
-        tunnel_passthrough: false,
-        tunnel_open: false,
-        pinned: false,
-        is_marker: false,
-        rule_marker: String::new(),
-        rule_summary: String::new(),
-        relay_short: String::new(),
+        size_bytes,
+        elapsed_nanos,
+        ..super::tests_v05::make_row(id, host, path)
     };
 
     let base = vec![
@@ -1968,10 +1927,7 @@ fn leaf_text_never_calls_selectable_view_or_on_press_up_dismiss_keyboard() {
 async fn nested_scroll_widgets_emit_scroll_content_under_content_culling() {
     use nsh_base::{DiffLayout, diff_view, editor};
     use nsh_core::prelude::*;
-    use nsh_core::{
-        ApproxTextEngine, Core, EventKind, EventPayload, MountItem, NodeId, Op, PressEvent, Prop,
-        ROOT_ID, Tag, ViewKind,
-    };
+    use nsh_core::{ApproxTextEngine, Core, EventKind, EventPayload, MountItem, NodeId, ViewKind};
 
     let sample_json: String = (0..32)
         .map(|i| format!("  \"field_{i:02}\": \"value_{i:02}\""))
@@ -2182,29 +2138,9 @@ async fn nested_scroll_widgets_emit_scroll_content_under_content_culling() {
         pointer_events: std::collections::HashMap<NodeId, PointerEvents>,
     }
 
-    fn drive_select_flow<C: nsh_core::element::Component>() -> MountedTree {
-        let mut core = Core::new(ApproxTextEngine, Size::new(px(540.0), px(600.0)));
+    fn drive_select_flow<C: nsh_core::element::Component + 'static>() -> MountedTree {
+        let mut core = super::tests_v05::init_core::<C>(Size::new(px(540.0), px(600.0)));
         core.set_content_culling(true);
-        let mut registry = Registry::new();
-        registry.register::<C>();
-        core.set_components(registry);
-        for op in [
-            Op::Create {
-                id: 2,
-                tag: Tag::View,
-            },
-            Op::SetProp {
-                id: 2,
-                prop: Prop::Component(std::any::type_name::<C>().into()),
-            },
-            Op::Insert {
-                parent: ROOT_ID,
-                child: 2,
-                before: None,
-            },
-        ] {
-            core.apply(op).expect("apply op");
-        }
 
         let mut tree = MountedTree {
             kinds: std::collections::HashMap::new(),
@@ -2478,10 +2414,7 @@ fn json_tree_builds_pointer_ids_root_only_expansion_search_cap_and_copy() {
 #[tokio::test]
 async fn json_tree_panel_mounts_inside_culled_detail_scroll_with_overflow() {
     use nsh_core::prelude::*;
-    use nsh_core::{
-        ApproxTextEngine, Core, EventKind, EventPayload, MountItem, NodeId, Op, PressEvent, Prop,
-        ROOT_ID, Tag, ViewKind,
-    };
+    use nsh_core::{ApproxTextEngine, Core, EventKind, EventPayload, MountItem, NodeId, ViewKind};
 
     #[component]
     fn CulledJsonTreeHarness() -> impl IntoElement {
@@ -2518,28 +2451,9 @@ async fn json_tree_panel_mounts_inside_culled_detail_scroll_with_overflow() {
             )
     }
 
-    let mut core = Core::new(ApproxTextEngine, Size::new(px(540.0), px(600.0)));
+    let mut core =
+        super::tests_v05::init_core::<CulledJsonTreeHarness>(Size::new(px(540.0), px(600.0)));
     core.set_content_culling(true);
-    let mut registry = Registry::new();
-    registry.register::<CulledJsonTreeHarness>();
-    core.set_components(registry);
-    for op in [
-        Op::Create {
-            id: 2,
-            tag: Tag::View,
-        },
-        Op::SetProp {
-            id: 2,
-            prop: Prop::Component(std::any::type_name::<CulledJsonTreeHarness>().into()),
-        },
-        Op::Insert {
-            parent: ROOT_ID,
-            child: 2,
-            before: None,
-        },
-    ] {
-        core.apply(op).expect("apply op");
-    }
 
     let mut kinds = std::collections::HashMap::<NodeId, ViewKind>::new();
     let mut frames = std::collections::HashMap::<NodeId, Bounds<Points>>::new();
@@ -2772,83 +2686,7 @@ fn web_cached_flow_detail_publishes_loading_then_hydrates_cleanly() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
     let (owner, ()) = create_root(move || {
-        let shown = super::Shown {
-            phase: signal(super::Phase::Empty),
-            method: signal(String::new()),
-            url: signal(String::new()),
-            protocol: signal(String::new()),
-            rules: signal(String::new()),
-            rule_hits: signal(Vec::new()),
-            gql_badge: signal(String::new()),
-            status: signal(None),
-            error: signal(String::new()),
-            request_headers: signal(Vec::new()),
-            response_headers: signal(Vec::new()),
-            request_body: signal(String::new()),
-            response_body: signal(String::new()),
-            request_body_bytes: signal(0),
-            response_body_bytes: signal(0),
-            request_hex: signal(Vec::new()),
-            response_hex: signal(Vec::new()),
-            pane_width: signal(0.0),
-            request_language: signal(String::new()),
-            response_language: signal(String::new()),
-            request_doc: signal(None),
-            response_doc: signal(None),
-            req_doc_preview: signal(false),
-            res_doc_preview: signal(false),
-            request_json: signal(None),
-            response_json: signal(None),
-            req_json_tree: signal(false),
-            res_json_tree: signal(false),
-            request_form: signal(Vec::new()),
-            request_note: signal(String::new()),
-            response_note: signal(String::new()),
-            inspect_overview_cards: signal(Vec::new()),
-            inspect_req_cards: signal(Vec::new()),
-            inspect_res_cards: signal(Vec::new()),
-            metrics: signal(String::new()),
-            timing_bar: signal(crate::present::TimingBreakdown::default()),
-            query: signal(Vec::new()),
-            preview: signal(String::new()),
-            preview_w: signal(0.0),
-            preview_h: signal(0.0),
-            image_caption: signal(String::new()),
-            pretty: signal(true),
-            default_json_tree: signal(false),
-            messages: signal(Vec::new()),
-            llm_stream: signal(None),
-            msg_llm_view: signal(true),
-            diff: signal(String::new()),
-            diff_old: signal(String::new()),
-            diff_new: signal(String::new()),
-            diff_baseline_label: signal(String::new()),
-            diff_scope: signal(0_u8),
-            pinned: signal(false),
-            is_marker: signal(false),
-            comment: signal(String::new()),
-            editing_comment: signal(false),
-            repeating: signal(false),
-            repeat_count: signal("1".into()),
-            repeat_interval: signal("0".into()),
-            repeat_concurrency: signal("1".into()),
-            req_search: signal(String::new()),
-            res_search: signal(String::new()),
-            msg_search: signal(String::new()),
-            msg_dir: signal(0),
-            msg_kind: signal(0),
-            relay: signal(String::new()),
-            request_offset: signal(0),
-            response_offset: signal(0),
-            request_window: signal(super::TextWindow::default()),
-            response_window: signal(super::TextWindow::default()),
-            req_headers_loading: signal(false),
-            res_headers_loading: signal(false),
-            req_body_loading: signal(false),
-            res_body_loading: signal(false),
-            messages_loading: signal(false),
-            diff_loading: signal(false),
-        };
+        let shown = super::tests_v05::make_empty_shown();
 
         // 1. Before detail arrives for POST 201 (req 38 B, res 61 B), loading flags are on.
         super::publish_detail(&shown, &hub, Some(1), Lang::En, None);
@@ -3027,10 +2865,7 @@ fn toolbar_start_stop_clears_right_and_left_title_bar_controls() {
     use nsh_core::element::Environment;
     use nsh_core::geometry::Edges;
     use nsh_core::prelude::*;
-    use nsh_core::{
-        ApproxTextEngine, Core, EventKind, EventPayload, MountItem, NodeId, Op, PressEvent, Prop,
-        ROOT_ID, Tag, ViewKind,
-    };
+    use nsh_core::{ApproxTextEngine, Core, EventKind, EventPayload, MountItem, NodeId, ViewKind};
     use std::cell::RefCell;
 
     #[derive(Default)]
@@ -3050,46 +2885,7 @@ fn toolbar_start_stop_clears_right_and_left_title_bar_controls() {
         provide_context(signal(Some(crate::i18n::Lang::En)));
         super::provide_mono_font(false);
 
-        let dir = std::env::temp_dir().join(format!(
-            "zniff-toolbar-titlebar-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        let ca = Arc::new(crate::ca::Ca::open(&dir).expect("ca"));
-        let hub = Arc::new(Hub::new(ca).expect("hub"));
-        let _ = std::fs::remove_dir_all(&dir);
-
-        let controls = Arc::new(Controls {
-            hub,
-            capture: Mutex::new(None),
-            status: Mutex::new(StatusMsg::Idle),
-            running: Mutex::new(false),
-            listen: Mutex::new(String::new()),
-            listen_port: Mutex::new(8895),
-            ca_status: Mutex::new(crate::ca::CaStatus::NotInstalled),
-            active_external_ca: Mutex::new(None),
-            external_cas: Mutex::new(Vec::new()),
-            use_system_proxy: Mutex::new(false),
-            proxy_applied: Mutex::new(false),
-            ops: Mutex::new(()),
-            listen_all: Mutex::new(false),
-            update_state: Mutex::new(UpdateState::default()),
-            redact_export: Mutex::new(false),
-            redact_strict: Mutex::new(false),
-            redact_fields: Mutex::new(String::new()),
-            relay_url: Mutex::new(String::new()),
-            relay_token: Mutex::new(String::new()),
-            relay_push: Mutex::new(None),
-            reverse_capture: Mutex::new(None),
-            reverse_error: Mutex::new(String::new()),
-            toast_seq: std::sync::atomic::AtomicU64::new(0),
-            toast_queue: Mutex::new(Vec::new()),
-            config_error: Mutex::new(None),
-            config_path: Mutex::new(String::new()),
-            pending_replay_diff: Mutex::new(None),
-            pending_action_run: Mutex::new(None),
-            session_tabs: Mutex::new(SessionTabsStore::new()),
-        });
+        let controls = make_test_controls("toolbar-titlebar-test");
 
         let status = signal(StatusMsg::Idle);
         let running = signal(false);
@@ -3109,95 +2905,10 @@ fn toolbar_start_stop_clears_right_and_left_title_bar_controls() {
         let selected = signal(None::<u64>);
         let update_state = signal(UpdateState::default());
 
-        let profiles = ProfileSignals {
-            saved: signal(Vec::new()),
-            history: signal(Vec::new()),
-            name: signal(String::new()),
-            filter,
-            filter_enabled: signal(true),
-            bypass: signal(String::new()),
-            rules: signal(String::new()),
-            rule_groups: signal(Vec::new()),
-            editing_group: signal(None),
-            focused_rule_line: signal(None),
-            upstream: signal(String::new()),
-            rules_on: signal(true),
-            breaks_on: signal(true),
-            show_tunnels: signal(false),
-            show_non_http: signal(false),
-            hidden_non_http: signal(0),
-            proxy_auth: signal(String::new()),
-            allow_hosts: signal(String::new()),
-            allow_hosts_strict: signal(false),
-            allow_hosts_locked: signal(false),
-            allow_denied: signal(crate::allow_hosts::AllowDeniedSummary::default()),
-            relay_url: signal(String::new()),
-            relay_accept: signal(false),
-            list_width: signal(660.0),
-            list_height: signal(320.0),
-            sidebar_width: signal(super::SIDEBAR_WIDTH_DEFAULT),
-            sidebar_collapsed: signal(false),
-            layout_mode: signal(crate::config::LayoutMode::Split),
-            panel_open: signal(false),
-            rules_panel_tab: signal(0),
-            filter_panel_open: signal(false),
-            preset_panel_open: signal(false),
-            import_open: signal(false),
-            access_open: signal(false),
-            quick_rule_prefill: signal(None),
-            machine_settings_open: signal(false),
-            settings_open: signal(false),
-            settings_tab: signal(super::SettingsTab::General),
-            scripts_open: signal(false),
-            shortcuts_open: signal(false),
-            marker_modal_open: signal(false),
-            watch_open: signal(false),
-            about_open: signal(false),
-            default_json_tree: signal(false),
-            show_tray: signal(true),
-            minimize_to_tray: signal(false),
-            onboarding_strip_dismissed: signal(false),
-            deselect_rev: signal(0),
-        };
-        let compose = Compose {
-            composing: signal(false),
-            response: signal(false),
-            paused_id: signal(None),
-            method: signal(String::new()),
-            url: signal(String::new()),
-            headers: signal(String::new()),
-            body: signal(String::new()),
-            status: signal(String::new()),
-            draft_saved: signal((String::new(), String::new(), String::new(), String::new())),
-            recent: signal(Vec::new()),
-            inline_mock: InlineMockSignals::new(),
-        };
-        let seq_diagram = signal(present::SequenceDiagramData::default());
-        let seq_viewport_w = signal(0.0_f32);
-        let seq_builder = SeqBuilder {
-            open: signal(false),
-            items: signal(Vec::new()),
-            resume_ids: signal(Vec::new()),
-            resume_view_mode: signal(0),
-            include_response: signal(true),
-            include_query: signal(false),
-            output: signal(String::new()),
-            diagram: seq_diagram,
-            view_mode: signal(0),
-            source_flowchart: signal(false),
-            hover_bar: signal(None),
-            redact_open: signal(false),
-            redact_export: signal(false),
-            redact_strict: signal(false),
-            redact_fields: signal(String::new()),
-            redact_flow_id: signal(None),
-            viewport_w: seq_viewport_w,
-            track_w: signal(0.0_f32),
-            layout: computed(move || {
-                seq_diagram.with(|d| swimlane_layout(d, seq_viewport_w.get()))
-            }),
-            flat_rows: computed(move || seq_diagram.with(build_dep_flat_rows)),
-        };
+        let mut profiles = super::tests_v05::make_profiles();
+        profiles.filter = filter;
+        let compose = super::tests_v05::make_compose();
+        let seq_builder = super::tests_v05::make_seq_builder();
 
         let bar = super::toolbar(
             status,
@@ -3236,27 +2947,8 @@ fn toolbar_start_stop_clears_right_and_left_title_bar_controls() {
         view().w(px(800.0)).h(px(500.0)).child(bar)
     }
 
-    let mut core = Core::new(ApproxTextEngine, Size::new(px(800.0), px(500.0)));
-    let mut registry = Registry::new();
-    registry.register::<ToolbarTitleBarHarness>();
-    core.set_components(registry);
-    for op in [
-        Op::Create {
-            id: 2,
-            tag: Tag::View,
-        },
-        Op::SetProp {
-            id: 2,
-            prop: Prop::Component(std::any::type_name::<ToolbarTitleBarHarness>().into()),
-        },
-        Op::Insert {
-            parent: ROOT_ID,
-            child: 2,
-            before: None,
-        },
-    ] {
-        core.apply(op).expect("apply op");
-    }
+    let mut core =
+        super::tests_v05::init_core::<ToolbarTitleBarHarness>(Size::new(px(800.0), px(500.0)));
 
     struct MountedToolbar {
         kinds: HashMap<NodeId, ViewKind>,
@@ -3592,7 +3284,6 @@ fn about_modal_copyright_and_system_info_include_expected_fields() {
 #[test]
 fn wide_three_layout_places_request_and_response_side_by_side() {
     use nsh_core::prelude::*;
-    use nsh_core::{ApproxTextEngine, Core, Op, Prop, ROOT_ID, Tag};
     use std::cell::RefCell;
 
     type SideBounds = (Option<Bounds<Points>>, Option<Bounds<Points>>);
@@ -3643,42 +3334,7 @@ fn wide_three_layout_places_request_and_response_side_by_side() {
         )
     }
 
-    let mut core = Core::new(ApproxTextEngine, Size::new(px(600.0), px(600.0)));
-    let mut registry = Registry::new();
-    registry.register::<WideThreeHarness>();
-    core.set_components(registry);
-    for op in [
-        Op::Create {
-            id: 2,
-            tag: Tag::View,
-        },
-        Op::SetProp {
-            id: 2,
-            prop: Prop::Component(std::any::type_name::<WideThreeHarness>().into()),
-        },
-        Op::Insert {
-            parent: ROOT_ID,
-            child: 2,
-            before: None,
-        },
-    ] {
-        core.apply(op).expect("apply op");
-    }
-
-    for _ in 0..8 {
-        let batch = core.commit();
-        let mut evs = Vec::new();
-        core.take_events(&mut evs);
-        let mut any = false;
-        for ev in evs {
-            if let nsh_core::element::JsEvent::Event(id, kind, payload) = ev {
-                any |= core.component_event(id, kind, &payload);
-            }
-        }
-        if batch.is_none() && !any {
-            break;
-        }
-    }
+    let _ = super::tests_v05::mount::<WideThreeHarness>(Size::new(px(600.0), px(600.0)));
 
     let (l, r) = BOUNDS.with(|cell| *cell.borrow());
     let l = l.expect("left_bounds");
@@ -4117,7 +3773,6 @@ fn onboarding_grid_cols_responsive_threshold() {
 #[test]
 fn onboarding_grid_aligns_columns_and_collapses_narrow() {
     use nsh_core::prelude::*;
-    use nsh_core::{ApproxTextEngine, Core, Op, Prop, ROOT_ID, Tag};
     use std::cell::{Cell, RefCell};
 
     thread_local! {
@@ -4158,41 +3813,7 @@ fn onboarding_grid_aligns_columns_and_collapses_narrow() {
     let measure_grid = |width: f32| -> [Bounds<Points>; 4] {
         TEST_WIDTH.with(|cell| cell.set(width));
         GRID_BOUNDS.with(|cell| *cell.borrow_mut() = [None; 4]);
-        let mut core = Core::new(ApproxTextEngine, Size::new(px(width), px(400.0)));
-        let mut registry = Registry::new();
-        registry.register::<OnboardingGridHarness>();
-        core.set_components(registry);
-        for op in [
-            Op::Create {
-                id: 2,
-                tag: Tag::View,
-            },
-            Op::SetProp {
-                id: 2,
-                prop: Prop::Component(std::any::type_name::<OnboardingGridHarness>().into()),
-            },
-            Op::Insert {
-                parent: ROOT_ID,
-                child: 2,
-                before: None,
-            },
-        ] {
-            core.apply(op).expect("apply op");
-        }
-        for _ in 0..8 {
-            let batch = core.commit();
-            let mut evs = Vec::new();
-            core.take_events(&mut evs);
-            let mut any = false;
-            for ev in evs {
-                if let nsh_core::element::JsEvent::Event(id, kind, payload) = ev {
-                    any |= core.component_event(id, kind, &payload);
-                }
-            }
-            if batch.is_none() && !any {
-                break;
-            }
-        }
+        let _ = super::tests_v05::mount::<OnboardingGridHarness>(Size::new(px(width), px(400.0)));
         GRID_BOUNDS.with(|cell| {
             let arr = *cell.borrow();
             [
@@ -4235,130 +3856,7 @@ fn onboarding_grid_aligns_columns_and_collapses_narrow() {
     }
 }
 
-#[derive(Default)]
-struct HeadlessMountTree {
-    kinds: std::collections::HashMap<nsh_core::NodeId, nsh_core::ViewKind>,
-    parent: std::collections::HashMap<nsh_core::NodeId, nsh_core::NodeId>,
-    children: std::collections::HashMap<nsh_core::NodeId, Vec<nsh_core::NodeId>>,
-    frames: std::collections::HashMap<nsh_core::NodeId, Bounds<Points>>,
-    texts: std::collections::HashMap<nsh_core::NodeId, String>,
-}
-
-impl HeadlessMountTree {
-    fn pump(&mut self, core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>) {
-        use nsh_core::MountItem;
-        let mut evs = Vec::new();
-        let mut scroll_echoes = Vec::new();
-        for _ in 0..16 {
-            scroll_echoes.clear();
-            let batch = core.commit();
-            if let Some(b) = &batch {
-                for item in &b.items {
-                    match item {
-                        MountItem::Create { id, kind } => {
-                            self.kinds.insert(*id, *kind);
-                        }
-                        MountItem::Insert {
-                            parent,
-                            child,
-                            before,
-                        } => {
-                            if let Some(old_parent) = self.parent.insert(*child, *parent)
-                                && let Some(list) = self.children.get_mut(&old_parent)
-                            {
-                                list.retain(|c| c != child);
-                            }
-                            let list = self.children.entry(*parent).or_default();
-                            list.retain(|c| c != child);
-                            match before.and_then(|b| list.iter().position(|c| *c == b)) {
-                                Some(pos) => list.insert(pos, *child),
-                                None => list.push(*child),
-                            }
-                        }
-                        MountItem::Remove { id } => {
-                            if let Some(old_parent) = self.parent.remove(id)
-                                && let Some(list) = self.children.get_mut(&old_parent)
-                            {
-                                list.retain(|c| c != id);
-                            }
-                        }
-                        MountItem::Delete { id } => {
-                            if let Some(old_parent) = self.parent.remove(id)
-                                && let Some(list) = self.children.get_mut(&old_parent)
-                            {
-                                list.retain(|c| c != id);
-                            }
-                            self.children.remove(id);
-                            self.kinds.remove(id);
-                            self.frames.remove(id);
-                            self.texts.remove(id);
-                        }
-                        MountItem::Frame { id, frame } => {
-                            self.frames.insert(*id, *frame);
-                        }
-                        MountItem::Text { id, text, .. } => {
-                            self.texts.insert(*id, text.text.clone());
-                        }
-                        MountItem::Command {
-                            id,
-                            command: nsh_core::Command::ScrollTo { x, y, .. },
-                        } => {
-                            scroll_echoes.push((*id, Point { x: *x, y: *y }));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            evs.clear();
-            core.take_events(&mut evs);
-            let mut any = false;
-            for (id, offset) in scroll_echoes.drain(..) {
-                any |= core.component_event(
-                    id,
-                    nsh_core::EventKind::Scroll,
-                    &nsh_core::EventPayload::Scroll(offset),
-                );
-            }
-            for ev in evs.drain(..) {
-                if let nsh_core::element::JsEvent::Event(id, kind, payload) = ev {
-                    any |= core.component_event(id, kind, &payload);
-                }
-            }
-            if batch.is_none() && !any {
-                break;
-            }
-        }
-    }
-
-    fn collect_live_texts(&self, root: nsh_core::NodeId) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut stack = vec![root];
-        while let Some(id) = stack.pop() {
-            if let Some(s) = self.texts.get(&id) {
-                out.push(s.clone());
-            }
-            if let Some(kids) = self.children.get(&id) {
-                for &child in kids.iter().rev() {
-                    stack.push(child);
-                }
-            }
-        }
-        out
-    }
-
-    fn abs_frame(&self, id: nsh_core::NodeId) -> Bounds<Points> {
-        let mut frame = self.frames[&id];
-        let mut cur = self.parent.get(&id).copied();
-        while let Some(p) = cur {
-            if let Some(pf) = self.frames.get(&p) {
-                frame.origin.x = Points(frame.origin.x.0 + pf.origin.x.0);
-                frame.origin.y = Points(frame.origin.y.0 + pf.origin.y.0);
-            }
-            cur = self.parent.get(&p).copied();
-        }
-        frame
-    }
-}
+type HeadlessMountTree = super::tests_v05::HeadlessTree;
 
 fn mount_headless_component<C: nsh_core::prelude::Component + 'static>(
     size: Size<Points>,
@@ -4366,31 +3864,7 @@ fn mount_headless_component<C: nsh_core::prelude::Component + 'static>(
     nsh_core::Core<nsh_core::ApproxTextEngine>,
     HeadlessMountTree,
 ) {
-    use nsh_core::{ApproxTextEngine, Core, Op, Prop, ROOT_ID, Tag};
-    let mut core = Core::new(ApproxTextEngine, size);
-    let mut registry = Registry::new();
-    registry.register::<C>();
-    core.set_components(registry);
-    for op in [
-        Op::Create {
-            id: 2,
-            tag: Tag::View,
-        },
-        Op::SetProp {
-            id: 2,
-            prop: Prop::Component(std::any::type_name::<C>().into()),
-        },
-        Op::Insert {
-            parent: ROOT_ID,
-            child: 2,
-            before: None,
-        },
-    ] {
-        core.apply(op).expect("apply op");
-    }
-    let mut tree = HeadlessMountTree::default();
-    tree.pump(&mut core);
-    (core, tree)
+    super::tests_v05::mount::<C>(size)
 }
 
 #[test]
@@ -4560,7 +4034,6 @@ async fn sidebar_quick_filter_chips_fit_on_single_row_zh_en() {
 #[test]
 fn list_empty_subtitle_reflects_running_and_filter_state() {
     use crate::i18n::Lang;
-    use nsh_core::{EventKind, EventPayload, PressEvent};
 
     assert_eq!(
         super::list_empty_subtitle(Lang::En, false, false),
@@ -4608,16 +4081,16 @@ fn list_empty_subtitle_reflects_running_and_filter_state() {
                     _ => filter.set("host:example.com".into()),
                 }
             })
-            .child(super::list_empty(super::EmptyFilterState {
-                effective_filter: filter,
-                main_filter,
-                filter_enabled,
-                list_filter,
-                diagnosis,
-                running,
-                non_http: None,
-                on_clear_primary: None,
-            }))
+            .child(super::list_empty(
+                super::tests_v05::make_empty_filter_state(
+                    filter,
+                    main_filter,
+                    filter_enabled,
+                    list_filter,
+                    diagnosis,
+                    running,
+                ),
+            ))
     }
 
     let (mut core, mut tree) =
@@ -4627,23 +4100,13 @@ fn list_empty_subtitle_reflects_running_and_filter_state() {
         vec!["No traffic yet", "Press Start to capture HTTP(S)"]
     );
 
-    core.component_event(
-        2,
-        EventKind::Press,
-        &EventPayload::Press(PressEvent::default()),
-    );
-    tree.pump(&mut core);
+    tree.press_node(&mut core, 2);
     assert_eq!(
         tree.collect_live_texts(2),
         vec!["No traffic yet", "Listening, waiting for HTTP(S) traffic"]
     );
 
-    core.component_event(
-        2,
-        EventKind::Press,
-        &EventPayload::Press(PressEvent::default()),
-    );
-    tree.pump(&mut core);
+    tree.press_node(&mut core, 2);
     assert_eq!(
         tree.collect_live_texts(2),
         vec![
@@ -4764,7 +4227,6 @@ fn empty_filter_diagnosis_identifies_blocking_tokens_and_combinations() {
 #[test]
 fn list_empty_action_buttons_pause_and_clear_filters() {
     use crate::i18n::Lang;
-    use nsh_core::{EventKind, EventPayload, PressEvent};
 
     #[component]
     fn ActionableEmptyHarness() -> impl IntoElement {
@@ -4790,19 +4252,16 @@ fn list_empty_action_buttons_pause_and_clear_filters() {
             ..super::EmptyFilterDiagnosis::default()
         });
         let running = signal(true);
-        view()
-            .w(px(500.0))
-            .h(px(300.0))
-            .child(super::list_empty(super::EmptyFilterState {
+        view().w(px(500.0)).h(px(300.0)).child(super::list_empty(
+            super::tests_v05::make_empty_filter_state(
                 effective_filter,
                 main_filter,
                 filter_enabled,
                 list_filter,
                 diagnosis,
                 running,
-                non_http: None,
-                on_clear_primary: None,
-            }))
+            ),
+        ))
     }
 
     let find_button = |tree: &HeadlessMountTree, label: &str| -> Option<u32> {
@@ -4821,23 +4280,13 @@ fn list_empty_action_buttons_pause_and_clear_filters() {
 
     // Press "Pause primary filter" -> pause button disappears, secondary filter still active.
     let pause_id = find_button(&tree, "Pause primary filter").expect("pause button");
-    core.component_event(
-        pause_id,
-        EventKind::Press,
-        &EventPayload::Press(PressEvent::default()),
-    );
-    tree.pump(&mut core);
+    tree.press_node(&mut core, pause_id);
     assert!(find_button(&tree, "Pause primary filter").is_none());
     assert!(find_button(&tree, "Clear filter").is_some());
 
     // Press "Clear filter" -> clears remaining secondary filter, returns to unfiltered empty state.
     let clear_id = find_button(&tree, "Clear filter").expect("clear button");
-    core.component_event(
-        clear_id,
-        EventKind::Press,
-        &EventPayload::Press(PressEvent::default()),
-    );
-    tree.pump(&mut core);
+    tree.press_node(&mut core, clear_id);
     let texts_after = tree.collect_live_texts(2);
     assert_eq!(
         texts_after,
@@ -4867,38 +4316,14 @@ fn should_reveal_selected_row_detects_out_of_viewport_rows() {
 #[test]
 fn keyboard_step_selected_auto_scrolls_row_into_viewport() {
     use crate::i18n::Lang;
-    use nsh_core::{EventKind, EventPayload, PressEvent};
 
     fn sample_rows(count: u64) -> Vec<Arc<super::RowLine>> {
         (1..=count)
             .map(|id| {
                 Arc::new(super::RowLine {
-                    id,
-                    method: "GET".into(),
-                    status: Some(200),
-                    time: "0 ms".into(),
-                    gap_nanos: 0,
-                    clock: "12:00:00.000".into(),
-                    elapsed: "10 ms".into(),
-                    elapsed_nanos: Some(10_000_000),
-                    elapsed_slow: false,
-                    host: "api.local".into(),
                     client_ip: "—".into(),
-                    path: format!("/item/{id}"),
-                    host_path: format!("api.local/item/{id}"),
-                    url: format!("https://api.local/item/{id}"),
-                    comment: String::new(),
                     protocol: "HTTP/2".into(),
-                    size: "128 B".into(),
-                    size_bytes: 128,
-                    failed: false,
-                    tunnel_passthrough: false,
-                    tunnel_open: false,
-                    pinned: false,
-                    is_marker: false,
-                    rule_marker: String::new(),
-                    rule_summary: String::new(),
-                    relay_short: String::new(),
+                    ..super::tests_v05::make_row(id, "api.local", &format!("/item/{id}"))
                 })
             })
             .collect()
@@ -4910,34 +4335,20 @@ fn keyboard_step_selected_auto_scrolls_row_into_viewport() {
         let rows = signal(sample_rows(30));
         let selected = signal(Some(30_u64));
         let baseline = signal(None::<u64>);
-        let compose = super::Compose {
-            composing: signal(false),
-            response: signal(false),
-            paused_id: signal(None),
-            method: signal(String::new()),
-            url: signal(String::new()),
-            status: signal(String::new()),
-            headers: signal(String::new()),
-            body: signal(String::new()),
-            draft_saved: signal(super::ComposeDraft::default()),
-            recent: signal(Vec::new()),
-            inline_mock: super::InlineMockSignals::new(),
-        };
+        let compose = super::tests_v05::make_compose();
         let columns = signal(super::ListColumns::from_config(
             &crate::config::Config::default(),
         ));
         let sort = signal(None::<super::ListSort>);
         let controls = make_test_controls("d3-scroll");
-        let empty_state = super::EmptyFilterState {
-            effective_filter: signal(String::new()),
-            main_filter: signal(String::new()),
-            filter_enabled: signal(true),
-            list_filter: signal(String::new()),
-            diagnosis: signal(super::EmptyFilterDiagnosis::default()),
-            running: signal(false),
-            non_http: None,
-            on_clear_primary: None,
-        };
+        let empty_state = super::tests_v05::make_empty_filter_state(
+            signal(String::new()),
+            signal(String::new()),
+            signal(true),
+            signal(String::new()),
+            signal(super::EmptyFilterDiagnosis::default()),
+            signal(false),
+        );
         let table_layout = super::FlowTableLayout {
             mode: signal(crate::config::LayoutMode::Split),
             list_width: signal(crate::config::LIST_WIDTH_DEFAULT as f32),
@@ -4999,12 +4410,7 @@ fn keyboard_step_selected_auto_scrolls_row_into_viewport() {
     );
 
     // Step 1: navigate up to row 5 -> viewport auto-scrolls so /item/5 is rendered.
-    core.component_event(
-        2,
-        EventKind::Press,
-        &EventPayload::Press(PressEvent::default()),
-    );
-    tree.pump(&mut core);
+    tree.press_node(&mut core, 2);
     let after_up = tree.collect_live_texts(2);
     assert!(
         after_up.iter().any(|t| t.contains("/item/5")),
@@ -5012,12 +4418,7 @@ fn keyboard_step_selected_auto_scrolls_row_into_viewport() {
     );
 
     // Step 2: navigate back down to row 25 -> viewport auto-scrolls so /item/25 is rendered.
-    core.component_event(
-        2,
-        EventKind::Press,
-        &EventPayload::Press(PressEvent::default()),
-    );
-    tree.pump(&mut core);
+    tree.press_node(&mut core, 2);
     let after_down = tree.collect_live_texts(2);
     assert!(
         after_down.iter().any(|t| t.contains("/item/25")),
@@ -5027,8 +4428,6 @@ fn keyboard_step_selected_auto_scrolls_row_into_viewport() {
 
 #[test]
 fn data_table_selection_clears_when_selected_becomes_none() {
-    use nsh_core::{EventKind, EventPayload, PressEvent};
-
     assert_eq!(
         super::table_selection_for_row(Some(2)).and_then(|s| s.row),
         Some(2)
@@ -5093,24 +4492,14 @@ fn data_table_selection_clears_when_selected_becomes_none() {
     let (mut core, mut tree) =
         mount_headless_component::<DataTableSelectionHarness>(Size::new(px(320.0), px(160.0)));
 
-    core.component_event(
-        2,
-        EventKind::Press,
-        &EventPayload::Press(PressEvent::default()),
-    );
-    tree.pump(&mut core);
+    tree.press_node(&mut core, 2);
     let before = tree.collect_live_texts(2);
     assert!(
         before.iter().any(|t| t == "before=Some(1)"),
         "expected initial table selection Some(1), got: {before:?}"
     );
 
-    core.component_event(
-        2,
-        EventKind::Press,
-        &EventPayload::Press(PressEvent::default()),
-    );
-    tree.pump(&mut core);
+    tree.press_node(&mut core, 2);
     let after = tree.collect_live_texts(2);
     assert!(
         after.iter().any(|t| t == "after=None"),
@@ -5312,127 +4701,19 @@ fn filter_assist_input_shows_inline_error_and_applies_autocomplete_click() {
 }
 
 fn make_test_controls(tag: &str) -> Arc<Controls> {
-    super::reset_test_config();
-    let dir = std::env::temp_dir().join(format!("zniff-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let ca = Arc::new(crate::ca::Ca::open(&dir).expect("ca"));
-    let hub = Arc::new(Hub::new(ca).expect("hub"));
-    let _ = std::fs::remove_dir_all(&dir);
-    Arc::new(Controls {
-        hub,
-        capture: Mutex::new(None),
-        status: Mutex::new(StatusMsg::Idle),
-        running: Mutex::new(false),
-        listen: Mutex::new(String::new()),
-        listen_port: Mutex::new(8895),
-        ca_status: Mutex::new(crate::ca::CaStatus::NotInstalled),
-        active_external_ca: Mutex::new(None),
-        external_cas: Mutex::new(Vec::new()),
-        use_system_proxy: Mutex::new(false),
-        proxy_applied: Mutex::new(false),
-        ops: Mutex::new(()),
-        listen_all: Mutex::new(false),
-        update_state: Mutex::new(UpdateState::default()),
-        redact_export: Mutex::new(false),
-        redact_strict: Mutex::new(false),
-        redact_fields: Mutex::new(String::new()),
-        relay_url: Mutex::new(String::new()),
-        relay_token: Mutex::new(String::new()),
-        relay_push: Mutex::new(None),
-        reverse_capture: Mutex::new(None),
-        reverse_error: Mutex::new(String::new()),
-        toast_seq: std::sync::atomic::AtomicU64::new(0),
-        toast_queue: Mutex::new(Vec::new()),
-        config_error: Mutex::new(None),
-        config_path: Mutex::new(String::new()),
-        pending_replay_diff: Mutex::new(None),
-        pending_action_run: Mutex::new(None),
-        session_tabs: Mutex::new(SessionTabsStore::new()),
-    })
+    super::tests_v05::make_controls_at(tag, "", 8895)
 }
 
 fn make_test_json_shown(pane_w: f32) -> super::Shown {
-    super::Shown {
-        phase: signal(super::Phase::Ready),
-        method: signal("POST".into()),
-        url: signal("http://127.0.0.1:18999/api/orders".into()),
-        protocol: signal("HTTP/1.1".into()),
-        rules: signal(String::new()),
-        rule_hits: signal(Vec::new()),
-        gql_badge: signal(String::new()),
-        status: signal(Some(201)),
-        error: signal(String::new()),
-        request_headers: signal(Vec::new()),
-        response_headers: signal(Vec::new()),
-        request_body: signal(String::new()),
-        response_body: signal("{\"ok\":true}".into()),
-        request_body_bytes: signal(0),
-        response_body_bytes: signal(11),
-        request_hex: signal(Vec::new()),
-        response_hex: signal(Vec::new()),
-        pane_width: signal(pane_w),
-        request_language: signal(String::new()),
-        response_language: signal("json".into()),
-        request_doc: signal(None),
-        response_doc: signal(None),
-        req_doc_preview: signal(false),
-        res_doc_preview: signal(false),
-        request_json: signal(None),
-        response_json: signal(Some(super::JsonBody {
-            flow_id: 2,
-            body_hash: 1,
-            value: Arc::new(serde_json::json!({"ok": true})),
-        })),
-        req_json_tree: signal(false),
-        res_json_tree: signal(false),
-        request_form: signal(Vec::new()),
-        request_note: signal(String::new()),
-        response_note: signal(String::new()),
-        inspect_overview_cards: signal(Vec::new()),
-        inspect_req_cards: signal(Vec::new()),
-        inspect_res_cards: signal(Vec::new()),
-        metrics: signal(String::new()),
-        timing_bar: signal(crate::present::TimingBreakdown::default()),
-        query: signal(Vec::new()),
-        preview: signal(String::new()),
-        preview_w: signal(0.0),
-        preview_h: signal(0.0),
-        image_caption: signal(String::new()),
-        pretty: signal(true),
-        default_json_tree: signal(false),
-        messages: signal(Vec::new()),
-        llm_stream: signal(None),
-        msg_llm_view: signal(true),
-        diff: signal(String::new()),
-        diff_old: signal(String::new()),
-        diff_new: signal(String::new()),
-        diff_baseline_label: signal(String::new()),
-        diff_scope: signal(0_u8),
-        pinned: signal(false),
-        is_marker: signal(false),
-        comment: signal(String::new()),
-        editing_comment: signal(false),
-        repeating: signal(false),
-        repeat_count: signal("1".into()),
-        repeat_interval: signal("0".into()),
-        repeat_concurrency: signal("1".into()),
-        req_search: signal(String::new()),
-        res_search: signal(String::new()),
-        msg_search: signal(String::new()),
-        msg_dir: signal(0),
-        msg_kind: signal(0),
-        relay: signal(String::new()),
-        request_offset: signal(0),
-        response_offset: signal(0),
-        request_window: signal(super::TextWindow::default()),
-        response_window: signal(super::TextWindow::default()),
-        req_headers_loading: signal(false),
-        res_headers_loading: signal(false),
-        req_body_loading: signal(false),
-        res_body_loading: signal(false),
-        messages_loading: signal(false),
-        diff_loading: signal(false),
-    }
+    let shown = super::tests_v05::make_shown("http://127.0.0.1:18999/api/orders", Some(201), "");
+    shown.method.set("POST".into());
+    shown.pane_width.set(pane_w);
+    shown.response_json.set(Some(super::JsonBody {
+        flow_id: 2,
+        body_hash: 1,
+        value: Arc::new(serde_json::json!({"ok": true})),
+    }));
+    shown
 }
 
 #[tokio::test]
@@ -5941,32 +5222,21 @@ fn path_cell_rule_badge_centers_icons_with_gap_and_clears_path() {
         let _ = super::provide_appearance_prefs(crate::config::ThemeMode::System, 100);
 
         let rows = signal(vec![Arc::new(super::RowLine {
-            id: 306,
-            method: "GET".into(),
-            status: Some(200),
             time: "10 ms".into(),
             gap_nanos: 10_000_000,
             clock: "13:13:00.000".into(),
             elapsed: "36.1 s".into(),
             elapsed_nanos: Some(36_100_000_000),
             elapsed_slow: true,
-            host: "test.example.com".into(),
-            client_ip: "127.0.0.1".into(),
-            path: "/finance-api/online-hall-v2/configs".into(),
-            host_path: "test.example.com/finance-api/online-hall-v2/configs".into(),
-            url: "https://test.example.com/finance-api/online-hall-v2/configs".into(),
-            comment: String::new(),
-            protocol: "HTTP/1.1".into(),
             size: "1 KB".into(),
             size_bytes: 1024,
-            failed: false,
-            tunnel_passthrough: false,
-            tunnel_open: false,
-            pinned: false,
-            is_marker: false,
             rule_marker: "✎⏱".into(),
             rule_summary: "replace, delay".into(),
-            relay_short: String::new(),
+            ..super::tests_v05::make_row(
+                306,
+                "test.example.com",
+                "/finance-api/online-hall-v2/configs",
+            )
         })]);
         let selected = signal(None::<u64>);
         let baseline = signal(None::<u64>);
@@ -6050,8 +5320,6 @@ fn path_cell_rule_badge_centers_icons_with_gap_and_clears_path() {
 
 #[tokio::test]
 async fn code_body_resets_scroll_on_flow_or_page_change_and_keeps_same_flow_scroll() {
-    use nsh_core::{EventKind, EventPayload, PressEvent};
-
     fn json_lines(prefix: &str, count: usize) -> String {
         let lines = (0..count)
             .map(|i| format!("  \"{prefix}_{i}\": {i}"))
@@ -6128,12 +5396,7 @@ async fn code_body_resets_scroll_on_flow_or_page_change_and_keeps_same_flow_scro
     let step_press = |core: &mut nsh_core::Core<nsh_core::ApproxTextEngine>,
                       tree: &mut HeadlessMountTree,
                       expected: &str| {
-        core.component_event(
-            2,
-            EventKind::Press,
-            &EventPayload::Press(PressEvent::default()),
-        );
-        tree.pump(core);
+        tree.press_node(core, 2);
         let texts = tree.collect_live_texts(2);
         assert!(
             texts.iter().any(|t| t == expected),

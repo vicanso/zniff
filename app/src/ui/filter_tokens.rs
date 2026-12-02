@@ -1,6 +1,72 @@
 #[allow(unused_imports)]
 use super::*;
 
+fn filter_token_toggle(
+    filter: Signal<String>,
+    zh: &'static str,
+    en: &'static str,
+    token: &'static str,
+    aliases: &'static [&'static str],
+    compact: bool,
+) -> impl IntoElement {
+    let is_active = computed(move || filter_has_token(&filter.get(), aliases));
+    let base = toggle()
+        .pressed(move || is_active.get())
+        .h(px(ui_pick(
+            compact,
+            ControlSize::Xs.height(),
+            ControlSize::Sm.height(),
+        )))
+        .rounded(px(ui_pick(compact, RADIUS_SM, RADIUS_MD)))
+        .border_1()
+        .border_color(move || ui_pick(is_active.get(), accent_blue_border(), border_control()))
+        .bg(move || ui_pick(is_active.get(), accent_blue_soft(), bg_control()))
+        .hover(|style| {
+            style.bg(move || {
+                ui_pick(
+                    is_active.get(),
+                    accent_blue_soft_hover(),
+                    bg_control_hover(),
+                )
+            })
+        })
+        .active(|style| style.bg(bg_control_active()))
+        .transition_colors()
+        .duration(move || motion_ms(MOTION_INSTANT_MS))
+        .ease_out()
+        .focus_visible(apply_focus_ring)
+        .accessibility_label(tr_opt(zh, en))
+        .on_change(move |_: &bool| filter.set(toggle_filter_chip(&filter.get(), token, aliases)));
+    let sized = if compact {
+        base.px(px(5.0)).flex_row().items_center().gap(px(3.0))
+    } else {
+        base.px_2p5()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_1p5()
+    };
+    let dot = px(ui_pick(compact, 4.0, 5.0));
+    let label = if compact {
+        compact_control_text(tr(zh, en), TEXT_XS)
+    } else {
+        text(tr(zh, en)).number_of_lines(1).text_size(px(TEXT_SM))
+    };
+    sized
+        .child(
+            view()
+                .w(dot)
+                .h(dot)
+                .rounded_full()
+                .bg(move || ui_pick(is_active.get(), accent_blue(), fg_muted())),
+        )
+        .child(
+            label.text_color(move || ui_pick(is_active.get(), accent_blue_text(), fg_secondary())),
+        )
+}
+
 pub(crate) fn filter_chip(
     filter: Signal<String>,
     zh: &'static str,
@@ -8,68 +74,7 @@ pub(crate) fn filter_chip(
     token: &'static str,
     aliases: &'static [&'static str],
 ) -> impl IntoElement {
-    let is_active = computed(move || filter_has_token(&filter.get(), aliases));
-    toggle()
-        .pressed(move || is_active.get())
-        .h(px(ControlSize::Sm.height()))
-        .px_2p5()
-        .flex_1()
-        .min_w(px(0.0))
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap_1p5()
-        .rounded(px(RADIUS_MD))
-        .border_1()
-        .border_color(move || {
-            if is_active.get() {
-                accent_blue_border()
-            } else {
-                border_control()
-            }
-        })
-        .bg(move || {
-            if is_active.get() {
-                accent_blue_soft()
-            } else {
-                bg_control()
-            }
-        })
-        .hover(|style| {
-            style.bg(move || {
-                if is_active.get() {
-                    accent_blue_soft_hover()
-                } else {
-                    bg_control_hover()
-                }
-            })
-        })
-        .active(|style| style.bg(bg_control_active()))
-        .transition_colors()
-        .duration(MOTION_INSTANT_MS)
-        .ease_out()
-        .focus_visible(apply_focus_ring)
-        .accessibility_label(tr_opt(zh, en))
-        .on_change(move |_: &bool| filter.set(toggle_filter_chip(&filter.get(), token, aliases)))
-        .child(view().w(px(5.0)).h(px(5.0)).rounded_full().bg(move || {
-            if is_active.get() {
-                accent_blue()
-            } else {
-                fg_muted()
-            }
-        }))
-        .child(
-            text(tr(zh, en))
-                .number_of_lines(1)
-                .text_size(px(TEXT_SM))
-                .text_color(move || {
-                    if is_active.get() {
-                        accent_blue_text()
-                    } else {
-                        fg_secondary()
-                    }
-                }),
-        )
+    filter_token_toggle(filter, zh, en, token, aliases, false)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -82,66 +87,9 @@ pub(crate) fn drawer_quick_chip(
     tip_zh: &'static str,
     tip_en: &'static str,
 ) -> impl IntoElement {
-    let is_active = computed(move || filter_has_token(&filter.get(), aliases));
-    view().tooltip(label_tip(tip_zh, tip_en)).child(
-        toggle()
-            .pressed(move || is_active.get())
-            .h(px(ControlSize::Xs.height()))
-            .px(px(5.0))
-            .rounded(px(RADIUS_SM))
-            .border_1()
-            .border_color(move || {
-                if is_active.get() {
-                    accent_blue_border()
-                } else {
-                    border_control()
-                }
-            })
-            .bg(move || {
-                if is_active.get() {
-                    accent_blue_soft()
-                } else {
-                    bg_control()
-                }
-            })
-            .hover(|style| {
-                style.bg(move || {
-                    if is_active.get() {
-                        accent_blue_soft_hover()
-                    } else {
-                        bg_control_hover()
-                    }
-                })
-            })
-            .active(|style| style.bg(bg_control_active()))
-            .transition_colors()
-            .duration(MOTION_INSTANT_MS)
-            .ease_out()
-            .focus_visible(apply_focus_ring)
-            .accessibility_label(tr_opt(zh, en))
-            .flex_row()
-            .items_center()
-            .gap(px(3.0))
-            .on_change(move |_: &bool| {
-                filter.set(toggle_filter_chip(&filter.get(), token, aliases))
-            })
-            .child(view().w(px(4.0)).h(px(4.0)).rounded_full().bg(move || {
-                if is_active.get() {
-                    accent_blue()
-                } else {
-                    fg_muted()
-                }
-            }))
-            .child(
-                compact_control_text(tr(zh, en), TEXT_XS).text_color(move || {
-                    if is_active.get() {
-                        accent_blue_text()
-                    } else {
-                        fg_secondary()
-                    }
-                }),
-            ),
-    )
+    view()
+        .tooltip(label_tip(tip_zh, tip_en))
+        .child(filter_token_toggle(filter, zh, en, token, aliases, true))
 }
 
 pub(crate) fn filter_has_token(filter: &str, aliases: &[&str]) -> bool {
@@ -188,117 +136,121 @@ pub(crate) fn split_ui_or_items(text: &str) -> Vec<String> {
     out
 }
 
-pub(crate) fn extract_host_or(filter: &str) -> String {
+fn collect_or_items(
+    filter: &str,
+    mut match_rest: impl FnMut(&str, &str, &mut Vec<String>),
+) -> String {
     let normalized = crate::session::normalize_filter_pipes(filter);
     let mut items = Vec::new();
     for token in normalized.split_whitespace() {
         let lower = token.to_ascii_lowercase();
+        match_rest(token, &lower, &mut items);
+    }
+    items.join(" | ")
+}
+
+fn push_unique_or_parts(rest: &str, items: &mut Vec<String>) {
+    for part in split_ui_or_items(rest) {
+        if !items
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&part))
+        {
+            items.push(part);
+        }
+    }
+}
+
+fn replace_or_items(
+    filter: &str,
+    canonical_prefix: &str,
+    prepend_when_absent: bool,
+    items: Vec<String>,
+    mut is_match: impl FnMut(&str) -> bool,
+) -> String {
+    let normalized = crate::session::normalize_filter_pipes(filter);
+    let mut out = Vec::new();
+    let mut inserted = false;
+    for token in normalized.split_whitespace() {
+        let lower = token.to_ascii_lowercase();
+        if is_match(&lower) {
+            if !inserted && !items.is_empty() {
+                out.push(format!("{canonical_prefix}:{}", items.join("|")));
+                inserted = true;
+            }
+            continue;
+        }
+        out.push(token.to_string());
+    }
+    if !inserted && !items.is_empty() {
+        let replacement = format!("{canonical_prefix}:{}", items.join("|"));
+        if prepend_when_absent {
+            out.insert(0, replacement);
+        } else {
+            out.push(replacement);
+        }
+    }
+    out.join(" ")
+}
+
+fn is_exclude_token(lower: &str) -> bool {
+    lower.starts_with("mute:")
+        || lower
+            .strip_prefix('-')
+            .is_some_and(|rest| !rest.is_empty() && !rest.contains(':'))
+}
+
+fn app_prefix_len(lower: &str) -> Option<usize> {
+    ["app:", "proc:", "ip:", "client:"]
+        .into_iter()
+        .find(|prefix| lower.starts_with(prefix))
+        .map(str::len)
+}
+
+pub(crate) fn extract_host_or(filter: &str) -> String {
+    collect_or_items(filter, |_, lower, items| {
         if let Some(rest) = lower
             .strip_prefix("host:")
             .or_else(|| lower.strip_prefix("domain:"))
         {
-            for part in split_ui_or_items(rest) {
-                if !items
-                    .iter()
-                    .any(|existing: &String| existing.eq_ignore_ascii_case(&part))
-                {
-                    items.push(part);
-                }
-            }
+            push_unique_or_parts(rest, items);
         }
-    }
-    items.join(" | ")
+    })
 }
 
 pub(crate) fn set_host_or(filter: &str, input: &str) -> String {
-    let normalized = crate::session::normalize_filter_pipes(filter);
-    let items = split_ui_or_items(input);
-    let mut out = Vec::new();
-    let mut inserted = false;
-    for token in normalized.split_whitespace() {
-        let lower = token.to_ascii_lowercase();
-        if lower.starts_with("host:") || lower.starts_with("domain:") {
-            if !inserted && !items.is_empty() {
-                out.push(format!("host:{}", items.join("|")));
-                inserted = true;
-            }
-            continue;
-        }
-        out.push(token.to_string());
-    }
-    if !inserted && !items.is_empty() {
-        out.insert(0, format!("host:{}", items.join("|")));
-    }
-    out.join(" ")
+    replace_or_items(filter, "host", true, split_ui_or_items(input), |lower| {
+        lower.starts_with("host:") || lower.starts_with("domain:")
+    })
 }
 
 pub(crate) fn extract_path_or(filter: &str) -> String {
-    let normalized = crate::session::normalize_filter_pipes(filter);
-    let mut items = Vec::new();
-    for token in normalized.split_whitespace() {
-        let lower = token.to_ascii_lowercase();
+    collect_or_items(filter, |_, lower, items| {
         if let Some(rest) = lower.strip_prefix("path:") {
-            for part in split_ui_or_items(rest) {
-                if !items
-                    .iter()
-                    .any(|existing: &String| existing.eq_ignore_ascii_case(&part))
-                {
-                    items.push(part);
-                }
-            }
+            push_unique_or_parts(rest, items);
         }
-    }
-    items.join(" | ")
+    })
 }
 
 pub(crate) fn set_path_or(filter: &str, input: &str) -> String {
-    let normalized = crate::session::normalize_filter_pipes(filter);
-    let items = split_ui_or_items(input);
-    let mut out = Vec::new();
-    let mut inserted = false;
-    for token in normalized.split_whitespace() {
-        let lower = token.to_ascii_lowercase();
-        if lower.starts_with("path:") {
-            if !inserted && !items.is_empty() {
-                out.push(format!("path:{}", items.join("|")));
-                inserted = true;
-            }
-            continue;
-        }
-        out.push(token.to_string());
-    }
-    if !inserted && !items.is_empty() {
-        out.push(format!("path:{}", items.join("|")));
-    }
-    out.join(" ")
+    replace_or_items(filter, "path", false, split_ui_or_items(input), |lower| {
+        lower.starts_with("path:")
+    })
 }
 
 pub(crate) fn extract_exclude_or(filter: &str) -> String {
-    let normalized = crate::session::normalize_filter_pipes(filter);
-    let mut items = Vec::new();
-    for token in normalized.split_whitespace() {
-        let lower = token.to_ascii_lowercase();
+    collect_or_items(filter, |_, lower, items| {
         let rest = lower.strip_prefix("mute:").or_else(|| {
             lower
                 .strip_prefix('-')
                 .filter(|rest| !rest.is_empty() && !rest.contains(':'))
         });
         if let Some(rest) = rest {
-            for part in split_ui_or_items(rest) {
-                if !items
-                    .iter()
-                    .any(|existing: &String| existing.eq_ignore_ascii_case(&part))
-                {
-                    items.push(part);
-                }
-            }
+            push_unique_or_parts(rest, items);
         }
-    }
-    items.join(" | ")
+    })
 }
 
 pub(crate) fn set_exclude_or(filter: &str, input: &str) -> String {
-    let normalized = crate::session::normalize_filter_pipes(filter);
     let items: Vec<String> = split_ui_or_items(input)
         .into_iter()
         .map(|item| {
@@ -309,83 +261,50 @@ pub(crate) fn set_exclude_or(filter: &str, input: &str) -> String {
         })
         .filter(|item| !item.is_empty())
         .collect();
-    let mut out = Vec::new();
-    let mut inserted = false;
-    for token in normalized.split_whitespace() {
-        let lower = token.to_ascii_lowercase();
-        let is_exclude = lower.starts_with("mute:")
-            || lower
-                .strip_prefix('-')
-                .is_some_and(|rest| !rest.is_empty() && !rest.contains(':'));
-        if is_exclude {
-            if !inserted && !items.is_empty() {
-                out.push(format!("mute:{}", items.join("|")));
-                inserted = true;
-            }
-            continue;
-        }
-        out.push(token.to_string());
-    }
-    if !inserted && !items.is_empty() {
-        out.push(format!("mute:{}", items.join("|")));
-    }
-    out.join(" ")
+    replace_or_items(filter, "mute", false, items, is_exclude_token)
 }
 
 pub(crate) fn extract_app_or(filter: &str) -> String {
-    let normalized = crate::session::normalize_filter_pipes(filter);
-    let mut items = Vec::new();
-    for token in normalized.split_whitespace() {
-        let lower = token.to_ascii_lowercase();
-        let rest_len = if lower.starts_with("app:") {
-            Some(4)
-        } else if lower.starts_with("proc:") {
-            Some(5)
-        } else if lower.starts_with("ip:") {
-            Some(3)
-        } else if lower.starts_with("client:") {
-            Some(7)
-        } else {
-            None
-        };
-        if let Some(prefix_len) = rest_len {
-            for part in split_ui_or_items(&token[prefix_len..]) {
-                if !items
-                    .iter()
-                    .any(|existing: &String| existing.eq_ignore_ascii_case(&part))
-                {
-                    items.push(part);
-                }
-            }
+    collect_or_items(filter, |token, lower, items| {
+        if let Some(prefix_len) = app_prefix_len(lower) {
+            push_unique_or_parts(&token[prefix_len..], items);
         }
-    }
-    items.join(" | ")
+    })
 }
 
 pub(crate) fn set_app_or(filter: &str, input: &str) -> String {
-    let normalized = crate::session::normalize_filter_pipes(filter);
-    let items = split_ui_or_items(input);
-    let mut out = Vec::new();
-    let mut inserted = false;
-    for token in normalized.split_whitespace() {
-        let lower = token.to_ascii_lowercase();
-        if lower.starts_with("app:")
-            || lower.starts_with("proc:")
-            || lower.starts_with("ip:")
-            || lower.starts_with("client:")
-        {
-            if !inserted && !items.is_empty() {
-                out.push(format!("app:{}", items.join("|")));
-                inserted = true;
-            }
-            continue;
-        }
-        out.push(token.to_string());
+    replace_or_items(filter, "app", false, split_ui_or_items(input), |lower| {
+        app_prefix_len(lower).is_some()
+    })
+}
+
+fn toggle_list_value(items: &mut Vec<String>, target: &str) -> bool {
+    if let Some(pos) = items
+        .iter()
+        .position(|item| item.eq_ignore_ascii_case(target))
+    {
+        items.remove(pos);
+        false
+    } else {
+        items.push(target.to_string());
+        true
     }
-    if !inserted && !items.is_empty() {
-        out.push(format!("app:{}", items.join("|")));
+}
+
+fn strip_facet_conflicts(
+    filter: String,
+    extract: fn(&str) -> String,
+    set: fn(&str, &str) -> String,
+    needles: &[&str],
+) -> String {
+    let mut items = split_ui_or_items(&extract(&filter));
+    let before = items.len();
+    items.retain(|item| !needles.iter().any(|n| item.eq_ignore_ascii_case(n)));
+    if items.len() == before {
+        filter
+    } else {
+        set(&filter, &items.join(" | "))
     }
-    out.join(" ")
 }
 
 pub(crate) fn host_facet_active(filter: &str, host: &str) -> bool {
@@ -396,27 +315,12 @@ pub(crate) fn host_facet_active(filter: &str, host: &str) -> bool {
 
 pub(crate) fn toggle_host_facet(filter: &str, host: &str) -> String {
     let mut items = split_ui_or_items(&extract_host_or(filter));
-    let added = if let Some(pos) = items
-        .iter()
-        .position(|item| item.eq_ignore_ascii_case(host))
-    {
-        items.remove(pos);
-        false
-    } else {
-        items.push(host.to_string());
-        true
-    };
+    let added = toggle_list_value(&mut items, host);
     let next = set_host_or(filter, &items.join(" | "));
-    if !added {
-        return next;
-    }
-    let mut muted = split_ui_or_items(&extract_exclude_or(&next));
-    let before = muted.len();
-    muted.retain(|item| !item.eq_ignore_ascii_case(host));
-    if muted.len() == before {
-        next
+    if added {
+        strip_facet_conflicts(next, extract_exclude_or, set_exclude_or, &[host])
     } else {
-        set_exclude_or(&next, &muted.join(" | "))
+        next
     }
 }
 
@@ -430,23 +334,17 @@ pub(crate) fn root_domain_facet_active(filter: &str, root: &str) -> bool {
 pub(crate) fn toggle_root_domain_facet(filter: &str, root: &str) -> String {
     let wild = format!("*.{root}");
     let mut items = split_ui_or_items(&extract_host_or(filter));
-    let had_wild = items.iter().any(|item| item.eq_ignore_ascii_case(&wild));
-    let had_bare = items.iter().any(|item| item.eq_ignore_ascii_case(root));
-    if had_wild || had_bare {
+    let had_any = items
+        .iter()
+        .any(|item| item.eq_ignore_ascii_case(&wild) || item.eq_ignore_ascii_case(root));
+    if had_any {
         items.retain(|item| !item.eq_ignore_ascii_case(&wild) && !item.eq_ignore_ascii_case(root));
         set_host_or(filter, &items.join(" | "))
     } else {
         items.push(wild.clone());
         items.push(root.to_string());
         let next = set_host_or(filter, &items.join(" | "));
-        let mut muted = split_ui_or_items(&extract_exclude_or(&next));
-        let before = muted.len();
-        muted.retain(|item| !item.eq_ignore_ascii_case(root) && !item.eq_ignore_ascii_case(&wild));
-        if muted.len() == before {
-            next
-        } else {
-            set_exclude_or(&next, &muted.join(" | "))
-        }
+        strip_facet_conflicts(next, extract_exclude_or, set_exclude_or, &[root, &wild])
     }
 }
 
@@ -458,14 +356,7 @@ pub(crate) fn app_facet_active(filter: &str, app_token: &str) -> bool {
 
 pub(crate) fn toggle_app_facet(filter: &str, app_token: &str) -> String {
     let mut items = split_ui_or_items(&extract_app_or(filter));
-    if let Some(pos) = items
-        .iter()
-        .position(|item| item.eq_ignore_ascii_case(app_token))
-    {
-        items.remove(pos);
-    } else {
-        items.push(app_token.to_string());
-    }
+    toggle_list_value(&mut items, app_token);
     set_app_or(filter, &items.join(" | "))
 }
 
@@ -477,28 +368,13 @@ pub(crate) fn mute_facet_active(filter: &str, token: &str) -> bool {
 
 pub(crate) fn toggle_mute_facet(filter: &str, token: &str) -> String {
     let mut items = split_ui_or_items(&extract_exclude_or(filter));
-    let added = if let Some(pos) = items
-        .iter()
-        .position(|item| item.eq_ignore_ascii_case(token))
-    {
-        items.remove(pos);
-        false
-    } else {
-        items.push(token.to_string());
-        true
-    };
+    let added = toggle_list_value(&mut items, token);
     let next = set_exclude_or(filter, &items.join(" | "));
-    if !added {
-        return next;
-    }
-    let wild = format!("*.{token}");
-    let mut hosts = split_ui_or_items(&extract_host_or(&next));
-    let before = hosts.len();
-    hosts.retain(|item| !item.eq_ignore_ascii_case(token) && !item.eq_ignore_ascii_case(&wild));
-    if hosts.len() == before {
-        next
+    if added {
+        let wild = format!("*.{token}");
+        strip_facet_conflicts(next, extract_host_or, set_host_or, &[token, &wild])
     } else {
-        set_host_or(&next, &hosts.join(" | "))
+        next
     }
 }
 
@@ -546,24 +422,12 @@ fn styled_input_box(
 ) -> nsh_base::Input {
     let placeholder_rx = placeholder.into_reactive();
     let label_rx = placeholder_rx.clone();
-    let field = ui_input_a11y(input(), move || SharedString::from(label_rx.get()))
-        .value(value)
-        .placeholder(placeholder_rx)
-        .placeholder_color(move || color(fg_muted()))
-        .w_full()
-        .h(px(height))
-        .px_2p5()
-        .rounded(px(RADIUS_MD))
-        .bg(bg_code())
-        .border_1()
-        .border_color(border_control())
-        .focus(|style| style.border_color(accent_blue()))
-        .transition_colors()
-        .duration(move || motion_ms(MOTION_INSTANT_MS))
-        .ease_out()
-        .text_size(px(TEXT_SM))
-        .text_color(fg_primary())
-        .multiline(multiline)
-        .on_change(on_change);
-    if multiline { field.py_2() } else { field }
+    ui_text_input_sized(
+        value,
+        move || SharedString::from(label_rx.get()),
+        placeholder_rx,
+        height,
+        multiline,
+        on_change,
+    )
 }

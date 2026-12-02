@@ -16,7 +16,6 @@ use super::super::*;
 
 use nsh_core::element::IntoProp;
 
-use super::button::toggle_palette;
 use super::surface::{badge_tone_colors, style_compact_switch, ui_input_a11y, ui_rotating_chevron};
 use super::tokens::{
     BadgeTone, ControlSize, MOTION_INSTANT_MS, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_SM, TEXT_XS,
@@ -26,7 +25,6 @@ use super::tokens::{
 type EditorChangeCb = Box<dyn Fn(&SharedString)>;
 
 /// Standard single-line styled `nsh_base::Input` at `ControlSize::Sm` (`28px`).
-#[allow(dead_code)]
 pub(crate) fn ui_text_input(
     value: impl IntoReactive<String> + 'static,
     a11y_label: impl IntoReactive<SharedString> + 'static,
@@ -54,7 +52,6 @@ pub(crate) fn ui_text_input(
 }
 
 /// Height-customizable styled `Input` supporting single-line or multiline modes.
-#[allow(dead_code)]
 pub(crate) fn ui_text_input_sized(
     value: impl IntoReactive<String> + 'static,
     a11y_label: impl IntoReactive<SharedString> + 'static,
@@ -70,7 +67,6 @@ pub(crate) fn ui_text_input_sized(
 }
 
 /// Validated `Input` supporting dynamic invalid borders and optional password masking.
-#[allow(dead_code)]
 pub(crate) fn ui_validated_input(
     value: impl IntoReactive<String> + 'static,
     a11y_label: impl IntoReactive<SharedString> + 'static,
@@ -92,7 +88,6 @@ pub(crate) fn ui_validated_input(
 
 /// Layout and behavior options for [`ui_code_editor`] and [`ui_readonly_code_editor`].
 #[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
 pub(crate) struct CodeEditorOpts {
     pub(crate) read_only: bool,
     pub(crate) line_numbers: bool,
@@ -117,7 +112,6 @@ impl Default for CodeEditorOpts {
 
 impl CodeEditorOpts {
     /// Compact editor preset suitable for inline key/value blocks (`11px`, no gutter).
-    #[allow(dead_code)]
     pub(crate) const fn compact() -> Self {
         Self {
             read_only: false,
@@ -130,7 +124,6 @@ impl CodeEditorOpts {
     }
 
     /// Read-only code preview preset (`soft_wrap: true`, no line numbers).
-    #[allow(dead_code)]
     pub(crate) const fn readonly_preview() -> Self {
         Self {
             read_only: true,
@@ -173,7 +166,6 @@ where
 }
 
 /// Editable syntax-highlighted `nsh_base::editor()` wrapped in `guard_culled_pointer_events(view())`.
-#[allow(dead_code)]
 pub(crate) fn ui_code_editor<V, Mv, L, Ml>(
     value: V,
     language: L,
@@ -188,7 +180,6 @@ where
 }
 
 /// Read-only syntax-highlighted `nsh_base::editor()` wrapped in `guard_culled_pointer_events(view())`.
-#[allow(dead_code)]
 pub(crate) fn ui_readonly_code_editor<V, Mv, L, Ml>(
     value: V,
     language: L,
@@ -202,7 +193,6 @@ where
 }
 
 /// Reactive semantic badge whose background & text colors track `tone()`.
-#[allow(dead_code)]
 pub(crate) fn ui_tone_badge(
     label: impl IntoReactive<SharedString>,
     tone: impl Fn() -> BadgeTone + Copy + 'static,
@@ -223,7 +213,6 @@ pub(crate) fn ui_tone_badge(
 }
 
 /// Compact muted group heading (`TEXT_XS`, `SEMIBOLD`).
-#[allow(dead_code)]
 pub(crate) fn ui_group_label(title: impl IntoReactive<SharedString>) -> Text {
     text(title)
         .text_size(px(TEXT_XS))
@@ -232,7 +221,6 @@ pub(crate) fn ui_group_label(title: impl IntoReactive<SharedString>) -> Text {
 }
 
 /// Horizontal key-value row with label and right-aligned value element.
-#[allow(dead_code)]
 pub(crate) fn ui_kv_row(
     label: impl IntoReactive<SharedString>,
     trailing: impl IntoElement,
@@ -254,7 +242,6 @@ pub(crate) fn ui_kv_row(
 }
 
 /// Rounded bordered card surface (`bg_card()`, `RADIUS_LG`).
-#[allow(dead_code)]
 pub(crate) fn ui_card() -> View {
     view()
         .w_full()
@@ -278,13 +265,11 @@ fn banner_colors(tone: BadgeTone) -> (AdaptiveColor, AdaptiveColor, AdaptiveColo
 }
 
 /// Inline status banner container styled by static [`BadgeTone`].
-#[allow(dead_code)]
 pub(crate) fn ui_banner(tone: BadgeTone, content: impl IntoElement) -> View {
     ui_reactive_banner(move || tone, content)
 }
 
 /// Inline banner container whose colors react to `tone()`.
-#[allow(dead_code)]
 pub(crate) fn ui_reactive_banner(
     tone: impl Fn() -> BadgeTone + Copy + 'static,
     content: impl IntoElement,
@@ -303,7 +288,6 @@ pub(crate) fn ui_reactive_banner(
 }
 
 /// Standard 11px body text colored for a [`BadgeTone`] banner.
-#[allow(dead_code)]
 pub(crate) fn ui_banner_text(tone: BadgeTone, label: impl IntoReactive<SharedString>) -> Text {
     text(label)
         .text_size(px(TEXT_XS))
@@ -312,7 +296,6 @@ pub(crate) fn ui_banner_text(tone: BadgeTone, label: impl IntoReactive<SharedStr
 }
 
 /// Animated `nsh_base::collapsible().reveal(true)` section with rotating chevron header.
-#[allow(dead_code)]
 pub(crate) fn ui_collapsible_section(
     open: impl Fn() -> bool + Copy + 'static,
     on_toggle: impl Fn() + 'static,
@@ -361,7 +344,6 @@ pub(crate) fn ui_collapsible_section(
 }
 
 /// Compact `28x16` toggle switch (`nsh_base::switch()`) sharing track/thumb tokens with [`ui_switch_row`].
-#[allow(dead_code)]
 pub(crate) fn ui_compact_switch(
     checked: impl Fn() -> bool + 'static,
     a11y_label: impl Fn() -> Option<SharedString> + Copy + 'static,
@@ -412,7 +394,6 @@ fn build_checkbox_indicator(
 }
 
 /// Standalone `16x16` checkbox built on `nsh_base::checkbox()` with themed check glyph.
-#[allow(dead_code)]
 pub(crate) fn ui_checkbox(
     checked: impl Fn() -> bool + Copy + 'static,
     a11y_label: impl Fn() -> Option<SharedString> + Copy + 'static,
@@ -422,28 +403,4 @@ pub(crate) fn ui_checkbox(
         .w(px(16.0))
         .h(px(16.0))
         .accessibility_label(a11y_label)
-}
-
-/// Compact pill-style `nsh_base::checkbox()` option with indicator box and text label.
-#[allow(dead_code)]
-pub(crate) fn ui_checkbox_chip(
-    checked: impl Fn() -> bool + Copy + 'static,
-    label: impl IntoReactive<SharedString>,
-    on_toggle: impl Fn(bool) + 'static,
-) -> nsh_base::CheckboxElement {
-    build_checkbox_indicator(12.0, 3.0, 8.0, checked, bg_card(), on_toggle)
-        .h(px(ControlSize::Xs.height()))
-        .px_2()
-        .gap_1p5()
-        .flex_row()
-        .items_center()
-        .rounded(px(RADIUS_SM))
-        .border_1()
-        .border_color(move || toggle_palette(checked(), border_control(), bg_control()).0)
-        .bg(move || toggle_palette(checked(), border_control(), bg_control()).1)
-        .hover(move |s| s.bg(move || toggle_palette(checked(), border_control(), bg_control()).2))
-        .child(
-            compact_control_text(label, TEXT_XS)
-                .text_color(move || toggle_palette(checked(), border_control(), bg_control()).3),
-        )
 }
