@@ -1,6 +1,221 @@
 #[allow(unused_imports)]
 use super::*;
 
+#[derive(Clone)]
+struct MoreMenuCtx {
+    open: Signal<bool>,
+    controls: Arc<Controls>,
+    rows: Signal<Vec<Arc<RowLine>>>,
+    filter: Signal<String>,
+    shown_phase: Signal<Phase>,
+    share_id: Signal<String>,
+    profiles: ProfileSignals,
+    compose: Compose,
+    seq_builder: SeqBuilder,
+    selected: Signal<Option<u64>>,
+    update_state: Signal<UpdateState>,
+}
+
+fn append_export_items(
+    mut items: View,
+    ctx: &MoreMenuCtx,
+    export_har: impl Fn() + 'static,
+) -> View {
+    let (open, ctrl) = (ctx.open, &ctx.controls);
+    items = items
+        .child(ui_menu_group_label("导出", "Export"))
+        .child(menu_export_row(
+            open,
+            export_har,
+            ctrl.clone(),
+            ctx.rows,
+            ctx.filter,
+        ))
+        .child(menu_openapi_row(open, ctrl.clone(), ctx.filter))
+        .child(menu_collections_row(open, ctrl.clone(), ctx.filter));
+    #[cfg(not(target_arch = "wasm32"))]
+    let (rules_text, mock_filter, mock_ctrl) = (ctx.profiles.rules, ctx.filter, ctrl.clone());
+    items = desktop_child!(
+        items,
+        ui_menu_action(
+            Glyph::Download,
+            tr("生成本地 Mock…", "Export Mock dir…"),
+            move || {
+                open.set(false);
+                export_mock_dir(mock_ctrl.clone(), &mock_filter.get(), rules_text);
+            }
+        )
+    );
+    items
+        .child(menu_share_row(
+            open,
+            ctrl.clone(),
+            ctx.filter,
+            ctx.share_id,
+            ctx.profiles,
+        ))
+        .child(menu_redact_row(
+            open,
+            ctrl.clone(),
+            ctx.rows,
+            ctx.seq_builder,
+            ctx.compose,
+            ctx.selected,
+            ctx.shown_phase,
+        ))
+}
+
+fn append_tools_items(
+    mut items: View,
+    ctx: &MoreMenuCtx,
+    copy_env: impl Fn() + 'static,
+    clear_unpinned: impl Fn() + 'static,
+) -> View {
+    #[cfg(target_arch = "wasm32")]
+    let _ = &copy_env;
+    let (open, rows, seq, compose, selected, phase, profiles) = (
+        ctx.open,
+        ctx.rows,
+        ctx.seq_builder,
+        ctx.compose,
+        ctx.selected,
+        ctx.shown_phase,
+        ctx.profiles,
+    );
+    let seq_ctrl = ctx.controls.clone();
+    items = items
+        .child(menu_rule())
+        .child(ui_menu_group_label("工具", "Tools"))
+        .child(ui_menu_action_enabled(
+            Glyph::List,
+            tr("生成时序图", "Sequence diagram"),
+            move || {
+                let n = rows.with(Vec::len);
+                if n > 0 {
+                    n.to_string().into()
+                } else {
+                    SharedString::default()
+                }
+            },
+            move || !rows.with(Vec::is_empty),
+            move || {
+                open.set(false);
+                begin_sequence_diagram(&seq_ctrl, rows, seq, compose, selected, phase);
+            },
+        ))
+        .child(
+            ui_menu_inline_row(Glyph::Prompt, tr("新建", "New")).child(
+                ui_row()
+                    .gap_1()
+                    .child(menu_inline_pill(
+                        tr("构造请求", "Request"),
+                        || false,
+                        move || {
+                            open.set(false);
+                            begin_new_request(compose, selected);
+                        },
+                    ))
+                    .child(
+                        view()
+                            .tooltip(ui_tooltip(tr("插入会话标记", "Insert marker")))
+                            .child(menu_inline_pill(
+                                tr("会话标记", "Marker"),
+                                || false,
+                                move || {
+                                    open.set(false);
+                                    profiles.marker_modal_open.set(true);
+                                },
+                            )),
+                    ),
+            ),
+        );
+    items = desktop_child!(items, menu_import_row(open, ctx.controls.clone(), profiles));
+    items = desktop_child!(
+        items,
+        menu_quick_launch_row(open, ctx.controls.clone(), selected)
+    );
+    items = desktop_child!(
+        items,
+        menu_copy_config_row(open, copy_env, ctx.controls.clone())
+    );
+    items.child(menu_clear_unstarred_row(open, rows, clear_unpinned))
+}
+
+fn append_help_items(mut items: View, ctx: &MoreMenuCtx) -> View {
+    let apple = is_apple_platform();
+    let (settings_key, shortcuts_key) = (
+        format_shortcut_badge("mod+,", apple),
+        format_shortcut_badge("mod+/", apple),
+    );
+    let (open, profiles) = (ctx.open, ctx.profiles);
+    let (scripts_ui, scripts_c, diag_c) = (
+        use_context::<ScriptsUiState>(),
+        ctx.controls.clone(),
+        ctx.controls.clone(),
+    );
+    #[cfg(not(target_arch = "wasm32"))]
+    let (update_state, update_c) = (ctx.update_state, ctx.controls.clone());
+
+    items = items
+        .child(menu_rule())
+        .child(ui_menu_group_label("帮助", "Help"))
+        .child(ui_menu_action_meta(
+            Glyph::Sliders,
+            tr("设置…", "Settings…"),
+            move || settings_key.clone().into(),
+            move || {
+                open.set(false);
+                open_settings_tab(profiles, SettingsTab::General);
+            },
+        ))
+        .child(ui_menu_action(
+            Glyph::Code,
+            tr("脚本…", "Scripts…"),
+            move || {
+                open.set(false);
+                open_scripts_window(profiles, scripts_ui, &scripts_c);
+            },
+        ))
+        .child(ui_menu_action_meta(
+            Glyph::List,
+            tr("快捷键速查", "Keyboard shortcuts"),
+            move || shortcuts_key.clone().into(),
+            move || {
+                open.set(false);
+                profiles.shortcuts_open.set(true);
+            },
+        ));
+    items = desktop_child!(
+        items,
+        update_check_row(
+            Some(open),
+            update_state,
+            update_c,
+            ui_langs(),
+            Some(profiles)
+        )
+    );
+    let diag_label = if cfg!(target_arch = "wasm32") {
+        tr("复制诊断包", "Copy Diagnostics")
+    } else {
+        tr("导出诊断包…", "Export Diagnostics…")
+    };
+    items
+        .child(ui_menu_action(Glyph::Download, diag_label, move || {
+            open.set(false);
+            export_diagnostics_file(diag_c.clone());
+        }))
+        .child(ui_menu_action_meta(
+            Glyph::Badge,
+            tr("关于 zniff", "About zniff"),
+            || format!("v{}", env!("CARGO_PKG_VERSION")).into(),
+            move || {
+                open.set(false);
+                profiles.about_open.set(true);
+            },
+        ))
+}
+
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
 pub(crate) fn more_menu(
@@ -19,237 +234,24 @@ pub(crate) fn more_menu(
     selected: Signal<Option<u64>>,
     update_state: Signal<UpdateState>,
 ) -> impl IntoElement {
-    let apple = is_apple_platform();
-    let settings_shortcut = format_shortcut_badge("mod+,", apple);
-    let shortcuts_key = format_shortcut_badge("mod+/", apple);
-
-    // Group 1: Export (<= 6 items)
-    let items = view()
-        .w_full()
-        .p_1()
-        .gap_0p5()
-        .child(menu_group_label("导出", "Export"))
-        .child(menu_export_row(
-            open,
-            export_har,
-            import_controls.clone(),
-            rows,
-            filter,
-        ))
-        .child(menu_openapi_row(open, import_controls.clone(), filter))
-        .child(menu_collections_row(open, import_controls.clone(), filter));
-    let items = desktop_child!(
-        items,
-        menu_action(
-            Glyph::Download,
-            tr("生成本地 Mock…", "Export Mock dir…"),
-            {
-                let controls = import_controls.clone();
-                let rules_text = profiles.rules;
-                move || {
-                    open.set(false);
-                    export_mock_dir(controls.clone(), &filter.get(), rules_text);
-                }
-            }
-        )
-    );
-    let items = items
-        .child(menu_share_row(
-            open,
-            import_controls.clone(),
-            filter,
-            share_id,
-            profiles,
-        ))
-        .child(menu_redact_row(
-            open,
-            import_controls.clone(),
-            rows,
-            seq_builder,
-            compose,
-            selected,
-            shown_phase,
-        ));
-
-    // Group 2: Tools (<= 6 items)
-    let items = items
-        .child(menu_rule())
-        .child(menu_group_label("工具", "Tools"))
-        .child(menu_action_enabled(
-            Glyph::List,
-            tr("生成时序图", "Sequence diagram"),
-            move || {
-                let len = rows.with(Vec::len);
-                if len > 0 {
-                    SharedString::from(len.to_string())
-                } else {
-                    SharedString::default()
-                }
-            },
-            move || !rows.with(Vec::is_empty),
-            {
-                let controls = import_controls.clone();
-                move || {
-                    open.set(false);
-                    begin_sequence_diagram(
-                        &controls,
-                        rows,
-                        seq_builder,
-                        compose,
-                        selected,
-                        shown_phase,
-                    );
-                }
-            },
-        ))
-        .child(
-            view()
-                .h(px(32.0))
-                .px_2p5()
-                .gap_2()
-                .rounded(px(6.0))
-                .flex_row()
-                .items_center()
-                .child(glyph(|| Glyph::Prompt, || color(fg_secondary())))
-                .child(
-                    control_text(tr("新建", "New"))
-                        .flex_1()
-                        .text_color(fg_secondary()),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .child(menu_inline_pill(
-                            tr("构造请求", "Request"),
-                            || false,
-                            move || {
-                                open.set(false);
-                                begin_new_request(compose, selected);
-                            },
-                        ))
-                        .child(
-                            view()
-                                .tooltip(label_tip("插入会话标记", "Insert marker"))
-                                .child(menu_inline_pill(
-                                    tr("会话标记", "Marker"),
-                                    || false,
-                                    move || {
-                                        open.set(false);
-                                        profiles.marker_modal_open.set(true);
-                                    },
-                                )),
-                        ),
-                ),
-        );
-    let items = desktop_child!(
-        items,
-        menu_import_row(open, import_controls.clone(), profiles)
-    );
-    let items = desktop_child!(
-        items,
-        menu_quick_launch_row(open, import_controls.clone(), selected)
-    );
-    let items = desktop_child!(
-        items,
-        menu_copy_config_row(open, copy_env, import_controls.clone())
-    );
-    let items = items.child(menu_clear_unstarred_row(open, rows, clear_unpinned));
-
-    // Group 3: Help & Settings (<= 6 items)
-    let items = items
-        .child(menu_rule())
-        .child(menu_group_label("帮助", "Help"))
-        .child(menu_action_meta(
-            Glyph::Sliders,
-            tr("设置…", "Settings…"),
-            move || SharedString::from(settings_shortcut.clone()),
-            move || {
-                open.set(false);
-                open_settings_tab(profiles, SettingsTab::General);
-            },
-        ))
-        .child(menu_action(Glyph::Code, tr("脚本…", "Scripts…"), {
-            let scripts_ui = use_context::<ScriptsUiState>();
-            let scripts_controls = import_controls.clone();
-            move || {
-                open.set(false);
-                open_scripts_window(profiles, scripts_ui, &scripts_controls);
-            }
-        }))
-        .child(menu_action_meta(
-            Glyph::List,
-            tr("快捷键速查", "Keyboard shortcuts"),
-            move || SharedString::from(shortcuts_key.clone()),
-            move || {
-                open.set(false);
-                profiles.shortcuts_open.set(true);
-            },
-        ));
-    let items = desktop_child!(
-        items,
-        menu_action_enabled(
-            Glyph::Download,
-            tr("检查更新", "Check for updates"),
-            {
-                let langs = ui_langs();
-                move || {
-                    let lang = ui_lang(langs);
-                    let st = update_state.get();
-                    if let Some(ver) = st.nudge {
-                        SharedString::from(ver)
-                    } else if matches!(st.phase, UpdatePhase::Checking) {
-                        SharedString::from(t(lang, "检查中…", "Checking…"))
-                    } else {
-                        SharedString::default()
-                    }
-                }
-            },
-            move || !update_state.get().is_busy(),
-            {
-                let controls = import_controls.clone();
-                move || {
-                    open.set(false);
-                    if update_state.get().nudge.is_some() {
-                        open_settings_tab(profiles, SettingsTab::Updates);
-                    } else {
-                        check_update_manual(controls.clone());
-                    }
-                }
-            },
-        )
-    );
-    let diag_controls = import_controls.clone();
-    let diag_label = if cfg!(target_arch = "wasm32") {
-        tr("复制诊断包", "Copy Diagnostics")
-    } else {
-        tr("导出诊断包…", "Export Diagnostics…")
+    let ctx = MoreMenuCtx {
+        open,
+        controls: import_controls,
+        rows,
+        filter,
+        shown_phase,
+        share_id,
+        profiles,
+        compose,
+        seq_builder,
+        selected,
+        update_state,
     };
-    let items = items.child(menu_action(Glyph::Download, diag_label, move || {
-        open.set(false);
-        export_diagnostics_file(diag_controls.clone());
-    }));
-    let items = items.child(menu_action_meta(
-        Glyph::Badge,
-        tr("关于 zniff", "About zniff"),
-        || SharedString::from(format!("v{}", env!("CARGO_PKG_VERSION"))),
-        move || {
-            open.set(false);
-            profiles.about_open.set(true);
-        },
-    ));
-    view()
-        .w(px(304.0))
-        .max_w(move || px((window().width.0 - 16.0).max(180.0)))
-        .max_h(move || px((window().height.0 - 68.0).max(180.0)))
-        .overflow_hidden()
-        .child(
-            scroll()
-                .w_full()
-                .max_h(move || px((window().height.0 - 70.0).max(178.0)))
-                .child(items),
-        )
+    let mut items = view().w_full().p_1().gap_0p5();
+    items = append_export_items(items, &ctx, export_har);
+    items = append_tools_items(items, &ctx, copy_env, clear_unpinned);
+    items = append_help_items(items, &ctx);
+    ui_scroll_popup(304.0, None, 16.0, 68.0, items)
 }
 
 fn menu_clear_unstarred_row(
@@ -267,7 +269,14 @@ fn menu_clear_unstarred_row(
             confirm_clear.set(false);
         }
     });
-    menu_item()
+    let row_fg = move || {
+        ui_pick(
+            confirm_clear.get(),
+            status_warn_fg(),
+            ui_pick(has_unpinned(), fg_secondary(), fg_muted()),
+        )
+    };
+    ui_menu_item_base()
         .disabled(move || !has_unpinned())
         .disabled_style(|s| s.opacity(0.45))
         .close_on_select(false)
@@ -283,136 +292,117 @@ fn menu_clear_unstarred_row(
             } else {
                 confirm_clear.set(true);
                 clear_job.replace(Some(set_timeout(Duration::from_millis(3500), move || {
-                    confirm_clear.set(false);
+                    confirm_clear.set(false)
                 })));
             }
         })
-        .h(px(ControlSize::Md.height()))
-        .px_2p5()
-        .gap_2()
-        .rounded(px(RADIUS_MD))
-        .flex_row()
-        .items_center()
-        .hover(move |style| {
-            style.bg(move || {
-                if !has_unpinned() {
-                    AdaptiveColor::TRANSPARENT
-                } else if confirm_clear.get() {
-                    status_warn_bg_hover()
-                } else {
-                    bg_control_hover()
-                }
+        .hover(move |s| {
+            s.bg(move || {
+                ui_pick(
+                    !has_unpinned(),
+                    AdaptiveColor::TRANSPARENT,
+                    ui_pick(
+                        confirm_clear.get(),
+                        status_warn_bg_hover(),
+                        bg_control_hover(),
+                    ),
+                )
             })
         })
-        .active(move |style| {
-            style.bg(move || {
-                if has_unpinned() {
-                    bg_control_active()
-                } else {
-                    AdaptiveColor::TRANSPARENT
-                }
+        .active(move |s| {
+            s.bg(move || {
+                ui_pick(
+                    has_unpinned(),
+                    bg_control_active(),
+                    AdaptiveColor::TRANSPARENT,
+                )
             })
         })
-        .transition_colors()
-        .duration(move || motion_ms(MOTION_INSTANT_MS))
-        .ease_out()
-        .focus_visible(apply_focus_ring)
-        .child(glyph(
-            || Glyph::Trash,
-            move || {
-                color(if confirm_clear.get() {
-                    status_warn_fg()
-                } else if has_unpinned() {
-                    fg_secondary()
-                } else {
-                    fg_muted()
-                })
-            },
-        ))
+        .child(glyph(|| Glyph::Trash, move || color(row_fg())))
         .child(
             control_text(move || -> SharedString {
-                let lang = ui_lang(langs);
-                if confirm_clear.get() {
-                    t(lang, "再次点击确认清空", "Click again to clear")
+                let (zh, en) = if confirm_clear.get() {
+                    ("再次点击确认清空", "Click again to clear")
                 } else {
-                    t(lang, "清空未星标", "Clear unstarred")
-                }
-                .into()
+                    ("清空未星标", "Clear unstarred")
+                };
+                t(ui_lang(langs), zh, en).into()
             })
             .flex_1()
-            .text_color(move || {
-                if confirm_clear.get() {
-                    status_warn_fg()
-                } else if has_unpinned() {
-                    fg_secondary()
-                } else {
-                    fg_muted()
-                }
-            }),
+            .text_color(row_fg),
         )
 }
 
-pub(crate) fn format_update_header(st: &UpdateState, lang: Lang) -> String {
+fn update_phase_text(st: &UpdateState, lang: Lang, compact: bool) -> String {
     match &st.phase {
         UpdatePhase::Downloading {
             version,
             received,
             total,
         } => {
-            if *total > 0 {
-                format!(
-                    "{} {version} ({} / {})",
-                    t(lang, "正在下载", "Downloading"),
-                    format_bytes(*received as usize),
-                    format_bytes(*total as usize),
-                )
-            } else {
-                format!(
-                    "{} {version} ({})",
-                    t(lang, "正在下载", "Downloading"),
-                    format_bytes(*received as usize),
-                )
+            let verb = t(lang, ui_pick(compact, "下载", "正在下载"), "Downloading");
+            let rx = format_bytes(*received as usize);
+            match (*total > 0, compact) {
+                (true, true) => {
+                    let pct = ((*received as f64 / *total as f64) * 100.0)
+                        .round()
+                        .clamp(0.0, 100.0) as u32;
+                    format!("{verb} {version} · {pct}%")
+                }
+                (true, false) => format!(
+                    "{verb} {version} ({rx} / {})",
+                    format_bytes(*total as usize)
+                ),
+                (false, true) => format!("{verb} {version} · {rx}"),
+                (false, false) => format!("{verb} {version} ({rx})"),
             }
         }
-        UpdatePhase::Installing { version } => {
-            format!(
-                "{} {version}…",
-                t(lang, "正在安装更新", "Installing update")
+        UpdatePhase::Installing { version } => format!(
+            "{} {version}…",
+            t(
+                lang,
+                ui_pick(compact, "安装", "正在安装更新"),
+                ui_pick(compact, "Installing", "Installing update")
             )
-        }
-        UpdatePhase::ReadyToRestart { version } => {
-            format!(
-                "{} {version}",
-                t(
-                    lang,
-                    "更新已就绪，点击立即重启",
-                    "Update ready, click to restart"
-                )
+        ),
+        UpdatePhase::ReadyToRestart { version } => format!(
+            "{} {version}",
+            t(
+                lang,
+                ui_pick(compact, "重启完成", "更新已就绪，点击立即重启"),
+                ui_pick(compact, "Restart for", "Update ready, click to restart")
             )
+        ),
+        UpdatePhase::OpenedInstaller { version } if compact => {
+            let _ = version;
+            t(lang, "退出完成安装", "Quit to install").to_string()
         }
-        UpdatePhase::OpenedInstaller { version } => {
-            format!(
-                "{} {version}",
-                t(
-                    lang,
-                    "已打开安装包，点击退出以完成安装",
-                    "Installer opened, click to quit and finish"
-                )
+        UpdatePhase::OpenedInstaller { version } => format!(
+            "{} {version}",
+            t(
+                lang,
+                "已打开安装包，点击退出以完成安装",
+                "Installer opened, click to quit and finish"
             )
-        }
-        UpdatePhase::Idle | UpdatePhase::Checking => {
-            let ver = st.nudge.as_deref().unwrap_or_default();
-            if ver.is_empty() {
-                t(lang, "检查更新", "Check for updates").to_string()
-            } else {
-                format!(
-                    "{} {ver} · {}",
-                    t(lang, "发现新版本", "New version"),
-                    t(lang, "点击更新并自动重启", "Click to update and restart")
-                )
-            }
-        }
+        ),
+        UpdatePhase::Idle | UpdatePhase::Checking => match st.nudge.as_deref() {
+            _ if compact => format!(
+                "{} {}",
+                t(lang, "更新并重启", "Update & restart"),
+                st.nudge.as_deref().unwrap_or_default()
+            ),
+            Some(ver) if !ver.is_empty() => format!(
+                "{} {ver} · {}",
+                t(lang, "发现新版本", "New version"),
+                t(lang, "点击更新并自动重启", "Click to update and restart")
+            ),
+            _ => t(lang, "检查更新", "Check for updates").to_string(),
+        },
     }
+}
+
+pub(crate) fn format_update_header(st: &UpdateState, lang: Lang) -> String {
+    update_phase_text(st, lang, false)
 }
 
 pub(crate) fn format_update_notes_markdown(st: &UpdateState) -> Option<String> {
@@ -452,7 +442,7 @@ fn update_hover_card(
         .popup_ending_style(ui_popup_ending_style)
         .trigger(trigger)
         .child(
-            view()
+            ui_col()
                 .max_w(px(460.0))
                 .px_3()
                 .py_2p5()
@@ -487,12 +477,12 @@ fn update_hover_card(
                                     })
                                     .selectable(true)
                                     .render_image(|img: &nsh_base::text_view::Image| {
-                                        let label = if img.alt.is_empty() {
-                                            format!("[img: {}]", img.src)
+                                        let name = if img.alt.is_empty() {
+                                            &img.src
                                         } else {
-                                            format!("[img: {}]", img.alt)
+                                            &img.alt
                                         };
-                                        mono(label).text_size(px(TEXT_XS)).text_color(fg_muted())
+                                        ui_mono_xs(format!("[img: {name}]")).text_color(fg_muted())
                                     }),
                             ),
                         )
@@ -509,110 +499,212 @@ pub(crate) fn toolbar_update_pill(
     when(
         move || update_state.get().has_toolbar_pill(),
         move || {
-            let controls_press = controls.clone();
-            let langs = ui_langs();
-            let pill = view()
-                .window_drag(false)
-                .h(px(CONTROL_H))
-                .px_2()
-                .gap_1p5()
-                .flex_shrink_0()
-                .flex_row()
-                .items_center()
-                .rounded(px(RADIUS_MD))
-                .border_1()
-                .border_color(accent_blue_border())
-                .bg(accent_blue_soft())
-                .hover(|style| {
-                    style.bg(move || {
-                        if update_state.get().is_busy() {
-                            accent_blue_soft()
-                        } else {
-                            accent_blue_soft_hover()
-                        }
-                    })
-                })
-                .active(|style| {
-                    style.bg(move || {
-                        if update_state.get().is_busy() {
-                            accent_blue_soft()
-                        } else {
-                            bg_control_active()
-                        }
-                    })
-                })
-                .transition_colors()
-                .duration(MOTION_INSTANT_MS)
-                .ease_out()
-                .focus_visible(apply_focus_ring)
-                .disabled(move || update_state.get().is_busy())
-                .on_press(move || {
-                    let st = update_state.get();
-                    match st.phase {
-                        UpdatePhase::ReadyToRestart { .. } => {
-                            relaunch_and_exit(&controls_press);
-                        }
-                        UpdatePhase::OpenedInstaller { .. } => {
-                            quit_for_manual_install(&controls_press);
-                        }
+            let (ctrl, langs) = (controls.clone(), ui_langs());
+            let idle_or = move |other: AdaptiveColor| {
+                ui_pick(update_state.get().is_busy(), accent_blue_soft(), other)
+            };
+            let pill = no_drag(
+                ui_button(ButtonVariant::Outline, ControlSize::Sm)
+                    .h(px(CONTROL_H))
+                    .px_2()
+                    .gap_1p5()
+                    .border_color(accent_blue_border())
+                    .bg(accent_blue_soft())
+                    .hover(move |s| s.bg(move || idle_or(accent_blue_soft_hover())))
+                    .active(move |s| s.bg(move || idle_or(bg_control_active())))
+                    .disabled(move || update_state.get().is_busy())
+                    .on_press(move || match update_state.get().phase {
+                        UpdatePhase::ReadyToRestart { .. } => relaunch_and_exit(&ctrl),
+                        UpdatePhase::OpenedInstaller { .. } => quit_for_manual_install(&ctrl),
                         UpdatePhase::Idle => {
-                            if let Some(version) = st.nudge {
-                                start_upgrade(controls_press.clone(), version);
+                            if let Some(version) = update_state.get().nudge {
+                                start_upgrade(ctrl.clone(), version);
                             }
                         }
-                        UpdatePhase::Checking
-                        | UpdatePhase::Downloading { .. }
-                        | UpdatePhase::Installing { .. } => {}
-                    }
-                })
-                .child(glyph_px(
-                    ControlSize::Sm.icon_size(),
-                    || Glyph::Download,
-                    || color(accent_blue_text()),
-                ))
-                .child(
-                    control_text(move || {
-                        let lang = ui_lang(langs);
-                        let st = update_state.get();
-                        let label = match &st.phase {
-                            UpdatePhase::Downloading {
-                                version,
-                                received,
-                                total,
-                            } => {
-                                if *total > 0 {
-                                    let pct = ((*received as f64 / *total as f64) * 100.0)
-                                        .round()
-                                        .clamp(0.0, 100.0)
-                                        as u32;
-                                    format!("{} {version} · {pct}%", t(lang, "下载", "Downloading"))
-                                } else {
-                                    format!(
-                                        "{} {version} · {}",
-                                        t(lang, "下载", "Downloading"),
-                                        format_bytes(*received as usize)
-                                    )
-                                }
-                            }
-                            UpdatePhase::Installing { version } => {
-                                format!("{} {version}…", t(lang, "安装", "Installing"))
-                            }
-                            UpdatePhase::ReadyToRestart { version } => {
-                                format!("{} {version}", t(lang, "重启完成", "Restart for"))
-                            }
-                            UpdatePhase::OpenedInstaller { .. } => {
-                                t(lang, "退出完成安装", "Quit to install").to_string()
-                            }
-                            UpdatePhase::Idle | UpdatePhase::Checking => {
-                                let ver = st.nudge.as_deref().unwrap_or_default();
-                                format!("{} {ver}", t(lang, "更新并重启", "Update & restart"))
-                            }
-                        };
-                        SharedString::from(label)
+                        _ => {}
                     })
-                    .text_color(accent_blue_text()),
-                );
+                    .child(glyph_px(
+                        ControlSize::Sm.icon_size(),
+                        || Glyph::Download,
+                        || color(accent_blue_text()),
+                    ))
+                    .child(
+                        control_text(move || {
+                            SharedString::from(update_phase_text(
+                                &update_state.get(),
+                                ui_lang(langs),
+                                true,
+                            ))
+                        })
+                        .text_color(accent_blue_text()),
+                    ),
+            );
             update_hover_card(pill, Placement::Bottom, Align::End, update_state, langs)
+        },
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn update_phase_meta(st: &UpdateState) -> SharedString {
+    match &st.phase {
+        UpdatePhase::Downloading {
+            received, total, ..
+        } => {
+            let rx = format_bytes(*received as usize);
+            if *total > 0 {
+                format!("{rx} / {}", format_bytes(*total as usize)).into()
+            } else {
+                rx.into()
+            }
+        }
+        UpdatePhase::Installing { version }
+        | UpdatePhase::ReadyToRestart { version }
+        | UpdatePhase::OpenedInstaller { version } => version.clone().into(),
+        UpdatePhase::Idle | UpdatePhase::Checking => SharedString::default(),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn close_menu_opt(open: Option<Signal<bool>>) {
+    if let Some(m) = open {
+        m.set(false);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn update_nudge_rows(
+    open: Option<Signal<bool>>,
+    update_state: Signal<UpdateState>,
+    controls: Arc<Controls>,
+    langs: Signal<Option<Lang>>,
+) -> impl IntoElement {
+    when(
+        move || {
+            matches!(update_state.get().phase, UpdatePhase::Idle)
+                && update_state.get().nudge.is_some()
+        },
+        move || {
+            let (cu, cs) = (controls.clone(), controls.clone());
+            let nudge = move || update_state.get().nudge.unwrap_or_default();
+            let card = update_hover_card(
+                ui_menu_action_meta(
+                    Glyph::Download,
+                    move || {
+                        SharedString::from(format!(
+                            "{} {}",
+                            t(ui_lang(langs), "更新并重启", "Update & restart"),
+                            nudge()
+                        ))
+                    },
+                    move || SharedString::from(format!("v{} → {}", updater::version(), nudge())),
+                    move || {
+                        close_menu_opt(open);
+                        if let Some(ver) = update_state.get().nudge {
+                            start_upgrade(cu.clone(), ver);
+                        }
+                    },
+                ),
+                Placement::Left,
+                Align::Start,
+                update_state,
+                langs,
+            );
+            view().gap_0p5().child(card).child(ui_menu_action_meta(
+                Glyph::Stop,
+                tr("跳过此版本", "Skip this version"),
+                move || SharedString::from(nudge()),
+                move || {
+                    if let Some(ver) = update_state.get().nudge {
+                        skip_update(&cs, &ver);
+                    }
+                },
+            ))
+        },
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+type UpdateAction = fn(&Arc<Controls>);
+
+#[cfg(not(target_arch = "wasm32"))]
+type PhaseSpec = (
+    Glyph,
+    (&'static str, &'static str),
+    fn(&UpdatePhase) -> bool,
+    Option<UpdateAction>,
+);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn update_phase_row(
+    open: Option<Signal<bool>>,
+    update_state: Signal<UpdateState>,
+    spec: PhaseSpec,
+    controls: Arc<Controls>,
+) -> impl IntoElement {
+    let (icon, label, show, action) = spec;
+    when(
+        move || show(&update_state.get().phase),
+        move || {
+            let act_c = controls.clone();
+            ui_menu_action_enabled(
+                icon,
+                tr(label.0, label.1),
+                move || update_phase_meta(&update_state.get()),
+                move || action.is_some(),
+                move || {
+                    if let Some(f) = action {
+                        close_menu_opt(open);
+                        f(&act_c);
+                    }
+                },
+            )
+        },
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn update_check_row(
+    open: Option<Signal<bool>>,
+    update_state: Signal<UpdateState>,
+    controls: Arc<Controls>,
+    langs: Signal<Option<Lang>>,
+    settings_profiles: Option<ProfileSignals>,
+) -> impl IntoElement {
+    ui_menu_action_enabled(
+        Glyph::Download,
+        tr("检查更新", "Check for updates"),
+        move || {
+            let (lang, st) = (ui_lang(langs), update_state.get());
+            if settings_profiles.is_some()
+                && let Some(ver) = st.nudge
+            {
+                return ver.into();
+            }
+            if matches!(st.phase, UpdatePhase::Checking) {
+                return t(lang, "检查中…", "Checking…").into();
+            }
+            if settings_profiles.is_some() {
+                return SharedString::default();
+            }
+            match st.last_check {
+                Some(UpdateCheckNotice::UpToDate(ref ver)) => {
+                    SharedString::from(format!("{}v{ver}", t(lang, "已是最新 ", "Up to date ")))
+                }
+                Some(UpdateCheckNotice::Available(ref ver)) => ver.clone().into(),
+                Some(UpdateCheckNotice::Failed(_)) => t(lang, "检查失败", "Failed").into(),
+                None => SharedString::default(),
+            }
+        },
+        move || !update_state.get().is_busy(),
+        move || {
+            close_menu_opt(open);
+            if let Some(p) = settings_profiles
+                && update_state.get().nudge.is_some()
+            {
+                open_settings_tab(p, SettingsTab::Updates);
+            } else {
+                check_update_manual(controls.clone());
+            }
         },
     )
 }
@@ -623,200 +715,58 @@ pub(crate) fn update_menu_section(
     update_state: Signal<UpdateState>,
     controls: Arc<Controls>,
 ) -> impl IntoElement {
-    let controls_upgrade = controls.clone();
-    let controls_skip = controls.clone();
-    let controls_restart = controls.clone();
-    let controls_quit = controls.clone();
-    let controls_unskip = controls.clone();
-    let controls_check = controls;
-    view()
-        .gap_0p5()
-        .child(when(
-            move || {
-                let st = update_state.get();
-                matches!(st.phase, UpdatePhase::Idle) && st.nudge.is_some()
-            },
-            move || {
-                let controls_up = controls_upgrade.clone();
-                let controls_sk = controls_skip.clone();
-                let langs = ui_langs();
-                view()
-                    .gap_0p5()
-                    .child(update_hover_card(
-                        menu_action_meta(
-                            Glyph::Download,
-                            move || {
-                                let ver = update_state.get().nudge.unwrap_or_default();
-                                SharedString::from(format!(
-                                    "{} {ver}",
-                                    t(ui_lang(langs), "更新并重启", "Update & restart")
-                                ))
-                            },
-                            move || {
-                                let ver = update_state.get().nudge.unwrap_or_default();
-                                SharedString::from(format!("v{} → {ver}", updater::version()))
-                            },
-                            move || {
-                                if let Some(menu_open) = open {
-                                    menu_open.set(false);
-                                }
-                                if let Some(ver) = update_state.get().nudge {
-                                    start_upgrade(controls_up.clone(), ver);
-                                }
-                            },
-                        ),
-                        Placement::Left,
-                        Align::Start,
-                        update_state,
-                        langs,
-                    ))
-                    .child(menu_action_meta(
-                        Glyph::Stop,
-                        tr("跳过此版本", "Skip this version"),
-                        move || SharedString::from(update_state.get().nudge.unwrap_or_default()),
-                        move || {
-                            if let Some(ver) = update_state.get().nudge {
-                                skip_update(&controls_sk, &ver);
-                            }
-                        },
-                    ))
-            },
-        ))
-        .child(when(
-            move || matches!(update_state.get().phase, UpdatePhase::Downloading { .. }),
-            move || {
-                menu_action_enabled(
-                    Glyph::Download,
-                    tr("正在下载更新…", "Downloading update…"),
-                    move || match update_state.get().phase {
-                        UpdatePhase::Downloading {
-                            received, total, ..
-                        } => {
-                            if total > 0 {
-                                SharedString::from(format!(
-                                    "{} / {}",
-                                    format_bytes(received as usize),
-                                    format_bytes(total as usize)
-                                ))
-                            } else {
-                                SharedString::from(format_bytes(received as usize))
-                            }
-                        }
-                        _ => SharedString::default(),
-                    },
-                    || false,
-                    || {},
-                )
-            },
-        ))
-        .child(when(
-            move || matches!(update_state.get().phase, UpdatePhase::Installing { .. }),
-            move || {
-                menu_action_enabled(
-                    Glyph::Download,
-                    tr("正在安装更新…", "Installing update…"),
-                    move || match update_state.get().phase {
-                        UpdatePhase::Installing { version } => SharedString::from(version),
-                        _ => SharedString::default(),
-                    },
-                    || false,
-                    || {},
-                )
-            },
-        ))
-        .child(when(
-            move || matches!(update_state.get().phase, UpdatePhase::ReadyToRestart { .. }),
-            move || {
-                let controls = controls_restart.clone();
-                menu_action_meta(
-                    Glyph::Play,
-                    tr("立即重启完成更新", "Restart to finish update"),
-                    move || match update_state.get().phase {
-                        UpdatePhase::ReadyToRestart { version } => SharedString::from(version),
-                        _ => SharedString::default(),
-                    },
-                    move || {
-                        if let Some(menu_open) = open {
-                            menu_open.set(false);
-                        }
-                        relaunch_and_exit(&controls);
-                    },
-                )
-            },
-        ))
-        .child(when(
-            move || {
-                matches!(
-                    update_state.get().phase,
-                    UpdatePhase::OpenedInstaller { .. }
-                )
-            },
-            move || {
-                let controls = controls_quit.clone();
-                menu_action_meta(
-                    Glyph::Stop,
-                    tr("退出以完成安装", "Quit to finish install"),
-                    move || match update_state.get().phase {
-                        UpdatePhase::OpenedInstaller { version } => SharedString::from(version),
-                        _ => SharedString::default(),
-                    },
-                    move || {
-                        if let Some(menu_open) = open {
-                            menu_open.set(false);
-                        }
-                        quit_for_manual_install(&controls);
-                    },
-                )
-            },
-        ))
+    let langs = ui_langs();
+    let c_unsk = controls.clone();
+    let phases: [PhaseSpec; 4] = [
+        (
+            Glyph::Download,
+            ("正在下载更新…", "Downloading update…"),
+            |p| matches!(p, UpdatePhase::Downloading { .. }),
+            None,
+        ),
+        (
+            Glyph::Download,
+            ("正在安装更新…", "Installing update…"),
+            |p| matches!(p, UpdatePhase::Installing { .. }),
+            None,
+        ),
+        (
+            Glyph::Play,
+            ("立即重启完成更新", "Restart to finish update"),
+            |p| matches!(p, UpdatePhase::ReadyToRestart { .. }),
+            Some(|c| relaunch_and_exit(c)),
+        ),
+        (
+            Glyph::Stop,
+            ("退出以完成安装", "Quit to finish install"),
+            |p| matches!(p, UpdatePhase::OpenedInstaller { .. }),
+            Some(|c| quit_for_manual_install(c)),
+        ),
+    ];
+    let mut box_v = view().gap_0p5().child(update_nudge_rows(
+        open,
+        update_state,
+        controls.clone(),
+        langs,
+    ));
+    for spec in phases {
+        box_v = box_v.child(update_phase_row(open, update_state, spec, controls.clone()));
+    }
+    box_v
         .child(when(
             move || {
                 let st = update_state.get();
                 matches!(st.phase, UpdatePhase::Idle) && st.nudge.is_none() && st.ignored.is_some()
             },
             move || {
-                let controls = controls_unskip.clone();
-                menu_action_meta(
+                let c = c_unsk.clone();
+                ui_menu_action_meta(
                     Glyph::Download,
                     tr("恢复版本提醒", "Unskip update"),
                     move || SharedString::from(update_state.get().ignored.unwrap_or_default()),
-                    move || unskip_update(&controls),
+                    move || unskip_update(&c),
                 )
             },
         ))
-        .child(menu_action_enabled(
-            Glyph::Download,
-            tr("检查更新", "Check for updates"),
-            {
-                let langs = ui_langs();
-                move || {
-                    let lang = ui_lang(langs);
-                    let st = update_state.get();
-                    if matches!(st.phase, UpdatePhase::Checking) {
-                        SharedString::from(t(lang, "检查中…", "Checking…"))
-                    } else {
-                        match st.last_check {
-                            Some(UpdateCheckNotice::UpToDate(ref ver)) => SharedString::from(
-                                t(lang, "已是最新 ", "Up to date ").to_string()
-                                    + &format!("v{ver}"),
-                            ),
-                            Some(UpdateCheckNotice::Available(ref ver)) => {
-                                SharedString::from(ver.clone())
-                            }
-                            Some(UpdateCheckNotice::Failed(_)) => {
-                                SharedString::from(t(lang, "检查失败", "Failed"))
-                            }
-                            None => SharedString::default(),
-                        }
-                    }
-                }
-            },
-            move || !update_state.get().is_busy(),
-            move || {
-                if let Some(menu_open) = open {
-                    menu_open.set(false);
-                }
-                check_update_manual(controls_check.clone());
-            },
-        ))
+        .child(update_check_row(open, update_state, controls, langs, None))
 }

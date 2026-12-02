@@ -108,6 +108,16 @@ pub(crate) fn ui_modal_close_button(on_close: impl Fn() + 'static) -> impl IntoE
 
 /// Shared `28x16` compact track and `12x12` animated thumb styling for `nsh_base::switch()`.
 pub(super) fn style_compact_switch(sw: nsh_base::SwitchElement) -> nsh_base::SwitchElement {
+    let thumb = |s: StyleRefinement| {
+        s.w(px(12.0))
+            .h(px(12.0))
+            .rounded_full()
+            .bg(switch_thumb())
+            .checked(|c| c.translate_x(px(12.0)))
+            .transition_transform()
+            .duration(move || motion_ms(MOTION_INSTANT_MS))
+            .ease_bezier(0.22, 1.0, 0.36, 1.0)
+    };
     sw.track_style(|s| {
         s.w(px(28.0))
             .h(px(16.0))
@@ -122,16 +132,7 @@ pub(super) fn style_compact_switch(sw: nsh_base::SwitchElement) -> nsh_base::Swi
             .duration(move || motion_ms(MOTION_INSTANT_MS))
             .ease_bezier(0.22, 1.0, 0.36, 1.0)
     })
-    .thumb_style(|s| {
-        s.w(px(12.0))
-            .h(px(12.0))
-            .rounded_full()
-            .bg(switch_thumb())
-            .checked(|c| c.translate_x(px(12.0)))
-            .transition_transform()
-            .duration(move || motion_ms(MOTION_INSTANT_MS))
-            .ease_bezier(0.22, 1.0, 0.36, 1.0)
-    })
+    .thumb_style(thumb)
 }
 
 /// Full-width semantic toggle switch row built on `nsh_base::switch()`.
@@ -428,4 +429,58 @@ pub(crate) fn ui_selectable_area(v: View) -> View {
             }
         },
     )
+}
+
+#[allow(dead_code)]
+pub(crate) fn ui_row() -> View {
+    view().flex_row().items_center()
+}
+
+#[allow(dead_code)]
+pub(crate) fn ui_row_between() -> View {
+    ui_row().w_full().justify_between().gap_2()
+}
+
+#[allow(dead_code)]
+pub(crate) fn ui_col() -> View {
+    view().flex_col()
+}
+
+#[allow(dead_code)]
+pub(crate) fn ui_xs(label: impl IntoReactive<SharedString>) -> Text {
+    text(label).text_size(px(TEXT_XS))
+}
+
+#[allow(dead_code)]
+pub(crate) fn ui_muted_xs(label: impl IntoReactive<SharedString>) -> Text {
+    ui_xs(label).text_color(fg_muted())
+}
+
+#[allow(dead_code)]
+pub(crate) fn ui_mono_xs(label: impl IntoReactive<SharedString>) -> Text {
+    mono(label).number_of_lines(1).text_size(px(TEXT_XS))
+}
+
+#[allow(dead_code)]
+pub(crate) fn ui_tooltip(label: impl IntoReactive<SharedString>) -> nsh_base::TooltipElement {
+    tooltip().child(ui_tooltip_surface(
+        text(label).text_size(px(TEXT_SM)).text_color(fg_primary()),
+    ))
+}
+
+#[allow(dead_code)]
+pub(crate) fn ui_tooltip_disabled(
+    disabled: impl Fn() -> bool + 'static,
+    label: impl IntoReactive<SharedString>,
+) -> nsh_base::TooltipElement {
+    ui_tooltip(label).disabled(disabled)
+}
+
+#[allow(dead_code)]
+pub(crate) fn ui_save_pref(
+    controls: &Controls,
+    pref: PrefName,
+    change: impl FnOnce(&mut config::Config),
+) -> bool {
+    save_config_or_notify(controls, pref, change)
 }

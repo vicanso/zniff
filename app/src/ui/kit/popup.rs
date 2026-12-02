@@ -16,7 +16,6 @@
 #[allow(unused_imports)]
 use super::super::*;
 
-use super::button::no_drag;
 use super::surface::{
     bind_escape_while, bind_popover_dismiss, ui_popup_ending_style, ui_popup_starting_style,
     ui_popup_style,
@@ -195,17 +194,19 @@ pub(crate) fn ui_menu_action_enabled(
     enabled: impl Fn() -> bool + 'static + Clone,
     on_select: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let enabled_off = enabled.clone();
-    let enabled_run = enabled.clone();
-    let enabled_hover = enabled.clone();
-    let enabled_active = enabled.clone();
-    let enabled_icon = enabled.clone();
-    let enabled_text = enabled;
+    let (e_off, e_run, e_h, e_a, e_i, e_t) = (
+        enabled.clone(),
+        enabled.clone(),
+        enabled.clone(),
+        enabled.clone(),
+        enabled.clone(),
+        enabled,
+    );
     menu_item()
-        .disabled(move || !enabled_off())
-        .disabled_style(|style| style.opacity(0.45))
+        .disabled(move || !e_off())
+        .disabled_style(|s| s.opacity(0.45))
         .on_select(move || {
-            if enabled_run() {
+            if e_run() {
                 on_select();
             }
         })
@@ -215,9 +216,9 @@ pub(crate) fn ui_menu_action_enabled(
         .rounded(px(RADIUS_MD))
         .flex_row()
         .items_center()
-        .hover(move |style| {
-            let eh = enabled_hover.clone();
-            style.bg(move || {
+        .hover(move |s| {
+            let eh = e_h.clone();
+            s.bg(move || {
                 if eh() {
                     bg_control_hover()
                 } else {
@@ -225,9 +226,9 @@ pub(crate) fn ui_menu_action_enabled(
                 }
             })
         })
-        .active(move |style| {
-            let ea = enabled_active.clone();
-            style.bg(move || {
+        .active(move |s| {
+            let ea = e_a.clone();
+            s.bg(move || {
                 if ea() {
                     bg_control_active()
                 } else {
@@ -241,21 +242,13 @@ pub(crate) fn ui_menu_action_enabled(
         .focus_visible(apply_focus_ring)
         .child(glyph(
             move || icon,
-            move || {
-                color(if enabled_icon() {
-                    fg_secondary()
-                } else {
-                    fg_muted()
-                })
-            },
+            move || color(if e_i() { fg_secondary() } else { fg_muted() }),
         ))
-        .child(control_text(label).flex_1().text_color(move || {
-            if enabled_text() {
-                fg_secondary()
-            } else {
-                fg_muted()
-            }
-        }))
+        .child(
+            control_text(label)
+                .flex_1()
+                .text_color(move || if e_t() { fg_secondary() } else { fg_muted() }),
+        )
         .child(
             mono(meta)
                 .tabular_nums()
@@ -266,41 +259,53 @@ pub(crate) fn ui_menu_action_enabled(
         )
 }
 
+/// Non-interactive menu row container holding a leading icon, label, and inline right-side pills.
+#[allow(dead_code)]
+pub(crate) fn ui_menu_inline_row(icon: Glyph, label: impl IntoReactive<SharedString>) -> View {
+    view()
+        .h(px(ControlSize::Md.height()))
+        .px_2p5()
+        .gap_2()
+        .rounded(px(RADIUS_MD))
+        .flex_row()
+        .items_center()
+        .child(glyph(move || icon, || color(fg_secondary())))
+        .child(control_text(label).flex_1().text_color(fg_secondary()))
+}
+
 /// Small 6px circular status indicator dot used inside trigger pills and badges.
 #[allow(dead_code)]
 pub(crate) fn ui_status_dot(color_fn: impl Fn() -> AdaptiveColor + 'static) -> View {
     view().w(px(6.0)).h(px(6.0)).rounded_full().bg(color_fn)
 }
 
-/// Compact footer trigger `View` for `popover().trigger(...)` / `menu().trigger(...)` hosts.
-#[allow(dead_code)]
-pub(crate) fn ui_footer_trigger_pill(active: impl Fn() -> bool + Copy + 'static) -> View {
-    view()
-        .role(AccessibilityRole::Button)
-        .h(px(ControlSize::Xs.height()))
-        .px(px(ControlSize::Xs.padding_x()))
+fn style_trigger_pill(
+    v: View,
+    active: impl Fn() -> bool + Copy + 'static,
+    rest_border: AdaptiveColor,
+    rest_bg: AdaptiveColor,
+) -> View {
+    v.role(AccessibilityRole::Button)
         .flex_shrink_0()
         .flex_row()
         .items_center()
-        .gap(px(ControlSize::Xs.gap()))
-        .rounded(px(RADIUS_SM))
         .border_1()
         .border_color(move || {
             if active() {
                 accent_blue_border()
             } else {
-                AdaptiveColor::TRANSPARENT
+                rest_border
             }
         })
         .bg(move || {
             if active() {
                 accent_blue_soft()
             } else {
-                AdaptiveColor::TRANSPARENT
+                rest_bg
             }
         })
-        .hover(move |style| {
-            style.bg(move || {
+        .hover(move |s| {
+            s.bg(move || {
                 if active() {
                     accent_blue_soft_hover()
                 } else {
@@ -308,55 +313,125 @@ pub(crate) fn ui_footer_trigger_pill(active: impl Fn() -> bool + Copy + 'static)
                 }
             })
         })
-        .active(|style| style.bg(bg_control_active()))
+        .active(|s| s.bg(bg_control_active()))
         .transition_colors()
         .duration(move || motion_ms(MOTION_INSTANT_MS))
         .ease_out()
         .focus_visible(apply_focus_ring)
 }
 
+/// Compact footer trigger `View` for `popover().trigger(...)` / `menu().trigger(...)` hosts.
+#[allow(dead_code)]
+pub(crate) fn ui_footer_trigger_pill(active: impl Fn() -> bool + Copy + 'static) -> View {
+    style_trigger_pill(
+        view()
+            .h(px(ControlSize::Xs.height()))
+            .px(px(ControlSize::Xs.padding_x()))
+            .gap(px(ControlSize::Xs.gap()))
+            .rounded(px(RADIUS_SM)),
+        active,
+        AdaptiveColor::TRANSPARENT,
+        AdaptiveColor::TRANSPARENT,
+    )
+}
+
 /// Desktop title-bar trigger `View` opting out of `window_drag` for `popover().trigger(...)`.
 #[allow(dead_code)]
 pub(crate) fn ui_toolbar_trigger(active: impl Fn() -> bool + Copy + 'static) -> View {
-    no_drag(
+    style_trigger_pill(
         view()
-            .role(AccessibilityRole::Button)
+            .window_drag(false)
             .h(px(ControlSize::Sm.height()))
             .px_2()
             .gap_1p5()
-            .flex_shrink_0()
-            .flex_row()
-            .items_center()
             .justify_center()
-            .rounded(px(RADIUS_MD))
-            .border_1()
-            .border_color(move || {
-                if active() {
-                    accent_blue_border()
-                } else {
-                    AdaptiveColor::TRANSPARENT
-                }
-            })
-            .bg(move || {
-                if active() {
-                    accent_blue_soft()
-                } else {
-                    AdaptiveColor::TRANSPARENT
-                }
-            })
-            .hover(move |style| {
-                style.bg(move || {
-                    if active() {
-                        accent_blue_soft_hover()
-                    } else {
-                        bg_control_hover()
-                    }
-                })
-            })
-            .active(|style| style.bg(bg_control_active()))
-            .transition_colors()
-            .duration(move || motion_ms(MOTION_INSTANT_MS))
-            .ease_out()
-            .focus_visible(apply_focus_ring),
+            .rounded(px(RADIUS_MD)),
+        active,
+        AdaptiveColor::TRANSPARENT,
+        AdaptiveColor::TRANSPARENT,
     )
+}
+
+/// Framed bordered control-height trigger `View` for dropdown menus inside popovers and docks.
+#[allow(dead_code)]
+pub(crate) fn ui_control_trigger(active: impl Fn() -> bool + Copy + 'static) -> View {
+    style_trigger_pill(
+        view()
+            .h(px(ControlSize::Sm.height()))
+            .px_2p5()
+            .gap_1p5()
+            .rounded(px(RADIUS_MD)),
+        active,
+        border_control(),
+        bg_control(),
+    )
+}
+
+/// Compact pill button for inline menu rows that closes `open` before running `on_press`.
+#[allow(dead_code)]
+pub(crate) fn ui_action_pill(
+    open: Signal<bool>,
+    label: impl IntoReactive<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    super::button::ui_chip_button(
+        ControlSize::Xs,
+        || false,
+        label,
+        move || {
+            open.set(false);
+            on_press();
+        },
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn ui_pick<T>(on: bool, yes: T, no: T) -> T {
+    if on { yes } else { no }
+}
+
+#[allow(dead_code)]
+pub(crate) fn ui_sm_text(label: impl IntoReactive<SharedString>) -> Text {
+    text(label)
+        .flex_1()
+        .min_w(px(0.0))
+        .number_of_lines(1)
+        .text_overflow(EllipsizeMode::Tail)
+        .text_size(px(TEXT_SM))
+        .font_weight(FontWeight::MEDIUM)
+}
+
+/// Responsive scroll-bounded popup wrapper for menus and anchored docks.
+#[allow(dead_code)]
+pub(crate) fn ui_scroll_popup(
+    width: f32,
+    max_h: Option<f32>,
+    h_inset: f32,
+    v_inset: f32,
+    content: impl IntoElement,
+) -> View {
+    let min_w = if max_h.is_some() { 220.0 } else { 180.0 };
+    view()
+        .w(px(width))
+        .max_w(move || px((window().width.0 - h_inset).clamp(min_w, width.max(min_w))))
+        .max_h(move || {
+            let avail = window().height.0 - v_inset;
+            px(match max_h {
+                Some(cap) => avail.clamp(140.0, cap),
+                None => avail.max(180.0),
+            })
+        })
+        .overflow_hidden()
+        .child(
+            scroll()
+                .w_full()
+                .max_h(move || {
+                    let avail = window().height.0 - v_inset - 2.0;
+                    px(match max_h {
+                        Some(cap) => avail.clamp(138.0, cap - 2.0),
+                        None => avail.max(178.0),
+                    })
+                })
+                .child(content),
+        )
 }

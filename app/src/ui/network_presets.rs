@@ -17,6 +17,76 @@ pub(crate) enum NetworkPreset {
     Offline,
 }
 
+struct PresetSpec(
+    NetworkPreset,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+);
+
+const PRESET_SPECS: &[PresetSpec] = &[
+    PresetSpec(
+        NetworkPreset::None,
+        "network_none",
+        "无限制",
+        "No throttling",
+        "",
+        "",
+        "恢复正常网络速度",
+        "Restore normal network speed",
+        "",
+    ),
+    PresetSpec(
+        NetworkPreset::Fast3g,
+        "network_3g",
+        "3G",
+        "3G",
+        "3G",
+        "3G",
+        "下行 96 KB/s · 上行 32 KB/s · +150ms",
+        "96 KB/s down · 32 KB/s up · +150ms",
+        "throttle * 3g\ndelay * 150ms",
+    ),
+    PresetSpec(
+        NetworkPreset::Slow3g,
+        "network_slow_3g",
+        "弱网（Slow 3G）",
+        "Slow 3G",
+        "弱网",
+        "Slow 3G",
+        "下行 50 KB/s · 上行 20 KB/s · +400ms",
+        "50 KB/s down · 20 KB/s up · +400ms",
+        "throttle * slow-3g\ndelay * 400ms",
+    ),
+    PresetSpec(
+        NetworkPreset::HighLatency,
+        "network_high_latency",
+        "高延迟",
+        "High latency",
+        "高延迟",
+        "1.5s",
+        "全部请求增加 1500ms 延迟",
+        "Add 1500ms delay to all",
+        "delay * 1500ms",
+    ),
+    PresetSpec(
+        NetworkPreset::Offline,
+        "network_offline",
+        "离线",
+        "Offline",
+        "离线",
+        "Offline",
+        "断开全部网络连接",
+        "Drop all connections",
+        "block * drop",
+    ),
+];
+
 impl NetworkPreset {
     pub(crate) const ALL: &'static [Self] = &[
         Self::None,
@@ -26,66 +96,35 @@ impl NetworkPreset {
         Self::Offline,
     ];
 
+    fn spec(self) -> &'static PresetSpec {
+        &PRESET_SPECS[self as usize]
+    }
+
     pub(crate) fn command_id(self) -> &'static str {
-        match self {
-            Self::None => "network_none",
-            Self::Fast3g => "network_3g",
-            Self::Slow3g => "network_slow_3g",
-            Self::HighLatency => "network_high_latency",
-            Self::Offline => "network_offline",
-        }
+        self.spec().1
     }
 
     pub(crate) fn from_command_id(id: &str) -> Option<Self> {
-        Self::ALL.iter().copied().find(|p| p.command_id() == id)
+        PRESET_SPECS.iter().find(|s| s.1 == id).map(|s| s.0)
     }
 
     pub(crate) fn label(self, lang: Lang) -> &'static str {
-        match self {
-            Self::None => t(lang, "无限制", "No throttling"),
-            Self::Fast3g => "3G",
-            Self::Slow3g => t(lang, "弱网（Slow 3G）", "Slow 3G"),
-            Self::HighLatency => t(lang, "高延迟", "High latency"),
-            Self::Offline => t(lang, "离线", "Offline"),
-        }
+        let s = self.spec();
+        t(lang, s.2, s.3)
     }
 
     pub(crate) fn badge_label(self, lang: Lang) -> &'static str {
-        match self {
-            Self::None => "",
-            Self::Fast3g => "3G",
-            Self::Slow3g => t(lang, "弱网", "Slow 3G"),
-            Self::HighLatency => t(lang, "高延迟", "1.5s"),
-            Self::Offline => t(lang, "离线", "Offline"),
-        }
+        let s = self.spec();
+        t(lang, s.4, s.5)
     }
 
     pub(crate) fn description(self, lang: Lang) -> &'static str {
-        match self {
-            Self::None => t(lang, "恢复正常网络速度", "Restore normal network speed"),
-            Self::Fast3g => t(
-                lang,
-                "下行 96 KB/s · 上行 32 KB/s · +150ms",
-                "96 KB/s down · 32 KB/s up · +150ms",
-            ),
-            Self::Slow3g => t(
-                lang,
-                "下行 50 KB/s · 上行 20 KB/s · +400ms",
-                "50 KB/s down · 20 KB/s up · +400ms",
-            ),
-            Self::HighLatency => t(lang, "全部请求增加 1500ms 延迟", "Add 1500ms delay to all"),
-            Self::Offline => t(lang, "断开全部网络连接", "Drop all connections"),
-        }
+        let s = self.spec();
+        t(lang, s.6, s.7)
     }
 
     pub(crate) fn rules_text(self) -> &'static str {
-        match self {
-            Self::None => "",
-            Self::Fast3g => "throttle * 3g\ndelay * 150ms",
-            Self::Slow3g => "throttle * slow-3g\ndelay * 400ms",
-            Self::HighLatency => "delay * 1500ms",
-            Self::Offline => "block * drop",
-        }
+        self.spec().8
     }
 }
 
@@ -108,18 +147,14 @@ pub(crate) fn detect_network_group_state(groups: &[config::RuleGroup]) -> Networ
         return NetworkGroupState::None;
     }
     let normalized = normalize_preset_rules(&group.rules);
-    for &preset in NetworkPreset::ALL {
-        if preset != NetworkPreset::None
-            && normalize_preset_rules(preset.rules_text()) == normalized
-        {
-            return NetworkGroupState::Preset(preset);
-        }
-    }
     if normalized.is_empty() {
-        NetworkGroupState::None
-    } else {
-        NetworkGroupState::Custom
+        return NetworkGroupState::None;
     }
+    NetworkPreset::ALL
+        .iter()
+        .copied()
+        .find(|&p| p != NetworkPreset::None && normalize_preset_rules(p.rules_text()) == normalized)
+        .map_or(NetworkGroupState::Custom, NetworkGroupState::Preset)
 }
 
 /// Detects which built-in [`NetworkPreset`] is currently active in `groups`.
@@ -134,7 +169,7 @@ pub(crate) fn detect_active_network_preset(groups: &[config::RuleGroup]) -> Netw
 fn normalize_preset_rules(text: &str) -> String {
     text.lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty())
+        .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -144,33 +179,33 @@ pub(crate) fn apply_network_preset_to_groups(
     groups: &[config::RuleGroup],
     preset: NetworkPreset,
 ) -> Vec<config::RuleGroup> {
-    if preset == NetworkPreset::None {
-        let is_custom = matches!(
-            detect_network_group_state(groups),
-            NetworkGroupState::Custom
+    if preset != NetworkPreset::None {
+        return config::upsert_rule_group(
+            groups,
+            NETWORK_PRESET_GROUP_NAME,
+            preset.rules_text(),
+            true,
         );
-        let kept: Vec<config::RuleGroup> = if is_custom {
-            groups
-                .iter()
-                .cloned()
-                .map(|mut g| {
-                    if g.name.eq_ignore_ascii_case(NETWORK_PRESET_GROUP_NAME) {
-                        g.enabled = false;
-                    }
-                    g
-                })
-                .collect()
-        } else {
-            groups
-                .iter()
-                .filter(|g| !g.name.eq_ignore_ascii_case(NETWORK_PRESET_GROUP_NAME))
-                .cloned()
-                .collect()
-        };
-        config::sanitize_rule_groups(kept)
-    } else {
-        config::upsert_rule_group(groups, NETWORK_PRESET_GROUP_NAME, preset.rules_text(), true)
     }
+    let is_custom = matches!(
+        detect_network_group_state(groups),
+        NetworkGroupState::Custom
+    );
+    let kept: Vec<config::RuleGroup> = groups
+        .iter()
+        .filter_map(|g| {
+            let matches = g.name.eq_ignore_ascii_case(NETWORK_PRESET_GROUP_NAME);
+            if matches && !is_custom {
+                return None;
+            }
+            let mut copy = g.clone();
+            if matches {
+                copy.enabled = false;
+            }
+            Some(copy)
+        })
+        .collect();
+    config::sanitize_rule_groups(kept)
 }
 
 /// Applies `preset` to the live `Hub`, reactive UI signals, and persisted `config.toml`.
@@ -180,13 +215,10 @@ pub(crate) fn apply_network_preset(
     preset: NetworkPreset,
 ) {
     let existing = profiles.rule_groups.get_untracked();
-    let has_network_group = existing
+    let has_group = existing
         .iter()
         .any(|g| g.name.eq_ignore_ascii_case(NETWORK_PRESET_GROUP_NAME));
-    if preset != NetworkPreset::None
-        && !has_network_group
-        && existing.len() >= config::RULE_GROUP_CAP
-    {
+    if preset != NetworkPreset::None && !has_group && existing.len() >= config::RULE_GROUP_CAP {
         set_status(
             controls,
             StatusMsg::RuleGroupLimitReached(config::RULE_GROUP_CAP),
@@ -215,7 +247,7 @@ pub(crate) fn apply_network_preset(
         profiles.rules_on.set(true);
         controls.hub.set_rules_enabled(true);
     }
-    save_config_or_notify(controls, PrefName::Rules, |cfg| {
+    ui_save_pref(controls, PrefName::Rules, |cfg| {
         cfg.rule_groups = next;
         if re_enabled {
             cfg.rules_enabled = true;
@@ -224,22 +256,19 @@ pub(crate) fn apply_network_preset(
     let lang = use_context::<Signal<Option<Lang>>>()
         .map(ui_lang)
         .unwrap_or_else(|| load_lang_pref().unwrap_or(Lang::En));
-    if preset == NetworkPreset::None {
-        set_status(
-            controls,
+    set_status(
+        controls,
+        if preset == NetworkPreset::None {
             StatusMsg::NetworkPresetCleared {
                 kept_custom: was_custom,
-            },
-        );
-    } else {
-        set_status(
-            controls,
+            }
+        } else {
             StatusMsg::NetworkPresetApplied {
                 name: preset.label(lang).to_string(),
                 re_enabled,
-            },
-        );
-    }
+            }
+        },
+    );
 }
 
 /// Toolbar network condition preset switcher popover (`3G` / `Slow 3G` / `High latency` / `Offline`).
@@ -249,6 +278,72 @@ pub(crate) fn active_preset_from_state(state: NetworkGroupState) -> Option<Netwo
         NetworkGroupState::None => Some(NetworkPreset::None),
         NetworkGroupState::Custom => None,
     }
+}
+
+fn network_preset_trigger(
+    group_state: Memo<NetworkGroupState>,
+    open: Signal<bool>,
+    langs: Signal<Option<Lang>>,
+) -> View {
+    let is_throttled = move || !matches!(group_state.get(), NetworkGroupState::None);
+    let fg = move || {
+        ui_pick(
+            is_throttled(),
+            status_warn_fg(),
+            ui_pick(open.get(), accent_blue_text(), fg_muted()),
+        )
+    };
+    ui_toolbar_trigger(move || open.get() || is_throttled())
+        .h(px(CONTROL_H))
+        .gap_1()
+        .border_color(move || {
+            ui_pick(
+                is_throttled(),
+                status_warn_fg(),
+                ui_pick(open.get(), accent_blue_border(), AdaptiveColor::TRANSPARENT),
+            )
+        })
+        .bg(move || {
+            ui_pick(
+                is_throttled(),
+                status_warn_bg(),
+                ui_pick(open.get(), accent_blue_soft(), AdaptiveColor::TRANSPARENT),
+            )
+        })
+        .hover(move |s| {
+            s.bg(move || {
+                ui_pick(
+                    is_throttled(),
+                    status_warn_bg_hover(),
+                    ui_pick(open.get(), accent_blue_soft_hover(), bg_control_hover()),
+                )
+            })
+        })
+        .label(tr("网络条件预设", "Network conditions"))
+        .tooltip(label_tip_unless(
+            open,
+            "网络条件预设（3G / 弱网 / 高延迟 / 离线）",
+            "Network conditions (3G / Slow 3G / High latency / Offline)",
+        ))
+        .child(glyph_px(
+            ControlSize::Sm.icon_size(),
+            || Glyph::Gauge,
+            move || color(fg()),
+        ))
+        .child(when(is_throttled, move || {
+            text(move || -> SharedString {
+                let lang = ui_lang(langs);
+                match group_state.get() {
+                    NetworkGroupState::Preset(p) => p.badge_label(lang).into(),
+                    NetworkGroupState::Custom => t(lang, "自定义", "Custom").into(),
+                    NetworkGroupState::None => SharedString::default(),
+                }
+            })
+            .number_of_lines(1)
+            .text_size(px(TEXT_SM))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(status_warn_fg())
+        }))
 }
 
 pub(crate) fn toolbar_network_preset_popover(
@@ -266,117 +361,74 @@ pub(crate) fn toolbar_network_preset_popover(
             .with(|groups| detect_network_group_state(groups))
     });
     let active_preset = computed(move || active_preset_from_state(group_state.get()));
-    let is_throttled = move || !matches!(group_state.get(), NetworkGroupState::None);
-    bind_popover_dismiss(open);
 
-    popover()
-        .open(move || Some(open.get()))
-        .on_open_change(move |event: &nsh_base::PopoverEvent| {
-            if let nsh_base::PopoverEvent::OpenChange(next, _) = event {
-                if *next {
-                    profiles.filter_panel_open.set(false);
-                    profiles.panel_open.set(false);
-                    profiles.preset_panel_open.set(false);
-                }
-                open.set(*next);
-            }
+    ui_popover_with(open, Placement::Bottom, Align::End, move |next| {
+        if next {
+            profiles.filter_panel_open.set(false);
+            profiles.panel_open.set(false);
+            profiles.preset_panel_open.set(false);
+        }
+    })
+    .trigger(network_preset_trigger(group_state, open, langs))
+    .child(network_preset_menu(
+        profiles,
+        controls,
+        active_preset,
+        group_state,
+        open,
+        langs,
+    ))
+}
+
+fn network_preset_row(
+    preset: NetworkPreset,
+    profiles: ProfileSignals,
+    controls: &Arc<Controls>,
+    active_preset: Memo<Option<NetworkPreset>>,
+    open: Signal<bool>,
+    langs: Signal<Option<Lang>>,
+) -> impl IntoElement {
+    let ctrl = controls.clone();
+    let is_sel = move || active_preset.get() == Some(preset);
+    menu_item()
+        .w_full()
+        .px_2()
+        .py_1p5()
+        .gap_2()
+        .rounded(px(RADIUS_MD))
+        .flex_row()
+        .items_center()
+        .transition_colors()
+        .duration(move || motion_ms(MOTION_FAST_MS))
+        .bg(move || ui_pick(is_sel(), accent_blue_soft(), AdaptiveColor::TRANSPARENT))
+        .hover(move |s| {
+            s.bg(move || ui_pick(is_sel(), accent_blue_soft_hover(), bg_control_hover()))
         })
-        .popup_style(ui_popup_style)
-        .popup_starting_style(ui_popup_starting_style)
-        .popup_ending_style(ui_popup_ending_style)
-        .placement(Placement::Bottom)
-        .align(Align::End)
-        .offset(px(6.0))
-        .margin(px(8.0))
-        .trigger(
-            view()
-                .window_drag(false)
-                .role(AccessibilityRole::Button)
-                .h(px(CONTROL_H))
-                .px_2()
-                .gap_1()
-                .flex_shrink_0()
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .rounded(px(RADIUS_MD))
-                .border_1()
-                .border_color(move || {
-                    if is_throttled() {
-                        status_warn_fg()
-                    } else if open.get() {
-                        accent_blue_border()
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .bg(move || {
-                    if is_throttled() {
-                        status_warn_bg()
-                    } else if open.get() {
-                        accent_blue_soft()
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .hover(|style| {
-                    style.bg(move || {
-                        if is_throttled() {
-                            status_warn_bg_hover()
-                        } else if open.get() {
-                            accent_blue_soft_hover()
-                        } else {
-                            bg_control_hover()
-                        }
-                    })
-                })
-                .active(|style| style.bg(bg_control_active()))
-                .transition_colors()
-                .duration(MOTION_INSTANT_MS)
-                .ease_out()
-                .focus_visible(apply_focus_ring)
-                .label(tr("网络条件预设", "Network conditions"))
-                .tooltip(label_tip_unless(
-                    open,
-                    "网络条件预设（3G / 弱网 / 高延迟 / 离线）",
-                    "Network conditions (3G / Slow 3G / High latency / Offline)",
-                ))
-                .child(glyph_px(
-                    ControlSize::Sm.icon_size(),
-                    || Glyph::Gauge,
-                    move || {
-                        color(if is_throttled() {
-                            status_warn_fg()
-                        } else if open.get() {
-                            accent_blue_text()
-                        } else {
-                            fg_muted()
-                        })
-                    },
-                ))
-                .child(when(is_throttled, move || {
-                    text(move || -> SharedString {
-                        let lang = ui_lang(langs);
-                        match group_state.get() {
-                            NetworkGroupState::Preset(p) => p.badge_label(lang).into(),
-                            NetworkGroupState::Custom => t(lang, "自定义", "Custom").into(),
-                            NetworkGroupState::None => SharedString::default(),
-                        }
-                    })
-                    .number_of_lines(1)
-                    .text_size(px(TEXT_SM))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(status_warn_fg())
-                })),
+        .on_select(move || {
+            apply_network_preset(profiles, &ctrl, preset);
+            open.set(false);
+        })
+        .child(
+            ui_col()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap_0p5()
+                .child(
+                    ui_sm_text(move || SharedString::from(preset.label(ui_lang(langs))))
+                        .text_color(move || ui_pick(is_sel(), accent_blue_text(), fg_primary())),
+                )
+                .child(
+                    ui_muted_xs(move || SharedString::from(preset.description(ui_lang(langs))))
+                        .number_of_lines(1),
+                ),
         )
-        .child(network_preset_menu(
-            profiles,
-            controls,
-            active_preset,
-            group_state,
-            open,
-            langs,
-        ))
+        .child(when(is_sel, move || {
+            glyph_px(
+                ControlSize::Xs.icon_size(),
+                || Glyph::Check,
+                || color(accent_blue_text()),
+            )
+        }))
 }
 
 fn network_preset_menu(
@@ -387,111 +439,38 @@ fn network_preset_menu(
     open: Signal<bool>,
     langs: Signal<Option<Lang>>,
 ) -> impl IntoElement {
-    let mut menu = view()
+    let menu = view()
         .w(px(236.0))
         .p_1p5()
         .gap_0p5()
         .flex_col()
-        .child(
-            view().px_2().py_1().child(
-                text(tr("网络条件预设", "Network Conditions"))
-                    .text_size(px(TEXT_XS))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg_muted()),
-            ),
-        )
+        .child(ui_menu_group_label("网络条件预设", "Network Conditions"))
         .child(when(
             move || group_state.get() == NetworkGroupState::Custom,
             move || {
-                view()
-                    .mx_1()
-                    .mb_1()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(RADIUS_SM))
-                    .bg(status_warn_bg())
-                    .child(
-                        text(tr("当前使用自定义网络规则", "Custom network rules active"))
-                            .text_size(px(TEXT_XS))
-                            .text_color(status_warn_fg()),
-                    )
+                ui_banner(
+                    BadgeTone::Warn,
+                    ui_banner_text(
+                        BadgeTone::Warn,
+                        tr("当前使用自定义网络规则", "Custom network rules active"),
+                    ),
+                )
+                .mx_1()
+                .mb_1()
+                .px_2()
+                .py_1()
             },
         ));
-
-    for &preset in NetworkPreset::ALL {
-        let item_controls = controls.clone();
-        let is_selected = move || active_preset.get() == Some(preset);
-        menu = menu.child(
-            menu_item()
-                .w_full()
-                .px_2()
-                .py_1p5()
-                .rounded(px(RADIUS_MD))
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .bg(move || {
-                    if is_selected() {
-                        accent_blue_soft()
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .hover(|style| {
-                    style.bg(move || {
-                        if is_selected() {
-                            accent_blue_soft_hover()
-                        } else {
-                            bg_control_hover()
-                        }
-                    })
-                })
-                .active(|style| style.bg(bg_control_active()))
-                .transition_colors()
-                .duration(MOTION_INSTANT_MS)
-                .ease_out()
-                .focus_visible(apply_focus_ring)
-                .on_select(move || {
-                    apply_network_preset(profiles, &item_controls, preset);
-                    open.set(false);
-                })
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex_col()
-                        .gap_0p5()
-                        .child(
-                            text(move || SharedString::from(preset.label(ui_lang(langs))))
-                                .number_of_lines(1)
-                                .text_size(px(TEXT_SM))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || {
-                                    if is_selected() {
-                                        accent_blue_text()
-                                    } else {
-                                        fg_primary()
-                                    }
-                                }),
-                        )
-                        .child(
-                            text(move || SharedString::from(preset.description(ui_lang(langs))))
-                                .number_of_lines(1)
-                                .text_size(px(TEXT_XS))
-                                .text_color(fg_muted()),
-                        ),
-                )
-                .child(when(is_selected, move || {
-                    glyph_px(
-                        ControlSize::Xs.icon_size(),
-                        || Glyph::Check,
-                        || color(accent_blue_text()),
-                    )
-                })),
-        );
-    }
-
-    menu
+    NetworkPreset::ALL.iter().copied().fold(menu, |m, preset| {
+        m.child(network_preset_row(
+            preset,
+            profiles,
+            &controls,
+            active_preset,
+            open,
+            langs,
+        ))
+    })
 }
 
 #[cfg(test)]

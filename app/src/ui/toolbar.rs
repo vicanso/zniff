@@ -22,11 +22,27 @@ pub(crate) fn toolbar_side_padding(title_left: f32, title_right: f32) -> (f32, f
 }
 
 pub(crate) fn toolbar_bar_height(title_top: f32) -> f32 {
-    if title_top > TOOLBAR_H {
-        title_top
-    } else {
-        TOOLBAR_H
-    }
+    title_top.max(TOOLBAR_H)
+}
+
+fn toolbar_divider() -> View {
+    view()
+        .w(px(1.0))
+        .h(px(16.0))
+        .mx_0p5()
+        .flex_shrink_0()
+        .bg(border_divider())
+}
+
+fn status_has_error(status: StatusMsg) -> bool {
+    matches!(
+        status,
+        StatusMsg::BindFailed { .. }
+            | StatusMsg::CaUnavailable(_)
+            | StatusMsg::StopRestoreFailed(_)
+            | StatusMsg::ProxyApplyFailed { .. }
+            | StatusMsg::ProxyRestoreFailed(_)
+    )
 }
 
 /// Title-bar toggle button for the left Domains & Apps sidebar in Split layout.
@@ -38,75 +54,51 @@ pub(crate) fn toolbar_sidebar_toggle(
     let layout_ui = use_context::<LayoutUiState>();
     when(
         move || match layout_ui {
-            Some(ui) => ui.active_spec.with(|spec| {
-                spec.root
+            Some(ui) => ui.active_spec.with(|s| {
+                s.root
                     .contains_module(crate::layout_spec::ViewModule::Sidebar)
             }),
             None => layout_mode.get() == config::LayoutMode::Split,
         },
         move || {
-            let controls = controls.clone();
+            let ctrl = controls.clone();
+            let c = move || sidebar_collapsed.get();
             view()
                 .window_drag(false)
                 .mr_1()
                 .flex_shrink_0()
-                .tooltip(
-                    tooltip().child(ui_tooltip_surface(
-                        text(move || {
-                            if sidebar_collapsed.get() {
-                                tr("展开侧边栏", "Expand sidebar")()
-                            } else {
-                                tr("收起侧边栏", "Collapse sidebar")()
-                            }
-                        })
-                        .text_size(px(TEXT_SM))
-                        .text_color(fg_primary()),
-                    )),
-                )
+                .tooltip(ui_tooltip(move || {
+                    tr(
+                        ui_pick(c(), "展开侧边栏", "收起侧边栏"),
+                        ui_pick(c(), "Expand sidebar", "Collapse sidebar"),
+                    )()
+                }))
                 .child(
                     ui_icon_button(ButtonVariant::Ghost, ControlSize::Sm)
-                        .selected(move || !sidebar_collapsed.get())
+                        .selected(move || !c())
                         .selected_style(|s| s.bg(bg_control()))
                         .accessibility_label(move || {
-                            Some(SharedString::from(if sidebar_collapsed.get() {
-                                tr("展开域名与应用栏", "Expand Domains & Apps sidebar")()
-                            } else {
-                                tr("收起域名与应用栏", "Collapse Domains & Apps sidebar")()
-                            }))
+                            Some(SharedString::from(tr(
+                                ui_pick(c(), "展开域名与应用栏", "收起域名与应用栏"),
+                                ui_pick(
+                                    c(),
+                                    "Expand Domains & Apps sidebar",
+                                    "Collapse Domains & Apps sidebar",
+                                ),
+                            )()))
                         })
                         .on_press(move || {
                             if let Some(layout_ref) = use_context::<SidebarLayoutRef>() {
                                 layout_ref.animate();
                             }
-                            let next = !sidebar_collapsed.get();
+                            let next = !c();
                             sidebar_collapsed.set(next);
-                            if let Err(err) = save_config(|config| config.sidebar_collapsed = next)
-                            {
-                                set_status(
-                                    &controls,
-                                    StatusMsg::PrefUnsaved {
-                                        name: PrefName::List,
-                                        err: err.to_string(),
-                                    },
-                                );
-                            }
+                            ui_save_pref(&ctrl, PrefName::List, |cfg| cfg.sidebar_collapsed = next);
                         })
                         .child(glyph_px(
                             ControlSize::Sm.icon_size(),
-                            move || {
-                                if sidebar_collapsed.get() {
-                                    Glyph::Sidebar
-                                } else {
-                                    Glyph::SidebarOpen
-                                }
-                            },
-                            move || {
-                                color(if sidebar_collapsed.get() {
-                                    fg_secondary()
-                                } else {
-                                    fg_primary()
-                                })
-                            },
+                            move || ui_pick(c(), Glyph::Sidebar, Glyph::SidebarOpen),
+                            move || color(ui_pick(c(), fg_secondary(), fg_primary())),
                         )),
                 )
         },
@@ -122,40 +114,332 @@ pub(crate) fn format_filter_pill_tooltip(
     filter_enabled: bool,
     lang: Lang,
 ) -> String {
-    let primary = primary_filter.trim();
-    let effective = effective_filter.trim();
-    let secondary = if filter_enabled {
-        if !effective.is_empty() && effective != primary {
-            effective
-                .strip_prefix(primary)
-                .map(str::trim)
-                .filter(|rest| !rest.is_empty())
-                .unwrap_or(effective)
-        } else {
-            ""
-        }
-    } else {
+    let (primary, effective) = (primary_filter.trim(), effective_filter.trim());
+    let secondary = if !filter_enabled {
         effective
-    };
-    let hint = if filter_enabled {
-        t(lang, "点击暂停主过滤", "Click to pause primary filter")
+    } else if !effective.is_empty() && effective != primary {
+        effective
+            .strip_prefix(primary)
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .unwrap_or(effective)
     } else {
-        t(
-            lang,
-            "主过滤已暂停 · 点击启用",
-            "Primary filter paused · Click to enable",
-        )
+        ""
     };
+    let hint = t(
+        lang,
+        ui_pick(filter_enabled, "点击暂停主过滤", "主过滤已暂停 · 点击启用"),
+        ui_pick(
+            filter_enabled,
+            "Click to pause primary filter",
+            "Primary filter paused · Click to enable",
+        ),
+    );
     let mut lines = Vec::with_capacity(3);
     if !primary.is_empty() {
         lines.push(primary.to_string());
     }
     if !secondary.is_empty() {
-        let prefix = t(lang, "二次过滤: ", "Secondary filter: ");
-        lines.push(format!("{prefix}{secondary}"));
+        lines.push(format!(
+            "{}{secondary}",
+            t(lang, "二次过滤: ", "Secondary filter: ")
+        ));
     }
     lines.push(hint.to_string());
     lines.join("\n")
+}
+
+fn toolbar_brand_view(status: Signal<StatusMsg>, running: Signal<bool>) -> View {
+    let has_err = move || status.with(|s| status_has_error(s.clone()));
+    ui_row()
+        .gap_2()
+        .pr_1()
+        .child(
+            view()
+                .w(px(20.0))
+                .h(px(20.0))
+                .rounded(px(RADIUS_MD))
+                .bg(accent_blue())
+                .items_center()
+                .justify_center()
+                .child(
+                    mono("Z")
+                        .text_size(px(TEXT_SM))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(fg_on_accent()),
+                ),
+        )
+        .child(
+            text("zniff")
+                .text_size(px(TEXT_MD))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(fg_primary()),
+        )
+        .child(
+            ui_status_dot(move || {
+                ui_pick(
+                    has_err(),
+                    status_warn_fg(),
+                    ui_pick(running.get(), status_ok_fg(), fg_muted()),
+                )
+            })
+            .ml_0p5()
+            .flex_shrink_0()
+            .style_with(move |s| {
+                if running.get() && !has_err() && !reduce_motion() {
+                    s.animation(ui_pulse_animation(MOTION_PULSE_MS))
+                } else {
+                    s
+                }
+            }),
+        )
+}
+
+fn toolbar_filter_toggle_pill(
+    profiles: ProfileSignals,
+    filter: Signal<String>,
+    langs: Signal<Option<Lang>>,
+) -> impl IntoElement {
+    let active = move || profiles.filter_enabled.get();
+    let fg = move || ui_pick(active(), accent_blue_text(), fg_muted());
+    view()
+        .window_drag(false)
+        .max_w(px(240.0))
+        .min_w(px(0.0))
+        .flex_shrink(1.0)
+        .tooltip(ui_tooltip(move || -> SharedString {
+            format_filter_pill_tooltip(
+                &profiles.filter.get(),
+                &filter.get(),
+                profiles.filter_enabled.get(),
+                ui_lang(langs),
+            )
+            .into()
+        }))
+        .child(
+            ui_toggle_button(ControlSize::Sm, active)
+                .h(px(CONTROL_H))
+                .max_w(px(240.0))
+                .min_w(px(0.0))
+                .px_2()
+                .gap_1()
+                .overflow_hidden()
+                .flex_shrink(1.0)
+                .justify_start()
+                .border_color(move || ui_pick(active(), accent_blue_border(), border_control()))
+                .bg(move || ui_pick(active(), accent_blue_soft(), bg_control()))
+                .hover(move |s| {
+                    s.bg(move || ui_pick(active(), accent_blue_soft_hover(), bg_control_hover()))
+                })
+                .accessibility_label(tr_opt("切换过滤生效状态", "Toggle filter active state"))
+                .on_press(move || profiles.filter_enabled.update(|on| *on = !*on))
+                .child(glyph_px(
+                    ControlSize::Xs.icon_size(),
+                    move || ui_pick(active(), Glyph::Check, Glyph::History),
+                    move || color(fg()),
+                ))
+                .child(
+                    mono(move || -> SharedString {
+                        format!(
+                            "{}{}",
+                            t(ui_lang(langs), "过滤: ", "Filter: "),
+                            profiles.filter.get().trim()
+                        )
+                        .into()
+                    })
+                    .min_w(px(0.0))
+                    .flex_shrink(1.0)
+                    .number_of_lines(1)
+                    .text_overflow(EllipsizeMode::Tail)
+                    .text_size(px(TEXT_SM))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg),
+                ),
+        )
+}
+
+fn toolbar_condition_summary(
+    startup_error: impl Fn() -> Option<String> + Copy + 'static,
+    condition_info: impl Fn() -> (String, bool, bool) + Copy + 'static,
+) -> impl IntoElement {
+    when(
+        move || startup_error().is_none() && condition_info().1,
+        move || {
+            mono(move || condition_info().0)
+                .flex_1()
+                .min_w(px(0.0))
+                .number_of_lines(1)
+                .text_overflow(EllipsizeMode::Tail)
+                .text_size(px(TEXT_SM))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if condition_info().2 {
+                        fg_muted()
+                    } else {
+                        fg_secondary()
+                    }
+                })
+        },
+    )
+    .otherwise(move || {
+        text(move || startup_error().unwrap_or_else(|| condition_info().0))
+            .flex_1()
+            .min_w(px(0.0))
+            .number_of_lines(1)
+            .text_overflow(EllipsizeMode::Tail)
+            .text_size(px(TEXT_SM))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(move || {
+                if startup_error().is_some() {
+                    status_warn_fg()
+                } else {
+                    fg_muted()
+                }
+            })
+    })
+}
+
+fn toolbar_center_strip(
+    status: Signal<StatusMsg>,
+    profiles: ProfileSignals,
+    filter: Signal<String>,
+    controls: &Arc<Controls>,
+    draft: QuickRuleDraftSignals,
+) -> View {
+    let langs = ui_langs();
+    let (preset_c, net_c) = (controls.clone(), controls.clone());
+    let startup_error = move || {
+        let s = status.get();
+        status_has_error(s.clone()).then(|| s.text(ui_lang(langs)))
+    };
+    let condition_info = move || {
+        let effective = effective_rules_text(&profiles.rules.get(), &profiles.rule_groups.get());
+        toolbar_status_summary(
+            &profiles.filter.get(),
+            &filter.get(),
+            profiles.filter_enabled.get(),
+            &profiles.bypass.get(),
+            &effective,
+            &profiles.upstream.get(),
+            profiles.rules_on.get(),
+            ui_lang(langs),
+        )
+    };
+    let has_primary = move || !profiles.filter.get().trim().is_empty();
+
+    ui_row()
+        .flex_1()
+        .gap_1p5()
+        .px_1()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .child(
+            ui_row()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .gap_1p5()
+                .child(when(
+                    move || startup_error().is_none(),
+                    move || {
+                        view()
+                            .min_w(px(0.0))
+                            .flex_shrink(1.0)
+                            .child(preset_pill_popover(profiles, preset_c.clone(), draft))
+                    },
+                ))
+                .child(when(
+                    move || startup_error().is_none() && has_primary(),
+                    move || toolbar_filter_toggle_pill(profiles, filter, langs),
+                ))
+                .child(when(
+                    move || startup_error().is_some() || !has_primary(),
+                    move || toolbar_condition_summary(startup_error, condition_info),
+                )),
+        )
+        .child(when(
+            move || startup_error().is_none(),
+            move || {
+                view()
+                    .min_w(px(0.0))
+                    .flex_shrink(0.0)
+                    .child(toolbar_network_preset_popover(profiles, net_c.clone()))
+            },
+        ))
+}
+
+fn empty_quick_draft() -> QuickRuleDraftSignals {
+    QuickRuleDraftSignals {
+        kind: signal(0_u8),
+        host: signal(String::new()),
+        path: signal(String::new()),
+        op: signal(String::new()),
+        from: signal(String::new()),
+        to: signal(String::new()),
+        modes: QuickRuleModeSignals::new(),
+        editing_line: signal(None),
+    }
+}
+
+fn toolbar_edge_insets() -> (f32, f32, f32) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let e = nsh_core::element::desktop::title_bar();
+        let (l, r) = toolbar_side_padding(e.left.0, e.right.0);
+        (l, r, toolbar_bar_height(e.top.0))
+    }
+    #[cfg(target_arch = "wasm32")]
+    (LIST_INSET, TOOLBAR_PAD_END, TOOLBAR_H)
+}
+
+fn toolbar_frame() -> View {
+    view()
+        .window_drag(true)
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .pl(move || px(toolbar_edge_insets().0))
+        .pr(move || px(toolbar_edge_insets().1))
+        .h(move || px(toolbar_edge_insets().2))
+        .bg(bg_chrome())
+        .border_b_1()
+        .border_b_color(border_strong())
+}
+
+fn toolbar_start_button(running: Signal<bool>, toggle: impl Fn() + 'static) -> impl IntoElement {
+    let langs = ui_langs();
+    primary_button(
+        move || {
+            SharedString::from(t(
+                ui_lang(langs),
+                ui_pick(running.get(), "停止", "开始"),
+                ui_pick(running.get(), "Stop", "Start"),
+            ))
+        },
+        move || running.get(),
+        toggle,
+    )
+}
+
+fn toolbar_lead_bar(
+    status: Signal<StatusMsg>,
+    running: Signal<bool>,
+    profiles: ProfileSignals,
+    filter: Signal<String>,
+    controls: &Arc<Controls>,
+    draft: QuickRuleDraftSignals,
+) -> View {
+    toolbar_frame()
+        .child(toolbar_sidebar_toggle(
+            profiles.layout_mode,
+            profiles.sidebar_collapsed,
+            controls.clone(),
+        ))
+        .child(toolbar_brand_view(status, running))
+        .child(toolbar_divider())
+        .child(toolbar_center_strip(
+            status, profiles, filter, controls, draft,
+        ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -184,511 +468,53 @@ pub(crate) fn toolbar(
     selected: Signal<Option<u64>>,
     update_state: Signal<UpdateState>,
 ) -> impl IntoElement {
-    let install = Rc::new(install);
-    let clear_unpinned = Rc::new(clear_unpinned);
-    let remove = Rc::new(remove);
-    let preset_controls = import_controls.clone();
-    let filter_controls = import_controls.clone();
-    let rules_controls = import_controls.clone();
-    let network_controls = import_controls.clone();
-    let layout_controls = import_controls.clone();
-    let sidebar_controls = import_controls.clone();
-    let scripts_controls = import_controls.clone();
-    let shared_rule_draft = QuickRuleDraftSignals {
-        kind: signal(0_u8),
-        host: signal(String::new()),
-        path: signal(String::new()),
-        op: signal(String::new()),
-        from: signal(String::new()),
-        to: signal(String::new()),
-        modes: QuickRuleModeSignals::new(),
-        editing_line: signal(None),
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    let update_controls = import_controls.clone();
-    let bar = view()
-        .window_drag(true)
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .pl(move || {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let edges = nsh_core::element::desktop::title_bar();
-                px(toolbar_side_padding(edges.left.0, edges.right.0).0)
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                px(LIST_INSET)
-            }
-        })
-        .pr(move || {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let edges = nsh_core::element::desktop::title_bar();
-                px(toolbar_side_padding(edges.left.0, edges.right.0).1)
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                px(TOOLBAR_PAD_END)
-            }
-        })
-        .h(move || {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                px(toolbar_bar_height(
-                    nsh_core::element::desktop::title_bar().top.0,
-                ))
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                px(TOOLBAR_H)
-            }
-        })
-        .bg(bg_chrome())
-        .border_b_1()
-        .border_b_color(border_strong())
-        .child(toolbar_sidebar_toggle(
-            profiles.layout_mode,
-            profiles.sidebar_collapsed,
-            sidebar_controls,
-        ))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .pr_1()
-                .child(
-                    view()
-                        .w(px(20.0))
-                        .h(px(20.0))
-                        .rounded(px(RADIUS_MD))
-                        .bg(accent_blue())
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            mono("Z")
-                                .text_size(px(TEXT_SM))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(fg_on_accent()),
-                        ),
-                )
-                .child(
-                    text("zniff")
-                        .text_size(px(TEXT_MD))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(fg_primary()),
-                )
-                .child(
-                    view()
-                        .w(px(6.0))
-                        .h(px(6.0))
-                        .ml_0p5()
-                        .rounded_full()
-                        .flex_shrink_0()
-                        .bg(move || {
-                            let has_err = status.with(|s| {
-                                matches!(
-                                    s,
-                                    StatusMsg::BindFailed { .. }
-                                        | StatusMsg::CaUnavailable(_)
-                                        | StatusMsg::StopRestoreFailed(_)
-                                        | StatusMsg::ProxyApplyFailed { .. }
-                                        | StatusMsg::ProxyRestoreFailed(_)
-                                )
-                            });
-                            if has_err {
-                                status_warn_fg()
-                            } else if running.get() {
-                                status_ok_fg()
-                            } else {
-                                fg_muted()
-                            }
-                        })
-                        .style_with(move |s| {
-                            let has_err = status.with(|msg| {
-                                matches!(
-                                    msg,
-                                    StatusMsg::BindFailed { .. }
-                                        | StatusMsg::CaUnavailable(_)
-                                        | StatusMsg::StopRestoreFailed(_)
-                                        | StatusMsg::ProxyApplyFailed { .. }
-                                        | StatusMsg::ProxyRestoreFailed(_)
-                                )
-                            });
-                            if running.get() && !has_err && !reduce_motion() {
-                                s.animation(ui_pulse_animation(MOTION_PULSE_MS))
-                            } else {
-                                s
-                            }
-                        }),
-                ),
-        )
-        .child(
-            view()
-                .w(px(1.0))
-                .h(px(16.0))
-                .mx_0p5()
-                .flex_shrink_0()
-                .bg(border_divider()),
-        )
-        .child({
-            let langs = ui_langs();
-            let startup_error = move || match status.get() {
-                msg @ (StatusMsg::BindFailed { .. }
-                | StatusMsg::CaUnavailable(_)
-                | StatusMsg::StopRestoreFailed(_)
-                | StatusMsg::ProxyApplyFailed { .. }
-                | StatusMsg::ProxyRestoreFailed(_)) => Some(msg.text(ui_lang(langs))),
-                _ => None,
-            };
-            let condition_info = move || {
-                let effective_rules =
-                    effective_rules_text(&profiles.rules.get(), &profiles.rule_groups.get());
-                toolbar_status_summary(
-                    &profiles.filter.get(),
-                    &filter.get(),
-                    profiles.filter_enabled.get(),
-                    &profiles.bypass.get(),
-                    &effective_rules,
-                    &profiles.upstream.get(),
-                    profiles.rules_on.get(),
-                    ui_lang(langs),
-                )
-            };
-            let has_primary_filter = move || !profiles.filter.get().trim().is_empty();
-            view()
-                .flex_1()
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .px_1()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .overflow_hidden()
-                        .flex_row()
-                        .items_center()
-                        .gap_1p5()
-                        .child(when(
-                            move || startup_error().is_none(),
-                            move || {
-                                view()
-                                    .min_w(px(0.0))
-                                    .flex_shrink(1.0)
-                                    .child(preset_pill_popover(
-                                        profiles,
-                                        preset_controls.clone(),
-                                        shared_rule_draft,
-                                    ))
-                            },
-                        ))
-                        .child(when(
-                            move || startup_error().is_none() && has_primary_filter(),
-                            move || {
-                                let is_active_pill = move || profiles.filter_enabled.get();
-                                view()
-                                    .window_drag(false)
-                                    .max_w(px(240.0))
-                                    .min_w(px(0.0))
-                                    .flex_shrink(1.0)
-                                    .tooltip(
-                                        tooltip().child(ui_tooltip_surface(
-                                            text(move || -> SharedString {
-                                                format_filter_pill_tooltip(
-                                                    &profiles.filter.get(),
-                                                    &filter.get(),
-                                                    profiles.filter_enabled.get(),
-                                                    ui_lang(langs),
-                                                )
-                                                .into()
-                                            })
-                                            .text_size(px(TEXT_SM))
-                                            .text_color(fg_primary()),
-                                        )),
-                                    )
-                                    .child(
-                                        nsh_base::toggle()
-                                            .pressed(is_active_pill)
-                                            .h(px(CONTROL_H))
-                                            .max_w(px(240.0))
-                                            .min_w(px(0.0))
-                                            .px_2()
-                                            .gap_1()
-                                            .rounded(px(RADIUS_MD))
-                                            .overflow_hidden()
-                                            .flex_shrink(1.0)
-                                            .flex_row()
-                                            .items_center()
-                                            .border_1()
-                                            .border_color(move || {
-                                                if is_active_pill() {
-                                                    accent_blue_border()
-                                                } else {
-                                                    border_control()
-                                                }
-                                            })
-                                            .bg(move || {
-                                                if is_active_pill() {
-                                                    accent_blue_soft()
-                                                } else {
-                                                    bg_control()
-                                                }
-                                            })
-                                            .hover(|style| {
-                                                style.bg(move || {
-                                                    if is_active_pill() {
-                                                        accent_blue_soft_hover()
-                                                    } else {
-                                                        bg_control_hover()
-                                                    }
-                                                })
-                                            })
-                                            .active(|style| style.bg(bg_control_active()))
-                                            .transition_colors()
-                                            .duration(MOTION_INSTANT_MS)
-                                            .ease_out()
-                                            .focus_visible(apply_focus_ring)
-                                            .accessibility_label(tr_opt(
-                                                "切换过滤生效状态",
-                                                "Toggle filter active state",
-                                            ))
-                                            .on_change(move |_: &bool| {
-                                                profiles.filter_enabled.update(|on| *on = !*on);
-                                            })
-                                            .child(glyph_px(
-                                                ControlSize::Xs.icon_size(),
-                                                move || {
-                                                    if profiles.filter_enabled.get() {
-                                                        Glyph::Check
-                                                    } else {
-                                                        Glyph::History
-                                                    }
-                                                },
-                                                move || {
-                                                    if is_active_pill() {
-                                                        color(accent_blue_text())
-                                                    } else {
-                                                        color(fg_muted())
-                                                    }
-                                                },
-                                            ))
-                                            .child(
-                                                mono(move || {
-                                                    let prefix =
-                                                        t(ui_lang(langs), "过滤: ", "Filter: ");
-                                                    let expr = profiles.filter.get();
-                                                    SharedString::from(format!(
-                                                        "{prefix}{}",
-                                                        expr.trim()
-                                                    ))
-                                                })
-                                                .min_w(px(0.0))
-                                                .flex_shrink(1.0)
-                                                .number_of_lines(1)
-                                                .text_overflow(EllipsizeMode::Tail)
-                                                .text_size(px(TEXT_SM))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(move || {
-                                                    if is_active_pill() {
-                                                        accent_blue_text()
-                                                    } else {
-                                                        fg_muted()
-                                                    }
-                                                }),
-                                            ),
-                                    )
-                            },
-                        ))
-                        .child(when(
-                            move || startup_error().is_some() || !has_primary_filter(),
-                            move || {
-                                when(
-                                    move || startup_error().is_none() && condition_info().1,
-                                    move || {
-                                        mono(move || condition_info().0)
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .number_of_lines(1)
-                                            .text_overflow(EllipsizeMode::Tail)
-                                            .text_size(px(TEXT_SM))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(move || {
-                                                if condition_info().2 {
-                                                    fg_muted()
-                                                } else {
-                                                    fg_secondary()
-                                                }
-                                            })
-                                    },
-                                )
-                                .otherwise(move || {
-                                    text(move || {
-                                        if let Some(err) = startup_error() {
-                                            return err;
-                                        }
-                                        condition_info().0
-                                    })
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .number_of_lines(1)
-                                    .text_overflow(EllipsizeMode::Tail)
-                                    .text_size(px(TEXT_SM))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(move || {
-                                        if startup_error().is_some() {
-                                            status_warn_fg()
-                                        } else {
-                                            fg_muted()
-                                        }
-                                    })
-                                })
-                            },
-                        )),
-                )
-                .child(when(
-                    move || startup_error().is_none(),
-                    move || {
-                        view().min_w(px(0.0)).flex_shrink(0.0).child(
-                            toolbar_network_preset_popover(profiles, network_controls.clone()),
-                        )
-                    },
-                ))
-        });
-    #[cfg(not(target_arch = "wasm32"))]
-    let bar = bar.child(toolbar_update_pill(update_state, update_controls));
-    bar.child(toolbar_layout_switcher(
-        profiles.layout_mode,
-        layout_controls,
-    ))
-    .child(toolbar_summary_button(
-        rows,
-        flow_total,
-        filter,
-        selected,
-        shown_phase,
-        compose,
-        seq_builder,
-    ))
-    .child(saved_filter_menu(
-        profiles,
-        filter_controls,
-        shared_rule_draft,
-    ))
-    .child(rules_menu_popover(
-        profiles,
-        rules_controls,
-        shared_rule_draft,
-    ))
-    .child(toolbar_scripts_button(profiles, scripts_controls))
-    .child(toolbar_menu(
-        ca_ui,
-        use_system_proxy,
-        install,
-        remove,
-        toggle_proxy,
-        export_har,
-        copy_env,
-        {
-            let clear_unpinned = Rc::clone(&clear_unpinned);
-            move || clear_unpinned()
-        },
-        import_controls,
-        rows,
-        filter,
-        pretty,
-        shown_phase,
-        share_id,
-        profiles,
-        compose,
-        seq_builder,
-        selected,
-        update_state,
-    ))
-    .child(
-        view()
-            .w(px(1.0))
-            .h(px(16.0))
-            .mx_0p5()
-            .flex_shrink_0()
-            .bg(border_divider()),
-    )
-    .child(primary_button(
-        {
-            let langs = ui_langs();
-            move || -> SharedString {
-                if running.get() {
-                    t(ui_lang(langs), "停止", "Stop").into()
-                } else {
-                    t(ui_lang(langs), "开始", "Start").into()
-                }
-            }
-        },
-        move || running.get(),
-        toggle,
-    ))
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn toolbar_menu(
-    ca_ui: CaSignals,
-    proxy_on: Signal<bool>,
-    install: Rc<impl Fn() + 'static>,
-    remove: Rc<impl Fn() + 'static>,
-    toggle_proxy: impl Fn() + 'static,
-    export_har: impl Fn() + 'static,
-    copy_env: impl Fn() + 'static,
-    clear_unpinned: impl Fn() + 'static,
-    import_controls: Arc<Controls>,
-    rows: Signal<Vec<Arc<RowLine>>>,
-    filter: Signal<String>,
-    pretty: Signal<bool>,
-    shown_phase: Signal<Phase>,
-    share_id: Signal<String>,
-    profiles: ProfileSignals,
-    compose: Compose,
-    seq_builder: SeqBuilder,
-    selected: Signal<Option<u64>>,
-    update_state: Signal<UpdateState>,
-) -> impl IntoElement {
     let _ = (install, remove, toggle_proxy, pretty);
-    let open = signal(false);
-    bind_popover_dismiss(open);
-    popover()
-        .open(move || Some(open.get()))
-        .popup_style(ui_popup_style)
-        .popup_starting_style(ui_popup_starting_style)
-        .popup_ending_style(ui_popup_ending_style)
-        .on_open_change(move |event: &nsh_base::PopoverEvent| {
-            if let nsh_base::PopoverEvent::OpenChange(next, _) = event {
-                open.set(*next);
-            }
-        })
-        .placement(Placement::Bottom)
-        .align(Align::End)
-        .offset(px(6.0))
-        .margin(px(8.0))
-        .trigger(more_trigger(ca_ui.status, proxy_on, update_state, open))
-        .child(more_menu(
-            open,
-            export_har,
-            copy_env,
-            clear_unpinned,
-            import_controls,
+    let (draft, ic, more_open) = (empty_quick_draft(), &import_controls, signal(false));
+    #[cfg(not(target_arch = "wasm32"))]
+    let update_c = ic.clone();
+    let bar = toolbar_lead_bar(status, running, profiles, filter, ic, draft);
+
+    desktop_child!(bar, toolbar_update_pill(update_state, update_c))
+        .child(toolbar_layout_switcher(profiles.layout_mode, ic.clone()))
+        .child(toolbar_summary_button(
             rows,
+            flow_total,
             filter,
+            selected,
             shown_phase,
-            share_id,
-            profiles,
             compose,
             seq_builder,
-            selected,
-            update_state,
         ))
+        .child(saved_filter_menu(profiles, ic.clone(), draft))
+        .child(rules_menu_popover(profiles, ic.clone(), draft))
+        .child(toolbar_scripts_button(profiles, ic.clone()))
+        .child(
+            ui_popover(more_open, Placement::Bottom, Align::End)
+                .trigger(more_trigger(
+                    ca_ui.status,
+                    use_system_proxy,
+                    update_state,
+                    more_open,
+                ))
+                .child(more_menu(
+                    more_open,
+                    export_har,
+                    copy_env,
+                    clear_unpinned,
+                    import_controls,
+                    rows,
+                    filter,
+                    shown_phase,
+                    share_id,
+                    profiles,
+                    compose,
+                    seq_builder,
+                    selected,
+                    update_state,
+                )),
+        )
+        .child(toolbar_divider())
+        .child(toolbar_start_button(running, toggle))
 }
 
 /// Session size for the toolbar Summary button. A filter shows
@@ -717,14 +543,77 @@ pub(crate) fn flow_count_now(
     )
 }
 
-pub(crate) fn toolbar_layout_switcher(
-    layout_mode: Signal<config::LayoutMode>,
+fn layout_menu_row(
+    icon: Glyph,
+    label: impl IntoReactive<SharedString>,
+    selected: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    ui_row_button(selected, on_press)
+        .h(px(ControlSize::Sm.height()))
+        .px_2()
+        .py_0()
+        .justify_start()
+        .child(glyph_px(
+            ControlSize::Sm.icon_size(),
+            move || icon,
+            move || color(ui_pick(selected(), accent_blue_text(), fg_muted())),
+        ))
+        .child(
+            ui_sm_text(label)
+                .text_color(move || ui_pick(selected(), accent_blue_text(), fg_primary())),
+        )
+}
+
+fn custom_layout_section(
+    ui: LayoutUiState,
+    open: Signal<bool>,
     controls: Arc<Controls>,
 ) -> impl IntoElement {
-    let layout_ui = use_context::<LayoutUiState>();
-    let profiles = use_context::<ProfileSignals>();
-    let open = signal(false);
-    let modes = [
+    when(
+        move || !ui.custom_layouts.with(Vec::is_empty),
+        move || {
+            let c = controls.clone();
+            ui_col()
+                .w_full()
+                .gap_0p5()
+                .child(ui_divider().bg(border_subtle()).my_0p5())
+                .child(
+                    scroll()
+                        .w_full()
+                        .max_h(px(216.0))
+                        .child(ui_col().w_full().gap_0p5().child(each(
+                            move || ui.custom_layouts.get(),
+                            |item| (item.id.clone(), item.label.clone()),
+                            move |item, _| {
+                                let (item_id, label) =
+                                    item.with_untracked(|it| (it.id.clone(), it.label.clone()));
+                                let c = c.clone();
+                                layout_menu_row(
+                                    Glyph::Columns,
+                                    label.clone(),
+                                    move || item.with(|it| ui.active_id.with(|cur| *cur == it.id)),
+                                    move || {
+                                        open.set(false);
+                                        select_custom_layout(ui, &item_id, &c);
+                                    },
+                                )
+                                .accessibility_label(Some(SharedString::from(label)))
+                            },
+                        ))),
+                )
+        },
+    )
+}
+
+fn layout_switcher_menu(
+    layout_mode: Signal<config::LayoutMode>,
+    controls: Arc<Controls>,
+    layout_ui: Option<LayoutUiState>,
+    profiles: Option<ProfileSignals>,
+    open: Signal<bool>,
+) -> View {
+    const MODES: [(config::LayoutMode, Glyph, &str, &str); 2] = [
         (
             config::LayoutMode::Split,
             Glyph::LayoutSplit,
@@ -738,6 +627,88 @@ pub(crate) fn toolbar_layout_switcher(
             "Top / Bottom split",
         ),
     ];
+    let mut menu = view().w(px(196.0)).p_1().gap_0p5().flex_col();
+    for (mode, icon, zh, en) in MODES {
+        let mode_c = controls.clone();
+        let is_active = move || {
+            layout_mode.get() == mode
+                && layout_ui.is_none_or(|ui| ui.active_id.with(String::is_empty))
+        };
+        menu = menu.child(
+            layout_menu_row(icon, tr(zh, en), is_active, move || {
+                open.set(false);
+                if let Some(ui) = layout_ui {
+                    if !is_active() {
+                        select_builtin_layout(ui, layout_mode, mode, &mode_c);
+                    }
+                } else if layout_mode.get() != mode {
+                    layout_mode.set(mode);
+                    ui_save_pref(&mode_c, PrefName::List, |cfg| cfg.layout_mode = mode);
+                }
+            })
+            .accessibility_label(tr_opt(zh, en)),
+        );
+    }
+    if let Some(ui) = layout_ui {
+        menu = menu
+            .child(custom_layout_section(ui, open, controls))
+            .child(ui_divider().bg(border_subtle()).my_0p5())
+            .child(
+                layout_menu_row(
+                    Glyph::RuleRewrite,
+                    tr("自定义布局…", "Custom layouts…"),
+                    || false,
+                    move || {
+                        open.set(false);
+                        let cur = ui.active_id.get_untracked();
+                        open_custom_layout_in_editor(
+                            ui,
+                            (!cur.is_empty()).then_some(cur).as_deref(),
+                        );
+                        if let Some(p) = profiles {
+                            p.settings_tab.set(SettingsTab::General);
+                            p.settings_open.set(true);
+                        }
+                    },
+                )
+                .accessibility_label(tr_opt("自定义布局…", "Custom layouts…")),
+            );
+    }
+    menu
+}
+
+fn active_layout_label(layout_ui: Option<LayoutUiState>) -> SharedString {
+    if let Some(ui) = layout_ui {
+        let id = ui.active_id.get();
+        if !id.is_empty() {
+            return ui
+                .custom_layouts
+                .with(|list| {
+                    list.iter()
+                        .find(|e| e.id == id)
+                        .map(|e| e.label.clone())
+                        .unwrap_or_else(|| {
+                            ui.active_spec.with(|spec| {
+                                let name = spec.name.trim();
+                                ui_pick(name.is_empty(), id.clone(), name.to_string())
+                            })
+                        })
+                })
+                .into();
+        }
+    }
+    tr("分栏", "Layout")().into()
+}
+
+pub(crate) fn toolbar_layout_switcher(
+    layout_mode: Signal<config::LayoutMode>,
+    controls: Arc<Controls>,
+) -> impl IntoElement {
+    let (layout_ui, profiles, open) = (
+        use_context::<LayoutUiState>(),
+        use_context::<ProfileSignals>(),
+        signal(false),
+    );
     let current_icon = move || {
         if layout_ui.is_some_and(|ui| !ui.active_id.with(String::is_empty)) {
             return Glyph::Columns;
@@ -747,341 +718,39 @@ pub(crate) fn toolbar_layout_switcher(
             config::LayoutMode::TopBottom => Glyph::LayoutTopBottom,
         }
     };
-    let mut menu = view().w(px(196.0)).p_1().gap_0p5().flex_col();
-    for (mode, icon, zh, en) in modes {
-        let mode_controls = controls.clone();
-        let is_active = move || {
-            layout_mode.get() == mode
-                && layout_ui.is_none_or(|ui| ui.active_id.with(String::is_empty))
-        };
-        menu = menu.child(
-            button()
-                .selected(is_active)
-                .w_full()
-                .h(px(ControlSize::Sm.height()))
-                .px_2()
-                .rounded(px(RADIUS_MD))
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .bg(move || {
-                    if is_active() {
-                        accent_blue_soft()
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .hover(|style| {
-                    style.bg(move || {
-                        if is_active() {
-                            accent_blue_soft_hover()
-                        } else {
-                            bg_control_hover()
-                        }
-                    })
-                })
-                .active(|style| style.bg(bg_control_active()))
-                .transition_colors()
-                .duration(MOTION_INSTANT_MS)
-                .ease_out()
-                .focus_visible(apply_focus_ring)
-                .accessibility_label(tr_opt(zh, en))
-                .on_press(move |_: &()| {
-                    open.set(false);
-                    if let Some(ui) = layout_ui {
-                        if is_active() {
-                            return;
-                        }
-                        select_builtin_layout(ui, layout_mode, mode, &mode_controls);
-                        return;
-                    }
-                    if layout_mode.get() == mode {
-                        return;
-                    }
-                    layout_mode.set(mode);
-                    if let Err(err) = save_config(|config| config.layout_mode = mode) {
-                        set_status(
-                            &mode_controls,
-                            StatusMsg::PrefUnsaved {
-                                name: PrefName::List,
-                                err: err.to_string(),
-                            },
-                        );
-                    }
-                })
-                .child(glyph_px(
-                    ControlSize::Sm.icon_size(),
-                    move || icon,
-                    move || {
-                        if is_active() {
-                            color(accent_blue_text())
-                        } else {
-                            color(fg_muted())
-                        }
-                    },
-                ))
-                .child(
-                    text(tr(zh, en))
-                        .flex_1()
-                        .text_size(px(TEXT_SM))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || {
-                            if is_active() {
-                                accent_blue_text()
-                            } else {
-                                fg_primary()
-                            }
-                        }),
-                ),
-        );
-    }
-    if let Some(ui) = layout_ui {
-        let custom_controls = controls.clone();
-        menu = menu.child(when(
-            move || !ui.custom_layouts.with(Vec::is_empty),
+    let fg = move || color(ui_pick(open.get(), accent_blue_text(), fg_secondary()));
+    let trigger = ui_toolbar_trigger(move || open.get())
+        .h(px(CONTROL_H))
+        .label(tr("分栏布局", "Split layout"))
+        .tooltip(label_tip_unless(
+            open,
+            "切换分栏布局",
+            "Switch split layout",
+        ))
+        .child(glyph_px(ControlSize::Sm.icon_size(), current_icon, fg))
+        .child(when(
+            move || window().width.0 >= 860.0,
             move || {
-                let c_inner = custom_controls.clone();
-                view()
-                    .w_full()
-                    .gap_0p5()
-                    .flex_col()
-                    .child(view().w_full().h(px(1.0)).my_0p5().bg(border_subtle()))
-                    .child(scroll().w_full().max_h(px(216.0)).child(
-                        view().w_full().gap_0p5().flex_col().child(each(
-                            move || ui.custom_layouts.get(),
-                            |item| (item.id.clone(), item.label.clone()),
-                            move |item, _| {
-                                let (item_id, label) =
-                                    item.with_untracked(|it| (it.id.clone(), it.label.clone()));
-                                let select_id = item_id;
-                                let c = c_inner.clone();
-                                let is_selected =
-                                    move || item.with(|it| ui.active_id.with(|cur| *cur == it.id));
-                                button()
-                                    .selected(is_selected)
-                                    .w_full()
-                                    .h(px(ControlSize::Sm.height()))
-                                    .px_2()
-                                    .rounded(px(RADIUS_MD))
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .bg(move || {
-                                        if is_selected() {
-                                            accent_blue_soft()
-                                        } else {
-                                            AdaptiveColor::TRANSPARENT
-                                        }
-                                    })
-                                    .hover(|style| {
-                                        style.bg(move || {
-                                            if is_selected() {
-                                                accent_blue_soft_hover()
-                                            } else {
-                                                bg_control_hover()
-                                            }
-                                        })
-                                    })
-                                    .active(|style| style.bg(bg_control_active()))
-                                    .transition_colors()
-                                    .duration(MOTION_INSTANT_MS)
-                                    .ease_out()
-                                    .focus_visible(apply_focus_ring)
-                                    .accessibility_label(label.clone())
-                                    .on_press(move |_: &()| {
-                                        open.set(false);
-                                        select_custom_layout(ui, &select_id, &c);
-                                    })
-                                    .child(glyph_px(
-                                        ControlSize::Sm.icon_size(),
-                                        || Glyph::Columns,
-                                        move || {
-                                            if is_selected() {
-                                                color(accent_blue_text())
-                                            } else {
-                                                color(fg_muted())
-                                            }
-                                        },
-                                    ))
-                                    .child(
-                                        text(label)
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .number_of_lines(1)
-                                            .text_overflow(EllipsizeMode::Tail)
-                                            .text_size(px(TEXT_SM))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(move || {
-                                                if is_selected() {
-                                                    accent_blue_text()
-                                                } else {
-                                                    fg_primary()
-                                                }
-                                            }),
-                                    )
-                            },
-                        )),
-                    ))
+                control_text(move || active_layout_label(layout_ui))
+                    .max_w(px(110.0))
+                    .text_overflow(EllipsizeMode::Tail)
+                    .text_color(move || ui_pick(open.get(), accent_blue_text(), fg_primary()))
             },
         ));
-        menu = menu
-            .child(view().w_full().h(px(1.0)).my_0p5().bg(border_subtle()))
-            .child(
-                button()
-                    .w_full()
-                    .h(px(ControlSize::Sm.height()))
-                    .px_2()
-                    .rounded(px(RADIUS_MD))
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .hover(|style| style.bg(bg_control_hover()))
-                    .active(|style| style.bg(bg_control_active()))
-                    .transition_colors()
-                    .duration(MOTION_INSTANT_MS)
-                    .ease_out()
-                    .focus_visible(apply_focus_ring)
-                    .accessibility_label(tr_opt("自定义布局…", "Custom layouts…"))
-                    .on_press(move |_: &()| {
-                        open.set(false);
-                        let cur = ui.active_id.get_untracked();
-                        let target = (!cur.is_empty()).then_some(cur);
-                        open_custom_layout_in_editor(ui, target.as_deref());
-                        if let Some(p) = profiles {
-                            p.settings_tab.set(SettingsTab::General);
-                            p.settings_open.set(true);
-                        }
-                    })
-                    .child(glyph_px(
-                        ControlSize::Sm.icon_size(),
-                        || Glyph::RuleRewrite,
-                        || color(fg_muted()),
-                    ))
-                    .child(
-                        text(tr("自定义布局…", "Custom layouts…"))
-                            .flex_1()
-                            .text_size(px(TEXT_SM))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(fg_secondary()),
-                    ),
-            );
-    }
-    bind_popover_dismiss(open);
-    popover()
-        .open(move || Some(open.get()))
-        .popup_style(ui_popup_style)
-        .popup_starting_style(ui_popup_starting_style)
-        .popup_ending_style(ui_popup_ending_style)
-        .placement(Placement::Bottom)
-        .align(Align::End)
-        .offset(px(6.0))
-        .margin(px(8.0))
-        .on_open_change(move |event: &nsh_base::PopoverEvent| {
-            if let nsh_base::PopoverEvent::OpenChange(next, _) = event {
-                open.set(*next);
-                if *next && let Some(ui) = layout_ui {
-                    ensure_custom_layouts_loaded(ui);
-                }
-            }
-        })
-        .trigger(
-            view()
-                .window_drag(false)
-                .role(AccessibilityRole::Button)
-                .h(px(CONTROL_H))
-                .px_2()
-                .gap_1p5()
-                .flex_shrink_0()
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .rounded(px(RADIUS_MD))
-                .border_1()
-                .border_color(move || {
-                    if open.get() {
-                        accent_blue_border()
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .bg(move || {
-                    if open.get() {
-                        accent_blue_soft()
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .hover(|style| {
-                    style.bg(move || {
-                        if open.get() {
-                            accent_blue_soft_hover()
-                        } else {
-                            bg_control_hover()
-                        }
-                    })
-                })
-                .active(|style| style.bg(bg_control_active()))
-                .transition_colors()
-                .duration(MOTION_INSTANT_MS)
-                .ease_out()
-                .focus_visible(apply_focus_ring)
-                .label(tr("分栏布局", "Split layout"))
-                .tooltip(label_tip_unless(
-                    open,
-                    "切换分栏布局",
-                    "Switch split layout",
-                ))
-                .child(glyph_px(
-                    ControlSize::Sm.icon_size(),
-                    current_icon,
-                    move || {
-                        if open.get() {
-                            color(accent_blue_text())
-                        } else {
-                            color(fg_secondary())
-                        }
-                    },
-                ))
-                .child(when(
-                    move || window().width.0 >= 860.0,
-                    move || {
-                        control_text(move || -> SharedString {
-                            if let Some(ui) = layout_ui {
-                                let id = ui.active_id.get();
-                                if !id.is_empty() {
-                                    let label = ui.custom_layouts.with(|list| {
-                                        list.iter()
-                                            .find(|e| e.id == id)
-                                            .map(|e| e.label.clone())
-                                            .unwrap_or_else(|| {
-                                                ui.active_spec.with(|spec| {
-                                                    let name = spec.name.trim();
-                                                    if name.is_empty() {
-                                                        id.clone()
-                                                    } else {
-                                                        name.to_string()
-                                                    }
-                                                })
-                                            })
-                                    });
-                                    return label.into();
-                                }
-                            }
-                            tr("分栏", "Layout")().into()
-                        })
-                        .max_w(px(110.0))
-                        .text_overflow(EllipsizeMode::Tail)
-                        .text_color(move || {
-                            if open.get() {
-                                accent_blue_text()
-                            } else {
-                                fg_primary()
-                            }
-                        })
-                    },
-                )),
-        )
-        .child(menu)
+
+    ui_popover_with(open, Placement::Bottom, Align::End, move |next| {
+        if next && let Some(ui) = layout_ui {
+            ensure_custom_layouts_loaded(ui);
+        }
+    })
+    .trigger(trigger)
+    .child(layout_switcher_menu(
+        layout_mode,
+        controls,
+        layout_ui,
+        profiles,
+        open,
+    ))
 }
 
 pub(crate) fn toolbar_summary_button(
@@ -1093,7 +762,7 @@ pub(crate) fn toolbar_summary_button(
     compose: Compose,
     seq_builder: SeqBuilder,
 ) -> impl IntoElement {
-    let is_summary_active = move || {
+    let is_active = move || {
         selected.get().is_none()
             && !compose.composing.get()
             && !seq_builder.open.get()
@@ -1101,7 +770,7 @@ pub(crate) fn toolbar_summary_button(
             && !rows.with(Vec::is_empty)
     };
     no_drag(
-        ui_toggle_button(ControlSize::Sm, is_summary_active)
+        ui_toggle_button(ControlSize::Sm, is_active)
             .on_press(move || {
                 reset_compose(compose);
                 seq_builder.resume_ids.set(Vec::new());
@@ -1109,45 +778,30 @@ pub(crate) fn toolbar_summary_button(
                 selected.set(None);
                 shown_phase.set(Phase::Empty);
             })
-            .child(control_text(tr("统计", "Summary")).text_color(move || {
-                if is_summary_active() {
-                    accent_blue_text()
-                } else {
-                    fg_primary()
-                }
-            }))
             .child(
-                view()
+                control_text(tr("统计", "Summary"))
+                    .text_color(move || ui_pick(is_active(), accent_blue_text(), fg_primary())),
+            )
+            .child(
+                ui_row()
                     .h(px(16.0))
                     .px_1p5()
                     .rounded(px(RADIUS_SM))
-                    .flex_row()
-                    .items_center()
                     .justify_center()
-                    .bg(move || {
-                        if is_summary_active() {
-                            accent_blue_soft_hover()
-                        } else {
-                            bg_control()
-                        }
-                    })
+                    .bg(move || ui_pick(is_active(), accent_blue_soft_hover(), bg_control()))
                     .child(
-                        mono(move || SharedString::from(flow_count_now(rows, flow_total, filter)))
-                            .tabular_nums()
-                            .number_of_lines(1)
-                            .text_size(px(TEXT_XS))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(move || {
-                                if is_summary_active() {
-                                    accent_blue_text()
-                                } else {
-                                    fg_secondary()
-                                }
-                            }),
+                        ui_mono_xs(move || {
+                            SharedString::from(flow_count_now(rows, flow_total, filter))
+                        })
+                        .tabular_nums()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || {
+                            ui_pick(is_active(), accent_blue_text(), fg_secondary())
+                        }),
                     ),
             ),
     )
-    .tooltip(label_tip("查看会话统计概览", "View session summary"))
+    .tooltip(ui_tooltip(tr("查看会话统计概览", "View session summary")))
 }
 
 pub(crate) fn more_trigger(
@@ -1157,83 +811,29 @@ pub(crate) fn more_trigger(
     open: Signal<bool>,
 ) -> impl IntoElement {
     let _ = (ca_status, proxy_on);
-    let dot_update = update_state;
     let is_tinted = move || open.get();
-    view()
-        .window_drag(false)
-        .role(AccessibilityRole::Button)
+    ui_toolbar_trigger(is_tinted)
         .h(px(CONTROL_H))
-        .px_2()
         .gap_1()
-        .flex_shrink_0()
-        .flex_row()
-        .items_center()
-        .rounded(px(RADIUS_MD))
-        .border_1()
-        .border_color(move || {
-            if is_tinted() {
-                accent_blue_border()
-            } else {
-                AdaptiveColor::TRANSPARENT
-            }
-        })
-        .bg(move || {
-            if is_tinted() {
-                accent_blue_soft()
-            } else {
-                AdaptiveColor::TRANSPARENT
-            }
-        })
-        .hover(|style| {
-            style.bg(move || {
-                if is_tinted() {
-                    accent_blue_soft_hover()
-                } else {
-                    bg_control_hover()
-                }
-            })
-        })
-        .active(|style| style.bg(bg_control_active()))
-        .transition_colors()
-        .duration(MOTION_INSTANT_MS)
-        .ease_out()
-        .focus_visible(apply_focus_ring)
         .child(when(
             move || {
                 #[cfg(target_arch = "wasm32")]
                 {
-                    let _ = dot_update.get().nudge.is_some();
+                    let _ = update_state.get().nudge.is_some();
                     false
                 }
                 #[cfg(not(target_arch = "wasm32"))]
-                {
-                    dot_update.get().nudge.is_some()
-                }
+                update_state.get().nudge.is_some()
             },
-            move || {
-                view()
-                    .w(px(6.0))
-                    .h(px(6.0))
-                    .rounded_full()
-                    .bg(accent_blue())
-            },
+            move || ui_status_dot(accent_blue),
         ))
-        .child(control_text(tr("更多", "More")).text_color(move || {
-            if is_tinted() {
-                accent_blue_text()
-            } else {
-                fg_primary()
-            }
-        }))
+        .child(
+            control_text(tr("更多", "More"))
+                .text_color(move || ui_pick(is_tinted(), accent_blue_text(), fg_primary())),
+        )
         .child(glyph_px(
             ControlSize::Xs.icon_size(),
             || Glyph::Chevron,
-            move || {
-                color(if is_tinted() {
-                    accent_blue_text()
-                } else {
-                    fg_secondary()
-                })
-            },
+            move || color(ui_pick(is_tinted(), accent_blue_text(), fg_secondary())),
         ))
 }
