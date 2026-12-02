@@ -1,6 +1,57 @@
 #[allow(unused_imports)]
 use super::*;
 
+fn broken_config_msg(
+    config_broken: Signal<Option<String>>,
+    controls: Arc<Controls>,
+) -> impl IntoElement {
+    let langs = ui_langs();
+    ui_selectable_text(
+        text(move || -> SharedString {
+            let err = config_broken.get().unwrap_or_default();
+            let cfg_path = lock_string(&controls.config_path);
+            let file_name = if cfg_path.is_empty() {
+                "config.toml"
+            } else {
+                cert_display_name(&cfg_path)
+            };
+            match ui_lang(langs) {
+                Lang::Zh => {
+                    format!("{file_name} 格式错误，当前更改无法保存（原文件已保留）：{err}").into()
+                }
+                Lang::En => format!(
+                    "{file_name} is invalid; changes cannot be saved (original file kept): {err}"
+                )
+                .into(),
+            }
+        })
+        .flex_1()
+        .min_w(px(0.0))
+        .number_of_lines(2)
+        .text_overflow(EllipsizeMode::Tail)
+        .text_size(px(TEXT_SM))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(status_warn_fg()),
+    )
+}
+
+fn broken_config_dismiss_btn(config_broken_dismissed: Signal<bool>) -> impl IntoElement {
+    view()
+        .flex_shrink_0()
+        .tooltip(label_tip(
+            "暂时收起（可从底部状态栏重新打开）",
+            "Dismiss (reopen from status bar)",
+        ))
+        .child(
+            ui_icon_button(ButtonVariant::Ghost, ControlSize::Sm)
+                .w(px(CONTROL_H))
+                .h(px(CONTROL_H))
+                .accessibility_label(tr_opt("隐藏横幅", "Dismiss banner"))
+                .on_press(move |_: &()| config_broken_dismissed.set(true))
+                .child(glyph_px(12.0, || Glyph::Close, || color(status_warn_fg()))),
+        )
+}
+
 pub(crate) fn config_broken_bar(
     config_broken: Signal<Option<String>>,
     config_broken_dismissed: Signal<bool>,
@@ -9,95 +60,46 @@ pub(crate) fn config_broken_bar(
     listen_all: Signal<bool>,
     controls: Arc<Controls>,
 ) -> impl IntoElement {
-    let copy_controls = controls.clone();
-    let reset_controls = controls.clone();
-    let msg_controls = controls;
-    let langs = ui_langs();
-    view()
+    let (msg_c, copy_c, reset_c, langs) =
+        (controls.clone(), controls.clone(), controls, ui_langs());
+    ui_row()
         .min_h(px(40.0))
         .pl(px(LIST_INSET))
         .pr_3()
         .py_1p5()
+        .gap_2()
+        .flex_wrap()
         .bg(status_warn_bg())
         .border_b_1()
         .border_b_color(status_warn_fg())
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
         .child(
-            view()
+            ui_row()
                 .flex_1()
                 .min_w(px(220.0))
-                .flex_row()
-                .items_center()
                 .gap_2()
-                .child(glyph_px(
-                    14.0,
-                    || Glyph::Alert,
-                    || color(status_warn_fg()),
-                ))
-                .child(ui_selectable_text(
-                    text(move || -> SharedString {
-                        let err = config_broken.get().unwrap_or_default();
-                        let cfg_path = lock_string(&msg_controls.config_path);
-                        let file_name = if cfg_path.is_empty() {
-                            "config.toml"
-                        } else {
-                            cert_display_name(&cfg_path)
-                        };
-                        match ui_lang(langs) {
-                            Lang::Zh => format!(
-                                "{file_name} 格式错误，当前更改无法保存（原文件已保留）：{err}"
-                            )
-                            .into(),
-                            Lang::En => format!(
-                                "{file_name} is invalid; changes cannot be saved (original file kept): {err}"
-                            )
-                            .into(),
-                        }
-                    })
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .number_of_lines(2)
-                    .text_overflow(EllipsizeMode::Tail)
-                    .text_size(px(TEXT_SM))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(status_warn_fg()),
-                )),
+                .child(glyph_px(14.0, || Glyph::Alert, || color(status_warn_fg())))
+                .child(broken_config_msg(config_broken, msg_c)),
         )
         .child(
-            view()
-                .flex_row()
-                .items_center()
+            ui_row()
                 .gap_1p5()
                 .child(detail_button(tr("复制路径", "Copy path"), move || {
-                    let path = lock_string(&copy_controls.config_path);
+                    let path = lock_string(&copy_c.config_path);
                     let target = if path.is_empty() {
                         "config.toml".to_string()
                     } else {
                         path
                     };
                     set_clipboard(target.clone());
-                    set_status(&copy_controls, StatusMsg::CopiedConfigPath(target));
+                    set_status(&copy_c, StatusMsg::CopiedConfigPath(target));
                 }))
                 .child(
-                    button()
+                    ui_button(ButtonVariant::Primary, ControlSize::Sm)
                         .h(px(CONTROL_H))
                         .px_2p5()
-                        .rounded(px(RADIUS_MD))
-                        .bg(accent_blue())
-                        .hover(|style| style.bg(accent_blue_hover()))
-                        .active(|style| style.bg(accent_blue_active()))
-                        .transition_colors()
-                        .duration(MOTION_INSTANT_MS)
-                        .ease_out()
-                        .focus_visible(apply_focus_ring)
-                        .flex_row()
-                        .items_center()
                         .on_press(move |_: &()| {
                             reset_broken_config_action(
-                                reset_controls.clone(),
+                                reset_c.clone(),
                                 config_broken,
                                 config_broken_dismissed,
                                 profiles,
@@ -107,44 +109,28 @@ pub(crate) fn config_broken_bar(
                             );
                         })
                         .child(
-                            text(tr("备份并重置", "Backup & reset"))
-                                .number_of_lines(1)
-                                .text_size(px(TEXT_SM))
+                            control_text(tr("备份并重置", "Backup & reset"))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(fg_on_accent()),
                         ),
                 )
-                .child(
-                    view()
-                        .flex_shrink_0()
-                        .tooltip(label_tip(
-                            "暂时收起（可从底部状态栏重新打开）",
-                            "Dismiss (reopen from status bar)",
-                        ))
-                        .child(
-                            button()
-                                .w(px(CONTROL_H))
-                                .h(px(CONTROL_H))
-                                .rounded(px(RADIUS_MD))
-                                .hover(|style| style.bg(bg_control_hover()))
-                                .active(|style| style.bg(bg_control_active()))
-                                .transition_colors()
-                                .duration(MOTION_INSTANT_MS)
-                                .ease_out()
-                                .focus_visible(apply_focus_ring)
-                                .flex_row()
-                                .items_center()
-                                .justify_center()
-                                .accessibility_label(tr_opt("隐藏横幅", "Dismiss banner"))
-                                .on_press(move |_: &()| config_broken_dismissed.set(true))
-                                .child(glyph_px(
-                                    12.0,
-                                    || Glyph::Close,
-                                    || color(status_warn_fg()),
-                                )),
-                        ),
-                ),
+                .child(broken_config_dismiss_btn(config_broken_dismissed)),
         )
+}
+
+fn finish_broken_config_reset(
+    controls: &Controls,
+    config_broken: Signal<Option<String>>,
+    config_broken_dismissed: Signal<bool>,
+    backup: String,
+) {
+    *controls
+        .config_error
+        .lock()
+        .unwrap_or_else(|err| err.into_inner()) = None;
+    config_broken.set(None);
+    config_broken_dismissed.set(false);
+    set_status(controls, StatusMsg::ConfigReset { backup });
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -193,23 +179,13 @@ pub(crate) fn reset_broken_config_action(
         current.window_height = config::clamp_window_height(win_size.height.0.round() as u32);
     }
     match config::backup_and_reset_mode(&ca::data_dir(), dev, &current) {
-        Ok(backup) => {
-            *controls
-                .config_error
-                .lock()
-                .unwrap_or_else(|err| err.into_inner()) = None;
-            config_broken.set(None);
-            config_broken_dismissed.set(false);
-            set_status(
-                &controls,
-                StatusMsg::ConfigReset {
-                    backup: backup.display().to_string(),
-                },
-            );
-        }
-        Err(err) => {
-            set_status(&controls, StatusMsg::SaveFailed(err.to_string()));
-        }
+        Ok(backup) => finish_broken_config_reset(
+            &controls,
+            config_broken,
+            config_broken_dismissed,
+            backup.display().to_string(),
+        ),
+        Err(err) => set_status(&controls, StatusMsg::SaveFailed(err.to_string())),
     }
 }
 
@@ -225,28 +201,26 @@ pub(crate) fn reset_broken_config_action(
 ) {
     nsh_core::prelude::Owner::detached().run(|| {
         spawn(async move {
-            let body = b"{\"op\":\"reset_broken_config\"}".to_vec();
-            let request =
-                HttpRequest::post("api/hub", body).header("content-type", "application/json");
-            match fetch(request).await {
-                Ok(response) => {
-                    let value: serde_json::Value =
-                        serde_json::from_str(&response.text()).unwrap_or(serde_json::json!({}));
-                    if response.ok() {
-                        let backup = value
+            let req = HttpRequest::post("api/hub", b"{\"op\":\"reset_broken_config\"}".to_vec())
+                .header("content-type", "application/json");
+            match fetch(req).await {
+                Ok(res) => {
+                    let v: serde_json::Value =
+                        serde_json::from_str(&res.text()).unwrap_or(serde_json::json!({}));
+                    if res.ok() {
+                        let backup = v
                             .get("backup")
                             .and_then(serde_json::Value::as_str)
                             .unwrap_or("config.toml.broken")
                             .to_string();
-                        *controls
-                            .config_error
-                            .lock()
-                            .unwrap_or_else(|err| err.into_inner()) = None;
-                        config_broken.set(None);
-                        config_broken_dismissed.set(false);
-                        set_status(&controls, StatusMsg::ConfigReset { backup });
+                        finish_broken_config_reset(
+                            &controls,
+                            config_broken,
+                            config_broken_dismissed,
+                            backup,
+                        );
                     } else {
-                        let err = value
+                        let err = v
                             .get("error")
                             .and_then(serde_json::Value::as_str)
                             .unwrap_or("reset failed")
@@ -267,14 +241,11 @@ fn paused_flow_summary(controls: &Controls, id: u64) -> String {
         let Some(flow) = s.get(id) else {
             return String::new();
         };
-        let target = format!("{}{}", flow.host, flow.path);
-        let short_target = truncate_tail(&target, 34);
-        if flow.method.is_empty() {
-            short_target
-        } else if short_target.is_empty() {
-            flow.method.clone()
-        } else {
-            format!("{} {short_target}", flow.method)
+        let target = truncate_tail(&format!("{}{}", flow.host, flow.path), 34);
+        match (flow.method.is_empty(), target.is_empty()) {
+            (true, _) => target,
+            (false, true) => flow.method.clone(),
+            (false, false) => format!("{} {target}", flow.method),
         }
     })
 }
@@ -289,6 +260,271 @@ fn truncate_tail(text: &str, max_chars: usize) -> String {
     }
 }
 
+fn format_break_banner_text(
+    controls: &Controls,
+    paused: Option<(u64, BreakSide)>,
+    count: usize,
+    ttl_secs: Option<u64>,
+    lang: Lang,
+) -> SharedString {
+    let Some((id, side)) = paused else {
+        return "".into();
+    };
+    let queue_sfx = if count > 1 {
+        match lang {
+            Lang::Zh => format!("（1 / {count}，上限 {BREAK_QUEUE_LIMIT}）"),
+            Lang::En => format!(" (1 / {count}, max {BREAK_QUEUE_LIMIT})"),
+        }
+    } else {
+        String::new()
+    };
+    let ttl_sfx = match ttl_secs {
+        Some(s) if s <= 15 => match lang {
+            Lang::Zh => format!(" · 剩 {s}s"),
+            Lang::En => format!(" · {s}s left"),
+        },
+        _ => String::new(),
+    };
+    let which = match side {
+        BreakSide::Request => t(lang, "停在请求断点", "paused on request"),
+        BreakSide::Response => t(lang, "停在响应断点", "paused on response"),
+    };
+    let ctx = paused_flow_summary(controls, id);
+    if ctx.is_empty() {
+        format!(
+            "{} #{id} {which}{queue_sfx}{ttl_sfx}",
+            t(lang, "流量", "Flow")
+        )
+    } else {
+        format!("#{id} {ctx} · {which}{queue_sfx}{ttl_sfx}")
+    }
+    .into()
+}
+
+fn bind_break_ttl_ticker(
+    paused: Signal<Option<(u64, BreakSide)>>,
+    ttl_c: Arc<Controls>,
+) -> Signal<Option<u64>> {
+    let ttl_secs = signal(ttl_c.hub.paused_remaining_secs());
+    let ttl_job = stored(None::<Spawned<()>>);
+    effect(move || {
+        let _ = paused.get();
+        ttl_secs.set(ttl_c.hub.paused_remaining_secs());
+        if ttl_job.with(|j| j.is_none()) {
+            let tick_c = ttl_c.clone();
+            ttl_job.replace(Some(set_interval(Duration::from_secs(1), move || {
+                ttl_secs.set(tick_c.hub.paused_remaining_secs());
+            })));
+        }
+    });
+    ttl_secs
+}
+
+fn break_view_button(
+    paused: Signal<Option<(u64, BreakSide)>>,
+    selected: Signal<Option<u64>>,
+) -> impl IntoElement {
+    when(
+        move || {
+            paused
+                .get()
+                .is_some_and(|(id, _)| selected.get() != Some(id))
+        },
+        move || {
+            view()
+                .flex_shrink_0()
+                .tooltip(label_tip(
+                    "在列表中选中并查看此暂停流量",
+                    "Select and inspect paused flow",
+                ))
+                .child(
+                    ui_button(ButtonVariant::Outline, ControlSize::Xs)
+                        .px_2()
+                        .border_color(status_warn_fg())
+                        .bg(bg_card())
+                        .hover(|s| s.bg(status_warn_bg_hover()))
+                        .on_press(move |_: &()| {
+                            if let Some((id, _)) = paused.get() {
+                                selected.set(Some(id));
+                            }
+                        })
+                        .child(
+                            ui_xs(tr("查看", "View"))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(status_warn_fg()),
+                        ),
+                )
+        },
+    )
+}
+
+fn break_drop_button(
+    paused: Signal<Option<(u64, BreakSide)>>,
+    compose: Compose,
+    drop_c: Arc<Controls>,
+) -> impl IntoElement {
+    view()
+        .ml_2()
+        .flex_shrink_0()
+        .tooltip(label_tip(
+            "中断并丢弃当前断点连接",
+            "Drop and abort the paused connection",
+        ))
+        .child(
+            ui_button(ButtonVariant::Danger, ControlSize::Sm)
+                .h(px(CONTROL_H))
+                .px_2p5()
+                .on_press(move |_: &()| {
+                    let paused_now = drop_c.hub.paused().or_else(|| paused.get());
+                    if !break_action_allowed(paused_now.map(|(id, _)| id)) {
+                        return;
+                    }
+                    if compose.composing.get()
+                        && compose
+                            .paused_id
+                            .get()
+                            .is_some_and(|pid| paused_now.is_some_and(|(id, _)| id == pid))
+                    {
+                        reset_compose(compose);
+                    }
+                    let _ = drop_c.hub.resolve_break(BreakDecision {
+                        drop: true,
+                        headers: None,
+                        body: None,
+                        status: None,
+                    });
+                })
+                .child(
+                    control_text(tr("丢弃", "Drop"))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(fg_on_accent()),
+                ),
+        )
+}
+
+fn break_actions_row(
+    paused: Signal<Option<(u64, BreakSide)>>,
+    paused_count: Signal<usize>,
+    compose: Compose,
+    selected: Signal<Option<u64>>,
+    controls: Arc<Controls>,
+) -> impl IntoElement {
+    let (release_c, all_c, drop_c) = (controls.clone(), controls.clone(), controls);
+    ui_row()
+        .gap_1p5()
+        .child(
+            view()
+                .flex_shrink_0()
+                .tooltip(label_tip(
+                    "放行当前断点流量（若已编辑则会应用修改；60 秒未操作将自动放行）",
+                    "Continue paused flow with current edits (auto-continues after 60s)",
+                ))
+                .child(
+                    ui_button(ButtonVariant::Primary, ControlSize::Sm)
+                        .h(px(CONTROL_H))
+                        .px_2p5()
+                        .on_press(move |_: &()| {
+                            continue_break(&release_c, compose, selected, paused)
+                        })
+                        .child(
+                            control_text(tr("放行", "Continue"))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(fg_on_accent()),
+                        ),
+                ),
+        )
+        .child(when(
+            move || paused_count.get() > 1,
+            move || {
+                let controls = all_c.clone();
+                view()
+                    .tooltip(label_tip(
+                        "一次放行全部排队中的断点流量",
+                        "Continue all queued paused flows",
+                    ))
+                    .child(detail_button(
+                        tr("全部放行", "Continue all"),
+                        move || {
+                            if !break_all_allowed() {
+                                return;
+                            }
+                            if compose.composing.get() && compose.paused_id.get().is_some() {
+                                reset_compose(compose);
+                            }
+                            controls.hub.resolve_all_breaks();
+                        },
+                    ))
+            },
+        ))
+        .child(break_drop_button(paused, compose, drop_c))
+}
+
+fn break_queue_chip(
+    item: ReadSignal<(u64, BreakSide)>,
+    index: ReadSignal<usize>,
+    compose: Compose,
+    selected: Signal<Option<u64>>,
+    controls: Arc<Controls>,
+) -> impl IntoElement {
+    let (click_c, label_c, langs) = (controls.clone(), controls, ui_langs());
+    let is_head = move || index.get() == 0;
+    view()
+        .max_w(px(260.0))
+        .tooltip(label_tip(
+            "点击切换处理此排队断点（最多排队 8 条）",
+            "Focus queued breakpoint (up to 8 queued)",
+        ))
+        .child(
+            button()
+                .selected(is_head)
+                .h(px(ControlSize::Xs.height()))
+                .max_w(px(260.0))
+                .overflow_hidden()
+                .px_2()
+                .flex_row()
+                .items_center()
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(move || ui_pick(is_head(), accent_blue_border(), border_control()))
+                .bg(move || ui_pick(is_head(), accent_blue_soft(), bg_control()))
+                .hover(move |s| {
+                    s.bg(move || ui_pick(is_head(), accent_blue_soft_hover(), bg_control_hover()))
+                })
+                .active(|s| s.bg(bg_control_active()))
+                .transition_colors()
+                .duration(move || motion_ms(MOTION_INSTANT_MS))
+                .ease_out()
+                .focus_visible(apply_focus_ring)
+                .on_press(move |_: &()| {
+                    let id = item.with(|pair| pair.0);
+                    focus_queued_break(&click_c, id, selected, compose);
+                })
+                .child(
+                    ui_xs(move || -> SharedString {
+                        let (id, side) = item.with(|pair| *pair);
+                        let which = match side {
+                            BreakSide::Request => t(ui_lang(langs), "请求", "Req"),
+                            BreakSide::Response => t(ui_lang(langs), "响应", "Res"),
+                        };
+                        let ctx = paused_flow_summary(&label_c, id);
+                        if ctx.is_empty() {
+                            format!("#{id} {which}")
+                        } else {
+                            format!("#{id} {ctx} · {which}")
+                        }
+                        .into()
+                    })
+                    .min_w(px(0.0))
+                    .flex_shrink(1.0)
+                    .tabular_nums()
+                    .number_of_lines(1)
+                    .text_overflow(EllipsizeMode::Tail)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || ui_pick(is_head(), accent_blue_text(), fg_secondary())),
+                ),
+        )
+}
+
 pub(crate) fn break_bar(
     paused: Signal<Option<(u64, BreakSide)>>,
     paused_count: Signal<usize>,
@@ -297,24 +533,9 @@ pub(crate) fn break_bar(
     selected: Signal<Option<u64>>,
     controls: Arc<Controls>,
 ) -> impl IntoElement {
-    let banner_controls = controls.clone();
-    let ttl_controls = controls.clone();
-    let ttl_secs = signal(banner_controls.hub.paused_remaining_secs());
-    let ttl_job = stored(None::<Spawned<()>>);
-    effect(move || {
-        let _ = paused.get();
-        ttl_secs.set(ttl_controls.hub.paused_remaining_secs());
-        if ttl_job.with(|j| j.is_none()) {
-            let tick_controls = ttl_controls.clone();
-            ttl_job.replace(Some(set_interval(Duration::from_secs(1), move || {
-                ttl_secs.set(tick_controls.hub.paused_remaining_secs());
-            })));
-        }
-    });
-    let release = controls.clone();
-    let release_all = controls.clone();
-    let chip_controls = controls.clone();
-    let drop_controls = controls;
+    let (banner_c, ttl_c, langs) = (controls.clone(), controls.clone(), ui_langs());
+    let ttl_secs = bind_break_ttl_ticker(paused, ttl_c);
+    let (actions_c, chip_c) = (controls.clone(), controls);
     view()
         .min_h(px(40.0))
         .pl(px(LIST_INSET))
@@ -325,65 +546,23 @@ pub(crate) fn break_bar(
         .border_b_1()
         .border_b_color(status_warn_fg())
         .child(
-            view()
-                .flex_row()
+            ui_row()
                 .flex_wrap()
-                .items_center()
                 .gap_2()
                 .child(
-                    view()
+                    ui_row()
                         .flex_1()
                         .min_w(px(180.0))
-                        .flex_row()
-                        .items_center()
                         .gap_1p5()
                         .child(
-                            text({
-                                let langs = ui_langs();
-                                move || -> SharedString {
-                                    let lang = ui_lang(langs);
-                                    let count = paused_count.get();
-                                    let queue_suffix = if count > 1 {
-                                        match lang {
-                                            Lang::Zh => format!("（1 / {count}，上限 {BREAK_QUEUE_LIMIT}）"),
-                                            Lang::En => format!(" (1 / {count}, max {BREAK_QUEUE_LIMIT})"),
-                                        }
-                                    } else {
-                                        String::new()
-                                    };
-                                    let ttl_suffix = match ttl_secs.get() {
-                                        Some(secs) if secs <= 15 => match lang {
-                                            Lang::Zh => format!(" · 剩 {secs}s"),
-                                            Lang::En => format!(" · {secs}s left"),
-                                        },
-                                        _ => String::new(),
-                                    };
-                                    match paused.get() {
-                                        Some((id, side)) => {
-                                            let which = match side {
-                                                BreakSide::Request => {
-                                                    t(lang, "停在请求断点", "paused on request")
-                                                }
-                                                BreakSide::Response => {
-                                                    t(lang, "停在响应断点", "paused on response")
-                                                }
-                                            };
-                                            let ctx = paused_flow_summary(&banner_controls, id);
-                                            if ctx.is_empty() {
-                                                format!(
-                                                    "{} #{id} {which}{queue_suffix}{ttl_suffix}",
-                                                    t(lang, "流量", "Flow")
-                                                )
-                                            } else {
-                                                format!(
-                                                    "#{id} {ctx} · {which}{queue_suffix}{ttl_suffix}"
-                                                )
-                                            }
-                                            .into()
-                                        }
-                                        None => "".into(),
-                                    }
-                                }
+                            text(move || {
+                                format_break_banner_text(
+                                    &banner_c,
+                                    paused.get(),
+                                    paused_count.get(),
+                                    ttl_secs.get(),
+                                    ui_lang(langs),
+                                )
                             })
                             .flex_1()
                             .min_w(px(0.0))
@@ -393,258 +572,25 @@ pub(crate) fn break_bar(
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(status_warn_fg()),
                         )
-                        .child(when(
-                            move || paused.get().is_some_and(|(id, _)| selected.get() != Some(id)),
-                            move || {
-                                view()
-                                    .flex_shrink_0()
-                                    .tooltip(label_tip(
-                                        "在列表中选中并查看此暂停流量",
-                                        "Select and inspect paused flow",
-                                    ))
-                                    .child(
-                                        button()
-                                            .h(px(ControlSize::Xs.height()))
-                                            .px_2()
-                                            .flex_shrink_0()
-                                            .rounded(px(RADIUS_SM))
-                                            .border_1()
-                                            .border_color(status_warn_fg())
-                                            .bg(bg_card())
-                                            .hover(|s| s.bg(status_warn_bg_hover()))
-                                            .active(|s| s.bg(bg_control_active()))
-                                            .transition_colors()
-                                            .duration(MOTION_INSTANT_MS)
-                                            .ease_out()
-                                            .focus_visible(apply_focus_ring)
-                                            .items_center()
-                                            .justify_center()
-                                            .on_press(move |_: &()| {
-                                                if let Some((id, _)) = paused.get() {
-                                                    selected.set(Some(id));
-                                                }
-                                            })
-                                            .child(
-                                                text(tr("查看", "View"))
-                                                    .text_size(px(TEXT_XS))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(status_warn_fg()),
-                                            ),
-                                    )
-                            },
-                        )),
+                        .child(break_view_button(paused, selected)),
                 )
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            view()
-                                .flex_shrink_0()
-                                .tooltip(label_tip(
-                                    "放行当前断点流量（若已编辑则会应用修改；60 秒未操作将自动放行）",
-                                    "Continue paused flow with current edits (auto-continues after 60s)",
-                                ))
-                                .child(
-                                    button()
-                                        .h(px(CONTROL_H))
-                                        .px_2p5()
-                                        .rounded(px(RADIUS_MD))
-                                        .bg(accent_blue())
-                                        .hover(|style| style.bg(accent_blue_hover()))
-                                        .active(|style| style.bg(accent_blue_active()))
-                                        .transition_colors()
-                                        .duration(MOTION_INSTANT_MS)
-                                        .ease_out()
-                                        .focus_visible(apply_focus_ring)
-                                        .flex_row()
-                                        .items_center()
-                                        .on_press(move |_: &()| {
-                                            continue_break(&release, compose, selected, paused);
-                                        })
-                                        .child(
-                                            text(tr("放行", "Continue"))
-                                                .number_of_lines(1)
-                                                .text_size(px(TEXT_SM))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(fg_on_accent()),
-                                        ),
-                                ),
-                        )
-                        .child(when(
-                            move || paused_count.get() > 1,
-                            move || {
-                                let controls = release_all.clone();
-                                view()
-                                    .tooltip(label_tip(
-                                        "一次放行全部排队中的断点流量",
-                                        "Continue all queued paused flows",
-                                    ))
-                                    .child(detail_button(tr("全部放行", "Continue all"), move || {
-                                        if !break_all_allowed() {
-                                            return;
-                                        }
-                                        if compose.composing.get()
-                                            && compose.paused_id.get().is_some()
-                                        {
-                                            reset_compose(compose);
-                                        }
-                                        controls.hub.resolve_all_breaks();
-                                    }))
-                            },
-                        ))
-                        .child(
-                            view()
-                                .ml_2()
-                                .flex_shrink_0()
-                                .tooltip(label_tip(
-                                    "中断并丢弃当前断点连接",
-                                    "Drop and abort the paused connection",
-                                ))
-                                .child(
-                                    button()
-                                        .h(px(CONTROL_H))
-                                        .px_2p5()
-                                        .rounded(px(RADIUS_MD))
-                                        .bg(danger_button_bg())
-                                        .hover(|style| style.bg(danger_button_hover()))
-                                        .active(|style| style.bg(danger_button_active()))
-                                        .transition_colors()
-                                        .duration(MOTION_INSTANT_MS)
-                                        .ease_out()
-                                        .focus_visible(apply_focus_ring)
-                                        .flex_row()
-                                        .items_center()
-                                        .on_press(move |_: &()| {
-                                            let paused_now =
-                                                drop_controls.hub.paused().or_else(|| paused.get());
-                                            if !break_action_allowed(paused_now.map(|(id, _)| id)) {
-                                                return;
-                                            }
-                                            if compose.composing.get()
-                                                && compose
-                                                    .paused_id
-                                                    .get()
-                                                    .is_some_and(|pid| paused_now.is_some_and(|(id, _)| id == pid))
-                                            {
-                                                reset_compose(compose);
-                                            }
-                                            let _ = drop_controls.hub.resolve_break(BreakDecision {
-                                                drop: true,
-                                                headers: None,
-                                                body: None,
-                                                status: None,
-                                            });
-                                        })
-                                        .child(
-                                            text(tr("丢弃", "Drop"))
-                                                .number_of_lines(1)
-                                                .text_size(px(TEXT_SM))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(fg_on_accent()),
-                                        ),
-                                ),
-                        ),
-                ),
+                .child(break_actions_row(
+                    paused,
+                    paused_count,
+                    compose,
+                    selected,
+                    actions_c,
+                )),
         )
         .child(when(
-            move || paused_queue.with(|queue| queue.len() > 1),
+            move || paused_queue.with(|q| q.len() > 1),
             move || {
-                let controls = chip_controls.clone();
-                view().flex_row().flex_wrap().gap_1().child(each(
+                let controls = chip_c.clone();
+                ui_row().flex_wrap().gap_1().child(each(
                     move || paused_queue.get(),
                     |item| (item.0, matches!(item.1, BreakSide::Response)),
                     move |item, index| {
-                        let controls = controls.clone();
-                        let label_controls = controls.clone();
-                        let is_head = move || index.get() == 0;
-                        view()
-                            .max_w(px(260.0))
-                            .tooltip(label_tip(
-                                "点击切换处理此排队断点（最多排队 8 条）",
-                                "Focus queued breakpoint (up to 8 queued)",
-                            ))
-                            .child(
-                                button()
-                                    .selected(is_head)
-                                    .h(px(ControlSize::Xs.height()))
-                                    .max_w(px(260.0))
-                                    .overflow_hidden()
-                                    .px_2()
-                                    .rounded(px(RADIUS_SM))
-                                    .border_1()
-                                    .border_color(move || {
-                                        if is_head() {
-                                            accent_blue_border()
-                                        } else {
-                                            border_control()
-                                        }
-                                    })
-                                    .bg(move || {
-                                        if is_head() {
-                                            accent_blue_soft()
-                                        } else {
-                                            bg_control()
-                                        }
-                                    })
-                                    .hover(|style| {
-                                        style.bg(move || {
-                                            if is_head() {
-                                                accent_blue_soft_hover()
-                                            } else {
-                                                bg_control_hover()
-                                            }
-                                        })
-                                    })
-                                    .active(|style| style.bg(bg_control_active()))
-                                    .transition_colors()
-                                    .duration(MOTION_INSTANT_MS)
-                                    .ease_out()
-                                    .focus_visible(apply_focus_ring)
-                                    .flex_row()
-                                    .items_center()
-                                    .on_press(move |_: &()| {
-                                        let id = item.with(|pair| pair.0);
-                                        focus_queued_break(&controls, id, selected, compose);
-                                    })
-                                    .child(
-                                        text({
-                                            let langs = ui_langs();
-                                            move || -> SharedString {
-                                                let (id, side) = item.with(|pair| *pair);
-                                                let which = match side {
-                                                    BreakSide::Request => {
-                                                        t(ui_lang(langs), "请求", "Req")
-                                                    }
-                                                    BreakSide::Response => {
-                                                        t(ui_lang(langs), "响应", "Res")
-                                                    }
-                                                };
-                                                let ctx = paused_flow_summary(&label_controls, id);
-                                                if ctx.is_empty() {
-                                                    format!("#{id} {which}").into()
-                                                } else {
-                                                    format!("#{id} {ctx} · {which}").into()
-                                                }
-                                            }
-                                        })
-                                        .min_w(px(0.0))
-                                        .flex_shrink(1.0)
-                                        .tabular_nums()
-                                        .number_of_lines(1)
-                                        .text_overflow(EllipsizeMode::Tail)
-                                        .text_size(px(TEXT_XS))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(move || {
-                                            if is_head() {
-                                                accent_blue_text()
-                                            } else {
-                                                fg_secondary()
-                                            }
-                                        }),
-                                    ),
-                            )
+                        break_queue_chip(item, index, compose, selected, controls.clone())
                     },
                 ))
             },
@@ -677,12 +623,18 @@ pub(crate) static LAST_BREAK_RESOLVE: Mutex<Option<(u64, SystemTime)>> = Mutex::
 #[cfg(target_arch = "wasm32")]
 pub(crate) static LAST_BREAK_ALL: Mutex<Option<SystemTime>> = Mutex::new(None);
 
+#[cfg(not(target_arch = "wasm32"))]
+fn break_clock_now() -> Instant {
+    Instant::now()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn break_clock_now() -> SystemTime {
+    clock::now()
+}
+
 pub(crate) fn break_action_allowed(flow_id: Option<u64>) -> bool {
-    // `Instant::now` panics on wasm32. The debounce there uses the wall clock.
-    #[cfg(not(target_arch = "wasm32"))]
-    let now = Instant::now();
-    #[cfg(target_arch = "wasm32")]
-    let now = clock::now();
+    let now = break_clock_now();
     let mut lock = LAST_BREAK_RESOLVE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(id) = flow_id {
         if let Some((last_id, last_time)) = *lock
@@ -697,10 +649,7 @@ pub(crate) fn break_action_allowed(flow_id: Option<u64>) -> bool {
 }
 
 pub(crate) fn break_all_allowed() -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
-    let now = Instant::now();
-    #[cfg(target_arch = "wasm32")]
-    let now = clock::now();
+    let now = break_clock_now();
     let mut lock = LAST_BREAK_ALL.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(last_time) = *lock
         && debounce_elapsed(now, last_time) < Duration::from_millis(300)

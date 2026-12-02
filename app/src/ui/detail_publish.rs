@@ -1,15 +1,42 @@
 #[allow(unused_imports)]
 use super::*;
 
+fn sync_if_changed<T: PartialEq + Clone + 'static>(sig: Signal<T>, next: T) {
+    if sig.with_untracked(|cur| *cur != next) {
+        sig.set(next);
+    }
+}
+
+fn append_note_line(note: &mut String, extra: &str) {
+    if !extra.is_empty() {
+        if !note.is_empty() {
+            note.push('\n');
+        }
+        note.push_str(extra);
+    }
+}
+
 fn prepend_body_note(note: &mut String, extra: &str) {
-    if extra.is_empty() {
-        return;
+    if !extra.is_empty() {
+        if note.is_empty() {
+            *note = extra.to_string();
+        } else {
+            *note = format!("{extra} · {note}");
+        }
     }
-    if note.is_empty() {
-        *note = extra.to_string();
-    } else {
-        *note = format!("{extra} · {note}");
-    }
+}
+
+fn indexed_annotated_lines(pairs: Vec<(String, String)>) -> Vec<HeaderLine> {
+    pairs
+        .into_iter()
+        .enumerate()
+        .map(|(index, (name, value))| HeaderLine {
+            key: index as u32,
+            hint: present::annotate_value(&name, &value),
+            name,
+            value,
+        })
+        .collect()
 }
 
 fn tunnel_sample_note(truncated: bool, lang: Lang) -> &'static str {
@@ -55,15 +82,14 @@ fn resolve_proto_override(
         return ProtoBodyOverride::default();
     }
     if let Some(decoded) = hub.decode_proto_body(flow, is_response) {
-        let label = format!(
-            "{} · {}",
-            t(lang, ".proto 解码", "Decoded via .proto"),
-            decoded.message_name
-        );
         return ProtoBodyOverride {
             body: Some(decoded.json_bytes),
-            content_type: Some("application/json".to_string()),
-            note: Some(label),
+            content_type: Some("application/json".into()),
+            note: Some(format!(
+                "{} · {}",
+                t(lang, ".proto 解码", "Decoded via .proto"),
+                decoded.message_name
+            )),
         };
     }
     ProtoBodyOverride::default()
@@ -86,9 +112,7 @@ fn resolve_inspect_slots(
 ) -> crate::script_spec::ScriptInspectResult {
     match hub.inspect_flow_scripts(flow) {
         Some(crate::script_spec::ScriptInspectLookup::Ready(result)) => result,
-        Some(crate::script_spec::ScriptInspectLookup::Pending) | None => {
-            crate::script_spec::ScriptInspectResult::default()
-        }
+        _ => crate::script_spec::ScriptInspectResult::default(),
     }
 }
 
@@ -104,10 +128,10 @@ pub(crate) fn publish_detail(
         clear_shown(*shown);
         return;
     };
-    let flow = hub.with_session(|session| session.hydrated(id));
+    let flow = hub.with_session(|s| s.hydrated(id));
     let base_state = baseline
-        .filter(|&base| base != id)
-        .and_then(|base| hub.with_session(|session| session.hydrated(base)));
+        .filter(|&b| b != id)
+        .and_then(|b| hub.with_session(|s| s.hydrated(b)));
     publish_detail_with_flows(shown, hub, id, flow, base_state, lang);
 }
 
@@ -122,9 +146,332 @@ pub(crate) fn publish_detail_for_controls(
         clear_shown(*shown);
         return;
     };
-    let flow = with_active_session(controls, |session| session.hydrated(id));
+    let flow = with_active_session(controls, |s| s.hydrated(id));
     let base_state = resolve_baseline_flow(controls, Some(id), baseline);
     publish_detail_with_flows(shown, &controls.hub, id, flow, base_state, lang);
+}
+
+fn publish_marker_flow(shown: &Shown, flow: session::Flow, lang: Lang) {
+    clear_shown(*shown);
+    shown.is_marker.set(true);
+    shown.method.set(flow.method);
+    shown.url.set(flow.path);
+    shown.protocol.set(flow.protocol.label_in(lang).to_string());
+    shown.metrics.set(present::format_clock(flow.started));
+    shown.pinned.set(flow.pinned);
+    shown.phase.set(Phase::Ready);
+}
+
+fn publish_loading_and_diff(
+    shown: &Shown,
+    flow: &session::Flow,
+    base_state: Option<session::Flow>,
+    lang: Lang,
+) {
+    let (unloaded, pending) = (flow.detail_unloaded(), flow.detail_pending());
+    let diff_loading = base_state
+        .as_ref()
+        .is_some_and(|b| unloaded || b.detail_unloaded());
+    let diff_baseline_label = base_state.as_ref().map_or_else(String::new, |b| {
+        let target = if b.path.is_empty() {
+            b.host.as_str()
+        } else {
+            b.path.as_str()
+        };
+        format!("#{} {} {target}", b.id, b.method)
+    });
+    let (diff_old, diff_new) = match base_state {
+        Some(base) if !diff_loading => {
+            let scope = shown.diff_scope.get();
+            (
+                present::flow_snapshot_scoped(&base, lang, scope),
+                present::flow_snapshot_scoped(flow, lang, scope),
+            )
+        }
+        _ => (String::new(), String::new()),
+    };
+    shown.diff.set(if diff_old.is_empty() {
+        String::new()
+    } else {
+        "1".into()
+    });
+    shown.diff_old.set(diff_old);
+    shown.diff_new.set(diff_new);
+    shown.diff_baseline_label.set(diff_baseline_label);
+    shown
+        .req_headers_loading
+        .set(unloaded || (pending && flow.request_headers.is_empty()));
+    shown.res_headers_loading.set(
+        pending
+            && flow.response_headers.is_empty()
+            && (flow.status.is_some() || flow.response_at.is_some() || flow.res_bytes() > 0),
+    );
+    shown.req_body_loading.set(
+        pending
+            && flow.req_bytes() > 0
+            && flow.request_body.is_empty()
+            && flow.request_expired.is_none()
+            && flow.request_encoding_error.is_none(),
+    );
+    shown.res_body_loading.set(
+        pending
+            && flow.res_bytes() > 0
+            && flow.response_body.is_empty()
+            && flow.response_expired.is_none()
+            && flow.response_encoding_error.is_none(),
+    );
+    shown
+        .messages_loading
+        .set(unloaded && flow.protocol == session::Protocol::WebSocket);
+    shown.diff_loading.set(diff_loading);
+}
+
+struct SideBodyView {
+    presented: BodyText,
+    ov_body: Option<Vec<u8>>,
+    ov_ct: Option<String>,
+    display_bytes: usize,
+}
+
+fn build_side_body_view(
+    hub: &Hub,
+    flow: &session::Flow,
+    is_response: bool,
+    pretty: bool,
+    lang: Lang,
+    offset: usize,
+) -> SideBodyView {
+    let (raw_body, flow_bytes, truncated, expired, encoding_error, headers) = if is_response {
+        (
+            &flow.response_body,
+            flow.res_bytes(),
+            flow.response_truncated,
+            flow.response_expired,
+            flow.response_encoding_error.as_deref(),
+            &flow.response_headers,
+        )
+    } else {
+        (
+            &flow.request_body,
+            flow.req_bytes(),
+            flow.request_truncated,
+            flow.request_expired,
+            flow.request_encoding_error.as_deref(),
+            &flow.request_headers,
+        )
+    };
+    let ov = resolve_proto_override(hub, flow, is_response, pretty, lang);
+    let body_bytes = ov.body.as_deref().unwrap_or(raw_body);
+    let display_bytes = effective_body_bytes(body_bytes.len(), flow_bytes, truncated);
+    let effective_type = ov
+        .content_type
+        .as_deref()
+        .or(present::content_type(headers));
+    let is_tunnel = flow.protocol == session::Protocol::Tunnel;
+    let mut presented = display_body(
+        body_bytes,
+        !is_tunnel && truncated,
+        expired,
+        encoding_error,
+        effective_type,
+        pretty,
+        lang,
+        offset,
+    );
+    if let Some(extra) = ov.note {
+        prepend_body_note(&mut presented.note, &extra);
+    }
+    if is_tunnel && !body_bytes.is_empty() {
+        prepend_body_note(&mut presented.note, tunnel_sample_note(truncated, lang));
+    }
+    SideBodyView {
+        presented,
+        ov_body: ov.body,
+        ov_ct: ov.content_type,
+        display_bytes,
+    }
+}
+
+fn build_request_form(
+    flow: &session::Flow,
+    request_type: Option<&str>,
+    pretty: bool,
+) -> Vec<HeaderLine> {
+    if !pretty {
+        return Vec::new();
+    }
+    present::multipart_pairs(request_type, &flow.request_body)
+        .or_else(|| {
+            std::str::from_utf8(&flow.request_body)
+                .ok()
+                .filter(|t| present::is_form(request_type, t))
+                .map(present::form_pairs)
+        })
+        .map(indexed_annotated_lines)
+        .unwrap_or_default()
+}
+
+fn publish_side_syntax_and_json(
+    shown: &Shown,
+    id: u64,
+    req_ct: Option<&str>,
+    req_bytes: &[u8],
+    res_ct: Option<&str>,
+    res_bytes: &[u8],
+) {
+    shown
+        .request_doc
+        .set(present::parse_text_view_doc(req_ct, req_bytes));
+    shown
+        .response_doc
+        .set(present::parse_text_view_doc(res_ct, res_bytes));
+    let req_is_form = present::multipart_pairs(req_ct, req_bytes).is_some()
+        || std::str::from_utf8(req_bytes)
+            .ok()
+            .is_some_and(|t| present::is_form(req_ct, t));
+    update_json_body_signal(shown.request_json, id, req_ct, req_bytes, req_is_form);
+    update_json_body_signal(shown.response_json, id, res_ct, res_bytes, false);
+}
+
+fn publish_bodies_and_images(shown: &Shown, hub: &Hub, id: u64, flow: &session::Flow, lang: Lang) {
+    let pretty = shown.pretty.get();
+    let (req_raw_ct, res_raw_ct) = (
+        present::content_type(&flow.request_headers),
+        present::content_type(&flow.response_headers),
+    );
+    let req_view = build_side_body_view(hub, flow, false, pretty, lang, shown.request_offset.get());
+    let res_view = build_side_body_view(hub, flow, true, pretty, lang, shown.response_offset.get());
+    let (req_bytes, res_bytes) = (
+        req_view.ov_body.as_deref().unwrap_or(&flow.request_body),
+        res_view.ov_body.as_deref().unwrap_or(&flow.response_body),
+    );
+    let (req_ct, res_ct) = (
+        req_view.ov_ct.as_deref().or(req_raw_ct),
+        res_view.ov_ct.as_deref().or(res_raw_ct),
+    );
+    let preview = image_preview_path(id, flow);
+    let response = present::image_body(
+        pretty,
+        !preview.is_empty(),
+        res_view.presented.text,
+        res_view.presented.note,
+        flow.response_body.len(),
+        lang,
+    );
+    let form = build_request_form(flow, req_raw_ct, pretty);
+    let form_empty = form.is_empty();
+    shown.request_form.set(form);
+    shown.request_language.set(if form_empty {
+        present::editor_language(req_ct, &req_view.presented.text)
+            .unwrap_or("")
+            .into()
+    } else {
+        String::new()
+    });
+    shown.response_language.set(
+        present::editor_language(res_ct, &response.text)
+            .unwrap_or("")
+            .into(),
+    );
+    publish_side_syntax_and_json(shown, id, req_ct, req_bytes, res_ct, res_bytes);
+
+    let (req_w, res_w) = (req_view.presented.window, res_view.presented.window);
+    shown.request_body.set(if form_empty {
+        req_view.presented.text
+    } else {
+        String::new()
+    });
+    shown.request_hex.set(if form_empty {
+        req_view.presented.hex
+    } else {
+        Vec::new()
+    });
+    shown.response_body.set(response.text);
+    shown.response_hex.set(response_hex_for_view(
+        pretty,
+        &preview,
+        res_view.presented.hex,
+    ));
+    shown.request_body_bytes.set(req_view.display_bytes);
+    shown.response_body_bytes.set(res_view.display_bytes);
+    shown.request_note.set(req_view.presented.note);
+    shown.response_note.set(response.note);
+    sync_if_changed(shown.request_window, req_w);
+    sync_if_changed(shown.response_window, res_w);
+    sync_if_changed(shown.request_offset, req_w.offset);
+    sync_if_changed(shown.response_offset, res_w.offset);
+    let (box_w, box_h) = present::image_pixel_size(&flow.response_body)
+        .map(|(w, h)| present::preview_box(w, h))
+        .unwrap_or((160, 160));
+    shown.preview.set(preview);
+    shown.preview_w.set(box_w as f32);
+    shown.preview_h.set(box_h as f32);
+    shown.image_caption.set(response.caption);
+}
+
+fn publish_summary_and_messages(shown: &Shown, flow: session::Flow, lang: Lang) {
+    let pretty = shown.pretty.get();
+    let ttfb = flow
+        .response_at
+        .and_then(|at| at.duration_since(flow.started).ok());
+    let total = flow
+        .finished_at
+        .and_then(|at| at.duration_since(flow.started).ok());
+    shown.messages.set(message_lines(&flow, lang));
+    shown.llm_stream.set(crate::llm_stream::parse_llm_sse_body(
+        &flow.response_headers,
+        &flow.response_body,
+        ttfb,
+        total,
+    ));
+    shown.metrics.set(present::format_timing(
+        flow.started,
+        ttfb,
+        total,
+        flow.req_bytes() as u64,
+        flow.res_bytes() as u64,
+        lang,
+    ));
+    shown.timing_bar.set(present::flow_timing_breakdown(&flow));
+    shown
+        .query
+        .set(indexed_annotated_lines(present::query_pairs(&flow.url)));
+    let mut badges = flow.rule_hit;
+    let gql_badge = present::graphql_operation_label(&flow.path, &flow.request_body).map_or_else(
+        String::new,
+        |op| {
+            let tag = format!("gql:{op}");
+            if !badges.is_empty() {
+                badges.push(' ');
+            }
+            badges.push_str(&tag);
+            tag
+        },
+    );
+    shown.method.set(flow.method);
+    shown.url.set(flow.url);
+    shown.protocol.set(flow.protocol.label_in(lang).to_string());
+    shown.rules.set(badges);
+    shown.rule_hits.set(flow.rule_hits);
+    shown.gql_badge.set(gql_badge);
+    shown.status.set(flow.status);
+    shown.error.set(flow.error.unwrap_or_default());
+    shown
+        .request_headers
+        .set(header_lines(&flow.request_headers, pretty));
+    shown
+        .response_headers
+        .set(header_lines(&flow.response_headers, pretty));
+    shown.pinned.set(flow.pinned);
+    shown.relay.set(
+        flow.relay_source
+            .as_deref()
+            .map(session::relay_short)
+            .unwrap_or_default(),
+    );
+    if !shown.editing_comment.get() {
+        shown.comment.set(flow.comment);
+    }
 }
 
 fn publish_detail_with_flows(
@@ -141,416 +488,28 @@ fn publish_detail_with_flows(
         return;
     };
     if flow.is_marker() {
-        clear_shown(*shown);
-        shown.is_marker.set(true);
-        shown.method.set(flow.method);
-        shown.url.set(flow.path);
-        shown.protocol.set(flow.protocol.label_in(lang).to_string());
-        shown.metrics.set(present::format_clock(flow.started));
-        shown.pinned.set(flow.pinned);
-        shown.phase.set(Phase::Ready);
+        publish_marker_flow(shown, flow, lang);
         return;
     }
     shown.is_marker.set(false);
-    let unloaded = flow.detail_unloaded();
-    let pending = flow.detail_pending();
-    let req_headers_loading = unloaded || (pending && flow.request_headers.is_empty());
-    let res_headers_loading = pending
-        && flow.response_headers.is_empty()
-        && (flow.status.is_some() || flow.response_at.is_some() || flow.res_bytes() > 0);
-    let req_body_loading = pending
-        && flow.req_bytes() > 0
-        && flow.request_body.is_empty()
-        && flow.request_expired.is_none()
-        && flow.request_encoding_error.is_none();
-    let res_body_loading = pending
-        && flow.res_bytes() > 0
-        && flow.response_body.is_empty()
-        && flow.response_expired.is_none()
-        && flow.response_encoding_error.is_none();
-    let messages_loading = unloaded && flow.protocol == session::Protocol::WebSocket;
-    let diff_loading = base_state
-        .as_ref()
-        .is_some_and(|base| unloaded || base.detail_unloaded());
-    let diff_baseline_label = match &base_state {
-        Some(base) => {
-            let target = if base.path.is_empty() {
-                base.host.as_str()
-            } else {
-                base.path.as_str()
-            };
-            format!("#{} {} {target}", base.id, base.method)
-        }
-        None => String::new(),
-    };
-    let (diff_old, diff_new) = match base_state {
-        Some(base) if !diff_loading => {
-            let scope = shown.diff_scope.get();
-            (
-                present::flow_snapshot_scoped(&base, lang, scope),
-                present::flow_snapshot_scoped(&flow, lang, scope),
-            )
-        }
-        _ => (String::new(), String::new()),
-    };
-    let diff = if diff_old.is_empty() {
-        String::new()
-    } else {
-        "1".to_string()
-    };
-    let messages = message_lines(&flow, lang);
-    let pretty = shown.pretty.get();
-    let request_type = present::content_type(&flow.request_headers);
-    let response_type = present::content_type(&flow.response_headers);
-    let req_ov = resolve_proto_override(hub, &flow, false, pretty, lang);
-    let res_ov = resolve_proto_override(hub, &flow, true, pretty, lang);
     let inspect_slots = resolve_inspect_slots(hub, &flow);
-    if shown
-        .inspect_overview_cards
-        .with(|cur| *cur != inspect_slots.overview)
-    {
-        shown.inspect_overview_cards.set(inspect_slots.overview);
-    }
-    if shown
-        .inspect_req_cards
-        .with(|cur| *cur != inspect_slots.request)
-    {
-        shown.inspect_req_cards.set(inspect_slots.request);
-    }
-    if shown
-        .inspect_res_cards
-        .with(|cur| *cur != inspect_slots.response)
-    {
-        shown.inspect_res_cards.set(inspect_slots.response);
-    }
-    let (req_preview_body, req_preview_ct, req_preview_note) =
-        (req_ov.body, req_ov.content_type, req_ov.note);
-    let (res_preview_body, res_preview_ct, res_preview_note) =
-        (res_ov.body, res_ov.content_type, res_ov.note);
-    let req_body_bytes = req_preview_body.as_deref().unwrap_or(&flow.request_body);
-    let res_body_bytes = res_preview_body.as_deref().unwrap_or(&flow.response_body);
-    let req_display_bytes = effective_body_bytes(
-        req_body_bytes.len(),
-        flow.req_bytes(),
-        flow.request_truncated,
-    );
-    let res_display_bytes = effective_body_bytes(
-        res_body_bytes.len(),
-        flow.res_bytes(),
-        flow.response_truncated,
-    );
-    let req_effective_type = req_preview_ct.as_deref().or(request_type);
-    let res_effective_type = res_preview_ct.as_deref().or(response_type);
-    let is_tunnel = flow.protocol == session::Protocol::Tunnel;
-    let mut request = display_body(
-        req_body_bytes,
-        if is_tunnel {
-            false
-        } else {
-            flow.request_truncated
-        },
-        flow.request_expired,
-        flow.request_encoding_error.as_deref(),
-        req_effective_type,
-        pretty,
-        lang,
-        shown.request_offset.get(),
-    );
-    if let Some(extra) = req_preview_note {
-        prepend_body_note(&mut request.note, &extra);
-    }
-    if is_tunnel && !req_body_bytes.is_empty() {
-        prepend_body_note(
-            &mut request.note,
-            tunnel_sample_note(flow.request_truncated, lang),
-        );
-    }
-    let mut response = display_body(
-        res_body_bytes,
-        if is_tunnel {
-            false
-        } else {
-            flow.response_truncated
-        },
-        flow.response_expired,
-        flow.response_encoding_error.as_deref(),
-        res_effective_type,
-        pretty,
-        lang,
-        shown.response_offset.get(),
-    );
-    if let Some(extra) = res_preview_note {
-        prepend_body_note(&mut response.note, &extra);
-    }
-    if is_tunnel && !res_body_bytes.is_empty() {
-        prepend_body_note(
-            &mut response.note,
-            tunnel_sample_note(flow.response_truncated, lang),
-        );
-    }
-    let response_hex = response.hex;
-    let request_window = request.window;
-    let response_window = response.window;
-    let preview = image_preview_path(id, &flow);
-    let response = present::image_body(
-        pretty,
-        !preview.is_empty(),
-        response.text,
-        response.note,
-        flow.response_body.len(),
-        lang,
-    );
-    let ttfb = flow
-        .response_at
-        .and_then(|at| at.duration_since(flow.started).ok());
-    let total = flow
-        .finished_at
-        .and_then(|at| at.duration_since(flow.started).ok());
-    let llm_summary = crate::llm_stream::parse_llm_sse_body(
-        &flow.response_headers,
-        &flow.response_body,
-        ttfb,
-        total,
-    );
-    shown.metrics.set(present::format_timing(
-        flow.started,
-        ttfb,
-        total,
-        flow.req_bytes() as u64,
-        flow.res_bytes() as u64,
-        lang,
-    ));
-    shown.timing_bar.set(present::flow_timing_breakdown(&flow));
-    shown.query.set(
-        present::query_pairs(&flow.url)
-            .into_iter()
-            .enumerate()
-            .map(|(index, (name, value))| {
-                let hint = present::annotate_value(&name, &value);
-                HeaderLine {
-                    key: index as u32,
-                    name,
-                    value,
-                    hint,
-                }
-            })
-            .collect(),
-    );
-    shown.method.set(flow.method);
-    shown.url.set(flow.url);
-    shown.protocol.set(flow.protocol.label_in(lang).to_string());
-    let mut badges = flow.rule_hit.clone();
-    let gql_badge =
-        if let Some(op_label) = present::graphql_operation_label(&flow.path, &flow.request_body) {
-            let tag = format!("gql:{op_label}");
-            if badges.is_empty() {
-                badges = tag.clone();
-            } else {
-                badges.push(' ');
-                badges.push_str(&tag);
-            }
-            tag
-        } else {
-            String::new()
-        };
-    shown.rules.set(badges);
-    shown.rule_hits.set(flow.rule_hits.clone());
-    shown.gql_badge.set(gql_badge);
-    shown.status.set(flow.status);
-    shown.error.set(flow.error.clone().unwrap_or_default());
-    shown
-        .request_headers
-        .set(header_lines(&flow.request_headers, pretty));
-    shown
-        .response_headers
-        .set(header_lines(&flow.response_headers, pretty));
-    let form = if pretty {
-        present::multipart_pairs(request_type, &flow.request_body)
-            .or_else(|| {
-                std::str::from_utf8(&flow.request_body)
-                    .ok()
-                    .filter(|text| present::is_form(request_type, text))
-                    .map(present::form_pairs)
-            })
-            .map(|pairs| {
-                pairs
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (name, value))| {
-                        let hint = present::annotate_value(&name, &value);
-                        HeaderLine {
-                            key: index as u32,
-                            name,
-                            value,
-                            hint,
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    shown.request_form.set(form);
-    shown
-        .request_language
-        .set(if shown.request_form.with(Vec::is_empty) {
-            present::editor_language(req_effective_type, &request.text)
-                .unwrap_or("")
-                .to_string()
-        } else {
-            String::new()
-        });
-    shown.response_language.set(
-        present::editor_language(res_effective_type, &response.text)
-            .unwrap_or("")
-            .to_string(),
-    );
-    shown.request_doc.set(present::parse_text_view_doc(
-        req_effective_type,
-        req_body_bytes,
-    ));
-    shown.response_doc.set(present::parse_text_view_doc(
-        res_effective_type,
-        res_body_bytes,
-    ));
-    let req_is_form = present::multipart_pairs(req_effective_type, req_body_bytes).is_some()
-        || std::str::from_utf8(req_body_bytes)
-            .ok()
-            .is_some_and(|text| present::is_form(req_effective_type, text));
-    update_json_body_signal(
-        shown.request_json,
-        id,
-        req_effective_type,
-        req_body_bytes,
-        req_is_form,
-    );
-    update_json_body_signal(
-        shown.response_json,
-        id,
-        res_effective_type,
-        res_body_bytes,
-        false,
-    );
-    shown
-        .request_body
-        .set(if shown.request_form.with(Vec::is_empty) {
-            request.text
-        } else {
-            String::new()
-        });
-    shown
-        .request_hex
-        .set(if shown.request_form.with(Vec::is_empty) {
-            request.hex
-        } else {
-            Vec::new()
-        });
-    shown.response_body.set(response.text);
-    shown
-        .response_hex
-        .set(response_hex_for_view(pretty, &preview, response_hex));
-    shown.request_body_bytes.set(req_display_bytes);
-    shown.response_body_bytes.set(res_display_bytes);
-    shown.request_note.set(request.note);
-    shown.response_note.set(response.note);
-    if shown.request_window.get_untracked() != request_window {
-        shown.request_window.set(request_window);
-    }
-    if shown.response_window.get_untracked() != response_window {
-        shown.response_window.set(response_window);
-    }
-    if shown.request_offset.get_untracked() != request_window.offset {
-        shown.request_offset.set(request_window.offset);
-    }
-    if shown.response_offset.get_untracked() != response_window.offset {
-        shown.response_offset.set(response_window.offset);
-    }
-    let (box_w, box_h) = present::image_pixel_size(&flow.response_body)
-        .map(|(w, h)| present::preview_box(w, h))
-        .unwrap_or((160, 160));
-    shown.preview.set(preview);
-    shown.preview_w.set(box_w as f32);
-    shown.preview_h.set(box_h as f32);
-    shown.image_caption.set(response.caption);
-    shown.messages.set(messages);
-    shown.llm_stream.set(llm_summary);
-    shown.diff.set(diff);
-    shown.diff_old.set(diff_old);
-    shown.diff_new.set(diff_new);
-    shown.diff_baseline_label.set(diff_baseline_label);
-    shown.req_headers_loading.set(req_headers_loading);
-    shown.res_headers_loading.set(res_headers_loading);
-    shown.req_body_loading.set(req_body_loading);
-    shown.res_body_loading.set(res_body_loading);
-    shown.messages_loading.set(messages_loading);
-    shown.diff_loading.set(diff_loading);
-    shown.pinned.set(flow.pinned);
-    shown.relay.set(
-        flow.relay_source
-            .as_deref()
-            .map(session::relay_short)
-            .unwrap_or_default(),
-    );
-    if !shown.editing_comment.get() {
-        shown.comment.set(flow.comment);
-    }
+    sync_if_changed(shown.inspect_overview_cards, inspect_slots.overview);
+    sync_if_changed(shown.inspect_req_cards, inspect_slots.request);
+    sync_if_changed(shown.inspect_res_cards, inspect_slots.response);
+    publish_loading_and_diff(shown, &flow, base_state, lang);
+    publish_bodies_and_images(shown, hub, id, &flow, lang);
+    publish_summary_and_messages(shown, flow, lang);
     shown.phase.set(Phase::Ready);
 }
 
-pub(crate) fn message_lines(flow: &crate::session::Flow, lang: Lang) -> Vec<HeaderLine> {
-    if !flow.messages.is_empty() {
-        let mut lines = flow
-            .messages
-            .iter()
-            .enumerate()
-            .map(|(index, message)| {
-                let who = direction_name(lang, matches!(message.direction, Direction::Request));
-                HeaderLine {
-                    key: index as u32,
-                    name: format!("{who} {}", ws_kind(lang, &message.kind)),
-                    value: message.text.clone(),
-                    hint: None,
-                }
-            })
-            .collect::<Vec<_>>();
-        if flow.messages_truncated {
-            let key = lines.len() as u32;
-            lines.push(HeaderLine {
-                key,
-                name: "…".into(),
-                value: t(lang, "消息已截断", "Messages truncated").into(),
-                hint: None,
-            });
-        }
-        return lines;
-    }
-    let kind = present::content_type(&flow.response_headers).unwrap_or("");
-    if !kind.to_ascii_lowercase().contains("event-stream") {
-        return Vec::new();
-    }
-    let Ok(text) = std::str::from_utf8(&flow.response_body) else {
-        return Vec::new();
-    };
-    // Same cap as WebSocket messages: each event is a view in the message card.
-    const SSE_CAP: usize = 200;
-    let events = present::sse_events(text);
-    let truncated = events.len() > SSE_CAP;
-    let mut lines: Vec<HeaderLine> = events
-        .into_iter()
-        .take(SSE_CAP)
-        .enumerate()
-        .map(|(index, event)| HeaderLine {
-            key: index as u32,
-            name: event.event,
-            value: event.data,
-            hint: None,
-        })
-        .collect();
+fn finish_message_lines(
+    mut lines: Vec<HeaderLine>,
+    truncated: bool,
+    lang: Lang,
+) -> Vec<HeaderLine> {
     if truncated {
-        let key = lines.len() as u32;
         lines.push(HeaderLine {
-            key,
+            key: lines.len() as u32,
             name: "…".into(),
             value: t(lang, "消息已截断", "Messages truncated").into(),
             hint: None,
@@ -559,9 +518,52 @@ pub(crate) fn message_lines(flow: &crate::session::Flow, lang: Lang) -> Vec<Head
     lines
 }
 
+pub(crate) fn message_lines(flow: &crate::session::Flow, lang: Lang) -> Vec<HeaderLine> {
+    if !flow.messages.is_empty() {
+        let lines = flow
+            .messages
+            .iter()
+            .enumerate()
+            .map(|(i, m)| HeaderLine {
+                key: i as u32,
+                name: format!(
+                    "{} {}",
+                    direction_name(lang, matches!(m.direction, Direction::Request)),
+                    ws_kind(lang, &m.kind)
+                ),
+                value: m.text.clone(),
+                hint: None,
+            })
+            .collect();
+        return finish_message_lines(lines, flow.messages_truncated, lang);
+    }
+    let kind = present::content_type(&flow.response_headers).unwrap_or("");
+    if !kind.to_ascii_lowercase().contains("event-stream") {
+        return Vec::new();
+    }
+    let Ok(text) = std::str::from_utf8(&flow.response_body) else {
+        return Vec::new();
+    };
+    const SSE_CAP: usize = 200;
+    let events = present::sse_events(text);
+    let truncated = events.len() > SSE_CAP;
+    let lines = events
+        .into_iter()
+        .take(SSE_CAP)
+        .enumerate()
+        .map(|(i, e)| HeaderLine {
+            key: i as u32,
+            name: e.event,
+            value: e.data,
+            hint: None,
+        })
+        .collect();
+    finish_message_lines(lines, truncated, lang)
+}
+
 pub(crate) fn header_lines(headers: &[(String, String)], pretty: bool) -> Vec<HeaderLine> {
     let sorted;
-    let headers = if pretty {
+    let slice = if pretty {
         sorted = {
             let mut copy = headers.to_vec();
             present::sort_headers_pretty(&mut copy);
@@ -572,16 +574,15 @@ pub(crate) fn header_lines(headers: &[(String, String)], pretty: bool) -> Vec<He
         headers
     };
     let mut lines = Vec::new();
-    for (name, value) in headers {
+    for (name, value) in slice {
         if pretty && let Some(rows) = present::pretty_cookie_rows(name, value) {
             for (row_name, shown) in rows {
                 let (raw_val, hint) = match shown.split_once('\n') {
                     Some((v, h)) => (v.to_string(), Some(h.to_string())),
                     None => (shown, None),
                 };
-                let key = lines.len() as u32;
                 lines.push(HeaderLine {
-                    key,
+                    key: lines.len() as u32,
                     name: row_name,
                     value: raw_val,
                     hint,
@@ -589,9 +590,8 @@ pub(crate) fn header_lines(headers: &[(String, String)], pretty: bool) -> Vec<He
             }
             continue;
         }
-        let key = lines.len() as u32;
         lines.push(HeaderLine {
-            key,
+            key: lines.len() as u32,
             name: name.clone(),
             value: value.clone(),
             hint: present::annotate_value(name, value),
@@ -673,11 +673,7 @@ pub(crate) fn apply_pretty(
     let pretty = present::pretty_body(content_type, text);
     let (window, slice) = window_text(&pretty, offset);
     presented.text = slice.to_string();
-    let extra = if window.has_prev() || window.has_more() {
-        Some(window_note(lang, window))
-    } else {
-        None
-    };
+    let extra = (window.has_prev() || window.has_more()).then(|| window_note(lang, window));
     replace_window_note(&mut presented.note, extra);
     presented.window = window;
 }
@@ -709,8 +705,7 @@ pub(crate) fn window_text(text: &str, offset: usize) -> (TextWindow, &str) {
         end = text[start..]
             .chars()
             .next()
-            .map(|ch| start + ch.len_utf8())
-            .unwrap_or(total);
+            .map_or(total, |ch| start + ch.len_utf8());
     }
     (
         TextWindow {
@@ -748,16 +743,35 @@ pub(crate) fn is_window_note_line(line: &str) -> bool {
 }
 
 pub(crate) fn replace_window_note(note: &mut String, extra: Option<String>) {
-    let mut kept = Vec::new();
-    for line in note.lines() {
-        if !line.is_empty() && !is_window_note_line(line) {
-            kept.push(line.to_string());
-        }
-    }
+    let mut kept: Vec<String> = note
+        .lines()
+        .filter(|l| !l.is_empty() && !is_window_note_line(l))
+        .map(str::to_string)
+        .collect();
     if let Some(extra) = extra {
         kept.push(extra);
     }
     *note = kept.join("\n");
+}
+
+fn hex_body_preview(body: &[u8], lang: Lang, note: &mut String) -> (String, Vec<u8>) {
+    const HEX_CAP: usize = 4096;
+    let shown = body.len().min(HEX_CAP);
+    let hex = body[..shown].to_vec();
+    if body.len() > shown {
+        let (s_str, t_str) = (
+            present::format_thousands(shown as u64),
+            present::format_thousands(body.len() as u64),
+        );
+        append_note_line(
+            note,
+            &match lang {
+                Lang::Zh => format!("十六进制只显示前 {s_str} 字节，共 {t_str} 字节。"),
+                Lang::En => format!("Hex shows the first {s_str} of {t_str} bytes."),
+            },
+        );
+    }
+    (hex_display_rows(&hex, 16), hex)
 }
 
 pub(crate) fn body_text(
@@ -768,72 +782,59 @@ pub(crate) fn body_text(
     lang: Lang,
     offset: usize,
 ) -> BodyText {
-    let mut note = String::new();
-    let mut hex = Vec::new();
-    if let Some(error) = encoding_error {
-        note.push_str(t(
-            lang,
-            "解压失败，以下是原始字节。",
-            "Decompression failed; showing the raw bytes. ",
-        ));
-        note.push_str(error);
-    }
+    let mut note = encoding_error.map_or_else(String::new, |err| {
+        format!(
+            "{}{err}",
+            t(
+                lang,
+                "解压失败，以下是原始字节。",
+                "Decompression failed; showing the raw bytes. "
+            )
+        )
+    });
     if let Some(expired_bytes) = expired {
-        if !note.is_empty() {
-            note.push('\n');
-        }
         let size = format_bytes(expired_bytes);
-        note.push_str(&match lang {
-            Lang::Zh => format!("大体积 body（{size}）已随临时分片过期或轮转回收。"),
-            Lang::En => format!(
-                "Large body ({size}) was reclaimed after temporary segment rotation or expiry."
-            ),
-        });
+        append_note_line(
+            &mut note,
+            &match lang {
+                Lang::Zh => format!("大体积 body（{size}）已随临时分片过期或轮转回收。"),
+                Lang::En => format!(
+                    "Large body ({size}) was reclaimed after temporary segment rotation or expiry."
+                ),
+            },
+        );
     }
-    let mut window = TextWindow {
-        offset: 0,
-        end: body.len(),
-        total: body.len(),
-    };
+    let (mut hex, mut window) = (
+        Vec::new(),
+        TextWindow {
+            offset: 0,
+            end: body.len(),
+            total: body.len(),
+        },
+    );
     let text = if body.is_empty() {
         String::new()
     } else if let Ok(text) = std::str::from_utf8(body) {
-        let (slice_window, slice) = window_text(text, offset);
-        window = slice_window;
+        let (sw, slice) = window_text(text, offset);
+        window = sw;
         if window.has_prev() || window.has_more() {
-            if !note.is_empty() {
-                note.push('\n');
-            }
-            note.push_str(&window_note(lang, window));
+            append_note_line(&mut note, &window_note(lang, window));
         }
         slice.to_string()
     } else {
-        const HEX_CAP: usize = 4096;
-        let shown = body.len().min(HEX_CAP);
-        hex = body[..shown].to_vec();
-        let out = hex_display_rows(&hex, 16);
-        if body.len() > shown {
-            if !note.is_empty() {
-                note.push('\n');
-            }
-            let shown_str = present::format_thousands(shown as u64);
-            let total_str = present::format_thousands(body.len() as u64);
-            note.push_str(&match lang {
-                Lang::Zh => format!("十六进制只显示前 {shown_str} 字节，共 {total_str} 字节。"),
-                Lang::En => format!("Hex shows the first {shown_str} of {total_str} bytes."),
-            });
-        }
-        out
+        let (rows, slice_hex) = hex_body_preview(body, lang, &mut note);
+        hex = slice_hex;
+        rows
     };
     if truncated {
-        if !note.is_empty() {
-            note.push('\n');
-        }
-        note.push_str(t(
-            lang,
-            "body 已超过 1 MB，记录被截断，转发仍继续。",
-            "The body passed 1 MB. The record is truncated; forwarding continued.",
-        ));
+        append_note_line(
+            &mut note,
+            t(
+                lang,
+                "body 已超过 1 MB，记录被截断，转发仍继续。",
+                "The body passed 1 MB. The record is truncated; forwarding continued.",
+            ),
+        );
     }
     BodyText {
         text,

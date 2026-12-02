@@ -105,6 +105,192 @@ pub(crate) enum CopyPart {
     Response,
 }
 
+fn pad_detail(v: View) -> View {
+    v.pl_3p5().pr_5().py_3p5().gap_3p5()
+}
+
+fn detail_empty_state(
+    phase: Signal<Phase>,
+    compose: Compose,
+    selected: Signal<Option<u64>>,
+) -> impl IntoElement {
+    let langs = ui_langs();
+    let msg = move |gz, ge, ez, ee| -> SharedString {
+        let l = ui_lang(langs);
+        if phase.get() == Phase::Gone {
+            t(l, gz, ge)
+        } else {
+            t(l, ez, ee)
+        }
+        .into()
+    };
+    ui_col()
+        .flex_grow(1.0)
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .gap_1p5()
+        .px_6()
+        .py_8()
+        .child(glyph_px(28.0, || Glyph::List, || color(fg_muted())))
+        .child(
+            text(move || {
+                msg(
+                    "这条记录已经不在了",
+                    "That flow is gone",
+                    "还没有选择",
+                    "Nothing selected",
+                )
+            })
+            .text_center()
+            .text_size(px(TEXT_MD))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(fg_secondary()),
+        )
+        .child(
+            text(move || {
+                msg(
+                    "它因为内存上限被丢掉了。",
+                    "It was dropped because the session hit its memory cap.",
+                    "从左边选一条流量，查看请求头、响应头和 body。",
+                    "Pick a flow on the left to see headers and the body.",
+                )
+            })
+            .text_center()
+            .text_size(px(TEXT_SM))
+            .text_color(fg_muted()),
+        )
+        .child(
+            ui_button(ButtonVariant::Outline, ControlSize::Sm)
+                .mt_1p5()
+                .h(px(CONTROL_H))
+                .px_3()
+                .bg(bg_control())
+                .on_press(move || begin_new_request(compose, selected))
+                .child(glyph_px(12.0, || Glyph::Prompt, || color(fg_secondary())))
+                .child(control_text(tr("构造请求", "New request")).text_color(fg_primary())),
+        )
+}
+
+struct DetailPaneCtx {
+    shown: Shown,
+    controls: Arc<Controls>,
+    selected: Signal<Option<u64>>,
+    paused: Signal<Option<(u64, BreakSide)>>,
+    compose: Compose,
+    seq_builder: SeqBuilder,
+    rows: Signal<Vec<Arc<RowLine>>>,
+    list_filter: Signal<String>,
+    effective_filter: Signal<String>,
+    baseline: Signal<Option<u64>>,
+    folded: Signal<u8>,
+    filtered_stats: Signal<session::FilteredStats>,
+    onboarding: OnboardingProps,
+}
+
+fn detail_idle_contents(ctx: Rc<DetailPaneCtx>) -> View {
+    let standalone = use_context::<StandaloneSummaryContext>().map(|s| s.0);
+    let (stats, flow_total, phase, compose, selected) = (
+        ctx.filtered_stats,
+        ctx.onboarding.flow_total,
+        ctx.shown.phase,
+        ctx.compose,
+        ctx.selected,
+    );
+    let c_card = ctx.clone();
+    view()
+        .w_full()
+        .flex_grow(1.0)
+        .gap_3p5()
+        .child(when(
+            move || !standalone.is_some_and(|s| s.get()) && stats.with(|s| s.total_count > 0),
+            move || {
+                let c = c_card.controls.clone();
+                let (rows, sb) = (c_card.rows, c_card.seq_builder);
+                filtered_summary_card(stats, selected, move || {
+                    begin_sequence_diagram(&c, rows, sb, compose, selected, phase)
+                })
+            },
+        ))
+        .child(
+            when(
+                move || should_show_onboarding(phase.get(), flow_total.get()),
+                move || {
+                    ui_col()
+                        .w_full()
+                        .flex_grow(1.0)
+                        .flex_shrink_0()
+                        .items_center()
+                        .px_2()
+                        .child(view().min_h(px(12.0)).max_h(px(64.0)).flex_grow(0.35))
+                        .child(onboarding_card(
+                            ctx.onboarding.clone(),
+                            ctx.shown.pane_width,
+                        ))
+                        .child(view().min_h(px(16.0)).flex_grow(1.0))
+                },
+            )
+            .otherwise(move || detail_empty_state(phase, compose, selected)),
+        )
+}
+
+impl DetailPaneCtx {
+    fn compose_view(&self) -> impl IntoElement {
+        compose_box(
+            self.compose,
+            self.controls.clone(),
+            self.selected,
+            self.paused,
+        )
+    }
+
+    fn seq_view(&self) -> impl IntoElement {
+        sequence_diagram_panel(
+            self.seq_builder,
+            self.controls.clone(),
+            self.selected,
+            self.compose,
+        )
+    }
+
+    fn redact_view(&self) -> impl IntoElement {
+        redact_preview_panel(
+            self.seq_builder,
+            self.controls.clone(),
+            self.rows,
+            self.effective_filter,
+        )
+    }
+}
+
+fn on_detail_pane_layout(pane_px: &Cell<f32>, pane_width: Signal<f32>, b: &Bounds<Points>) {
+    let w = b.size.width.0;
+    pane_px.set(w);
+    if w > 0.0 && (w - pane_width.get_untracked()).abs() > 1.0 {
+        pane_width.set(w);
+    }
+}
+
+fn detail_ready_branch(ctx: Rc<DetailPaneCtx>) -> impl IntoElement {
+    let (shown, c, sel, paused, cmp, filt, base, fold, prof) = (
+        ctx.shown,
+        ctx.controls.clone(),
+        ctx.selected,
+        ctx.paused,
+        ctx.compose,
+        ctx.list_filter,
+        ctx.baseline,
+        ctx.folded,
+        ctx.onboarding.profiles,
+    );
+    let mc = c.clone();
+    when(
+        move || shown.is_marker.get(),
+        move || marker_detail_card(shown, mc.clone(), sel, filt),
+    )
+    .otherwise(move || ready_detail(shown, c.clone(), sel, paused, cmp, filt, base, fold, prof))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn detail_pane(
     shown: Shown,
@@ -124,283 +310,167 @@ pub(crate) fn detail_pane(
     layout_mode: Signal<config::LayoutMode>,
     onboarding: OnboardingProps,
 ) -> impl IntoElement {
-    let ready_controls = controls.clone();
-    let ready_profiles = onboarding.profiles;
-    let standalone_summary = use_context::<StandaloneSummaryContext>().map(|ctx| ctx.0);
     let _ = layout_mode;
+    let ctx = Rc::new(DetailPaneCtx {
+        shown,
+        controls,
+        selected,
+        paused,
+        compose,
+        seq_builder,
+        rows,
+        list_filter,
+        effective_filter,
+        baseline,
+        folded,
+        filtered_stats,
+        onboarding,
+    });
+    let (c1, c2, c3, c4) = (ctx.clone(), ctx.clone(), ctx.clone(), ctx.clone());
     scroll()
         .element_ref(&detail_scroll)
         .flex_1()
         .min_w(px(0.0))
         .bg(bg_canvas())
-        .on_layout(move |bounds: &Bounds<Points>| {
-            let width = bounds.size.width.0;
-            pane_px.set(width);
-            if width > 0.0 && (width - shown.pane_width.get_untracked()).abs() > 1.0 {
-                shown.pane_width.set(width);
-            }
-        })
+        .on_layout(move |b: &Bounds<Points>| on_detail_pane_layout(&pane_px, shown.pane_width, b))
         .child(
             when(
                 move || shown.phase.get() == Phase::Ready,
-                move || {
-                    let marker_controls = ready_controls.clone();
-                    let flow_controls = ready_controls.clone();
-                    when(
-                        move || shown.is_marker.get(),
-                        move || {
-                            marker_detail_card(
-                                shown,
-                                marker_controls.clone(),
-                                selected,
-                                list_filter,
-                            )
-                        },
-                    )
-                    .otherwise(move || {
-                        ready_detail(
-                            shown,
-                            flow_controls.clone(),
-                            selected,
-                            paused,
-                            compose,
-                            list_filter,
-                            baseline,
-                            folded,
-                            ready_profiles,
-                        )
-                    })
-                },
+                move || detail_ready_branch(ctx.clone()),
             )
-            .otherwise({
-                let onboarding_compose = onboarding.clone();
-                move || {
-                    let compose_controls = controls.clone();
-                    let seq_controls = controls.clone();
-                    let summary_controls = controls.clone();
-                    let onboarding_seq = onboarding_compose.clone();
-                    when(
-                        move || compose.composing.get(),
-                        move || {
-                            uncull_nested_scroll(view())
-                                .pl_3p5()
-                                .pr_5()
-                                .py_3p5()
-                                .gap_3p5()
-                                .child(compose_box(
-                                    compose,
-                                    compose_controls.clone(),
-                                    selected,
-                                    paused,
-                                ))
-                        },
-                    )
+            .otherwise(move || {
+                let (c2, c3, c4) = (c2.clone(), c3.clone(), c4.clone());
+                when(move || compose.composing.get(), {
+                    let c = c1.clone();
+                    move || pad_detail(uncull_nested_scroll(view())).child(c.compose_view())
+                })
+                .otherwise(move || {
+                    let (c3, c4) = (c3.clone(), c4.clone());
+                    when(move || seq_builder.open.get(), {
+                        let c = c2.clone();
+                        move || pad_detail(uncull_nested_scroll(view())).child(c.seq_view())
+                    })
                     .otherwise(move || {
-                        let seq_controls = seq_controls.clone();
-                        let summary_controls = summary_controls.clone();
-                        let onboarding_redact = onboarding_seq.clone();
-                        when(
-                            move || seq_builder.open.get(),
-                            move || {
-                                uncull_nested_scroll(view())
-                                    .pl_3p5()
-                                    .pr_5()
-                                    .py_3p5()
-                                    .gap_3p5()
-                                    .child(sequence_diagram_panel(
-                                        seq_builder,
-                                        seq_controls.clone(),
-                                        selected,
-                                        compose,
-                                    ))
-                            },
-                        )
+                        let c4 = c4.clone();
+                        when(move || seq_builder.redact_open.get(), {
+                            let c = c3.clone();
+                            move || pad_detail(uncull_nested_scroll(view())).child(c.redact_view())
+                        })
                         .otherwise(move || {
-                            let redact_controls = summary_controls.clone();
-                            let summary_controls = summary_controls.clone();
-                            let onboarding_empty = onboarding_redact.clone();
-                            when(
-                                move || seq_builder.redact_open.get(),
-                                move || {
-                                    uncull_nested_scroll(view())
-                                        .pl_3p5()
-                                        .pr_5()
-                                        .py_3p5()
-                                        .gap_3p5()
-                                        .child(redact_preview_panel(
-                                            seq_builder,
-                                            redact_controls.clone(),
-                                            rows,
-                                            effective_filter,
-                                        ))
-                                },
-                            )
-                            .otherwise(move || {
-                                let summary_controls = summary_controls.clone();
-                                let onboarding_now = onboarding_empty.clone();
-                                let onboarding_flow_total = onboarding_empty.flow_total;
-                            uncull_nested_scroll(view())
+                            pad_detail(uncull_nested_scroll(view()))
                                 .flex_grow(1.0)
                                 .flex_shrink_0()
-                                .pl_3p5()
-                                .pr_5()
-                                .py_3p5()
-                                .gap_3p5()
-                                .child(when(
-                                    move || {
-                                        !standalone_summary.is_some_and(|s| s.get())
-                                            && filtered_stats.with(|s| s.total_count > 0)
-                                    },
-                                    move || {
-                                        let controls = summary_controls.clone();
-                                        filtered_summary_card(filtered_stats, selected, move || {
-                                            begin_sequence_diagram(
-                                                &controls,
-                                                rows,
-                                                seq_builder,
-                                                compose,
-                                                selected,
-                                                shown.phase,
-                                            );
-                                        })
-                                    },
-                                ))
-                                .child(
-                                    when(
-                                        move || {
-                                            should_show_onboarding(
-                                                shown.phase.get(),
-                                                onboarding_flow_total.get(),
-                                            )
-                                        },
-                                        move || {
-                                            view()
-                                                .w_full()
-                                                .flex_grow(1.0)
-                                                .flex_shrink_0()
-                                                .flex_col()
-                                                .items_center()
-                                                .px_2()
-                                                .child(
-                                                    view()
-                                                        .min_h(px(12.0))
-                                                        .max_h(px(64.0))
-                                                        .flex_grow(0.35),
-                                                )
-                                                .child(onboarding_card(
-                                                    onboarding_now.clone(),
-                                                    shown.pane_width,
-                                                ))
-                                                .child(view().min_h(px(16.0)).flex_grow(1.0))
-                                        },
-                                    )
-                                    .otherwise(move || {
-                                        view()
-                                            .flex_grow(1.0)
-                                            .flex_shrink_0()
-                                            .items_center()
-                                            .justify_center()
-                                            .gap_1p5()
-                                            .px_6()
-                                            .py_8()
-                                            .child(glyph_px(
-                                                28.0,
-                                                || Glyph::List,
-                                                || color(fg_muted()),
-                                            ))
-                                            .child(
-                                                text({
-                                                    let langs = ui_langs();
-                                                    move || -> SharedString {
-                                                        let lang = ui_lang(langs);
-                                                        match shown.phase.get() {
-                                                            Phase::Gone => t(
-                                                                lang,
-                                                                "这条记录已经不在了",
-                                                                "That flow is gone",
-                                                            )
-                                                            .into(),
-                                                            _ => t(
-                                                                lang,
-                                                                "还没有选择",
-                                                                "Nothing selected",
-                                                            )
-                                                            .into(),
-                                                        }
-                                                    }
-                                                })
-                                                .text_center()
-                                                .text_size(px(TEXT_MD))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(fg_secondary()),
-                                            )
-                                            .child(
-                                                text({
-                                                    let langs = ui_langs();
-                                                    move || -> SharedString {
-                                                        let lang = ui_lang(langs);
-                                                        match shown.phase.get() {
-                                                            Phase::Gone => t(
-                                                                lang,
-                                                                "它因为内存上限被丢掉了。",
-                                                                "It was dropped because the session hit its memory cap.",
-                                                            )
-                                                            .into(),
-                                                            _ => t(
-                                                                lang,
-                                                                "从左边选一条流量，查看请求头、响应头和 body。",
-                                                                "Pick a flow on the left to see headers and the body.",
-                                                            )
-                                                            .into(),
-                                                        }
-                                                    }
-                                                })
-                                                .text_center()
-                                                .text_size(px(TEXT_SM))
-                                                .text_color(fg_muted()),
-                                            )
-                                            .child(
-                                                button()
-                                                    .mt_1p5()
-                                                    .h(px(CONTROL_H))
-                                                    .px_3()
-                                                    .rounded(px(RADIUS_MD))
-                                                    .border_1()
-                                                    .border_color(border_control())
-                                                    .bg(bg_control())
-                                                    .hover(|style| style.bg(bg_control_hover()))
-                                                    .active(|style| style.bg(bg_control_active()))
-                                                    .transition_colors()
-                                                    .duration(MOTION_INSTANT_MS)
-                                                    .ease_out()
-                                                    .focus_visible(apply_focus_ring)
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .gap_1p5()
-                                                    .on_press(move |_: &()| {
-                                                        begin_new_request(compose, selected)
-                                                    })
-                                                    .child(glyph_px(
-                                                        12.0,
-                                                        || Glyph::Prompt,
-                                                        || color(fg_secondary()),
-                                                    ))
-                                                    .child(
-                                                        text(tr("构造请求", "New request"))
-                                                            .number_of_lines(1)
-                                                            .text_size(px(TEXT_SM))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(fg_primary()),
-                                                    ),
-                                            )
-                                    }),
-                                )
-                            })
+                                .child(detail_idle_contents(c4.clone()))
                         })
                     })
-                }
+                })
             }),
         )
+}
+
+#[derive(Clone)]
+struct SideCardArgs {
+    shown: Shown,
+    controls: Arc<Controls>,
+    selected: Signal<Option<u64>>,
+    baseline: Signal<Option<u64>>,
+    folded: Signal<u8>,
+    inspect_ctx: InspectActionCtx,
+}
+
+fn side_card_body(args: &SideCardArgs, response: bool) -> impl IntoElement + use<> {
+    let (shown, c, sel, base, fold) = (
+        args.shown,
+        args.controls.clone(),
+        args.selected,
+        args.baseline,
+        args.folded,
+    );
+    if response {
+        let no_form = signal(Vec::<HeaderLine>::new());
+        let has_res = move || {
+            shown.res_body_loading.get()
+                || !shown.response_body.get().is_empty()
+                || !shown.response_note.get().is_empty()
+                || (shown.pretty.get() && !shown.preview.get().is_empty())
+                || shown.response_json.with(Option::is_some)
+        };
+        when(has_res, move || {
+            body_section(
+                "响应正文",
+                "Response body",
+                shown.response_body,
+                shown.response_hex,
+                shown.response_note,
+                shown.response_language,
+                shown.response_doc,
+                no_form,
+                shown.res_search,
+                true,
+                shown,
+                c.clone(),
+                sel,
+                base,
+                fold,
+                FOLD_RES_BODY,
+                shown.res_body_loading,
+            )
+        })
+    } else {
+        let has_req = move || {
+            shown.req_body_loading.get()
+                || !shown.request_body.get().is_empty()
+                || !shown.request_note.get().is_empty()
+                || !shown.request_form.with(Vec::is_empty)
+                || shown.request_json.with(Option::is_some)
+        };
+        when(has_req, move || {
+            body_section(
+                "请求正文",
+                "Request body",
+                shown.request_body,
+                shown.request_hex,
+                shown.request_note,
+                shown.request_language,
+                shown.request_doc,
+                shown.request_form,
+                shown.req_search,
+                false,
+                shown,
+                c.clone(),
+                sel,
+                base,
+                fold,
+                FOLD_REQ_BODY,
+                shown.req_body_loading,
+            )
+        })
+    }
+}
+
+fn ready_footer_slots(
+    shown: Shown,
+    controls: Arc<Controls>,
+    selected: Signal<Option<u64>>,
+    baseline: Signal<Option<u64>>,
+    folded: Signal<u8>,
+) -> View {
+    let (c_df, c_ms) = (controls.clone(), controls);
+    ui_col()
+        .w_full()
+        .gap_3p5()
+        .child(when(
+            move || shown.diff_loading.get() || !shown.diff.get().is_empty(),
+            move || diff_card(shown, c_df.clone(), selected, baseline, folded),
+        ))
+        .child(when(
+            move || {
+                shown.messages_loading.get()
+                    || !shown.messages.with(Vec::is_empty)
+                    || shown.llm_stream.with(Option::is_some)
+            },
+            move || messages_section(shown, c_ms.clone(), folded),
+        ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -416,49 +486,38 @@ pub(crate) fn ready_detail(
     profiles: ProfileSignals,
 ) -> impl IntoElement {
     let side_by_side = move || profiles.layout_mode.get() == config::LayoutMode::TopBottom;
-    let req_controls_split = controls.clone();
-    let res_controls_split = controls.clone();
-    let req_controls_stack = controls.clone();
-    let res_controls_stack = controls.clone();
     let inspect_ctx =
         InspectActionCtx::for_inspector(selected, filter, Some(profiles.filter_enabled));
-    let overview_inspect_ctx = inspect_ctx.clone();
-    let req_split_inspect_ctx = inspect_ctx.clone();
-    let res_split_inspect_ctx = inspect_ctx.clone();
-    let req_stack_inspect_ctx = inspect_ctx.clone();
-    let res_stack_inspect_ctx = inspect_ctx;
-    uncull_nested_scroll(view())
-        .pl_3p5()
-        .pr_5()
-        .py_3p5()
-        .gap_3p5()
+    let side_a = SideCardArgs {
+        shown,
+        controls: controls.clone(),
+        selected,
+        baseline,
+        folded,
+        inspect_ctx: inspect_ctx.clone(),
+    };
+    let side_b = side_a.clone();
+    let (c_sum, c_cmp, c_mck) = (controls.clone(), controls.clone(), controls.clone());
+    pad_detail(uncull_nested_scroll(view()))
         .child(summary(
-            shown,
-            controls.clone(),
-            selected,
-            paused,
-            compose,
-            filter,
-            baseline,
-            profiles,
+            shown, c_sum, selected, paused, compose, filter, baseline, profiles,
         ))
-        .child(when(move || compose.composing.get(), {
-            let controls = controls.clone();
-            move || compose_box(compose, controls.clone(), selected, paused)
-        }))
-        .child(when(move || compose.inline_mock.open.get(), {
-            let controls = controls.clone();
-            move || inline_mock_box(compose, controls.clone(), profiles)
-        }))
+        .child(when(
+            move || compose.composing.get(),
+            move || compose_box(compose, c_cmp.clone(), selected, paused),
+        ))
+        .child(when(
+            move || compose.inline_mock.open.get(),
+            move || inline_mock_box(compose, c_mck.clone(), profiles),
+        ))
         .child(inspect_preview_cards_with_actions(
             shown.inspect_overview_cards,
-            overview_inspect_ctx,
+            inspect_ctx,
         ))
         .child(
             when(side_by_side, move || {
-                view()
+                ui_row()
                     .w_full()
-                    .flex_row()
                     .items_start()
                     .gap_3p5()
                     .child(
@@ -466,114 +525,42 @@ pub(crate) fn ready_detail(
                             .flex_1()
                             .min_w(px(0.0))
                             .gap_3p5()
-                            .child(request_cards(
-                                shown,
-                                req_controls_split.clone(),
-                                selected,
-                                baseline,
-                                folded,
-                                req_split_inspect_ctx.clone(),
-                            )),
+                            .child(request_cards(side_a.clone())),
                     )
                     .child(
                         view()
                             .flex_1()
                             .min_w(px(0.0))
                             .gap_3p5()
-                            .child(response_cards(
-                                shown,
-                                res_controls_split.clone(),
-                                selected,
-                                baseline,
-                                folded,
-                                res_split_inspect_ctx.clone(),
-                            )),
+                            .child(response_cards(side_a.clone())),
                     )
             })
             .otherwise(move || {
-                view()
+                ui_col()
                     .w_full()
                     .gap_3p5()
-                    .child(response_cards(
-                        shown,
-                        res_controls_stack.clone(),
-                        selected,
-                        baseline,
-                        folded,
-                        res_stack_inspect_ctx.clone(),
-                    ))
-                    .child(request_cards(
-                        shown,
-                        req_controls_stack.clone(),
-                        selected,
-                        baseline,
-                        folded,
-                        req_stack_inspect_ctx.clone(),
-                    ))
+                    .child(response_cards(side_b.clone()))
+                    .child(request_cards(side_b.clone()))
             }),
         )
-        .child(when(
-            move || shown.diff_loading.get() || !shown.diff.get().is_empty(),
-            {
-                let diff_controls = controls.clone();
-                move || diff_card(shown, diff_controls.clone(), selected, baseline, folded)
-            },
-        ))
-        .child(when(
-            move || {
-                shown.messages_loading.get()
-                    || !shown.messages.with(Vec::is_empty)
-                    || shown.llm_stream.with(Option::is_some)
-            },
-            move || messages_section(shown, controls.clone(), folded),
+        .child(ready_footer_slots(
+            shown, controls, selected, baseline, folded,
         ))
 }
 
-fn response_cards(
-    shown: Shown,
-    controls: Arc<Controls>,
-    selected: Signal<Option<u64>>,
-    baseline: Signal<Option<u64>>,
-    folded: Signal<u8>,
-    inspect_ctx: InspectActionCtx,
-) -> impl IntoElement {
-    let no_form = signal(Vec::<HeaderLine>::new());
-    view()
+fn response_cards(args: SideCardArgs) -> impl IntoElement {
+    let body = side_card_body(&args, true);
+    let SideCardArgs {
+        shown,
+        controls,
+        folded,
+        inspect_ctx,
+        ..
+    } = args;
+    ui_col()
         .w_full()
         .gap_3p5()
-        .child(when(
-            move || {
-                shown.res_body_loading.get()
-                    || !shown.response_body.get().is_empty()
-                    || !shown.response_note.get().is_empty()
-                    || (shown.pretty.get() && !shown.preview.get().is_empty())
-                    || shown.response_json.with(Option::is_some)
-            },
-            {
-                let controls = controls.clone();
-                move || {
-                    body_section(
-                        "响应正文",
-                        "Response body",
-                        shown.response_body,
-                        shown.response_hex,
-                        shown.response_note,
-                        shown.response_language,
-                        shown.response_doc,
-                        no_form,
-                        shown.res_search,
-                        true,
-                        shown,
-                        controls.clone(),
-                        selected,
-                        baseline,
-                        folded,
-                        FOLD_RES_BODY,
-                        shown.res_body_loading,
-                    )
-                }
-            },
-        ))
+        .child(body)
         .child(inspect_preview_cards_with_actions(
             shown.inspect_res_cards,
             inspect_ctx,
@@ -586,61 +573,31 @@ fn response_cards(
             pane_width: shown.pane_width,
             folded,
             bit: FOLD_RES_HEADERS,
-            controls: controls.clone(),
+            controls,
         }))
 }
 
-fn request_cards(
-    shown: Shown,
-    controls: Arc<Controls>,
-    selected: Signal<Option<u64>>,
-    baseline: Signal<Option<u64>>,
-    folded: Signal<u8>,
-    inspect_ctx: InspectActionCtx,
-) -> impl IntoElement {
+fn request_cards(args: SideCardArgs) -> impl IntoElement {
     let no_loading = signal(false);
-    view()
+    let body = side_card_body(&args, false);
+    let SideCardArgs {
+        shown,
+        controls,
+        folded,
+        inspect_ctx,
+        ..
+    } = args;
+    let c_q = controls.clone();
+    ui_col()
         .w_full()
         .gap_3p5()
-        .child(when(
-            move || {
-                shown.req_body_loading.get()
-                    || !shown.request_body.get().is_empty()
-                    || !shown.request_note.get().is_empty()
-                    || !shown.request_form.with(Vec::is_empty)
-                    || shown.request_json.with(Option::is_some)
-            },
-            {
-                let controls = controls.clone();
-                move || {
-                    body_section(
-                        "请求正文",
-                        "Request body",
-                        shown.request_body,
-                        shown.request_hex,
-                        shown.request_note,
-                        shown.request_language,
-                        shown.request_doc,
-                        shown.request_form,
-                        shown.req_search,
-                        false,
-                        shown,
-                        controls.clone(),
-                        selected,
-                        baseline,
-                        folded,
-                        FOLD_REQ_BODY,
-                        shown.req_body_loading,
-                    )
-                }
-            },
-        ))
+        .child(body)
         .child(inspect_preview_cards_with_actions(
             shown.inspect_req_cards,
             inspect_ctx,
         ))
-        .child(when(move || !shown.query.with(Vec::is_empty), {
-            let controls = controls.clone();
+        .child(when(
+            move || !shown.query.with(Vec::is_empty),
             move || {
                 header_section(HeaderSectionProps {
                     zh: "查询参数",
@@ -650,10 +607,10 @@ fn request_cards(
                     pane_width: shown.pane_width,
                     folded,
                     bit: FOLD_QUERY,
-                    controls: controls.clone(),
+                    controls: c_q.clone(),
                 })
-            }
-        }))
+            },
+        ))
         .child(header_section(HeaderSectionProps {
             zh: "请求头",
             en: "Request headers",
@@ -662,8 +619,209 @@ fn request_cards(
             pane_width: shown.pane_width,
             folded,
             bit: FOLD_REQ_HEADERS,
-            controls: controls.clone(),
+            controls,
         }))
+}
+
+fn summary_pill(bg: impl IntoReactive<AdaptiveColor>, content: impl IntoElement) -> View {
+    view()
+        .px_2()
+        .py_0p5()
+        .rounded(px(RADIUS_SM))
+        .bg(bg)
+        .child(content)
+}
+
+fn summary_left_badges(
+    shown: Shown,
+    controls: Arc<Controls>,
+    profiles: ProfileSignals,
+) -> impl IntoElement {
+    let langs = ui_langs();
+    let is_tunnel = move || shown.status.get().is_none() && is_tunnel_notice(&shown.error.get());
+    let has_err = move || !shown.error.get().is_empty() && shown.status.get().is_none();
+    ui_row()
+        .flex_wrap()
+        .gap_2()
+        .child(summary_pill(
+            move || method_bg(&shown.method.get()),
+            ui_mono_xs(move || shown.method.get())
+                .font_weight(FontWeight::BOLD)
+                .text_color(move || method_fg(&shown.method.get())),
+        ))
+        .child(summary_pill(
+            move || {
+                if is_tunnel() {
+                    bg_control()
+                } else {
+                    http_status_bg(shown.status.get(), has_err())
+                }
+            },
+            ui_mono_xs(move || {
+                let err = shown.error.get();
+                match shown.status.get() {
+                    Some(code) => code.to_string(),
+                    None if !err.is_empty() && is_tunnel_notice(&err) => {
+                        t(ui_lang(langs), "隧道", "TUNNEL").into()
+                    }
+                    None if !err.is_empty() => "ERR".into(),
+                    None => t(ui_lang(langs), "等待响应", "Waiting").into(),
+                }
+            })
+            .tabular_nums()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(move || {
+                if is_tunnel() {
+                    fg_secondary()
+                } else {
+                    http_status_fg(shown.status.get(), has_err())
+                }
+            }),
+        ))
+        .child(summary_pill(
+            bg_control(),
+            ui_mono_xs(move || shown.protocol.get()).text_color(fg_muted()),
+        ))
+        .child(detail_rule_badges(shown, profiles, controls))
+        .child(when(
+            move || !shown.comment.get().is_empty() && !shown.editing_comment.get(),
+            move || {
+                ui_button(ButtonVariant::Outline, ControlSize::Xs)
+                    .h(px(20.0))
+                    .max_w(px(180.0))
+                    .overflow_hidden()
+                    .px_2()
+                    .rounded(px(RADIUS_SM))
+                    .border_color(accent_blue_border())
+                    .bg(accent_blue_soft())
+                    .hover(|s| s.bg(accent_blue_soft_hover()))
+                    .on_press(move || {
+                        shown.repeating.set(false);
+                        shown.editing_comment.set(true);
+                    })
+                    .child(
+                        ui_xs(move || format!("# {}", shown.comment.get()))
+                            .number_of_lines(1)
+                            .text_overflow(EllipsizeMode::Tail)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(accent_blue_text()),
+                    )
+            },
+        ))
+}
+
+fn diagram_resume_btn(
+    shown: Shown,
+    controls: Arc<Controls>,
+    selected: Signal<Option<u64>>,
+    compose: Compose,
+) -> impl IntoElement {
+    let diagram_ctx = use_context::<SeqBuilder>();
+    let diagram_rows = use_context::<DiagramResumeRows>();
+    when(
+        move || {
+            diagram_ctx.is_some_and(|sb| !sb.open.get() && !sb.resume_ids.with(Vec::is_empty))
+                && diagram_rows.is_some()
+        },
+        move || {
+            let (sb, rows_ctx, c, langs) = (
+                diagram_ctx.expect("seq builder context"),
+                diagram_rows.expect("diagram rows context"),
+                controls.clone(),
+                ui_langs(),
+            );
+            detail_button(
+                move || -> SharedString {
+                    let count = sb.resume_ids.with(Vec::len);
+                    match ui_lang(langs) {
+                        Lang::Zh => format!("返回图表（{count}）").into(),
+                        Lang::En => format!("Diagram ({count})").into(),
+                    }
+                },
+                move || resume_sequence_diagram(&c, rows_ctx.0, sb, compose, selected, shown.phase),
+            )
+        },
+    )
+}
+
+fn summary_comment_editor(
+    shown: Shown,
+    controls: Arc<Controls>,
+    selected: Signal<Option<u64>>,
+) -> impl IntoElement {
+    let (save_c, submit_c, clear_c) = (controls.clone(), controls.clone(), controls);
+    let draft = signal(shown.comment.get_untracked());
+    ui_row()
+        .gap_1p5()
+        .child(
+            view().flex_1().min_w(px(0.0)).child(
+                compose_input_on(
+                    draft,
+                    tr("添加备注…", "Add a note…"),
+                    26.0,
+                    false,
+                    move |v| draft.set(v.to_string()),
+                )
+                .on_submit(move |v: &str| {
+                    draft.set(v.to_string());
+                    shown.comment.set(v.to_string());
+                    save_flow_comment(&submit_c, selected.get(), shown);
+                }),
+            ),
+        )
+        .child(detail_button(tr("保存", "Save"), move || {
+            shown.comment.set(draft.get_untracked());
+            save_flow_comment(&save_c, selected.get(), shown);
+        }))
+        .child(detail_button(tr("取消", "Cancel"), move || {
+            shown.editing_comment.set(false)
+        }))
+        .child(when(
+            move || !shown.comment.with(|c| c.trim().is_empty()),
+            move || {
+                let c = clear_c.clone();
+                ui_timed_confirm_danger_button(
+                    ControlSize::Sm,
+                    tr("删除", "Delete"),
+                    tr("确认删除？", "Confirm?"),
+                    move || {
+                        shown.comment.set(String::new());
+                        save_flow_comment(&c, selected.get(), shown);
+                    },
+                )
+                .h(px(CONTROL_H))
+                .px_2()
+            },
+        ))
+}
+
+fn summary_url_section(
+    shown: Shown,
+    controls: Arc<Controls>,
+    selected: Signal<Option<u64>>,
+    is_compact: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    let (c1, c2) = (controls.clone(), controls);
+    when(is_compact, move || {
+        ui_row()
+            .w_full()
+            .flex_wrap()
+            .gap_2p5()
+            .child(view().flex_1().min_w(px(220.0)).child(summary_url_box(
+                shown,
+                c1.clone(),
+                selected,
+                true,
+            )))
+            .child(summary_metrics_text(shown))
+    })
+    .otherwise(move || {
+        ui_col()
+            .w_full()
+            .gap_2p5()
+            .child(summary_url_box(shown, c2.clone(), selected, false))
+            .child(summary_metrics_text(shown))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -678,311 +836,69 @@ pub(crate) fn summary(
     profiles: ProfileSignals,
 ) -> impl IntoElement {
     let is_compact = move || profiles.layout_mode.get() == config::LayoutMode::TopBottom;
-    let compact_controls = controls.clone();
-    let full_controls = controls.clone();
+    let langs = ui_langs();
+    let (badge_c, diag_c, pri_c, mock_c, act_c, url_c, rpt_c, cmt_c, err_c) = (
+        controls.clone(),
+        controls.clone(),
+        controls.clone(),
+        controls.clone(),
+        controls.clone(),
+        controls.clone(),
+        controls.clone(),
+        controls.clone(),
+        controls,
+    );
     view()
         .px_3p5()
-        .py(move || if is_compact() { px(9.0) } else { px(14.0) })
-        .gap(move || if is_compact() { px(7.0) } else { px(10.0) })
+        .py(move || px(if is_compact() { 9.0 } else { 14.0 }))
+        .gap(move || px(if is_compact() { 7.0 } else { 10.0 }))
         .rounded(px(RADIUS_LG))
         .border_1()
         .border_color(border_strong())
         .bg(bg_card())
         .child(
-            view()
+            ui_row()
                 .w_full()
-                .flex_row()
                 .flex_wrap()
-                .items_center()
                 .gap_2()
-                .child(
-                    view()
-                        .px_2()
-                        .py_0p5()
-                        .rounded(px(RADIUS_SM))
-                        .bg(move || method_bg(&shown.method.get()))
-                        .child(
-                            mono(move || shown.method.get())
-                                .text_size(px(TEXT_XS))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(move || method_fg(&shown.method.get())),
-                        ),
-                )
-                .child(
-                    view()
-                        .px_2()
-                        .py_0p5()
-                        .rounded(px(RADIUS_SM))
-                        .bg(move || {
-                            if shown.status.get().is_none() && is_tunnel_notice(&shown.error.get())
-                            {
-                                bg_control()
-                            } else {
-                                http_status_bg(
-                                    shown.status.get(),
-                                    !shown.error.get().is_empty() && shown.status.get().is_none(),
-                                )
-                            }
-                        })
-                        .child(
-                            mono({
-                                let langs = ui_langs();
-                                move || {
-                                    let err = shown.error.get();
-                                    match shown.status.get() {
-                                        Some(code) => code.to_string(),
-                                        None if !err.is_empty() && is_tunnel_notice(&err) => {
-                                            t(ui_lang(langs), "隧道", "TUNNEL").into()
-                                        }
-                                        None if !err.is_empty() => "ERR".to_string(),
-                                        None => t(ui_lang(langs), "等待响应", "Waiting").into(),
-                                    }
-                                }
-                            })
-                            .tabular_nums()
-                            .text_size(px(TEXT_XS))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(move || {
-                                if shown.status.get().is_none()
-                                    && is_tunnel_notice(&shown.error.get())
-                                {
-                                    fg_secondary()
-                                } else {
-                                    http_status_fg(
-                                        shown.status.get(),
-                                        !shown.error.get().is_empty()
-                                            && shown.status.get().is_none(),
-                                    )
-                                }
-                            }),
-                        ),
-                )
-                .child(
-                    view()
-                        .px_2()
-                        .py_0p5()
-                        .rounded(px(RADIUS_SM))
-                        .bg(bg_control())
-                        .child(
-                            mono(move || shown.protocol.get())
-                                .text_size(px(TEXT_XS))
-                                .text_color(fg_muted()),
-                        ),
-                )
-                .child(detail_rule_badges(shown, profiles, controls.clone()))
-                .child(when(
-                    move || !shown.comment.get().is_empty() && !shown.editing_comment.get(),
-                    move || {
-                        button()
-                            .max_w(px(180.0))
-                            .overflow_hidden()
-                            .px_2()
-                            .py_0p5()
-                            .rounded(px(RADIUS_SM))
-                            .border_1()
-                            .border_color(accent_blue_border())
-                            .bg(accent_blue_soft())
-                            .hover(|style| style.bg(accent_blue_soft_hover()))
-                            .active(|style| style.bg(bg_control_active()))
-                            .transition_colors()
-                            .duration(MOTION_INSTANT_MS)
-                            .ease_out()
-                            .focus_visible(apply_focus_ring)
-                            .on_press(move |_: &()| {
-                                shown.repeating.set(false);
-                                shown.editing_comment.set(true);
-                            })
-                            .child(
-                                text(move || format!("# {}", shown.comment.get()))
-                                    .number_of_lines(1)
-                                    .text_overflow(EllipsizeMode::Tail)
-                                    .text_size(px(TEXT_XS))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(accent_blue_text()),
-                            )
-                    },
-                ))
+                .child(summary_left_badges(shown, badge_c, profiles))
                 .child(view().flex_1())
-                .child({
-                    let diagram_ctx = use_context::<SeqBuilder>();
-                    let diagram_rows = use_context::<DiagramResumeRows>();
-                    let resume_controls = controls.clone();
-                    when(
-                        move || {
-                            diagram_ctx.is_some_and(|sb| {
-                                !sb.open.get() && !sb.resume_ids.with(Vec::is_empty)
-                            }) && diagram_rows.is_some()
-                        },
-                        move || {
-                            let sb = diagram_ctx.expect("seq builder context");
-                            let rows_ctx = diagram_rows.expect("diagram rows context");
-                            let c = resume_controls.clone();
-                            let langs = ui_langs();
-                            detail_button(
-                                move || -> SharedString {
-                                    let count = sb.resume_ids.with(Vec::len);
-                                    match ui_lang(langs) {
-                                        Lang::Zh => format!("返回图表（{count}）").into(),
-                                        Lang::En => format!("Diagram ({count})").into(),
-                                    }
-                                },
-                                move || {
-                                    resume_sequence_diagram(
-                                        &c,
-                                        rows_ctx.0,
-                                        sb,
-                                        compose,
-                                        selected,
-                                        shown.phase,
-                                    );
-                                },
-                            )
-                        },
-                    )
-                })
-                .child(summary_primary_actions(shown, controls.clone(), selected))
-                .child(inline_mock_trigger_button(
-                    shown,
-                    controls.clone(),
-                    selected,
-                    compose,
-                ))
+                .child(diagram_resume_btn(shown, diag_c, selected, compose))
+                .child(summary_primary_actions(shown, pri_c, selected))
+                .child(inline_mock_trigger_button(shown, mock_c, selected, compose))
                 .child(detail_actions(
-                    shown,
-                    controls.clone(),
-                    selected,
-                    paused,
-                    compose,
-                    filter,
-                    profiles,
-                    baseline,
+                    shown, act_c, selected, paused, compose, filter, profiles, baseline,
                 )),
         )
         .child(when(
             move || !shown.relay.get().is_empty(),
             move || {
-                let langs = ui_langs();
-                text(move || {
-                    let short = shown.relay.get();
+                muted_line(move || {
                     format!(
-                        "{} {} {short}",
+                        "{} {} {}",
                         t(ui_lang(langs), "来源", "From"),
-                        t(ui_lang(langs), "中继", "relay")
+                        t(ui_lang(langs), "中继", "relay"),
+                        shown.relay.get()
                     )
                 })
                 .number_of_lines(1)
-                .text_size(px(TEXT_SM))
                 .text_color(fg_secondary())
             },
         ))
-        .child(
-            when(is_compact, move || {
-                view()
-                    .w_full()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2p5()
-                    .child(view().flex_1().min_w(px(220.0)).child(summary_url_box(
-                        shown,
-                        compact_controls.clone(),
-                        selected,
-                        true,
-                    )))
-                    .child(summary_metrics_text(shown))
-            })
-            .otherwise(move || {
-                view()
-                    .w_full()
-                    .gap_2p5()
-                    .child(summary_url_box(
-                        shown,
-                        full_controls.clone(),
-                        selected,
-                        false,
-                    ))
-                    .child(summary_metrics_text(shown))
-            }),
-        )
-        .child(when(move || shown.repeating.get(), {
-            let controls = controls.clone();
-            move || repeat_inline_bar(shown, controls.clone(), selected)
-        }))
-        .child(when(move || shown.editing_comment.get(), {
-            let controls = controls.clone();
-            move || {
-                let save_controls = controls.clone();
-                let submit_controls = controls.clone();
-                let clear_controls = controls.clone();
-                let draft = signal(shown.comment.get_untracked());
-                let confirm_del = signal(false);
-                let del_job = stored(None::<Spawned<()>>);
-                let has_saved_comment = move || !shown.comment.with(|c| c.trim().is_empty());
-                let langs = ui_langs();
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_1p5()
-                    .child(
-                        view().flex_1().min_w(px(0.0)).child(
-                            compose_input_on(
-                                draft,
-                                tr("添加备注…", "Add a note…"),
-                                26.0,
-                                false,
-                                move |text| {
-                                    draft.set(text.to_string());
-                                    confirm_del.set(false);
-                                },
-                            )
-                            .on_submit(move |text: &str| {
-                                draft.set(text.to_string());
-                                shown.comment.set(text.to_string());
-                                save_flow_comment(&submit_controls, selected.get(), shown);
-                            }),
-                        ),
-                    )
-                    .child(detail_button(tr("保存", "Save"), move || {
-                        shown.comment.set(draft.get_untracked());
-                        save_flow_comment(&save_controls, selected.get(), shown);
-                    }))
-                    .child(detail_button(tr("取消", "Cancel"), move || {
-                        del_job.replace(None);
-                        shown.editing_comment.set(false);
-                    }))
-                    .child(when(has_saved_comment, move || {
-                        let clear_controls = clear_controls.clone();
-                        detail_button(
-                            move || -> SharedString {
-                                if confirm_del.get() {
-                                    t(ui_lang(langs), "确认删除？", "Confirm?").into()
-                                } else {
-                                    t(ui_lang(langs), "删除", "Delete").into()
-                                }
-                            },
-                            move || {
-                                if confirm_del.get_untracked() {
-                                    del_job.replace(None);
-                                    confirm_del.set(false);
-                                    shown.comment.set(String::new());
-                                    save_flow_comment(&clear_controls, selected.get(), shown);
-                                } else {
-                                    confirm_del.set(true);
-                                    del_job.replace(Some(set_timeout(
-                                        Duration::from_millis(3500),
-                                        move || confirm_del.set(false),
-                                    )));
-                                }
-                            },
-                        )
-                    }))
-            }
-        }))
+        .child(summary_url_section(shown, url_c, selected, is_compact))
+        .child(when(
+            move || shown.repeating.get(),
+            move || repeat_inline_bar(shown, rpt_c.clone(), selected),
+        ))
+        .child(when(
+            move || shown.editing_comment.get(),
+            move || summary_comment_editor(shown, cmt_c.clone(), selected),
+        ))
         .child(when(
             move || shown.timing_bar.with(present::TimingBreakdown::has_content),
             move || summary_timing_bar(shown.timing_bar),
         ))
-        .child(error_summary_banner(shown, controls, profiles))
+        .child(error_summary_banner(shown, err_c, profiles))
 }
 
 fn summary_url_box(
@@ -1024,7 +940,7 @@ fn summary_url_box(
             .w_full()
             .overflow_hidden()
             .px_2p5()
-            .py(if compact { px(5.0) } else { px(8.0) })
+            .py(px(if compact { 5.0 } else { 8.0 }))
             .rounded(px(RADIUS_MD))
             .bg(bg_code())
             .border_1()
@@ -1053,18 +969,15 @@ fn summary_url_box(
             .transition_opacity()
             .duration(move || motion_ms(MOTION_INSTANT_MS))
             .ease_out()
-            .child({
-                let copy_controls = controls.clone();
-                row_copy_button(
-                    "复制 URL",
-                    "Copy URL",
-                    "复制完整 URL",
-                    "Copy full URL",
-                    move || {
-                        copy_part(&copy_controls, selected.get(), CopyPart::Url);
-                    },
-                )
-            }),
+            .child(row_copy_button(
+                "复制 URL",
+                "Copy URL",
+                "复制完整 URL",
+                "Copy full URL",
+                move || {
+                    copy_part(&controls, selected.get(), CopyPart::Url);
+                },
+            )),
     )
 }
 

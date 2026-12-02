@@ -7,10 +7,13 @@ pub(crate) fn apply_url_edit(compose: Compose, text: &str) {
     if looks_like_curl(text)
         && let Some(parsed) = present::parse_curl(text)
     {
-        compose.method.set(parsed.method);
-        compose.url.set(parsed.url);
-        compose.headers.set(header_text(&parsed.headers));
-        compose.body.set(parsed.body);
+        set_compose_draft(
+            compose,
+            parsed.method,
+            parsed.url,
+            header_text(&parsed.headers),
+            parsed.body,
+        );
         return;
     }
     compose.url.set(text.to_string());
@@ -31,28 +34,43 @@ pub(crate) fn parse_status_code(text: &str) -> Option<u16> {
 }
 
 pub(crate) fn edited_status(compose: Compose) -> Option<u16> {
-    if !compose.response.get() {
-        return None;
-    }
-    parse_status_code(&compose.status.get())
+    compose
+        .response
+        .get()
+        .then(|| parse_status_code(&compose.status.get()))
+        .flatten()
+}
+
+pub(super) fn set_compose_draft(
+    compose: Compose,
+    method: String,
+    url: String,
+    headers: String,
+    body: String,
+) {
+    compose.method.set(method);
+    compose.url.set(url);
+    compose.headers.set(headers);
+    compose.body.set(body);
 }
 
 fn restore_or_reset_new_draft(compose: Compose) {
     let (m, u, h, b) = compose.draft_saved.get();
     if !(m.trim().is_empty() && u.trim().is_empty() && h.trim().is_empty() && b.trim().is_empty()) {
-        compose.method.set(if m.trim().is_empty() {
+        let method = if m.trim().is_empty() {
             "GET".to_string()
         } else {
             m
-        });
-        compose.url.set(u);
-        compose.headers.set(h);
-        compose.body.set(b);
+        };
+        set_compose_draft(compose, method, u, h, b);
     } else {
-        compose.method.set("GET".to_string());
-        compose.url.set(String::new());
-        compose.headers.set(String::new());
-        compose.body.set(String::new());
+        set_compose_draft(
+            compose,
+            "GET".to_string(),
+            String::new(),
+            String::new(),
+            String::new(),
+        );
     }
     compose.response.set(false);
     compose.paused_id.set(None);
@@ -79,35 +97,26 @@ pub(crate) fn begin_compose(controls: &Controls, id: Option<u64>, compose: Compo
         return;
     };
     controls.hub.touch_break();
-    let response = controls
-        .hub
-        .paused()
-        .is_some_and(|(paused_id, side)| id == Some(paused_id) && side == BreakSide::Response);
-    let is_paused_flow = controls
-        .hub
-        .paused()
-        .is_some_and(|(paused_id, _)| id == Some(paused_id));
+    let paused = controls.hub.paused();
+    let response = paused.is_some_and(|(pid, side)| id == Some(pid) && side == BreakSide::Response);
+    let is_paused = paused.is_some_and(|(pid, _)| id == Some(pid));
     compose.response.set(response);
-    compose
-        .paused_id
-        .set(if is_paused_flow { id } else { None });
-    compose.method.set(flow.method);
-    compose.url.set(flow.url);
-    if response {
-        compose
-            .status
-            .set(flow.status.map(|code| code.to_string()).unwrap_or_default());
-        compose.headers.set(header_text(&flow.response_headers));
-        compose
-            .body
-            .set(String::from_utf8_lossy(&flow.response_body).into_owned());
+    compose.paused_id.set(if is_paused { id } else { None });
+    let (headers, body, status) = if response {
+        (
+            header_text(&flow.response_headers),
+            String::from_utf8_lossy(&flow.response_body).into_owned(),
+            flow.status.map(|c| c.to_string()).unwrap_or_default(),
+        )
     } else {
-        compose.status.set(String::new());
-        compose.headers.set(header_text(&flow.request_headers));
-        compose
-            .body
-            .set(String::from_utf8_lossy(&flow.request_body).into_owned());
-    }
+        (
+            header_text(&flow.request_headers),
+            String::from_utf8_lossy(&flow.request_body).into_owned(),
+            String::new(),
+        )
+    };
+    set_compose_draft(compose, flow.method, flow.url, headers, body);
+    compose.status.set(status);
     compose.composing.set(true);
 }
 
@@ -123,10 +132,13 @@ pub(crate) fn reset_compose(compose: Compose) {
     compose.composing.set(false);
     compose.response.set(false);
     compose.paused_id.set(None);
-    compose.method.set(String::new());
-    compose.url.set(String::new());
-    compose.headers.set(String::new());
-    compose.body.set(String::new());
+    set_compose_draft(
+        compose,
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+    );
     compose.status.set(String::new());
     compose.inline_mock.close();
 }

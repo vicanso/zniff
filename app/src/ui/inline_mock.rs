@@ -74,8 +74,7 @@ pub(crate) fn format_mock_body(headers: &[(String, String)], body: &[u8]) -> Str
     let text = String::from_utf8_lossy(body);
     let looks_json = present::content_type(headers)
         .is_some_and(|ct| ct.to_ascii_lowercase().contains("json"))
-        || text.trim_start().starts_with('{')
-        || text.trim_start().starts_with('[');
+        || text.trim_start().starts_with(['{', '[']);
     if looks_json
         && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
         && let Ok(pretty) = serde_json::to_string_pretty(&val)
@@ -92,10 +91,9 @@ fn sanitize_path_segment(raw: &str, fallback: &str, max_len: usize) -> String {
         let mapped = if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
             prev_underscore = false;
             ch.to_ascii_lowercase()
+        } else if prev_underscore {
+            continue;
         } else {
-            if prev_underscore {
-                continue;
-            }
             prev_underscore = true;
             '_'
         };
@@ -106,30 +104,27 @@ fn sanitize_path_segment(raw: &str, fallback: &str, max_len: usize) -> String {
     }
     let trimmed = out.trim_matches(['_', '.']);
     if trimmed.is_empty() {
-        fallback.to_string()
+        fallback
     } else {
-        trimmed.to_string()
+        trimmed
     }
+    .to_string()
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn mock_body_ext(headers: &[(String, String)], body: &[u8]) -> &'static str {
+    const CT_EXTS: &[(&str, &str)] = &[
+        ("json", "json"),
+        ("html", "html"),
+        ("xml", "xml"),
+        ("javascript", "js"),
+        ("ecmascript", "js"),
+        ("css", "css"),
+    ];
     if let Some(ct) = present::content_type(headers) {
         let lower = ct.to_ascii_lowercase();
-        if lower.contains("json") {
-            return "json";
-        }
-        if lower.contains("html") {
-            return "html";
-        }
-        if lower.contains("xml") {
-            return "xml";
-        }
-        if lower.contains("javascript") || lower.contains("ecmascript") {
-            return "js";
-        }
-        if lower.contains("css") {
-            return "css";
+        if let Some((_, ext)) = CT_EXTS.iter().find(|(pat, _)| lower.contains(pat)) {
+            return ext;
         }
     }
     let trimmed = body.trim_ascii_start();
@@ -187,15 +182,14 @@ pub(crate) fn build_inline_mock_rules(
     let pattern = crate::rules::quote_rule_token(&mock_rule_pattern(host, path));
 
     for (name, value) in edited_headers {
-        let name = name.trim();
-        let value = value.trim();
-        if name.is_empty() || value.is_empty() || is_hop_by_hop_mock_header(name) {
-            continue;
-        }
-        let unchanged = original_headers
-            .iter()
-            .any(|(orig_k, orig_v)| orig_k.eq_ignore_ascii_case(name) && orig_v.trim() == value);
-        if unchanged {
+        let (name, value) = (name.trim(), value.trim());
+        if name.is_empty()
+            || value.is_empty()
+            || is_hop_by_hop_mock_header(name)
+            || original_headers
+                .iter()
+                .any(|(ok, ov)| ok.eq_ignore_ascii_case(name) && ov.trim() == value)
+        {
             continue;
         }
         let safe_name = crate::rules::quote_rule_token(name);
@@ -207,16 +201,18 @@ pub(crate) fn build_inline_mock_rules(
 
     for (orig_k, _) in original_headers {
         let orig_k = orig_k.trim();
-        if orig_k.is_empty() || is_hop_by_hop_mock_header(orig_k) {
+        if orig_k.is_empty()
+            || is_hop_by_hop_mock_header(orig_k)
+            || edited_headers
+                .iter()
+                .any(|(k, _)| k.trim().eq_ignore_ascii_case(orig_k))
+        {
             continue;
         }
-        let still_present = edited_headers
-            .iter()
-            .any(|(k, _)| k.trim().eq_ignore_ascii_case(orig_k));
-        if !still_present {
-            let safe_name = crate::rules::quote_rule_token(orig_k);
-            next.push_str(&format!("\nheader {pattern} res del {safe_name}"));
-        }
+        next.push_str(&format!(
+            "\nheader {pattern} res del {}",
+            crate::rules::quote_rule_token(orig_k)
+        ));
     }
 
     Some(next)
@@ -297,6 +293,38 @@ pub(crate) fn begin_inline_mock(controls: &Arc<Controls>, id: Option<u64>, compo
     mock.open.set(true);
 }
 
+fn apply_saved_mock_rules(
+    controls: &Arc<Controls>,
+    compose: Compose,
+    profiles: ProfileSignals,
+    next_rules: String,
+    mock_path: String,
+) {
+    profiles.rules.set(next_rules.clone());
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        controls.hub.set_rules(&next_rules);
+        if !profiles.rules_on.get_untracked() {
+            profiles.rules_on.set(true);
+            controls.hub.set_rules_enabled(true);
+        }
+        ui_save_pref(controls, PrefName::Rules, |cfg| {
+            cfg.rules = next_rules;
+            cfg.rules_enabled = true;
+        });
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        profiles.rules_on.set(true);
+        let _ = save_config(|cfg| {
+            cfg.rules = next_rules;
+            cfg.rules_enabled = true;
+        });
+    }
+    set_status(controls, StatusMsg::MappedLocal(mock_path));
+    compose.inline_mock.close();
+}
+
 /// Saves the edited mock response under `<data_dir>/mocks/` and appends rules.
 pub(crate) fn save_inline_mock(
     controls: &Arc<Controls>,
@@ -307,13 +335,14 @@ pub(crate) fn save_inline_mock(
     if mock.saving.get_untracked() {
         return;
     }
-    let raw_status = mock.status.get_untracked();
-    let Some(status) = parse_status_code(&raw_status) else {
+    let Some(status) = parse_status_code(&mock.status.get_untracked()) else {
         return;
     };
-    let host = mock.host.get_untracked();
-    let path = mock.path.get_untracked();
-    let flow_id = mock.flow_id.get_untracked();
+    let (host, path, flow_id) = (
+        mock.host.get_untracked(),
+        mock.path.get_untracked(),
+        mock.flow_id.get_untracked(),
+    );
     let edited_headers = parse_header_text(&mock.headers.get_untracked());
     let original_headers = mock.original_headers.get_untracked();
     let body_bytes = mock.body.get_untracked().into_bytes();
@@ -340,21 +369,13 @@ pub(crate) fn save_inline_mock(
                 return;
             }
         };
-        profiles.rules.set(next_rules.clone());
-        controls.hub.set_rules(&next_rules);
-        if !profiles.rules_on.get_untracked() {
-            profiles.rules_on.set(true);
-            controls.hub.set_rules_enabled(true);
-        }
-        save_config_or_notify(controls, PrefName::Rules, |cfg| {
-            cfg.rules = next_rules;
-            cfg.rules_enabled = true;
-        });
-        set_status(
+        apply_saved_mock_rules(
             controls,
-            StatusMsg::MappedLocal(target.display().to_string()),
+            compose,
+            profiles,
+            next_rules,
+            target.display().to_string(),
         );
-        mock.close();
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -376,18 +397,9 @@ pub(crate) fn save_inline_mock(
             mock.saving.set(false);
             match result {
                 Ok((next_rules, mock_path)) => {
-                    profiles.rules.set(next_rules.clone());
-                    profiles.rules_on.set(true);
-                    let _ = save_config(|cfg| {
-                        cfg.rules = next_rules;
-                        cfg.rules_enabled = true;
-                    });
-                    set_status(&controls, StatusMsg::MappedLocal(mock_path));
-                    mock.close();
+                    apply_saved_mock_rules(&controls, compose, profiles, next_rules, mock_path);
                 }
-                Err(err) => {
-                    set_status(&controls, StatusMsg::SaveFailed(format!("{err:#}")));
-                }
+                Err(err) => set_status(&controls, StatusMsg::SaveFailed(format!("{err:#}"))),
             }
         });
     }
@@ -419,29 +431,15 @@ pub(crate) fn inline_mock_trigger_button(
                         .accessibility_label("Mock")
                         .border_1()
                         .border_color(move || {
-                            if is_open() {
-                                accent_blue_border()
-                            } else {
-                                border_control()
-                            }
+                            ui_pick(is_open(), accent_blue_border(), border_control())
                         })
-                        .bg(move || {
-                            if is_open() {
-                                accent_blue_soft()
-                            } else {
-                                bg_control()
-                            }
-                        })
-                        .hover(|style| {
-                            style.bg(move || {
-                                if is_open() {
-                                    accent_blue_soft_hover()
-                                } else {
-                                    bg_control_hover()
-                                }
+                        .bg(move || ui_pick(is_open(), accent_blue_soft(), bg_control()))
+                        .hover(|s| {
+                            s.bg(move || {
+                                ui_pick(is_open(), accent_blue_soft_hover(), bg_control_hover())
                             })
                         })
-                        .active(|style| style.bg(bg_control_active()))
+                        .active(|s| s.bg(bg_control_active()))
                         .transition_colors()
                         .duration(move || motion_ms(MOTION_INSTANT_MS))
                         .ease_out()
@@ -455,19 +453,9 @@ pub(crate) fn inline_mock_trigger_button(
                                 begin_inline_mock(&controls, selected.get(), compose);
                             }
                         })
-                        .child(
-                            text(tr("Mock", "Mock"))
-                                .number_of_lines(1)
-                                .text_size(px(TEXT_SM))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || {
-                                    if is_open() {
-                                        accent_blue_text()
-                                    } else {
-                                        fg_secondary()
-                                    }
-                                }),
-                        ),
+                        .child(control_text(tr("Mock", "Mock")).text_color(move || {
+                            ui_pick(is_open(), accent_blue_text(), fg_secondary())
+                        })),
                 )
         },
     )
@@ -480,29 +468,61 @@ pub(crate) fn inline_mock_box(
     profiles: ProfileSignals,
 ) -> impl IntoElement {
     let mock = compose.inline_mock;
-    let save_controls = controls.clone();
     let status_invalid = move || parse_status_code(&mock.status.get()).is_none();
+    let mock_opts = |line_numbers: bool| CodeEditorOpts {
+        read_only: false,
+        line_numbers,
+        folding: false,
+        soft_wrap: true,
+        font_size: 12.0,
+        line_height: 18.0,
+    };
 
-    view()
-        .rounded(px(RADIUS_LG))
-        .border_1()
-        .border_color(accent_blue_border())
-        .bg(bg_card())
+    ui_card()
+        .p_0()
+        .gap_0()
         .overflow_hidden()
+        .border_color(accent_blue_border())
         .child(inline_mock_header(
             compose,
-            save_controls,
+            controls,
             profiles,
             status_invalid,
         ))
         .child(
-            view()
+            ui_col()
                 .p_3p5()
                 .gap_2p5()
-                .flex_col()
                 .child(inline_mock_status_row(mock, status_invalid))
-                .child(inline_mock_headers_editor(mock))
-                .child(inline_mock_body_editor(mock)),
+                .child(mock_editor_field(
+                    "响应头（Name: Value）",
+                    "Response headers (Name: Value)",
+                    96.0,
+                    ui_code_editor(
+                        move || SharedString::from(mock.headers.get()),
+                        "plaintext",
+                        mock_opts(false),
+                        move |text| mock.headers.set(text.to_string()),
+                    ),
+                ))
+                .child(mock_editor_field(
+                    "响应正文",
+                    "Response body",
+                    180.0,
+                    ui_code_editor(
+                        move || SharedString::from(mock.body.get()),
+                        move || {
+                            let parsed = parse_header_text(&mock.headers.get());
+                            let ct = present::content_type(&parsed);
+                            SharedString::from(
+                                present::editor_language(ct, &mock.body.get())
+                                    .unwrap_or("plaintext"),
+                            )
+                        },
+                        mock_opts(true),
+                        move |text| mock.body.set(text.to_string()),
+                    ),
+                )),
         )
 }
 
@@ -514,127 +534,76 @@ fn inline_mock_header(
 ) -> impl IntoElement {
     let mock = compose.inline_mock;
     let save_disabled = move || status_invalid() || mock.saving.get();
-    view()
-        .flex_row()
+    ui_row_between()
         .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap_2()
         .px_3p5()
         .py_2()
         .border_b_1()
         .border_b_color(border_subtle())
         .child(
-            view()
+            ui_row()
                 .flex_1()
                 .min_w(px(0.0))
-                .flex_row()
-                .items_center()
                 .gap_2()
                 .child(section_title(tr("内联 Mock 响应", "Inline Mock Response")))
                 .child(
-                    mono(move || {
+                    ui_mono_xs(move || {
                         SharedString::from(mock_rule_pattern(&mock.host.get(), &mock.path.get()))
                     })
                     .flex_1()
                     .min_w(px(0.0))
-                    .number_of_lines(1)
                     .text_overflow(EllipsizeMode::Middle)
-                    .text_size(px(TEXT_XS))
                     .text_color(fg_muted()),
                 ),
         )
         .child(
-            view()
-                .flex_row()
-                .items_center()
+            ui_row()
                 .gap_1p5()
                 .child(
-                    button()
+                    ui_button(ButtonVariant::Outline, ControlSize::Sm)
                         .h(px(26.0))
                         .px_2p5()
-                        .rounded(px(RADIUS_MD))
-                        .border_1()
-                        .border_color(border_control())
-                        .bg(bg_control())
-                        .hover(|style| style.bg(bg_control_hover()))
-                        .active(|style| style.bg(bg_control_active()))
-                        .transition_colors()
-                        .duration(MOTION_INSTANT_MS)
-                        .ease_out()
-                        .focus_visible(apply_focus_ring)
-                        .flex_row()
-                        .items_center()
                         .on_press(move |_: &()| mock.close())
-                        .child(
-                            text(tr("取消", "Cancel"))
-                                .number_of_lines(1)
-                                .text_size(px(TEXT_SM))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(fg_secondary()),
-                        ),
+                        .child(control_text(tr("取消", "Cancel")).text_color(fg_secondary())),
                 )
+                .child(inline_mock_save_button(
+                    compose,
+                    controls,
+                    profiles,
+                    save_disabled,
+                )),
+        )
+}
+
+fn inline_mock_save_button(
+    compose: Compose,
+    controls: Arc<Controls>,
+    profiles: ProfileSignals,
+    save_disabled: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    view()
+        .tooltip(label_tip(
+            "保存并生成 map-local 规则（Cmd/Ctrl+Enter）",
+            "Save & apply map-local rule (Cmd/Ctrl+Enter)",
+        ))
+        .child(
+            ui_button(ButtonVariant::Primary, ControlSize::Sm)
+                .h(px(26.0))
+                .px_2p5()
+                .bg(move || ui_pick(save_disabled(), bg_control(), accent_blue()))
+                .hover(move |s| {
+                    s.bg(move || ui_pick(save_disabled(), bg_control(), accent_blue_hover()))
+                })
+                .active(move |s| {
+                    s.bg(move || ui_pick(save_disabled(), bg_control(), accent_blue_active()))
+                })
+                .disabled(save_disabled)
+                .disabled_style(|s| s.opacity(0.55))
+                .on_press(move |_: &()| save_inline_mock(&controls, compose, profiles))
                 .child(
-                    view()
-                        .tooltip(label_tip(
-                            "保存并生成 map-local 规则（Cmd/Ctrl+Enter）",
-                            "Save & apply map-local rule (Cmd/Ctrl+Enter)",
-                        ))
-                        .child(
-                            button()
-                                .h(px(26.0))
-                                .px_2p5()
-                                .rounded(px(RADIUS_MD))
-                                .bg(move || {
-                                    if save_disabled() {
-                                        bg_control()
-                                    } else {
-                                        accent_blue()
-                                    }
-                                })
-                                .hover(|style| {
-                                    style.bg(move || {
-                                        if save_disabled() {
-                                            bg_control()
-                                        } else {
-                                            accent_blue_hover()
-                                        }
-                                    })
-                                })
-                                .active(|style| {
-                                    style.bg(move || {
-                                        if save_disabled() {
-                                            bg_control()
-                                        } else {
-                                            accent_blue_active()
-                                        }
-                                    })
-                                })
-                                .transition_colors()
-                                .duration(MOTION_INSTANT_MS)
-                                .ease_out()
-                                .focus_visible(apply_focus_ring)
-                                .disabled(save_disabled)
-                                .disabled_style(|style| style.opacity(0.55))
-                                .flex_row()
-                                .items_center()
-                                .on_press(move |_: &()| {
-                                    save_inline_mock(&controls, compose, profiles);
-                                })
-                                .child(
-                                    text(tr("保存并生效", "Save & Apply"))
-                                        .number_of_lines(1)
-                                        .text_size(px(TEXT_SM))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(move || {
-                                            if save_disabled() {
-                                                fg_muted()
-                                            } else {
-                                                fg_on_accent()
-                                            }
-                                        }),
-                                ),
-                        ),
+                    control_text(tr("保存并生效", "Save & Apply"))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || ui_pick(save_disabled(), fg_muted(), fg_on_accent())),
                 ),
         )
 }
@@ -643,141 +612,50 @@ fn inline_mock_status_row(
     mock: InlineMockSignals,
     status_invalid: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
-    view()
+    ui_row()
         .w_full()
-        .flex_row()
-        .items_center()
         .gap_2()
+        .child(control_text(tr("状态码", "Status")).text_color(fg_secondary()))
+        .child(view().w(px(88.0)).child(ui_validated_input(
+            move || mock.status.get(),
+            tr("状态码", "Status code"),
+            "200",
+            status_invalid,
+            || false,
+            move |text| mock.status.set(text.to_string()),
+        )))
         .child(
-            text(tr("状态码", "Status"))
-                .text_size(px(TEXT_SM))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(fg_secondary()),
-        )
-        .child(
-            view()
-                .w(px(88.0))
-                .h(px(ControlSize::Sm.height()))
-                .px_2()
-                .rounded(px(RADIUS_MD))
-                .border_1()
-                .border_color(move || {
-                    if status_invalid() {
-                        status_err_fg()
-                    } else {
-                        border_control()
-                    }
-                })
-                .bg(bg_code())
-                .items_center()
-                .justify_center()
-                .child(
-                    ui_input_a11y(input(), tr("状态码", "Status code"))
-                        .value(move || mock.status.get())
-                        .placeholder("200")
-                        .on_change(move |text: &str| {
-                            mock.status.set(text.to_string());
-                        })
-                        .w_full(),
-                ),
-        )
-        .child(
-            text(tr(
+            ui_muted_xs(tr(
                 "保存到数据目录 mocks/ 并自动追加 map-local 规则",
                 "Saves to <data_dir>/mocks/ and appends a map-local rule",
             ))
             .flex_1()
             .min_w(px(0.0))
             .number_of_lines(1)
-            .text_overflow(EllipsizeMode::Tail)
-            .text_size(px(TEXT_XS))
-            .text_color(fg_muted()),
+            .text_overflow(EllipsizeMode::Tail),
         )
 }
 
-fn inline_mock_headers_editor(mock: InlineMockSignals) -> impl IntoElement {
-    view()
+fn mock_editor_field(
+    zh: &'static str,
+    en: &'static str,
+    height: f32,
+    editor_view: View,
+) -> impl IntoElement {
+    ui_col()
         .w_full()
         .gap_1()
-        .flex_col()
+        .child(control_text(tr(zh, en)).text_color(fg_secondary()))
         .child(
-            text(tr(
-                "响应头（Name: Value）",
-                "Response headers (Name: Value)",
-            ))
-            .text_size(px(TEXT_SM))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(fg_secondary()),
-        )
-        .child(
-            guard_culled_pointer_events(view())
+            view()
                 .w_full()
-                .h(px(96.0))
+                .h(px(height))
                 .rounded(px(RADIUS_MD))
                 .border_1()
                 .border_color(border_control())
                 .bg(bg_code())
                 .overflow_hidden()
-                .child(
-                    editor()
-                        .value(move || SharedString::from(mock.headers.get()))
-                        .language("plaintext")
-                        .line_numbers(false)
-                        .folding(false)
-                        .soft_wrap(true)
-                        .font_size(move || scaled_px(12.0))
-                        .line_height(move || scaled_px(18.0))
-                        .scroll_beyond_last_line(false)
-                        .on_change(move |text: &SharedString| {
-                            mock.headers.set(text.to_string());
-                        })
-                        .size_full(),
-                ),
-        )
-}
-
-fn inline_mock_body_editor(mock: InlineMockSignals) -> impl IntoElement {
-    view()
-        .w_full()
-        .gap_1()
-        .flex_col()
-        .child(
-            text(tr("响应正文", "Response body"))
-                .text_size(px(TEXT_SM))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(fg_secondary()),
-        )
-        .child(
-            guard_culled_pointer_events(view())
-                .w_full()
-                .h(px(180.0))
-                .rounded(px(RADIUS_MD))
-                .border_1()
-                .border_color(border_control())
-                .bg(bg_code())
-                .overflow_hidden()
-                .child(
-                    editor()
-                        .value(move || SharedString::from(mock.body.get()))
-                        .language(move || {
-                            let parsed = parse_header_text(&mock.headers.get());
-                            let ct = present::content_type(&parsed);
-                            SharedString::from(
-                                present::editor_language(ct, &mock.body.get())
-                                    .unwrap_or("plaintext"),
-                            )
-                        })
-                        .line_numbers(true)
-                        .folding(false)
-                        .soft_wrap(true)
-                        .font_size(move || scaled_px(12.0))
-                        .line_height(move || scaled_px(18.0))
-                        .scroll_beyond_last_line(false)
-                        .on_change(move |text: &SharedString| {
-                            mock.body.set(text.to_string());
-                        })
-                        .size_full(),
-                ),
+                .child(editor_view),
         )
 }
 

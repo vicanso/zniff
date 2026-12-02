@@ -21,7 +21,125 @@ pub(crate) fn phase_color_download() -> AdaptiveColor {
     timing_transfer()
 }
 
+type TimingPhaseSpec = (
+    &'static str,
+    &'static str,
+    fn() -> AdaptiveColor,
+    fn(&present::TimingBreakdown) -> Option<u64>,
+);
+
+const TIMING_PHASES: [TimingPhaseSpec; 5] = [
+    ("DNS", "DNS", phase_color_dns, |tb| tb.dns_ms),
+    ("TCP", "TCP", phase_color_tcp, |tb| tb.tcp_ms),
+    ("TLS", "TLS", phase_color_tls, |tb| tb.tls_ms),
+    ("等待", "Wait", phase_color_wait, |tb| tb.wait_ms),
+    ("下载", "Download", phase_color_download, |tb| {
+        tb.download_ms
+    }),
+];
+
+fn timing_meta_pill(bg: AdaptiveColor, content: impl IntoElement) -> View {
+    view()
+        .px_1p5()
+        .py(px(1.5))
+        .rounded(px(RADIUS_SM))
+        .bg(bg)
+        .child(content)
+}
+
+fn timing_conn_pills(timing: Signal<present::TimingBreakdown>) -> impl IntoElement {
+    ui_row()
+        .gap_1p5()
+        .child(when(
+            move || timing.with(|tb| tb.reused),
+            || ui_badge(tr("复用连接", "Reused"), BadgeTone::Ok),
+        ))
+        .child(when(
+            move || {
+                timing.with(|tb| {
+                    !tb.reused
+                        && (tb.dns_ms.is_some() || tb.tcp_ms.is_some() || tb.tls_ms.is_some())
+                })
+            },
+            || ui_badge(tr("新建连接", "New conn"), BadgeTone::Accent),
+        ))
+}
+
+fn timing_tls_and_peer_pills(timing: Signal<present::TimingBreakdown>) -> impl IntoElement {
+    let langs = ui_langs();
+    ui_row()
+        .flex_wrap()
+        .gap_1p5()
+        .child(when(
+            move || timing.with(|tb| !tb.tls_version.is_empty()),
+            move || {
+                timing_meta_pill(
+                    bg_control(),
+                    ui_mono_xs(move || timing.with(|tb| tb.tls_version.clone()))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(fg_secondary()),
+                )
+            },
+        ))
+        .child(when(
+            move || timing.with(|tb| !tb.client_cert.is_empty()),
+            move || {
+                timing_meta_pill(
+                    accent_blue_soft(),
+                    ui_selectable_text(
+                        ui_mono_xs(move || {
+                            format!(
+                                "mTLS {}",
+                                cert_display_name(&timing.with(|tb| tb.client_cert.clone()))
+                            )
+                        })
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(accent_blue_text()),
+                    ),
+                )
+                .tooltip(
+                    tooltip().child(ui_tooltip_surface(
+                        mono(move || timing.with(|tb| tb.client_cert.clone()))
+                            .text_size(px(TEXT_SM))
+                            .text_color(fg_primary()),
+                    )),
+                )
+            },
+        ))
+        .child(when(
+            move || timing.with(|tb| !tb.server_addr.is_empty()),
+            move || {
+                timing_meta_pill(
+                    bg_control(),
+                    ui_selectable_text(
+                        ui_mono_xs(move || {
+                            format!(
+                                "{} {}",
+                                t(ui_lang(langs), "远端", "Peer"),
+                                timing.with(|tb| tb.server_addr.clone())
+                            )
+                        })
+                        .text_color(fg_muted()),
+                    ),
+                )
+            },
+        ))
+}
+
 pub(crate) fn summary_timing_bar(timing: Signal<present::TimingBreakdown>) -> impl IntoElement {
+    let mut chips = view()
+        .w_full()
+        .min_w(px(0.0))
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_x_2p5()
+        .gap_y_1();
+    for (zh, en, color_fn, field) in TIMING_PHASES {
+        chips = chips.child(timing_phase_chip(zh, en, color_fn(), move || {
+            timing.with(field)
+        }));
+    }
     view()
         .px_2p5()
         .py_2()
@@ -31,10 +149,9 @@ pub(crate) fn summary_timing_bar(timing: Signal<present::TimingBreakdown>) -> im
         .border_1()
         .border_color(border_subtle())
         .child(
-            view()
+            ui_col()
                 .w_full()
                 .min_w(px(0.0))
-                .flex_col()
                 .gap_1p5()
                 .child(
                     view()
@@ -44,179 +161,26 @@ pub(crate) fn summary_timing_bar(timing: Signal<present::TimingBreakdown>) -> im
                         .flex_wrap()
                         .items_center()
                         .gap_1p5()
-                        .child(when(
-                            move || timing.with(|tb| tb.reused),
-                            || {
-                                view()
-                                    .px_1p5()
-                                    .py(px(1.5))
-                                    .rounded(px(RADIUS_SM))
-                                    .bg(status_ok_bg())
-                                    .child(
-                                        text(tr("复用连接", "Reused"))
-                                            .text_size(px(TEXT_XS))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(status_ok_fg()),
-                                    )
-                            },
-                        ))
-                        .child(when(
-                            move || {
-                                timing.with(|tb| {
-                                    !tb.reused
-                                        && (tb.dns_ms.is_some()
-                                            || tb.tcp_ms.is_some()
-                                            || tb.tls_ms.is_some())
-                                })
-                            },
-                            || {
-                                view()
-                                    .px_1p5()
-                                    .py(px(1.5))
-                                    .rounded(px(RADIUS_SM))
-                                    .bg(accent_blue_soft())
-                                    .child(
-                                        text(tr("新建连接", "New conn"))
-                                            .text_size(px(TEXT_XS))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(accent_blue_text()),
-                                    )
-                            },
-                        ))
-                        .child(when(
-                            move || timing.with(|tb| !tb.tls_version.is_empty()),
-                            move || {
-                                view()
-                                    .px_1p5()
-                                    .py(px(1.5))
-                                    .rounded(px(RADIUS_SM))
-                                    .bg(bg_control())
-                                    .child(
-                                        mono(move || timing.with(|tb| tb.tls_version.clone()))
-                                            .text_size(px(TEXT_XS))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(fg_secondary()),
-                                    )
-                            },
-                        ))
-                        .child(when(
-                            move || timing.with(|tb| !tb.client_cert.is_empty()),
-                            move || {
-                                view()
-                                    .px_1p5()
-                                    .py(px(1.5))
-                                    .rounded(px(RADIUS_SM))
-                                    .bg(accent_blue_soft())
-                                    .tooltip(
-                                        tooltip().child(ui_tooltip_surface(
-                                            mono(move || timing.with(|tb| tb.client_cert.clone()))
-                                                .text_size(px(TEXT_SM))
-                                                .text_color(fg_primary()),
-                                        )),
-                                    )
-                                    .child(ui_selectable_text(
-                                        mono(move || {
-                                            let path = timing.with(|tb| tb.client_cert.clone());
-                                            format!("mTLS {}", cert_display_name(&path))
-                                        })
-                                        .text_size(px(TEXT_XS))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(accent_blue_text()),
-                                    ))
-                            },
-                        ))
-                        .child(when(
-                            move || timing.with(|tb| !tb.server_addr.is_empty()),
-                            move || {
-                                view()
-                                    .px_1p5()
-                                    .py(px(1.5))
-                                    .rounded(px(RADIUS_SM))
-                                    .bg(bg_control())
-                                    .child(ui_selectable_text(
-                                        mono({
-                                            let langs = ui_langs();
-                                            move || {
-                                                let addr = timing.with(|tb| tb.server_addr.clone());
-                                                format!(
-                                                    "{} {addr}",
-                                                    t(ui_lang(langs), "远端", "Peer")
-                                                )
-                                            }
-                                        })
-                                        .text_size(px(TEXT_XS))
-                                        .text_color(fg_muted()),
-                                    ))
-                            },
-                        )),
+                        .child(timing_conn_pills(timing))
+                        .child(timing_tls_and_peer_pills(timing)),
                 )
-                .child(
-                    view()
-                        .w_full()
-                        .min_w(px(0.0))
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_x_2p5()
-                        .gap_y_1()
-                        .child(timing_phase_chip(
-                            "DNS",
-                            "DNS",
-                            phase_color_dns(),
-                            move || timing.with(|tb| tb.dns_ms),
-                        ))
-                        .child(timing_phase_chip(
-                            "TCP",
-                            "TCP",
-                            phase_color_tcp(),
-                            move || timing.with(|tb| tb.tcp_ms),
-                        ))
-                        .child(timing_phase_chip(
-                            "TLS",
-                            "TLS",
-                            phase_color_tls(),
-                            move || timing.with(|tb| tb.tls_ms),
-                        ))
-                        .child(timing_phase_chip(
-                            "等待",
-                            "Wait",
-                            phase_color_wait(),
-                            move || timing.with(|tb| tb.wait_ms),
-                        ))
-                        .child(timing_phase_chip(
-                            "下载",
-                            "Download",
-                            phase_color_download(),
-                            move || timing.with(|tb| tb.download_ms),
-                        )),
-                ),
+                .child(chips),
         )
         .child(when(
             move || timing.with(present::TimingBreakdown::has_phases),
             move || {
-                view()
+                let mut bar = view()
                     .w_full()
                     .h(px(5.0))
                     .rounded_full()
                     .bg(bg_control())
                     .overflow_hidden()
                     .flex_row()
-                    .gap(px(1.0))
-                    .child(timing_phase_segment(phase_color_dns(), move || {
-                        timing.with(|tb| tb.dns_ms)
-                    }))
-                    .child(timing_phase_segment(phase_color_tcp(), move || {
-                        timing.with(|tb| tb.tcp_ms)
-                    }))
-                    .child(timing_phase_segment(phase_color_tls(), move || {
-                        timing.with(|tb| tb.tls_ms)
-                    }))
-                    .child(timing_phase_segment(phase_color_wait(), move || {
-                        timing.with(|tb| tb.wait_ms)
-                    }))
-                    .child(timing_phase_segment(phase_color_download(), move || {
-                        timing.with(|tb| tb.download_ms)
-                    }))
+                    .gap(px(1.0));
+                for (_, _, color_fn, field) in TIMING_PHASES {
+                    bar = bar.child(timing_phase_segment(color_fn(), move || timing.with(field)));
+                }
+                bar
             },
         ))
 }
@@ -231,19 +195,15 @@ pub(crate) fn timing_phase_chip(
         move || get_ms().is_some(),
         move || {
             let langs = ui_langs();
-            view()
+            ui_row()
                 .flex_shrink_0()
-                .flex_row()
-                .items_center()
                 .gap_1()
                 .child(view().w(px(6.0)).h(px(6.0)).rounded_full().bg(color))
                 .child(
-                    mono(move || {
-                        let ms = get_ms().unwrap_or(0);
-                        format!("{} {ms} ms", t(ui_lang(langs), zh, en))
+                    ui_mono_xs(move || {
+                        format!("{} {} ms", t(ui_lang(langs), zh, en), get_ms().unwrap_or(0))
                     })
                     .tabular_nums()
-                    .text_size(px(TEXT_XS))
                     .text_color(fg_secondary()),
                 )
         },
@@ -266,19 +226,85 @@ pub(crate) fn timing_phase_segment(
     )
 }
 
+struct RepeatField {
+    sig: Signal<String>,
+    placeholder: &'static str,
+    width: f32,
+    label_zh: &'static str,
+    label_en: &'static str,
+    a11y_zh: &'static str,
+    a11y_en: &'static str,
+    padded: bool,
+}
+
+fn repeat_field(
+    shown: Shown,
+    controls: Arc<Controls>,
+    selected: Signal<Option<u64>>,
+    spec: RepeatField,
+) -> impl IntoElement {
+    let mut lbl = ui_xs(tr(spec.label_zh, spec.label_en))
+        .number_of_lines(1)
+        .text_color(fg_secondary());
+    if spec.padded {
+        lbl = lbl.pl_1();
+    }
+    let sig = spec.sig;
+    ui_row().gap_1p5().child(lbl).child(
+        view().w(px(spec.width)).flex_shrink_0().child(
+            compose_input_on(sig, spec.placeholder, 26.0, false, move |val| {
+                sig.set(val.to_string())
+            })
+            .label(tr(spec.a11y_zh, spec.a11y_en))
+            .on_submit(move |val: &str| {
+                sig.set(val.to_string());
+                repeat_flow_batch(&controls, selected.get(), shown);
+            }),
+        ),
+    )
+}
+
 pub(crate) fn repeat_inline_bar(
     shown: Shown,
     controls: Arc<Controls>,
     selected: Signal<Option<u64>>,
 ) -> impl IntoElement {
-    let submit_count_controls = controls.clone();
-    let submit_interval_controls = controls.clone();
-    let submit_concurrency_controls = controls.clone();
-    let run_controls = controls;
-    view()
-        .flex_row()
+    let fields = [
+        RepeatField {
+            sig: shown.repeat_count,
+            placeholder: "5",
+            width: 56.0,
+            label_zh: "次数",
+            label_en: "Count",
+            a11y_zh: "重放次数",
+            a11y_en: "Repeat count",
+            padded: false,
+        },
+        RepeatField {
+            sig: shown.repeat_concurrency,
+            placeholder: "1",
+            width: 48.0,
+            label_zh: "并发",
+            label_en: "Concurrency",
+            a11y_zh: "并发数",
+            a11y_en: "Concurrency",
+            padded: true,
+        },
+        RepeatField {
+            sig: shown.repeat_interval,
+            placeholder: "200",
+            width: 68.0,
+            label_zh: "间隔 ms",
+            label_en: "Interval (ms)",
+            a11y_zh: "重放间隔（毫秒）",
+            a11y_en: "Interval (ms)",
+            padded: true,
+        },
+    ];
+    let [count_f, conc_f, int_f] = fields;
+    let run_controls = controls.clone();
+    let mut row = ui_row()
         .flex_wrap()
-        .items_center()
         .gap_1p5()
         .px_3()
         .py_2()
@@ -286,93 +312,26 @@ pub(crate) fn repeat_inline_bar(
         .bg(bg_code())
         .border_1()
         .border_color(border_subtle())
-        .child(
-            text(tr("次数", "Count"))
-                .number_of_lines(1)
-                .text_size(px(TEXT_XS))
-                .text_color(fg_secondary()),
-        )
-        .child(
-            view().w(px(56.0)).flex_shrink_0().child(
-                compose_input_on(shown.repeat_count, "5", 26.0, false, move |text| {
-                    shown.repeat_count.set(text.to_string())
-                })
-                .label(tr("重放次数", "Repeat count"))
-                .on_submit(move |text: &str| {
-                    shown.repeat_count.set(text.to_string());
-                    repeat_flow_batch(&submit_count_controls, selected.get(), shown);
-                }),
-            ),
-        )
-        .child(repeat_preset_chip(shown.repeat_count, "5", "5×"))
-        .child(repeat_preset_chip(shown.repeat_count, "10", "10×"))
-        .child(repeat_preset_chip(shown.repeat_count, "20", "20×"))
-        .child(
-            text(tr("并发", "Concurrency"))
-                .pl_1()
-                .number_of_lines(1)
-                .text_size(px(TEXT_XS))
-                .text_color(fg_secondary()),
-        )
-        .child(
-            view().w(px(48.0)).flex_shrink_0().child(
-                compose_input_on(shown.repeat_concurrency, "1", 26.0, false, move |text| {
-                    shown.repeat_concurrency.set(text.to_string())
-                })
-                .label(tr("并发数", "Concurrency"))
-                .on_submit(move |text: &str| {
-                    shown.repeat_concurrency.set(text.to_string());
-                    repeat_flow_batch(&submit_concurrency_controls, selected.get(), shown);
-                }),
-            ),
-        )
-        .child(
-            text(tr("间隔 ms", "Interval (ms)"))
-                .pl_1()
-                .number_of_lines(1)
-                .text_size(px(TEXT_XS))
-                .text_color(fg_secondary()),
-        )
-        .child(
-            view().w(px(68.0)).flex_shrink_0().child(
-                compose_input_on(shown.repeat_interval, "200", 26.0, false, move |text| {
-                    shown.repeat_interval.set(text.to_string())
-                })
-                .label(tr("重放间隔（毫秒）", "Interval (ms)"))
-                .on_submit(move |text: &str| {
-                    shown.repeat_interval.set(text.to_string());
-                    repeat_flow_batch(&submit_interval_controls, selected.get(), shown);
-                }),
-            ),
-        )
+        .child(repeat_field(shown, controls.clone(), selected, count_f));
+    for (val, lbl) in [("5", "5×"), ("10", "10×"), ("20", "20×")] {
+        row = row.child(repeat_preset_chip(shown.repeat_count, val, lbl));
+    }
+    row.child(repeat_field(shown, controls.clone(), selected, conc_f))
+        .child(repeat_field(shown, controls, selected, int_f))
         .child(view().flex_1())
         .child(
-            button()
+            ui_button(ButtonVariant::Primary, ControlSize::Sm)
                 .h(px(CONTROL_H))
                 .px_2p5()
-                .rounded(px(RADIUS_MD))
-                .bg(accent_blue())
-                .hover(|style| style.bg(accent_blue_hover()))
-                .active(|style| style.bg(accent_blue_active()))
-                .transition_colors()
-                .duration(MOTION_INSTANT_MS)
-                .ease_out()
-                .focus_visible(apply_focus_ring)
-                .flex_row()
-                .items_center()
-                .on_press(move |_: &()| {
-                    repeat_flow_batch(&run_controls, selected.get(), shown);
-                })
+                .on_press(move || repeat_flow_batch(&run_controls, selected.get(), shown))
                 .child(
-                    text(tr("开始重放", "Run"))
-                        .number_of_lines(1)
-                        .text_size(px(TEXT_SM))
+                    control_text(tr("开始重放", "Run"))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(fg_on_accent()),
                 ),
         )
         .child(detail_button(tr("取消", "Cancel"), move || {
-            shown.repeating.set(false);
+            shown.repeating.set(false)
         }))
 }
 
@@ -382,12 +341,9 @@ pub(crate) fn repeat_preset_chip(
     label: &'static str,
 ) -> impl IntoElement {
     let is_active = move || count_sig.get().trim() == val;
-    button()
-        .selected(is_active)
-        .h(px(ControlSize::Xs.height()))
+    ui_toggle_button(ControlSize::Xs, is_active)
         .px_2()
         .rounded(px(RADIUS_SM))
-        .border_1()
         .border_color(move || {
             if is_active() {
                 accent_blue_border()
@@ -402,27 +358,10 @@ pub(crate) fn repeat_preset_chip(
                 bg_control()
             }
         })
-        .hover(|style| {
-            style.bg(move || {
-                if is_active() {
-                    accent_blue_soft_hover()
-                } else {
-                    bg_control_hover()
-                }
-            })
-        })
-        .active(|style| style.bg(bg_control_active()))
-        .transition_colors()
-        .duration(MOTION_INSTANT_MS)
-        .ease_out()
-        .focus_visible(apply_focus_ring)
-        .flex_row()
-        .items_center()
-        .on_press(move |_: &()| count_sig.set(val.to_string()))
+        .on_press(move || count_sig.set(val.to_string()))
         .child(
-            mono(label)
+            ui_mono_xs(label)
                 .tabular_nums()
-                .text_size(px(TEXT_XS))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(move || {
                     if is_active() {

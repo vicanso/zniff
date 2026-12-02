@@ -8,6 +8,7 @@ pub(crate) const MAX_JSON_TREE_NODES: usize = 20_000;
 const TREE_ROW_H: f32 = 22.0;
 const MAX_TREE_ROWS: usize = 13;
 const TREE_CHROME: f32 = 12.0;
+const TREE_BAR_H: f32 = 26.0;
 const MAX_PREVIEW_CHARS: usize = 320;
 const TRUNCATED_PREFIX: &str = "__truncated:";
 
@@ -67,11 +68,17 @@ struct BuildCtx {
     remaining: usize,
 }
 
-fn body_content_hash(content_type: Option<&str>, body: &[u8]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    content_type.hash(&mut hasher);
-    body.hash(&mut hasher);
-    hasher.finish()
+#[derive(Clone, Copy)]
+struct TreeState {
+    langs: Signal<Option<Lang>>,
+    json: Signal<Option<JsonBody>>,
+    search: Signal<String>,
+    user_expanded: Signal<Vec<SharedString>>,
+    search_expanded: Signal<Option<(String, Vec<SharedString>)>>,
+    selected_node: Signal<Option<SharedString>>,
+    tree_view: Memo<TreeViewArc>,
+    is_empty: Memo<bool>,
+    effective_expanded: Memo<Vec<SharedString>>,
 }
 
 pub(crate) fn update_json_body_signal(
@@ -87,7 +94,10 @@ pub(crate) fn update_json_body_signal(
         }
         return;
     }
-    let body_hash = body_content_hash(content_type, body);
+    let mut hasher = DefaultHasher::new();
+    content_type.hash(&mut hasher);
+    body.hash(&mut hasher);
+    let body_hash = hasher.finish();
     let unchanged = sig.with_untracked(|prev| {
         prev.as_ref()
             .is_some_and(|p| p.flow_id == flow_id && p.body_hash == body_hash)
@@ -95,37 +105,32 @@ pub(crate) fn update_json_body_signal(
     if unchanged {
         return;
     }
-    let next = present::parse_json_body(content_type, body).map(|value| JsonBody {
-        flow_id,
-        body_hash,
-        value: Arc::new(value),
-    });
-    sig.set(next);
+    sig.set(
+        present::parse_json_body(content_type, body).map(|value| JsonBody {
+            flow_id,
+            body_hash,
+            value: Arc::new(value),
+        }),
+    );
 }
 
 fn escape_json_pointer(token: &str) -> String {
-    let mut out = String::with_capacity(token.len());
-    for ch in token.chars() {
-        match ch {
-            '~' => out.push_str("~0"),
-            '/' => out.push_str("~1"),
-            _ => out.push(ch),
-        }
+    if !token.contains(['~', '/']) {
+        return token.to_string();
     }
-    out
+    token.replace('~', "~0").replace('/', "~1")
 }
 
 pub(crate) fn copy_json_node_value(root: &serde_json::Value, id: &str) -> Option<String> {
     if id.starts_with(TRUNCATED_PREFIX) {
         return None;
     }
-    let ptr = id.strip_prefix(JSON_ROOT_ID)?;
-    let target = root.pointer(ptr)?;
+    let target = root.pointer(id.strip_prefix(JSON_ROOT_ID)?)?;
     match target {
         serde_json::Value::String(s) => Some(s.clone()),
-        serde_json::Value::Number(n) => Some(n.to_string()),
-        serde_json::Value::Bool(b) => Some(b.to_string()),
-        serde_json::Value::Null => Some(String::from("null")),
+        serde_json::Value::Number(_) | serde_json::Value::Bool(_) | serde_json::Value::Null => {
+            Some(target.to_string())
+        }
         serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
             serde_json::to_string_pretty(target).ok()
         }
@@ -133,12 +138,12 @@ pub(crate) fn copy_json_node_value(root: &serde_json::Value, id: &str) -> Option
 }
 
 fn format_string_preview(s: &str) -> String {
+    use std::fmt::Write as _;
     let mut out = String::with_capacity(s.len().min(MAX_PREVIEW_CHARS) + 4);
     out.push('"');
-    let mut truncated = false;
     for (count, ch) in s.chars().enumerate() {
         if count >= MAX_PREVIEW_CHARS {
-            truncated = true;
+            out.push('…');
             break;
         }
         match ch {
@@ -148,14 +153,10 @@ fn format_string_preview(s: &str) -> String {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             c if (c as u32) < 0x20 => {
-                use std::fmt::Write as _;
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
             c => out.push(c),
         }
-    }
-    if truncated {
-        out.push('…');
     }
     out.push('"');
     out
@@ -163,121 +164,186 @@ fn format_string_preview(s: &str) -> String {
 
 fn scalar_kind_and_preview(val: &serde_json::Value) -> (JsonNodeKind, SharedString) {
     match val {
-        serde_json::Value::String(s) => (
-            JsonNodeKind::Str,
-            SharedString::from(format_string_preview(s)),
-        ),
-        serde_json::Value::Number(n) => (JsonNodeKind::Num, SharedString::from(n.to_string())),
+        serde_json::Value::String(s) => (JsonNodeKind::Str, format_string_preview(s).into()),
+        serde_json::Value::Number(n) => (JsonNodeKind::Num, n.to_string().into()),
         serde_json::Value::Bool(b) => (
             JsonNodeKind::Literal,
-            SharedString::from(if *b { "true" } else { "false" }),
+            if *b { "true" } else { "false" }.into(),
         ),
-        serde_json::Value::Null => (JsonNodeKind::Literal, SharedString::from("null")),
-        serde_json::Value::Object(_) => (JsonNodeKind::EmptyObject, SharedString::from("{}")),
-        serde_json::Value::Array(_) => (JsonNodeKind::EmptyArray, SharedString::from("[]")),
+        serde_json::Value::Null => (JsonNodeKind::Literal, "null".into()),
+        serde_json::Value::Object(_) => (JsonNodeKind::EmptyObject, "{}".into()),
+        serde_json::Value::Array(_) => (JsonNodeKind::EmptyArray, "[]".into()),
     }
 }
 
-fn make_truncated_item(parent_id: &str, ctx: &mut BuildCtx) -> TreeItem {
-    let id = SharedString::from(format!("{TRUNCATED_PREFIX}{parent_id}"));
-    ctx.meta.insert(
-        id.clone(),
-        JsonNodeMeta {
-            key: SharedString::default(),
-            is_index: false,
-            kind: JsonNodeKind::Truncated,
-            preview: SharedString::default(),
-        },
-    );
-    TreeItem::new(id, "…").disabled(true)
+fn container_kind(val: &serde_json::Value) -> Option<(JsonNodeKind, usize)> {
+    match val {
+        serde_json::Value::Object(m) if !m.is_empty() => {
+            Some((JsonNodeKind::Object(m.len()), m.len()))
+        }
+        serde_json::Value::Array(a) if !a.is_empty() => {
+            Some((JsonNodeKind::Array(a.len()), a.len()))
+        }
+        _ => None,
+    }
 }
 
-fn build_unfiltered_children(
+fn for_each_child(
     parent_id: &str,
     val: &serde_json::Value,
-    ctx: &mut BuildCtx,
-) -> Vec<TreeItem> {
-    let mut children = Vec::new();
+    mut visit: impl FnMut(String, String, bool, &serde_json::Value) -> bool,
+) {
     match val {
         serde_json::Value::Object(map) => {
-            children.reserve(map.len().min(64));
             for (k, child) in map {
-                if ctx.remaining == 0 {
-                    children.push(make_truncated_item(parent_id, ctx));
+                if !visit(
+                    format!("{parent_id}/{}", escape_json_pointer(k)),
+                    k.clone(),
+                    false,
+                    child,
+                ) {
                     break;
-                }
-                let child_id = format!("{parent_id}/{}", escape_json_pointer(k));
-                if let Some(item) = build_unfiltered_node(child_id, k.clone(), false, child, ctx) {
-                    children.push(item);
                 }
             }
         }
         serde_json::Value::Array(arr) => {
-            children.reserve(arr.len().min(64));
             for (idx, child) in arr.iter().enumerate() {
-                if ctx.remaining == 0 {
-                    children.push(make_truncated_item(parent_id, ctx));
+                if !visit(
+                    format!("{parent_id}/{idx}"),
+                    format!("[{idx}]"),
+                    true,
+                    child,
+                ) {
                     break;
-                }
-                let child_id = format!("{parent_id}/{idx}");
-                if let Some(item) =
-                    build_unfiltered_node(child_id, format!("[{idx}]"), true, child, ctx)
-                {
-                    children.push(item);
                 }
             }
         }
         _ => {}
     }
-    children
 }
 
-fn build_unfiltered_node(
-    id: String,
-    key: String,
-    is_index: bool,
-    val: &serde_json::Value,
-    ctx: &mut BuildCtx,
-) -> Option<TreeItem> {
-    if ctx.remaining == 0 {
-        return None;
-    }
-    ctx.remaining -= 1;
-    let id_shared = SharedString::from(id.clone());
-    let key_shared = SharedString::from(key.clone());
-    let (kind, len) = match val {
-        serde_json::Value::Object(map) if !map.is_empty() => {
-            (JsonNodeKind::Object(map.len()), Some(map.len()))
-        }
-        serde_json::Value::Array(arr) if !arr.is_empty() => {
-            (JsonNodeKind::Array(arr.len()), Some(arr.len()))
-        }
-        _ => {
-            let (kind, preview) = scalar_kind_and_preview(val);
-            ctx.meta.insert(
-                id_shared.clone(),
-                JsonNodeMeta {
-                    key: key_shared,
-                    is_index,
-                    kind,
-                    preview: preview.clone(),
-                },
-            );
-            return Some(TreeItem::new(id_shared, format!("{key}: {preview}")));
-        }
-    };
-    let children = build_unfiltered_children(&id, val, ctx);
-    ctx.meta.insert(
-        id_shared.clone(),
-        JsonNodeMeta {
-            key: key_shared,
+impl BuildCtx {
+    fn record(
+        &mut self,
+        id: &str,
+        key: &str,
+        is_index: bool,
+        kind: JsonNodeKind,
+        preview: SharedString,
+    ) -> SharedString {
+        let id_s = SharedString::from(id.to_owned());
+        let meta = JsonNodeMeta {
+            key: SharedString::from(key.to_owned()),
             is_index,
             kind,
-            preview: SharedString::default(),
-        },
-    );
-    let len = len.unwrap_or(0);
-    Some(TreeItem::new(id_shared, format!("{key} ({len})")).children(children))
+            preview,
+        };
+        self.meta.insert(id_s.clone(), meta);
+        id_s
+    }
+
+    fn truncated_item(&mut self, parent_id: &str) -> TreeItem {
+        let id = self.record(
+            &format!("{TRUNCATED_PREFIX}{parent_id}"),
+            "",
+            false,
+            JsonNodeKind::Truncated,
+            Default::default(),
+        );
+        TreeItem::new(id, "…").disabled(true)
+    }
+
+    fn finish_leaf(
+        &mut self,
+        id: &str,
+        key: &str,
+        is_index: bool,
+        val: &serde_json::Value,
+    ) -> TreeItem {
+        self.remaining -= 1;
+        let (kind, preview) = scalar_kind_and_preview(val);
+        let id_s = self.record(id, key, is_index, kind, preview.clone());
+        TreeItem::new(id_s, format!("{key}: {preview}"))
+    }
+
+    fn unfiltered_children(&mut self, parent_id: &str, val: &serde_json::Value) -> Vec<TreeItem> {
+        let mut children = Vec::new();
+        for_each_child(parent_id, val, |child_id, key, is_index, child| {
+            if self.remaining == 0 {
+                children.push(self.truncated_item(parent_id));
+                return false;
+            }
+            if let Some(item) = self.build_node(child_id, key, is_index, child, "") {
+                children.push(item);
+            }
+            true
+        });
+        children
+    }
+
+    fn filtered_children(
+        &mut self,
+        parent_id: &str,
+        val: &serde_json::Value,
+        q_lower: &str,
+    ) -> Vec<TreeItem> {
+        let mut children = Vec::new();
+        let mut truncated = false;
+        for_each_child(parent_id, val, |child_id, key, is_index, child| {
+            if let Some(item) = self.build_node(child_id, key.clone(), is_index, child, q_lower) {
+                children.push(item);
+            } else if self.remaining == 0
+                && !truncated
+                && walk_matches(&key, child, q_lower, &mut 0, true)
+            {
+                truncated = true;
+            }
+            true
+        });
+        if truncated {
+            children.push(self.truncated_item(parent_id));
+        }
+        children
+    }
+
+    fn build_node(
+        &mut self,
+        id: String,
+        key: String,
+        is_index: bool,
+        val: &serde_json::Value,
+        q_lower: &str,
+    ) -> Option<TreeItem> {
+        let filtering = !q_lower.is_empty();
+        let self_matches = !filtering || node_self_matches(&key, val, q_lower);
+        let Some((kind, len)) = container_kind(val) else {
+            return (self_matches && self.remaining > 0)
+                .then(|| self.finish_leaf(&id, &key, is_index, val));
+        };
+        let mut children = if filtering {
+            self.filtered_children(&id, val, q_lower)
+        } else {
+            if self.remaining == 0 {
+                return None;
+            }
+            self.remaining -= 1;
+            self.unfiltered_children(&id, val)
+        };
+        if filtering {
+            let has_desc = !children.is_empty();
+            if (!has_desc && !self_matches) || self.remaining == 0 {
+                return None;
+            }
+            self.remaining -= 1;
+            if has_desc {
+                self.auto_expand_ids.push(SharedString::from(id.clone()));
+            } else {
+                children = self.unfiltered_children(&id, val);
+            }
+        }
+        let id_s = self.record(&id, &key, is_index, kind, Default::default());
+        Some(TreeItem::new(id_s, format!("{key} ({len})")).children(children))
+    }
 }
 
 fn node_self_matches(key: &str, val: &serde_json::Value, q_lower: &str) -> bool {
@@ -295,123 +361,38 @@ fn node_self_matches(key: &str, val: &serde_json::Value, q_lower: &str) -> bool 
     }
 }
 
-fn child_has_match(key: &str, val: &serde_json::Value, q_lower: &str) -> bool {
-    if node_self_matches(key, val, q_lower) {
-        return true;
-    }
-    match val {
-        serde_json::Value::Object(map) => map.iter().any(|(k, v)| child_has_match(k, v, q_lower)),
-        serde_json::Value::Array(arr) => arr
-            .iter()
-            .enumerate()
-            .any(|(i, v)| child_has_match(&format!("[{i}]"), v, q_lower)),
-        _ => false,
-    }
-}
-
-fn build_filtered_container(
-    id: &str,
+fn walk_matches(
+    key: &str,
     val: &serde_json::Value,
     q_lower: &str,
-    ctx: &mut BuildCtx,
-) -> Vec<TreeItem> {
-    let mut children = Vec::new();
-    let mut child_truncated = false;
-    let mut push_child =
-        |child_id: String, child_key: String, is_index: bool, child: &serde_json::Value| {
-            if let Some(item) =
-                build_filtered_node(child_id, child_key.clone(), is_index, child, q_lower, ctx)
-            {
-                children.push(item);
-            } else if ctx.remaining == 0
-                && !child_truncated
-                && child_has_match(&child_key, child, q_lower)
-            {
-                child_truncated = true;
-            }
-        };
+    hits: &mut usize,
+    stop_first: bool,
+) -> bool {
+    if node_self_matches(key, val, q_lower) {
+        *hits += 1;
+        if stop_first {
+            return true;
+        }
+    }
     match val {
         serde_json::Value::Object(map) => {
             for (k, child) in map {
-                push_child(
-                    format!("{id}/{}", escape_json_pointer(k)),
-                    k.clone(),
-                    false,
-                    child,
-                );
+                if walk_matches(k, child, q_lower, hits, stop_first) && stop_first {
+                    return true;
+                }
             }
         }
         serde_json::Value::Array(arr) => {
             for (idx, child) in arr.iter().enumerate() {
-                push_child(format!("{id}/{idx}"), format!("[{idx}]"), true, child);
+                if walk_matches(&format!("[{idx}]"), child, q_lower, hits, stop_first) && stop_first
+                {
+                    return true;
+                }
             }
         }
         _ => {}
     }
-    if child_truncated {
-        children.push(make_truncated_item(id, ctx));
-    }
-    children
-}
-
-fn build_filtered_node(
-    id: String,
-    key: String,
-    is_index: bool,
-    val: &serde_json::Value,
-    q_lower: &str,
-    ctx: &mut BuildCtx,
-) -> Option<TreeItem> {
-    let self_matches = node_self_matches(&key, val, q_lower);
-    let (total_len, kind) = match val {
-        serde_json::Value::Object(map) if !map.is_empty() => {
-            (map.len(), JsonNodeKind::Object(map.len()))
-        }
-        serde_json::Value::Array(arr) if !arr.is_empty() => {
-            (arr.len(), JsonNodeKind::Array(arr.len()))
-        }
-        _ => {
-            if !self_matches || ctx.remaining == 0 {
-                return None;
-            }
-            ctx.remaining -= 1;
-            let (kind, preview) = scalar_kind_and_preview(val);
-            let id_shared = SharedString::from(id);
-            ctx.meta.insert(
-                id_shared.clone(),
-                JsonNodeMeta {
-                    key: SharedString::from(key.clone()),
-                    is_index,
-                    kind,
-                    preview: preview.clone(),
-                },
-            );
-            return Some(TreeItem::new(id_shared, format!("{key}: {preview}")));
-        }
-    };
-
-    let mut children = build_filtered_container(&id, val, q_lower, ctx);
-    let has_matching_descendant = !children.is_empty();
-    if (!has_matching_descendant && !self_matches) || ctx.remaining == 0 {
-        return None;
-    }
-    ctx.remaining -= 1;
-    let id_shared = SharedString::from(id.clone());
-    if has_matching_descendant {
-        ctx.auto_expand_ids.push(id_shared.clone());
-    } else {
-        children = build_unfiltered_children(&id, val, ctx);
-    }
-    ctx.meta.insert(
-        id_shared.clone(),
-        JsonNodeMeta {
-            key: SharedString::from(key.clone()),
-            is_index,
-            kind,
-            preview: SharedString::default(),
-        },
-    );
-    Some(TreeItem::new(id_shared, format!("{key} ({total_len})")).children(children))
+    false
 }
 
 pub(crate) fn build_json_tree_with_limit(
@@ -425,28 +406,11 @@ pub(crate) fn build_json_tree_with_limit(
         remaining: limit.max(1),
     };
     let q_lower = query.trim().to_lowercase();
-    let item = if q_lower.is_empty() {
-        let root_item = build_unfiltered_node(
-            JSON_ROOT_ID.to_string(),
-            JSON_ROOT_ID.to_string(),
-            false,
-            value,
-            &mut ctx,
-        );
-        if root_item.as_ref().is_some_and(|it| !it.children.is_empty()) {
-            ctx.auto_expand_ids.push(SharedString::from(JSON_ROOT_ID));
-        }
-        root_item
-    } else {
-        build_filtered_node(
-            JSON_ROOT_ID.to_string(),
-            JSON_ROOT_ID.to_string(),
-            false,
-            value,
-            &q_lower,
-            &mut ctx,
-        )
-    };
+    let root = JSON_ROOT_ID.to_string();
+    let item = ctx.build_node(root.clone(), root, false, value, &q_lower);
+    if q_lower.is_empty() && item.as_ref().is_some_and(|it| !it.children.is_empty()) {
+        ctx.auto_expand_ids.push(SharedString::from(JSON_ROOT_ID));
+    }
     JsonTreeView {
         items: item.into_iter().collect(),
         meta: ctx.meta,
@@ -458,33 +422,13 @@ pub(crate) fn build_json_tree_view(value: &serde_json::Value, query: &str) -> Js
     build_json_tree_with_limit(value, query, MAX_JSON_TREE_NODES)
 }
 
-fn count_matches_in_value(key: &str, val: &serde_json::Value, q_lower: &str, hits: &mut usize) {
-    if node_self_matches(key, val, q_lower) {
-        *hits += 1;
-    }
-    match val {
-        serde_json::Value::Object(map) => {
-            for (k, child) in map {
-                count_matches_in_value(k, child, q_lower, hits);
-            }
-        }
-        serde_json::Value::Array(arr) => {
-            for (idx, child) in arr.iter().enumerate() {
-                let k = format!("[{idx}]");
-                count_matches_in_value(&k, child, q_lower, hits);
-            }
-        }
-        _ => {}
-    }
-}
-
 pub(crate) fn json_tree_search_hits(jb: &JsonBody, query: &str) -> usize {
     let q_lower = query.trim().to_lowercase();
     if q_lower.is_empty() {
         return 0;
     }
     let mut hits = 0usize;
-    count_matches_in_value(JSON_ROOT_ID, &jb.value, &q_lower, &mut hits);
+    walk_matches(JSON_ROOT_ID, &jb.value, &q_lower, &mut hits, false);
     hits
 }
 
@@ -506,8 +450,7 @@ pub(crate) fn visible_tree_row_count(items: &[TreeItem], expanded: &[SharedStrin
 }
 
 pub(crate) fn tree_box_height(visible_rows: usize) -> f32 {
-    let shown = visible_rows.clamp(1, MAX_TREE_ROWS) as f32;
-    shown * TREE_ROW_H + TREE_CHROME
+    visible_rows.clamp(1, MAX_TREE_ROWS) as f32 * TREE_ROW_H + TREE_CHROME
 }
 
 fn folder_summary(kind: JsonNodeKind, lang: Lang) -> String {
@@ -531,6 +474,65 @@ fn value_color(kind: JsonNodeKind) -> AdaptiveColor {
     }
 }
 
+fn node_row_bg(selected: bool, hovered: bool) -> AdaptiveColor {
+    match (selected, hovered) {
+        (true, true) => accent_blue_soft_hover(),
+        (true, false) => accent_blue_soft(),
+        (false, true) => bg_control_hover(),
+        (false, false) => bg_code(),
+    }
+}
+
+fn mono_scaled(label: impl IntoReactive<SharedString>, size: f32) -> Text {
+    mono(label).text_size(move || scaled_px(size))
+}
+
+fn key_label(key: SharedString, is_index: bool) -> Text {
+    mono_scaled(key, TEXT_SM)
+        .flex_shrink_0()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ui_pick(is_index, fg_muted(), fg_primary()))
+}
+
+fn render_leaf_row(row: View, meta: JsonNodeMeta, kind: JsonNodeKind) -> View {
+    let show_tip = matches!(kind, JsonNodeKind::Str)
+        && (meta.preview.chars().count() > 48 || meta.preview.ends_with("…\""));
+    let tip_preview = meta.preview.clone();
+    let val_txt = mono_scaled(meta.preview, TEXT_SM)
+        .flex_1()
+        .min_w(px(0.0))
+        .number_of_lines(1)
+        .text_overflow(EllipsizeMode::Tail)
+        .text_color(value_color(kind));
+    let leaf = row
+        .child(key_label(meta.key, meta.is_index))
+        .child(
+            mono_scaled(" : ", TEXT_SM)
+                .flex_shrink_0()
+                .text_color(fg_muted()),
+        )
+        .child(val_txt);
+    if !show_tip {
+        return leaf;
+    }
+    leaf.tooltip(
+        tooltip().child(ui_tooltip_surface(
+            ui_col()
+                .max_w(px(420.0))
+                .gap_1()
+                .child(
+                    mono(tip_preview)
+                        .text_size(px(TEXT_XS))
+                        .text_color(fg_primary()),
+                )
+                .child(ui_muted_xs(tr(
+                    "双击或按 Enter 复制完整值",
+                    "Double-click or press Enter to copy full value",
+                ))),
+        )),
+    )
+}
+
 fn render_node_row(
     depth: u32,
     folder: bool,
@@ -538,146 +540,58 @@ fn render_node_row(
     langs: Signal<Option<Lang>>,
     is_selected: Memo<bool>,
 ) -> impl IntoElement {
-    let key_color = if meta.is_index {
-        fg_muted()
-    } else {
-        fg_primary()
-    };
-    let mut row = view()
+    let mut slot = view().w(px(16.0)).h(px(16.0)).flex_shrink_0();
+    if folder {
+        slot = slot
+            .items_center()
+            .justify_center()
+            .app_class("transition-transform group-aria-expanded:rotate-90")
+            .duration(move || motion_ms(MOTION_INSTANT_MS))
+            .ease_bezier(0.22, 1.0, 0.36, 1.0)
+            .child(glyph_px(11.0, || Glyph::ChevronRight, || color(fg_muted())));
+    }
+    let row = ui_row()
         .w_full()
         .h_full()
         .min_w(px(0.0))
-        .flex_row()
-        .items_center()
         .pl(px(10.0 + depth as f32 * 16.0))
         .pr_3()
-        .bg(move || {
-            if is_selected.get() {
-                accent_blue_soft()
-            } else {
-                bg_code()
-            }
-        })
-        .hover(move |h| {
-            h.bg(move || {
-                if is_selected.get() {
-                    accent_blue_soft_hover()
-                } else {
-                    bg_control_hover()
-                }
-            })
-        })
+        .bg(move || node_row_bg(is_selected.get(), false))
+        .hover(move |h| h.bg(move || node_row_bg(is_selected.get(), true)))
         .transition_colors()
         .duration(move || motion_ms(MOTION_INSTANT_MS))
         .ease_out()
-        .group_focus_visible(|fv| fv.border_l(px(2.0)).border_l_color(accent_blue()));
-
-    if folder {
-        row = row.child(
-            view()
-                .w(px(16.0))
-                .h(px(16.0))
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .app_class("transition-transform group-aria-expanded:rotate-90")
-                .duration(move || motion_ms(MOTION_INSTANT_MS))
-                .ease_bezier(0.22, 1.0, 0.36, 1.0)
-                .child(glyph_px(11.0, || Glyph::ChevronRight, || color(fg_muted()))),
-        );
-    } else {
-        row = row.child(view().w(px(16.0)).h(px(16.0)).flex_shrink_0());
-    }
+        .group_focus_visible(|fv| fv.border_l(px(2.0)).border_l_color(accent_blue()))
+        .child(slot);
 
     match meta.kind {
         JsonNodeKind::Truncated => row.child(
-            mono(tr("… 节点过多，已省略剩余项", "… Remaining nodes omitted"))
-                .text_size(move || scaled_px(TEXT_XS))
-                .text_color(fg_muted()),
+            mono_scaled(
+                tr("… 节点过多，已省略剩余项", "… Remaining nodes omitted"),
+                TEXT_XS,
+            )
+            .text_color(fg_muted()),
         ),
         JsonNodeKind::Object(_) | JsonNodeKind::Array(_) => row
             .gap_1p5()
+            .child(key_label(meta.key, meta.is_index))
             .child(
-                mono(meta.key)
-                    .flex_shrink_0()
-                    .text_size(move || scaled_px(TEXT_SM))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(key_color),
-            )
-            .child(
-                mono(move || folder_summary(meta.kind, ui_lang(langs)))
+                mono_scaled(move || folder_summary(meta.kind, ui_lang(langs)), TEXT_XS)
                     .number_of_lines(1)
                     .text_overflow(EllipsizeMode::Tail)
-                    .text_size(move || scaled_px(TEXT_XS))
                     .text_color(fg_muted()),
             ),
-        kind => {
-            let show_tip = matches!(kind, JsonNodeKind::Str)
-                && (meta.preview.chars().count() > 48 || meta.preview.ends_with("…\""));
-            let tip_preview = meta.preview.clone();
-            let row = row
-                .child(
-                    mono(meta.key)
-                        .flex_shrink_0()
-                        .text_size(move || scaled_px(TEXT_SM))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(key_color),
-                )
-                .child(
-                    mono(" : ")
-                        .flex_shrink_0()
-                        .text_size(move || scaled_px(TEXT_SM))
-                        .text_color(fg_muted()),
-                )
-                .child(
-                    mono(meta.preview)
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .number_of_lines(1)
-                        .text_overflow(EllipsizeMode::Tail)
-                        .text_size(move || scaled_px(TEXT_SM))
-                        .text_color(value_color(kind)),
-                );
-            if show_tip {
-                row.tooltip(
-                    tooltip().child(ui_tooltip_surface(
-                        view()
-                            .max_w(px(420.0))
-                            .gap_1()
-                            .flex_col()
-                            .child(
-                                mono(tip_preview)
-                                    .text_size(px(TEXT_XS))
-                                    .text_color(fg_primary()),
-                            )
-                            .child(
-                                text(move || -> SharedString {
-                                    t(
-                                        ui_lang(langs),
-                                        "双击或按 Enter 复制完整值",
-                                        "Double-click or press Enter to copy full value",
-                                    )
-                                    .into()
-                                })
-                                .text_size(px(TEXT_XS))
-                                .text_color(fg_muted()),
-                            ),
-                    )),
-                )
-            } else {
-                row
-            }
-        }
+        kind => render_leaf_row(row, meta, kind),
     }
 }
 
-fn build_tree_memos(
-    json: Signal<Option<JsonBody>>,
-    search: Signal<String>,
-    user_expanded: Signal<Vec<SharedString>>,
-    search_expanded: Signal<Option<(String, Vec<SharedString>)>>,
-    selected_node: Signal<Option<SharedString>>,
-) -> (Memo<TreeViewArc>, Memo<bool>, Memo<Vec<SharedString>>) {
+fn build_tree_state(json: Signal<Option<JsonBody>>, search: Signal<String>) -> TreeState {
+    let (langs, user_expanded, search_expanded, selected_node) = (
+        ui_langs(),
+        signal(vec![SharedString::from(JSON_ROOT_ID)]),
+        signal(None::<(String, Vec<SharedString>)>),
+        signal(None::<SharedString>),
+    );
     let last_flow_id = stored(None::<u64>);
     effect(move || {
         let now_flow = json.with(|jb| jb.as_ref().map(|b| b.flow_id));
@@ -690,63 +604,139 @@ fn build_tree_memos(
             }
         });
     });
-
     let tree_view = computed(move || {
         let q = search.get();
-        let built = json.with(|jb| match jb.as_ref() {
+        TreeViewArc(Arc::new(json.with(|jb| match jb.as_ref() {
             Some(body) => build_json_tree_view(&body.value, &q),
             None => JsonTreeView {
                 items: Vec::new(),
                 meta: HashMap::new(),
                 auto_expand_ids: Vec::new(),
             },
-        });
-        TreeViewArc(Arc::new(built))
+        })))
     });
-
     let is_empty = computed(move || tree_view.with(|v| v.0.items.is_empty()));
-
     let effective_expanded = computed(move || {
         let q = search.get();
         let trimmed = q.trim();
         if trimmed.is_empty() {
-            user_expanded.get()
-        } else if let Some(saved) = search_expanded.with(|s| {
-            s.as_ref()
-                .filter(|(sq, _)| sq == trimmed)
-                .map(|(_, ids)| ids.clone())
-        }) {
-            saved
-        } else {
-            tree_view.with(|v| v.0.auto_expand_ids.clone())
+            return user_expanded.get();
         }
+        search_expanded
+            .with(|s| {
+                s.as_ref()
+                    .filter(|(sq, _)| sq == trimmed)
+                    .map(|(_, ids)| ids.clone())
+            })
+            .unwrap_or_else(|| tree_view.with(|v| v.0.auto_expand_ids.clone()))
     });
-
-    (tree_view, is_empty, effective_expanded)
-}
-
-fn empty_tree_placeholder() -> impl IntoElement {
-    view().size_full().items_center().justify_center().child(
-        text(tr("无匹配节点", "No matching nodes"))
-            .text_size(px(TEXT_SM))
-            .text_color(fg_muted()),
-    )
-}
-
-const TREE_BAR_H: f32 = 26.0;
-
-fn tree_container_height(
-    is_empty: Memo<bool>,
-    tree_view: Memo<TreeViewArc>,
-    effective_expanded: Memo<Vec<SharedString>>,
-) -> Points {
-    if is_empty.get() {
-        px(body_box_height(2))
-    } else {
-        let rows = tree_view
-            .with(|v| effective_expanded.with(|exp| visible_tree_row_count(&v.0.items, exp)));
-        px(tree_box_height(rows) + TREE_BAR_H)
+    TreeState {
+        langs,
+        json,
+        search,
+        user_expanded,
+        search_expanded,
+        selected_node,
+        tree_view,
+        is_empty,
+        effective_expanded,
     }
+}
+
+fn copy_json_id(json: Signal<Option<JsonBody>>, id: &str, on_copy: &(impl Fn(String) + 'static)) {
+    if let Some(payload) =
+        json.with_untracked(|jb| jb.as_ref().and_then(|b| copy_json_node_value(&b.value, id)))
+    {
+        on_copy(payload);
+    }
+}
+
+fn tree_header_bar(st: TreeState, on_copy: impl Fn(String) + Clone + 'static) -> View {
+    let hint = ui_muted_xs(tr(
+        "双击或按 Enter 复制节点值",
+        "Double-click or press Enter to copy value",
+    ))
+    .number_of_lines(1)
+    .text_overflow(EllipsizeMode::Tail);
+    let copy_btn = ui_button(ButtonVariant::Ghost, ControlSize::Xs)
+        .accessibility_label(tr_opt("复制选中值", "Copy value"))
+        .disabled(move || st.selected_node.with(Option::is_none))
+        .on_press(move || {
+            if let Some(id) = st.selected_node.get_untracked() {
+                copy_json_id(st.json, id.as_ref(), &on_copy);
+            }
+        })
+        .child(
+            ui_xs(tr("复制值", "Copy value"))
+                .number_of_lines(1)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    ui_pick(
+                        st.selected_node.with(Option::is_some),
+                        accent_blue_text(),
+                        fg_muted(),
+                    )
+                }),
+        );
+    ui_row_between()
+        .h(px(TREE_BAR_H))
+        .px_2p5()
+        .border_b_1()
+        .border_b_color(border_subtle())
+        .child(hint)
+        .child(copy_btn)
+}
+
+fn render_tree_panel_body(st: TreeState, on_copy: impl Fn(String) + Clone + 'static) -> View {
+    let on_copy_btn = on_copy.clone();
+    let body = guard_culled_pointer_events(view())
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
+        .child(
+            tree()
+                .size_full()
+                .accessibility_label("JSON Tree")
+                .items(move || st.tree_view.with(|v| v.0.items.clone()))
+                .expanded(move || Some(st.effective_expanded.get()))
+                .selected(move || st.selected_node.get())
+                .on_expanded_change(move |ids: &Vec<SharedString>| {
+                    let q = st.search.get_untracked();
+                    let trimmed = q.trim();
+                    if trimmed.is_empty() {
+                        st.user_expanded.set(ids.clone());
+                    } else {
+                        st.search_expanded
+                            .set(Some((trimmed.to_string(), ids.clone())));
+                    }
+                })
+                .on_selected_change(move |id: &SharedString| st.selected_node.set(Some(id.clone())))
+                .on_action(move |id: &SharedString| copy_json_id(st.json, id.as_ref(), &on_copy))
+                .list_style(|s| s.py_1p5())
+                .item_class("group")
+                .item_style(|s| s.w_full().h(px(TREE_ROW_H)).flex_row().items_center())
+                .render_item(move |entry: &TreeEntry| {
+                    let (node_id, sel_id, depth, folder) = (
+                        entry.id.clone(),
+                        entry.id.clone(),
+                        entry.depth,
+                        entry.folder,
+                    );
+                    let is_selected =
+                        computed(move || st.selected_node.with(|s| s.as_ref() == Some(&sel_id)));
+                    let node_meta =
+                        computed(move || st.tree_view.with(|v| v.0.meta.get(&node_id).cloned()));
+                    dynamic(move || {
+                        node_meta
+                            .get()
+                            .map(|meta| render_node_row(depth, folder, meta, st.langs, is_selected))
+                    })
+                }),
+        );
+    ui_col()
+        .size_full()
+        .child(tree_header_bar(st, on_copy_btn))
+        .child(body)
 }
 
 pub(crate) fn json_tree_body(
@@ -767,143 +757,36 @@ pub(crate) fn json_tree_panel(
     search: Signal<String>,
     on_copy: impl Fn(String) + Clone + 'static,
 ) -> impl IntoElement {
-    let langs = ui_langs();
-    let user_expanded = signal(vec![SharedString::from(JSON_ROOT_ID)]);
-    let search_expanded = signal(None::<(String, Vec<SharedString>)>);
-    let selected_node = signal(None::<SharedString>);
-    let (tree_view, is_empty, effective_expanded) =
-        build_tree_memos(json, search, user_expanded, search_expanded, selected_node);
-
+    let st = build_tree_state(json, search);
     view()
         .w_full()
-        .h(move || tree_container_height(is_empty, tree_view, effective_expanded))
+        .h(move || {
+            if st.is_empty.get() {
+                px(body_box_height(2))
+            } else {
+                let rows = st.tree_view.with(|v| {
+                    st.effective_expanded
+                        .with(|exp| visible_tree_row_count(&v.0.items, exp))
+                });
+                px(tree_box_height(rows) + TREE_BAR_H)
+            }
+        })
         .bg(bg_code())
         .overflow_hidden()
         .child(dynamic(move || {
-            if is_empty.get() {
-                return empty_tree_placeholder().into_element();
-            }
-            let on_copy = on_copy.clone();
-            let on_copy_btn = on_copy.clone();
-            view()
-                .size_full()
-                .flex_col()
-                .child(
-                    view()
-                        .w_full()
-                        .h(px(TREE_BAR_H))
-                        .px_2p5()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .border_b_1()
-                        .border_b_color(border_subtle())
-                        .child(
-                            text(tr(
-                                "双击或按 Enter 复制节点值",
-                                "Double-click or press Enter to copy value",
-                            ))
-                            .number_of_lines(1)
-                            .text_overflow(EllipsizeMode::Tail)
-                            .text_size(px(TEXT_XS))
+            if st.is_empty.get() {
+                view()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        text(tr("无匹配节点", "No matching nodes"))
+                            .text_size(px(TEXT_SM))
                             .text_color(fg_muted()),
-                        )
-                        .child(
-                            ui_button(ButtonVariant::Ghost, ControlSize::Xs)
-                                .accessibility_label(move || {
-                                    Some(t(ui_lang(langs), "复制选中值", "Copy value").into())
-                                })
-                                .disabled(move || selected_node.with(Option::is_none))
-                                .on_press(move || {
-                                    let Some(id) = selected_node.get_untracked() else {
-                                        return;
-                                    };
-                                    let copied = json.with_untracked(|jb| {
-                                        jb.as_ref().and_then(|body| {
-                                            copy_json_node_value(&body.value, id.as_ref())
-                                        })
-                                    });
-                                    if let Some(payload) = copied {
-                                        on_copy_btn(payload);
-                                    }
-                                })
-                                .child(
-                                    text(move || -> SharedString {
-                                        t(ui_lang(langs), "复制值", "Copy value").into()
-                                    })
-                                    .number_of_lines(1)
-                                    .text_size(px(TEXT_XS))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(move || {
-                                        if selected_node.with(Option::is_some) {
-                                            accent_blue_text()
-                                        } else {
-                                            fg_muted()
-                                        }
-                                    }),
-                                ),
-                        ),
-                )
-                .child(
-                    guard_culled_pointer_events(view())
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .w_full()
-                        .child(
-                            tree()
-                                .size_full()
-                                .accessibility_label("JSON Tree")
-                                .items(move || tree_view.with(|v| v.0.items.clone()))
-                                .expanded(move || Some(effective_expanded.get()))
-                                .selected(move || selected_node.get())
-                                .on_expanded_change(move |ids: &Vec<SharedString>| {
-                                    let q = search.get_untracked();
-                                    let trimmed = q.trim();
-                                    if trimmed.is_empty() {
-                                        user_expanded.set(ids.clone());
-                                    } else {
-                                        search_expanded
-                                            .set(Some((trimmed.to_string(), ids.clone())));
-                                    }
-                                })
-                                .on_selected_change(move |id: &SharedString| {
-                                    selected_node.set(Some(id.clone()));
-                                })
-                                .on_action(move |id: &SharedString| {
-                                    let copied = json.with_untracked(|jb| {
-                                        jb.as_ref().and_then(|body| {
-                                            copy_json_node_value(&body.value, id.as_ref())
-                                        })
-                                    });
-                                    if let Some(payload) = copied {
-                                        on_copy(payload);
-                                    }
-                                })
-                                .list_style(|s| s.py_1p5())
-                                .item_class("group")
-                                .item_style(|s| {
-                                    s.w_full().h(px(TREE_ROW_H)).flex_row().items_center()
-                                })
-                                .render_item(move |entry: &TreeEntry| {
-                                    let node_id = entry.id.clone();
-                                    let sel_id = entry.id.clone();
-                                    let depth = entry.depth;
-                                    let folder = entry.folder;
-                                    let is_selected = computed(move || {
-                                        selected_node.with(|s| s.as_ref() == Some(&sel_id))
-                                    });
-                                    let node_meta = computed(move || {
-                                        tree_view.with(|v| v.0.meta.get(&node_id).cloned())
-                                    });
-                                    dynamic(move || {
-                                        node_meta.get().map(|meta| {
-                                            render_node_row(depth, folder, meta, langs, is_selected)
-                                        })
-                                    })
-                                }),
-                        ),
-                )
-                .into_element()
+                    )
+                    .into_element()
+            } else {
+                render_tree_panel_body(st, on_copy.clone()).into_element()
+            }
         }))
 }
