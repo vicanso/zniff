@@ -54,12 +54,18 @@ if command -v wasm-opt >/dev/null 2>&1; then
   if wasm-opt --help | grep -q -- '--enable-bulk-memory-opt'; then
     wflags="$wflags --enable-bulk-memory-opt"
   fi
-  for w in "$web_dir"/nsh.*.wasm; do
+  for w in "$web_dir"/*.wasm; do
     [ -f "$w" ] || continue
     old_base="$(basename "$w")"
     wasm-opt -Oz $wflags "$w" -o "${w}.opt"
     new_digest="$(digest10 "${w}.opt")"
-    new_base="nsh.${new_digest}.wasm"
+    stem="${old_base%.wasm}"
+    prefix="${stem%.*}"
+    if [ "$prefix" != "$stem" ]; then
+      new_base="${prefix}.${new_digest}.wasm"
+    else
+      new_base="${stem}.${new_digest}.wasm"
+    fi
     rm -f "$w" "${w}.gz" "${w}.br"
     mv "${w}.opt" "${web_dir}/${new_base}"
     compress_sidecars "${web_dir}/${new_base}"

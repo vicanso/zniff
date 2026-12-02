@@ -309,9 +309,18 @@ const QUICK_FILTER_SPECS: [QuickChipSpec; 4] = [
 
 pub(super) fn quick_filter_toggle_group(filter: Signal<String>, wrap: bool) -> impl IntoElement {
     let base = if wrap {
-        toggle_group().w_full().flex_row().flex_wrap().gap(px(3.0))
+        toggle_group()
+            .axis(Some(Axis::Horizontal))
+            .w_full()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(3.0))
     } else {
-        toggle_group().flex_row().items_center().gap_1()
+        toggle_group()
+            .axis(Some(Axis::Horizontal))
+            .flex_row()
+            .items_center()
+            .gap_1()
     };
     base.children(QUICK_FILTER_SPECS.into_iter().map(
         move |(zh, en, token, aliases, tip_zh, tip_en)| {

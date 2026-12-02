@@ -367,7 +367,6 @@ fn compose_locked_target(compose: Compose) -> impl IntoElement {
 fn compose_method_picker(compose: Compose, controls: Arc<Controls>) -> impl IntoElement {
     let method_open = signal(false);
     let trigger = ui_control_trigger(move || method_open.get())
-        .role(AccessibilityRole::Button)
         .w(px(26.0))
         .h(px(30.0))
         .px_0()
@@ -710,7 +709,6 @@ fn compose_recent_menu(compose: Compose, controls: Arc<Controls>) -> impl IntoEl
         move || recent_open.set(false),
     );
     let trigger = ui_control_trigger(move || recent_open.get())
-        .role(AccessibilityRole::Button)
         .h(px(CONTROL_H))
         .px_2()
         .gap_1()

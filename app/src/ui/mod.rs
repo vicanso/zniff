@@ -27,9 +27,9 @@ pub(crate) use nsh_base::{
     ResizeHandleEvent, ResizeHandleState, SelectEntry, SelectEvent, SelectGroup, SelectItem,
     SelectValue, SheetEvent, ToastManager, ToastMotion, ToastOptions, ToastStackState,
     ToastTransitionStatus, Tree, TreeEntry, TreeEvent, TreeItem, button, checkbox, collapsible,
-    data_table, dialog, diff_view, editor, input, link, menu, menu_item, popover, progress, radio,
-    radio_group, resize_handle, select, sheet, switch, tab, tabs, theme, toast, toast_stack,
-    toggle, toggle_group, tooltip, tree,
+    data_table, dialog, diff_view, editor, input, link, menu, menu_item, menu_separator, popover,
+    progress, radio, radio_group, resize_handle, select, sheet, switch, tab, tabs, theme, toast,
+    toast_stack, toggle, toggle_group, toolbar_separator, tooltip, tree,
 };
 #[allow(unused_imports)]
 pub(crate) use nsh_core::EllipsizeMode;
@@ -41,7 +41,7 @@ pub(crate) use nsh_core::platform::Lifecycle;
 pub(crate) use nsh_core::prelude::*;
 
 /// Writes `text` to the system clipboard, discarding `Answer<ClipboardWrite>`
-/// (the write still runs per `nsh-core` 0.7).
+/// (the write still runs per `nsh-core` 0.8).
 pub(crate) fn set_clipboard(text: impl Into<String>) {
     drop(nsh_core::prelude::set_clipboard(text));
 }

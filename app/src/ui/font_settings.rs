@@ -225,6 +225,7 @@ fn font_section_header(font: MonoFont, controls: Arc<Controls>) -> impl IntoElem
 fn preset_pills_row(font: MonoFont, controls: Arc<Controls>) -> impl IntoElement {
     config::FontPreset::ALL.into_iter().fold(
         radio_group()
+            .axis(Some(Axis::Horizontal))
             .w_full()
             .flex_row()
             .flex_wrap()

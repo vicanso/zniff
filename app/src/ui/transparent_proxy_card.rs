@@ -415,6 +415,7 @@ fn tp_scope_row(controls: Arc<Controls>, state: TpCardState) -> impl IntoElement
         )
         .child(
             radio_group()
+                .axis(Some(Axis::Horizontal))
                 .flex_row()
                 .items_center()
                 .gap_1()

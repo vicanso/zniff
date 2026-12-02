@@ -2596,6 +2596,9 @@ fn resize_handles_update_and_clamp_pane_dimensions() {
                 pressure: 0.5,
                 tilt_x: 0.0,
                 tilt_y: 0.0,
+                coalesced: Vec::new(),
+                eraser: false,
+                barrel: false,
             }],
             activated: None,
             modifiers: Default::default(),
@@ -3401,8 +3404,17 @@ async fn popover_trigger_tooltips_stay_suppressed_while_open_and_single_escape_c
 
     for lang in [Lang::Zh, Lang::En] {
         TEST_LANG.set(lang);
-        let (mut core, mut tree) =
-            mount_reduced::<PopoverEscapeHarness>(Size::new(px(960.0), px(640.0)));
+        // nsh 0.8.0 disables keyboard-focus tooltips on macOS/iOS; pin Os::Linux
+        // so keyboard-focus tooltip show/suppress semantics run deterministically on all hosts.
+        let (mut core, mut tree) = mount_env::<PopoverEscapeHarness>(
+            Size::new(px(960.0), px(640.0)),
+            Some(nsh_core::element::Environment {
+                os: nsh_core::platform::Os::Linux,
+                idiom: nsh_core::platform::Idiom::Desktop,
+                reduce_motion: true,
+                ..Default::default()
+            }),
+        );
         let cases = [
             (
                 t(lang, "过滤", "Filter"),
@@ -4354,7 +4366,7 @@ fn narrow_split_layout_keeps_status_column_visible_without_overriding_user_width
     let cols = flow_table_columns_for_layout(shown, &HashMap::new(), false, list_w_780);
     let width_of = |key: &str| {
         cols.iter()
-            .find(|c| c.key.as_ref() == key)
+            .find(|c| !c.hidden && c.key.as_ref() == key)
             .and_then(|c| c.width)
             .map(|p| p.0)
             .unwrap_or(0.0)
@@ -4371,7 +4383,7 @@ fn narrow_split_layout_keeps_status_column_visible_without_overriding_user_width
     let wide_cols = flow_table_columns_for_layout(shown, &HashMap::new(), false, 660.0);
     let wide_path = wide_cols
         .iter()
-        .find(|c| c.key.as_ref() == "path")
+        .find(|c| !c.hidden && c.key.as_ref() == "path")
         .and_then(|c| c.width)
         .map(|p| p.0);
     assert_eq!(wide_path, Some(300.0));
@@ -4382,7 +4394,7 @@ fn narrow_split_layout_keeps_status_column_visible_without_overriding_user_width
     let custom_cols = flow_table_columns_for_layout(shown, &custom, false, list_w_780);
     let custom_path = custom_cols
         .iter()
-        .find(|c| c.key.as_ref() == "path")
+        .find(|c| !c.hidden && c.key.as_ref() == "path")
         .and_then(|c| c.width)
         .map(|p| p.0);
     assert_eq!(custom_path, Some(320.0));
@@ -9053,6 +9065,9 @@ async fn detail_headers_and_body_selection_cross_platform_and_editor_blur() {
                     pressure: 0.5,
                     tilt_x: 0.0,
                     tilt_y: 0.0,
+                    coalesced: Vec::new(),
+                    eraser: false,
+                    barrel: false,
                 }],
                 activated: None,
                 modifiers: Default::default(),
@@ -9074,7 +9089,11 @@ async fn detail_headers_and_body_selection_cross_platform_and_editor_blur() {
         false
     }
 
-    for lang in [Lang::Zh, Lang::En] {
+    for (lang, os) in [
+        (Lang::Zh, nsh_core::platform::Os::MacOs),
+        (Lang::En, nsh_core::platform::Os::Windows),
+        (Lang::En, nsh_core::platform::Os::Linux),
+    ] {
         reset_test_config();
         TEST_LANG.set(lang);
         DETAIL_SEL_ST.with(|slot| {
@@ -9084,7 +9103,14 @@ async fn detail_headers_and_body_selection_cross_platform_and_editor_blur() {
             });
         });
 
-        let (mut core, mut tree) = mount::<DetailSelectionHarness>(Size::new(px(900.0), px(860.0)));
+        let size = Size::new(px(900.0), px(860.0));
+        let (mut core, mut tree) = mount_env::<DetailSelectionHarness>(
+            size,
+            Some(nsh_core::element::Environment {
+                os,
+                ..desktop_env(size)
+            }),
+        );
         tree.pump(&mut core);
 
         let text_id = |needle: &str| -> NodeId {
@@ -9162,11 +9188,7 @@ async fn detail_headers_and_body_selection_cross_platform_and_editor_blur() {
         core.component_event(req_editor_input, EventKind::Focus, &EventPayload::None);
         tree.pump(&mut core);
 
-        let mod_c = nsh_core::keymap::Keystroke::parse_with(
-            "mod+c",
-            cfg!(any(target_os = "macos", target_os = "ios")),
-        )
-        .unwrap();
+        let mod_c = nsh_core::keymap::Keystroke::parse("mod+c", os).unwrap();
         let copy_bound_while_focused = tree.keymap.as_ref().is_some_and(|km| {
             !matches!(
                 km.find_at(ROOT_ID, mod_c, false, false, false),
@@ -9228,6 +9250,220 @@ async fn detail_headers_and_body_selection_cross_platform_and_editor_blur() {
             tree.blur_commands.is_empty(),
             "Touching inside Request Body editor() must not self-blur: {:?}",
             tree.blur_commands
+        );
+    }
+}
+
+#[test]
+fn flow_table_toggles_column_visibility_via_hidden_prop_without_remounting() {
+    #[component]
+    fn FlowTableHiddenColsHarness() -> impl IntoElement {
+        provide_base_contexts(Lang::En);
+        let controls = make_controls("flow-table-hidden-cols");
+        let rows = signal(vec![Arc::new(RowLine {
+            id: 1,
+            method: "GET".into(),
+            status: Some(200),
+            time: "0".into(),
+            gap_nanos: 0,
+            clock: "12:00:00.000".into(),
+            elapsed: "10ms".into(),
+            elapsed_nanos: Some(10_000_000),
+            elapsed_slow: false,
+            host: "api.vicanso.dev".into(),
+            client_ip: "127.0.0.1".into(),
+            path: "/v1/ping".into(),
+            host_path: "api.vicanso.dev/v1/ping".into(),
+            url: "https://api.vicanso.dev/v1/ping".into(),
+            comment: String::new(),
+            protocol: "HTTP/1.1".into(),
+            size: "128 B".into(),
+            size_bytes: 128,
+            failed: false,
+            tunnel_passthrough: false,
+            tunnel_open: false,
+            pinned: false,
+            is_marker: false,
+            rule_marker: String::new(),
+            rule_summary: String::new(),
+            relay_short: String::new(),
+        })]);
+        let selected = signal(None::<u64>);
+        let baseline = signal(None::<u64>);
+        let compose = make_compose();
+        let columns = signal(ListColumns::from_config(&config::Config::default()));
+        let sort = signal(None::<ListSort>);
+        let empty_state = EmptyFilterState {
+            effective_filter: signal(String::new()),
+            main_filter: signal(String::new()),
+            filter_enabled: signal(true),
+            list_filter: signal(String::new()),
+            diagnosis: signal(EmptyFilterDiagnosis::default()),
+            running: signal(false),
+            non_http: None,
+            on_clear_primary: None,
+        };
+        let table_layout = FlowTableLayout {
+            mode: signal(config::LayoutMode::TopBottom),
+            list_width: signal(config::LIST_WIDTH_DEFAULT as f32),
+            sidebar_width: signal(config::SIDEBAR_WIDTH_DEFAULT as f32),
+            sidebar_collapsed: signal(false),
+            slot_width: None,
+        };
+        let picked = signal(None::<u64>);
+        let menu_open = signal(false);
+        let header_menu = signal(false);
+        let menu_at = signal(Point::<Points>::default());
+
+        view()
+            .w(px(1100.0))
+            .h(px(320.0))
+            .flex_col()
+            .child(
+                button()
+                    .accessibility_label(Some(SharedString::from("TOGGLE_HOST_COL")))
+                    .on_press(move || {
+                        columns.update(|c| *c = c.toggle(ListColumn::Host));
+                    }),
+            )
+            .child(
+                button()
+                    .accessibility_label(Some(SharedString::from("TOGGLE_STATUS_COL")))
+                    .on_press(move || {
+                        columns.update(|c| *c = c.toggle(ListColumn::Status));
+                    }),
+            )
+            .child(text(move || {
+                format!("ORDER_REV={}", columns.get().order_rev)
+            }))
+            .child(flow_table(
+                rows,
+                selected,
+                baseline,
+                compose,
+                columns,
+                sort,
+                controls,
+                empty_state,
+                table_layout,
+                picked,
+                menu_open,
+                header_menu,
+                menu_at,
+            ))
+    }
+
+    TEST_LANG.set(Lang::En);
+    let (mut core, mut tree) =
+        mount::<FlowTableHiddenColsHarness>(Size::new(px(1100.0), px(320.0)));
+    tree.pump(&mut core);
+
+    let table_container_id = tree
+        .live_node_ids()
+        .into_iter()
+        .find(|id| tree.children.get(id).is_some_and(|c| c.len() >= 4))
+        .and_then(|root_v| tree.children[&root_v].get(3).copied())
+        .expect("flow_table wrapper node");
+    let table_root_before = tree.children[&table_container_id][0];
+
+    assert!(tree.has_text("ORDER_REV=0"));
+    assert!(tree.has_text("Status"));
+    assert!(!tree.has_text("Host"));
+
+    let toggle_host_id = tree
+        .live_node_ids()
+        .into_iter()
+        .find(|id| tree.labels.get(id).and_then(|l| l.as_deref()) == Some("TOGGLE_HOST_COL"))
+        .expect("toggle host button");
+    tree.press_node(&mut core, toggle_host_id);
+
+    assert!(tree.has_text("ORDER_REV=0"));
+    assert!(tree.has_text("Host"));
+    assert!(tree.has_text("Status"));
+    let table_root_after_host = tree.children[&table_container_id][0];
+    assert_eq!(
+        table_root_after_host, table_root_before,
+        "DataTable must stay mounted (not torn down) when showing a hidden column"
+    );
+
+    let toggle_status_id = tree
+        .live_node_ids()
+        .into_iter()
+        .find(|id| tree.labels.get(id).and_then(|l| l.as_deref()) == Some("TOGGLE_STATUS_COL"))
+        .expect("toggle status button");
+    tree.press_node(&mut core, toggle_status_id);
+
+    assert!(tree.has_text("ORDER_REV=0"));
+    assert!(tree.has_text("Host"));
+    assert!(!tree.has_text("Status"));
+    let table_root_after_status = tree.children[&table_container_id][0];
+    assert_eq!(
+        table_root_after_status, table_root_before,
+        "DataTable must stay mounted (not torn down) when hiding a column"
+    );
+}
+
+#[test]
+fn diff_card_ignore_whitespace_toggle_and_radio_group_controls_work() {
+    #[component]
+    fn DiffCardHarness() -> impl IntoElement {
+        let lang = TEST_LANG.get();
+        provide_base_contexts(lang);
+        let controls = make_controls("diff-card-ignore-ws");
+        let selected = signal(Some(1_u64));
+        let baseline = signal(Some(0_u64));
+        let folded = signal(0_u8);
+        let shown = make_shown("https://api.vicanso.dev/v1/diff", Some(200), "");
+        shown.diff_baseline_label.set("#0".into());
+        shown.diff_old.set("alpha beta\ngamma\n".into());
+        shown.diff_new.set("alpha   beta\ngamma\n".into());
+        view()
+            .w(px(760.0))
+            .h(px(460.0))
+            .flex_col()
+            .child(diff_card(shown, controls, selected, baseline, folded))
+    }
+
+    for lang in [Lang::Zh, Lang::En] {
+        TEST_LANG.set(lang);
+        let (mut core, mut tree) = mount::<DiffCardHarness>(Size::new(px(760.0), px(460.0)));
+        tree.pump(&mut core);
+
+        let scope_label = t(lang, "对比范围", "Diff scope");
+        let scope_group = tree
+            .live_node_ids()
+            .into_iter()
+            .find(|id| tree.labels.get(id).and_then(|l| l.as_deref()) == Some(scope_label))
+            .expect("Diff scope RadioGroup");
+        assert_eq!(
+            tree.roles.get(&scope_group),
+            Some(&AccessibilityRole::Radiogroup)
+        );
+        let radio_children = tree.children[&scope_group]
+            .iter()
+            .filter(|id| tree.roles.get(id) == Some(&AccessibilityRole::Radio))
+            .count();
+        assert_eq!(radio_children, 3);
+
+        let ws_label = t(lang, "忽略空白", "Ignore whitespace");
+        let ws_toggle_id = tree
+            .live_node_ids()
+            .into_iter()
+            .find(|id| tree.labels.get(id).and_then(|l| l.as_deref()) == Some(ws_label))
+            .expect("Ignore whitespace toggle");
+        assert_eq!(
+            tree.roles.get(&ws_toggle_id),
+            Some(&AccessibilityRole::Button)
+        );
+        assert_eq!(
+            tree.pressed.get(&ws_toggle_id).copied().flatten(),
+            Some(nsh_core::Checked::False)
+        );
+
+        tree.press_node(&mut core, ws_toggle_id);
+        assert_eq!(
+            tree.pressed.get(&ws_toggle_id).copied().flatten(),
+            Some(nsh_core::Checked::True)
         );
     }
 }

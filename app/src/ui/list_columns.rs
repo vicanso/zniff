@@ -469,7 +469,7 @@ fn expand_top_bottom_columns(
     }
 }
 
-fn build_data_table_column(col: ListColumn, width: u32) -> DataTableColumn {
+fn build_data_table_column(col: ListColumn, width: u32, hidden: bool) -> DataTableColumn {
     let key = col.key();
     let limit = config::column_width_limit(key).expect("known column");
     let mut column = DataTableColumn::default();
@@ -481,6 +481,7 @@ fn build_data_table_column(col: ListColumn, width: u32) -> DataTableColumn {
     column.resizable = Some(true);
     column.movable = Some(true);
     column.selectable = Some(false);
+    column.hidden = hidden;
     column
 }
 
@@ -490,19 +491,17 @@ pub(crate) fn flow_table_columns_for_layout(
     top_bottom: bool,
     available_w: f32,
 ) -> Vec<DataTableColumn> {
+    let default_width = |col: ListColumn| -> u32 {
+        let key = col.key();
+        let limit = config::column_width_limit(key).expect("known column");
+        widths.get(key).copied().unwrap_or(limit.default)
+    };
     let visible: Vec<ListColumn> = shown
         .order
         .into_iter()
         .filter(|&col| shown.on(col))
         .collect();
-    let mut resolved: Vec<u32> = visible
-        .iter()
-        .map(|col| {
-            let key = col.key();
-            let limit = config::column_width_limit(key).expect("known column");
-            widths.get(key).copied().unwrap_or(limit.default)
-        })
-        .collect();
+    let mut resolved: Vec<u32> = visible.iter().copied().map(default_width).collect();
     if available_w.is_finite() && available_w > 0.0 {
         if top_bottom {
             expand_top_bottom_columns(&visible, &mut resolved, widths, available_w);
@@ -510,10 +509,18 @@ pub(crate) fn flow_table_columns_for_layout(
             shrink_split_core_columns(&visible, &mut resolved, widths, available_w);
         }
     }
-    visible
+    let mut vis_iter = resolved.into_iter();
+    shown
+        .order
         .into_iter()
-        .zip(resolved)
-        .map(|(col, width)| build_data_table_column(col, width))
+        .map(|col| {
+            if shown.on(col) {
+                let width = vis_iter.next().expect("visible width present");
+                build_data_table_column(col, width, false)
+            } else {
+                build_data_table_column(col, default_width(col), true)
+            }
+        })
         .collect()
 }
 

@@ -328,7 +328,7 @@ pub(crate) fn ui_collapsible_section(
                 .ease_out()
                 .focus_visible(apply_focus_ring)
                 .accessibility_label(a11y_label)
-                .selected(open)
+                .expanded(move || Some(open()))
                 .on_press(move |_: &()| on_toggle())
                 .child(
                     view()

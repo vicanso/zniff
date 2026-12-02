@@ -420,12 +420,13 @@ fn bind_table_effects(ctx: TableCtx) {
     });
 }
 
-fn build_table_columns(ctx: TableCtx, shown_at_mount: ListColumns) -> Vec<DataTableColumn> {
-    let display = effective_path_display(ctx.columns.get(), &ctx.filter.get());
+fn build_table_columns(ctx: TableCtx) -> Vec<DataTableColumn> {
+    let shown = ctx.columns.get();
+    let display = effective_path_display(shown, &ctx.filter.get());
     let is_tb = ctx.table_layout.mode.get() == config::LayoutMode::TopBottom;
     let widths = untracked(|| ui_pick(is_tb, ctx.widths_tb, ctx.widths).get());
     let mut built = flow_table_columns_for_layout(
-        shown_at_mount,
+        shown,
         &widths,
         is_tb,
         ctx.table_layout.available_width(window().width.0),
@@ -551,7 +552,6 @@ fn make_table_blur(table: ComponentRef<DataTable>) -> Rc<dyn Fn()> {
 
 fn mount_data_table(
     ctx: TableCtx,
-    shown_at_mount: ListColumns,
     blur_table: Rc<dyn Fn()>,
     controls: Arc<Controls>,
     empty_state: EmptyFilterState,
@@ -569,7 +569,7 @@ fn mount_data_table(
         .min_h(px(0.0))
         .w_full()
         .classes(flow_table_classes())
-        .columns(move || build_table_columns(ctx, shown_at_mount))
+        .columns(move || build_table_columns(ctx))
         .data(DataTableRows::default())
         .row_count(move || Some(ctx.rows.with(Vec::len) as u32))
         .row_height(move || scaled_px(34.0))
@@ -647,32 +647,6 @@ fn initial_follow_state(selected: Signal<Option<u64>>, rows: Signal<Vec<Arc<RowL
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct TableKey {
-    visible: [bool; 10],
-    order_rev: u64,
-}
-
-fn table_order_key(columns: Signal<ListColumns>) -> Memo<TableKey> {
-    computed(move || {
-        columns.with(|c| TableKey {
-            visible: [
-                c.id,
-                c.method,
-                c.path,
-                c.status,
-                c.gap,
-                c.elapsed,
-                c.size,
-                c.protocol,
-                c.host,
-                c.client_ip,
-            ],
-            order_rev: c.order_rev,
-        })
-    })
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn flow_table(
     rows: Signal<Vec<Arc<RowLine>>>,
@@ -722,16 +696,17 @@ pub(crate) fn flow_table(
     // The hover bubble stays beside the table. A tooltip inside a cell is
     // disposed when DataTable recycles that cell, and the binding then
     // reads a prop whose owner is gone.
-    let table_key = table_order_key(columns);
+    // Remount only on explicit `order_rev` changes (up/down buttons or reset);
+    // visibility toggles update `DataTableColumn.hidden` reactively in place.
+    let order_rev = computed(move || columns.with(|c| c.order_rev));
     view()
         .flex_1()
         .min_h(px(0.0))
         .w_full()
         .child(dynamic(move || {
-            let _ = table_key.get();
+            let _ = order_rev.get();
             Some(mount_data_table(
                 ctx,
-                untracked(|| columns.get()),
                 Rc::clone(&blur_table),
                 controls.clone(),
                 empty_state.clone(),

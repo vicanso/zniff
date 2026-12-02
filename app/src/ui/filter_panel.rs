@@ -270,6 +270,7 @@ fn filter_quick_chips_row(filter: Signal<String>) -> impl IntoElement {
         .child(ui_group_label(tr("快捷过滤", "Quick Filters")))
         .child(
             toggle_group()
+                .axis(Some(Axis::Horizontal))
                 .w_full()
                 .flex_row()
                 .items_center()

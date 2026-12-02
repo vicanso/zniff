@@ -18,7 +18,7 @@ pub(crate) fn menu_inline_pill(
 }
 
 pub(crate) fn menu_rule() -> impl IntoElement {
-    view().h(px(1.0)).mx(px(6.0)).bg(border_strong())
+    menu_separator().h(px(1.0)).mx(px(6.0)).bg(border_strong())
 }
 
 fn pills_row() -> View {
@@ -359,6 +359,7 @@ pub(crate) fn menu_lang_row(controls: Arc<Controls>) -> impl IntoElement {
     ];
     let group = choices.into_iter().fold(
         radio_group()
+            .axis(Some(Axis::Horizontal))
             .flex_row()
             .items_center()
             .gap_1()

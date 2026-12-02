@@ -277,6 +277,7 @@ fn menu_clear_unstarred_row(
         )
     };
     ui_menu_item_base()
+        .destructive(true)
         .disabled(move || !has_unpinned())
         .disabled_style(|s| s.opacity(0.45))
         .close_on_select(false)
@@ -476,14 +477,20 @@ fn update_hover_card(
                                         )
                                     })
                                     .selectable(true)
-                                    .render_image(|img: &nsh_base::text_view::Image| {
-                                        let name = if img.alt.is_empty() {
-                                            &img.src
-                                        } else {
-                                            &img.alt
-                                        };
-                                        ui_mono_xs(format!("[img: {name}]")).text_color(fg_muted())
-                                    }),
+                                    .render_image(
+                                        |InContext(img, _): &InContext<
+                                            nsh_base::text_view::Image,
+                                            nsh_base::text_view::TextViewImageContext,
+                                        >| {
+                                            let name = if img.alt.is_empty() {
+                                                &img.src
+                                            } else {
+                                                &img.alt
+                                            };
+                                            ui_mono_xs(format!("[img: {name}]"))
+                                                .text_color(fg_muted())
+                                        },
+                                    ),
                             ),
                         )
                     },

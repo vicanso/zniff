@@ -25,8 +25,8 @@ pub(crate) fn toolbar_bar_height(title_top: f32) -> f32 {
     title_top.max(TOOLBAR_H)
 }
 
-fn toolbar_divider() -> View {
-    view()
+fn toolbar_divider() -> nsh_base::ToolbarSeparatorElement {
+    toolbar_separator()
         .w(px(1.0))
         .h(px(16.0))
         .mx_0p5()
@@ -76,6 +76,7 @@ pub(crate) fn toolbar_sidebar_toggle(
                 .child(
                     ui_icon_button(ButtonVariant::Ghost, ControlSize::Sm)
                         .selected(move || !c())
+                        .expanded(move || Some(!c()))
                         .selected_style(|s| s.bg(bg_control()))
                         .accessibility_label(move || {
                             Some(SharedString::from(tr(

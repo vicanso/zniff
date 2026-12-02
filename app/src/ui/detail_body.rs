@@ -726,14 +726,19 @@ pub(crate) fn doc_body(doc: Signal<Option<nsh_base::text_view::Document>>) -> im
         nsh_base::text_view::text_view()
             .document(move || doc.get())
             .selectable(true)
-            .render_image(|img: &nsh_base::text_view::Image| {
-                let label = if img.alt.is_empty() {
-                    format!("[img: {}]", img.src)
-                } else {
-                    format!("[img: {} ({})]", img.alt, img.src)
-                };
-                mono(label).text_size(px(TEXT_XS)).text_color(fg_muted())
-            }),
+            .render_image(
+                |InContext(img, _): &InContext<
+                    nsh_base::text_view::Image,
+                    nsh_base::text_view::TextViewImageContext,
+                >| {
+                    let label = if img.alt.is_empty() {
+                        format!("[img: {}]", img.src)
+                    } else {
+                        format!("[img: {} ({})]", img.alt, img.src)
+                    };
+                    mono(label).text_size(px(TEXT_XS)).text_color(fg_muted())
+                },
+            ),
     )
 }
 

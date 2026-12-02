@@ -435,6 +435,7 @@ pub(crate) fn settings_layout_row(
     ui_kv_row(
         tr("主界面布局", "Layout"),
         radio_group()
+            .axis(Some(Axis::Horizontal))
             .flex_row()
             .items_center()
             .gap_1()

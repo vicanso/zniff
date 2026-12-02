@@ -117,6 +117,7 @@ pub(crate) fn card_fold_button(
         .ease_out()
         .focus_visible(apply_focus_ring)
         .accessibility_label(label)
+        .expanded(move || Some(!card_folded(folded, bit)))
         .on_press(move |_: &()| on_press())
         .child(fold_mark(folded, bit))
 }
@@ -158,8 +159,11 @@ pub(crate) fn detail_card_shell(
         .child(header)
 }
 
-pub(crate) fn detail_segmented_group() -> View {
-    ui_row()
+pub(crate) fn detail_segmented_group() -> nsh_base::RadioGroupElement {
+    radio_group()
+        .axis(Some(Axis::Horizontal))
+        .flex_row()
+        .items_center()
         .h(px(ControlSize::Xs.height()))
         .rounded(px(RADIUS_MD))
         .border_1()
@@ -170,7 +174,7 @@ pub(crate) fn detail_segmented_group() -> View {
 pub(crate) fn detail_filter_group(
     state: Signal<u8>,
     items: &[(u8, &'static str, &'static str)],
-) -> View {
+) -> nsh_base::RadioGroupElement {
     let mut row = detail_segmented_group();
     for &(val, zh, en) in items {
         row = row.child(msg_filter_chip(state, val, zh, en));
@@ -525,8 +529,8 @@ pub(crate) fn segmented_chip(
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
     let (on_bg, rest_bg, hov_on, act_on, fg_on) = chip_palette(accent_fill);
-    button()
-        .selected(active)
+    radio()
+        .checked(active)
         .h(px(ControlSize::Xs.height()))
         .px_2()
         .flex_row()
@@ -548,7 +552,11 @@ pub(crate) fn segmented_chip(
         .ease_out()
         .focus_visible(apply_focus_ring)
         .accessibility_label(tr_opt(zh, en))
-        .on_press(move |_: &()| on_press())
+        .on_change(move |next: &bool| {
+            if *next {
+                on_press();
+            }
+        })
         .child(
             ui_xs(tr(zh, en))
                 .number_of_lines(1)
@@ -702,16 +710,23 @@ fn messages_toolbar(shown: Shown, controls: Arc<Controls>) -> impl IntoElement {
         .gap_1p5()
         .child(when(has_llm, move || {
             detail_segmented_group()
+                .accessibility_label(tr_opt("消息视图", "Messages view"))
                 .child(llm_mode_chip(msg_llm, true, "AI 聚合", "AI Stream"))
                 .child(llm_mode_chip(msg_llm, false, "原始帧", "Raw"))
         }))
         .child(when(
             move || !is_llm() && has_ws(),
-            move || detail_filter_group(dir, &WS_DIR_FILTERS),
+            move || {
+                detail_filter_group(dir, &WS_DIR_FILTERS)
+                    .accessibility_label(tr_opt("消息方向", "Message direction"))
+            },
         ))
         .child(when(
             move || !is_llm() && has_ws(),
-            move || detail_filter_group(kind, &WS_KIND_FILTERS),
+            move || {
+                detail_filter_group(kind, &WS_KIND_FILTERS)
+                    .accessibility_label(tr_opt("消息类型", "Message type"))
+            },
         ))
         .child(when(
             move || !is_llm(),

@@ -632,18 +632,23 @@ fn flow_columns_pin_method_and_path_and_keep_a_dragged_width() {
     let mut widths = std::collections::HashMap::new();
     widths.insert("path".to_string(), 400);
     let cols = super::flow_table_columns(shown, &widths);
-    let keys: Vec<&str> = cols.iter().map(|column| column.key.as_ref()).collect();
+    assert_eq!(cols.len(), 10);
+    let visible_cols: Vec<_> = cols.iter().filter(|column| !column.hidden).collect();
+    let keys: Vec<&str> = visible_cols
+        .iter()
+        .map(|column| column.key.as_ref())
+        .collect();
     assert_eq!(keys, ["method", "path", "status", "gap", "elapsed"]);
-    assert_eq!(cols[0].fixed, super::ColumnFixed::Left);
-    assert_eq!(cols[1].fixed, super::ColumnFixed::Left);
+    assert_eq!(visible_cols[0].fixed, super::ColumnFixed::Left);
+    assert_eq!(visible_cols[1].fixed, super::ColumnFixed::Left);
     assert!(
-        cols[2..]
+        visible_cols[2..]
             .iter()
             .all(|column| column.fixed == super::ColumnFixed::None)
     );
-    assert_eq!(cols[0].width.unwrap().0, 76.0);
-    assert_eq!(cols[1].width.unwrap().0, 400.0);
-    assert_eq!(cols[1].min_width.unwrap().0, 80.0);
+    assert_eq!(visible_cols[0].width.unwrap().0, 76.0);
+    assert_eq!(visible_cols[1].width.unwrap().0, 400.0);
+    assert_eq!(visible_cols[1].min_width.unwrap().0, 80.0);
     assert!(
         cols.iter()
             .all(|column| { column.movable == Some(true) && column.resizable == Some(true) })
@@ -653,17 +658,33 @@ fn flow_columns_pin_method_and_path_and_keep_a_dragged_width() {
         ..shown
     };
     let cols = super::flow_table_columns(hidden_path, &widths);
-    assert_eq!(cols[0].key.as_ref(), "method");
-    assert!(cols.iter().all(|column| column.key.as_ref() != "path"));
+    let visible_cols: Vec<_> = cols.iter().filter(|column| !column.hidden).collect();
+    assert_eq!(visible_cols[0].key.as_ref(), "method");
+    assert!(
+        visible_cols
+            .iter()
+            .all(|column| column.key.as_ref() != "path")
+    );
+    let hidden_path_col = cols
+        .iter()
+        .find(|column| column.key.as_ref() == "path")
+        .expect("hidden path column kept in slot");
+    assert!(hidden_path_col.hidden);
+    assert_eq!(hidden_path_col.width.unwrap().0, 400.0);
     assert_eq!(
-        cols.iter()
+        visible_cols
+            .iter()
             .filter(|column| column.fixed == super::ColumnFixed::Left)
             .count(),
         1
     );
 
     let default_shown = super::ListColumns::from_config(&crate::config::Config::default());
-    let default_cols = super::flow_table_columns(default_shown, &std::collections::HashMap::new());
+    let default_cols: Vec<_> =
+        super::flow_table_columns(default_shown, &std::collections::HashMap::new())
+            .into_iter()
+            .filter(|c| !c.hidden)
+            .collect();
     let default_keys: Vec<&str> = default_cols.iter().map(|c| c.key.as_ref()).collect();
     assert_eq!(
         default_keys,
@@ -694,6 +715,7 @@ fn flow_columns_pin_method_and_path_and_keep_a_dragged_width() {
         order_rev: 0,
     };
     let all_cols = super::flow_table_columns(all_shown, &widths);
+    assert!(all_cols.iter().all(|c| !c.hidden));
     let toggle_keys: Vec<&str> = super::ListColumn::ORDERED.iter().map(|c| c.key()).collect();
     let table_keys: Vec<&str> = all_cols.iter().map(|column| column.key.as_ref()).collect();
     assert_eq!(
@@ -726,7 +748,10 @@ fn flow_columns_pin_method_and_path_and_keep_a_dragged_width() {
         .move_by(super::ListColumn::Elapsed, -1);
     assert!(moved.has_custom_order());
     assert_eq!(moved.first_visible(), Some(super::ListColumn::Method));
-    let moved_cols = super::flow_table_columns(moved, &std::collections::HashMap::new());
+    let moved_cols: Vec<_> = super::flow_table_columns(moved, &std::collections::HashMap::new())
+        .into_iter()
+        .filter(|c| !c.hidden)
+        .collect();
     let moved_keys: Vec<&str> = moved_cols.iter().map(|c| c.key.as_ref()).collect();
     assert_eq!(
         moved_keys,
@@ -821,7 +846,11 @@ fn flow_columns_pin_method_and_path_and_keep_a_dragged_width() {
         super::column_cell_pad_left(super::ListColumn::Id, dragged).0,
         4.0
     );
-    let dragged_cols = super::flow_table_columns(dragged, &std::collections::HashMap::new());
+    let dragged_cols: Vec<_> =
+        super::flow_table_columns(dragged, &std::collections::HashMap::new())
+            .into_iter()
+            .filter(|c| !c.hidden)
+            .collect();
     let dragged_keys: Vec<&str> = dragged_cols.iter().map(|c| c.key.as_ref()).collect();
     assert_eq!(
         dragged_keys,
@@ -2220,22 +2249,40 @@ async fn nested_scroll_widgets_emit_scroll_content_under_content_culling() {
     }
 
     // Finds every `editor()` outer view in `tree`: a `ViewKind::View` whose first
-    // child is `ed.vscroll` (`ViewKind::Scroll`) and whose next sibling is the
-    // full-viewport `Layer::Paint` (`ViewKind::View`) + `sink` (`ViewKind::Input`).
+    // child is `ed.vscroll` (`ViewKind::Scroll`) alongside `sink` (`ViewKind::Input`).
+    // Under nsh 0.8.0, `Layer::Paint` lives inside `ed.vscroll`'s subtree inside
+    // `rows_box` (`[rows, blocks (BoxNone), paint_wrapper]`).
     let find_editor_paint_overlays = |tree: &MountedTree| -> Vec<(NodeId, NodeId, NodeId)> {
         let mut found = Vec::new();
         for (&outer_id, kids) in &tree.children {
-            if tree.kinds.get(&outer_id) != Some(&ViewKind::View) || kids.len() < 3 {
+            if tree.kinds.get(&outer_id) != Some(&ViewKind::View) || kids.len() < 2 {
                 continue;
             }
             let has_sink = kids
                 .iter()
                 .any(|k| tree.kinds.get(k) == Some(&ViewKind::Input));
-            if tree.kinds.get(&kids[0]) == Some(&ViewKind::Scroll)
-                && tree.kinds.get(&kids[1]) == Some(&ViewKind::View)
-                && has_sink
-            {
-                found.push((outer_id, kids[0], kids[1]));
+            if tree.kinds.get(&kids[0]) != Some(&ViewKind::Scroll) || !has_sink {
+                continue;
+            }
+            let vscroll_id = kids[0];
+            let mut stack = vec![vscroll_id];
+            let mut paint_id = None;
+            while let Some(node) = stack.pop() {
+                if let Some(node_kids) = tree.children.get(&node) {
+                    if node_kids.len() == 3
+                        && node_kids
+                            .iter()
+                            .all(|k| tree.kinds.get(k) == Some(&ViewKind::View))
+                        && tree.pointer_events.get(&node_kids[1]) == Some(&PointerEvents::BoxNone)
+                    {
+                        paint_id = Some(node_kids[2]);
+                        break;
+                    }
+                    stack.extend(node_kids.iter().copied());
+                }
+            }
+            if let Some(paint_id) = paint_id {
+                found.push((outer_id, vscroll_id, paint_id));
             }
         }
         found
@@ -3427,7 +3474,11 @@ fn top_bottom_layout_expands_unset_columns_to_fill_window_width() {
     custom.insert("path".to_string(), 300);
 
     let split_cols = super::flow_table_columns_for_layout(shown, &custom, false, 1200.0);
-    let split_sum: f32 = split_cols.iter().map(|c| c.width.unwrap().0).sum();
+    let split_sum: f32 = split_cols
+        .iter()
+        .filter(|c| !c.hidden)
+        .map(|c| c.width.unwrap().0)
+        .sum();
     assert_eq!(split_sum, 662.0);
 
     let tb_unset = super::flow_table_columns_for_layout(
@@ -3436,11 +3487,21 @@ fn top_bottom_layout_expands_unset_columns_to_fill_window_width() {
         true,
         1200.0,
     );
-    let tb_sum: f32 = tb_unset.iter().map(|c| c.width.unwrap().0).sum();
+    let tb_sum: f32 = tb_unset
+        .iter()
+        .filter(|c| !c.hidden)
+        .map(|c| c.width.unwrap().0)
+        .sum();
     assert!((1150.0..=1184.0).contains(&tb_sum), "tb_sum={tb_sum}");
+    let hidden_host = tb_unset
+        .iter()
+        .find(|c| c.key.as_ref() == "host")
+        .expect("hidden host column present");
+    assert!(hidden_host.hidden);
+    assert_eq!(hidden_host.width.unwrap().0, 88.0);
     let path_w = tb_unset
         .iter()
-        .find(|c| c.key.as_ref() == "path")
+        .find(|c| !c.hidden && c.key.as_ref() == "path")
         .unwrap()
         .width
         .unwrap()
@@ -3451,7 +3512,7 @@ fn top_bottom_layout_expands_unset_columns_to_fill_window_width() {
     let tb_partial = super::flow_table_columns_for_layout(shown, &custom, true, 1200.0);
     let custom_path_w = tb_partial
         .iter()
-        .find(|c| c.key.as_ref() == "path")
+        .find(|c| !c.hidden && c.key.as_ref() == "path")
         .unwrap()
         .width
         .unwrap()

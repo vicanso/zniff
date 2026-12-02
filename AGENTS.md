@@ -1,6 +1,6 @@
 # zniff
 
-桌面 HTTP(S) 抓包工具。界面基于 NSH 0.7 Rust 根组件，桌面端抓包代理与窗口同进程运行；`zniff --web` 复用同一套界面（编译为 `wasm`），但抓包只在服务端进程执行，仅记录把该进程设为 HTTP 代理的客户端。产品名全小写为 `zniff`。
+桌面 HTTP(S) 抓包工具。界面基于 NSH 0.8 Rust 根组件，桌面端抓包代理与窗口同进程运行；`zniff --web` 复用同一套界面（编译为 `wasm`），但抓包只在服务端进程执行，仅记录把该进程设为 HTTP 代理的客户端。产品名全小写为 `zniff`。
 
 `zniff-dev-plan.md` 仅为历史早期草案（gpui / hudsucker / 多 crate / SQLite / cyberapi），已废弃；实际实现与约束以 `app/` 代码、`.agents/rules/`、`docs/product-spec.md` 与 `docs/known-issues.md` 为准。
 
@@ -9,12 +9,12 @@
 ## 文档与规则索引
 
 - **项目作用域规则（自动加载）**：
-  - `.agents/rules/ui-ux.md`：UI 组件、NSH 0.7 陷阱、动效与文案、性能、`ui_zoom` 与 `/zniff` / `/s/{uuid}` 移动端规范
+  - `.agents/rules/ui-ux.md`：UI 组件、NSH 0.8 陷阱、动效与文案、性能、`ui_zoom` 与 `/zniff` / `/s/{uuid}` 移动端规范
   - `.agents/rules/proxy-core.md`：代理内核、TLS/ALPN、内存与盘溢环、准入/规则、`zniff CA` 与系统代理保护
   - `.agents/rules/web-wasm.md`：`zniff --web` / `--relay` 端口与鉴权隔离、`wasm32` 禁区与测试约束
   - `.agents/rules/scripting-perf.md`：NSH 脚本性能、QuickJS 懒加载池/配额/熔断、热路径隔离与体积红线
 - **可迁移通用技能（跨 NSH 项目复用）**：
-  - `.agents/skills/nsh-app-craft/SKILL.md`：通用 NSH 应用工程规范、UX 8 原则、Apple 级动效与 `reduce_motion()` 体系、`nsh 0.7 + wasm32` 避坑手册（可经 `npx skills add <repo> --skill nsh-app-craft -g` 安装到任何机器）
+  - `.agents/skills/nsh-app-craft/SKILL.md`：通用 NSH 应用工程规范、UX 8 原则、Apple 级动效与 `reduce_motion()` 体系、`nsh 0.8 + wasm32` 避坑手册（可经 `npx skills add <repo> --skill nsh-app-craft -g` 安装到任何机器）
   - `.agents/skills/zniff-regression/SKILL.md`：3 层发布与合入前回归流程（Tier 1 静态/单测、Tier 2 实机代理 + MCP 冒烟、Tier 3 桌面 Retina 截图巡检）
 - **产品与设计文档（按需查阅）**：
   - `CONTEXT.md`：领域统一术语表（`Script`、`Interceptor`、`Inspector`、`Action`、`Webhook` 及禁用别名）
@@ -28,7 +28,7 @@
 ## 工程布局与版本基线
 
 - **单 crate 工作区**：`app/` 自带 `[workspace]`（入口 `app/src/main.rs`，根组件 `app/src/lib.rs::App`，清单 `app/nsh.json`）。禁止把仓库根也做成包含 `app/` 的 workspace。
-- **NSH 版本联动**：依赖 `nsh 0.7`（`0.7.2`），Edition `2024`（`gen` 为保留字）。升级 `app/Cargo.toml` 的 `nsh-*` 版本时，必须同步更新 `Makefile` 的 `NSH_VERSION` 与 `Dockerfile` 的 `ARG NSH_VERSION`。
+- **NSH 版本联动**：依赖 `nsh 0.8`（`0.8.0`），Edition `2024`（`gen` 为保留字）。升级 `app/Cargo.toml` 的 `nsh-*` 版本时，必须同步更新 `Makefile` 的 `NSH_VERSION` 与 `Dockerfile` 的 `ARG NSH_VERSION`。
 - **核心模块分布**：
   - `app/src/ui/` 与 `app/src/ui/kit/`：NSH 桌面/Web 共用界面与统一动效/按钮/浮层原语（`tokens.rs`、`button.rs`、`surface.rs`）
   - `app/src/proxy/`（`mod.rs`, `hub.rs`, `hub_session.rs`, `tls_mitm.rs`, `plain_http.rs`, `upstream_io.rs`, `local_routes.rs`, `replay.rs`, `wire.rs`, `hyper_forward.rs`, `hyper_helpers.rs`, `tests.rs`）与 `app/src/local_proc.rs`：抓包代理内核与回环进程识别

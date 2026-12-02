@@ -138,8 +138,12 @@ pub(crate) fn ui_menu_group_label(zh: &'static str, en: &'static str) -> View {
 }
 
 /// 1px horizontal separator inside a menu list.
-pub(crate) fn ui_menu_divider() -> View {
-    view().w_full().h(px(1.0)).my_0p5().bg(border_subtle())
+pub(crate) fn ui_menu_divider() -> nsh_base::MenuSeparatorElement {
+    menu_separator()
+        .w_full()
+        .h(px(1.0))
+        .my_0p5()
+        .bg(border_subtle())
 }
 
 /// Standard menu action row with leading icon and label.
