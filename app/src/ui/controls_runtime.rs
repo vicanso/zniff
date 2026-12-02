@@ -509,7 +509,7 @@ pub(crate) fn remove_ca(controls: Arc<Controls>) {
 #[cfg(target_os = "macos")]
 pub(crate) fn platform_ca_extra_menu_item(controls: &Arc<Controls>) -> impl IntoElement {
     let controls = controls.clone();
-    menu_action(
+    ui_menu_action(
         Glyph::Badge,
         tr("安装证书到 iOS 模拟器", "Install on iOS Simulator"),
         move || install_ca_ios_sim(controls.clone()),
@@ -519,7 +519,7 @@ pub(crate) fn platform_ca_extra_menu_item(controls: &Arc<Controls>) -> impl Into
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) fn platform_ca_extra_menu_item(controls: &Arc<Controls>) -> impl IntoElement {
     let controls = controls.clone();
-    menu_action(
+    ui_menu_action(
         Glyph::Prompt,
         tr("复制系统证书命令", "Copy system CA command"),
         move || copy_linux_ca_cmd(&controls),

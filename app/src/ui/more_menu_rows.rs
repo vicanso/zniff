@@ -1,14 +1,6 @@
 #[allow(unused_imports)]
 use super::*;
 
-pub(crate) fn menu_action(
-    icon: Glyph,
-    label: impl IntoReactive<SharedString>,
-    on_select: impl Fn() + 'static,
-) -> impl IntoElement {
-    ui_menu_action(icon, label, on_select)
-}
-
 pub(crate) fn menu_inline_pill(
     label: impl IntoReactive<SharedString>,
     active: impl Fn() -> bool + 'static + Copy,
