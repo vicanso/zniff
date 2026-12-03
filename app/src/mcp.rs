@@ -49,7 +49,7 @@ pub fn tools_list_value() -> Value {
         "tools": [
             {
                 "name": "list_flows",
-                "description": "List captured HTTP(S)/WebSocket flows in zniff (newest first). Filter tokens are AND-combined (`|` or `,` for OR within a token): `host:`/`domain:` (`*.` wildcard), `path:`, method (`GET`, `POST`, ...), status (`200`, `4xx`, `5xx`, `失败`/`err`), `type:`/`ct:`, `body:` (req/res/WS), `header:`, `note:`/`comment:`, `repeat:`/`repeat:<id>`, `op:`/`gql:`/`operation:` (`*` wildcard), `ip:`/`client:`/`app:`/`proc:`, `pin:`, `slow:` (>=1s), `mute:`/`-term` (exclude), or bare words matching host/path/comment.",
+                "description": "List captured HTTP(S)/WebSocket flows in zniff (newest first). Filter tokens are AND-combined (`|` or `,` for OR within a token): `host:`/`domain:` (`*.` wildcard), `path:`, method (`GET`, `POST`, ...), status (`200`, `4xx`, `5xx`, `失败`/`err`), `type:`/`ct:`, `body:` (req/res/WS), `header:` (keyword, `name=val`, or `name:val`), `note:`/`comment:`, `repeat:`/`repeat:<id>`, `op:`/`gql:`/`operation:` (`*` wildcard), `ip:`/`client:`/`app:`/`proc:`, `pin:`, `slow:` (>=1s), `mute:`/`-term` (exclude), or bare words matching host/path/comment.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

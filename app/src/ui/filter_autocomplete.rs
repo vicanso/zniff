@@ -172,7 +172,7 @@ const PREFIX_SPECS: &[&str] = &[
     "app:|来源应用或客户端 IP|Source app or client IP",
     "op:|GraphQL 操作名|GraphQL operation name",
     "body:|请求/响应正文或 WS 消息|Request/response body or WS",
-    "header:|请求/响应头名或值|Header name or value",
+    "header:|请求/响应头（关键词或 name=val / name:val）|Header (keyword or name=val / name:val)",
     "note:|流量备注|Flow comment / note",
     "repeat:|批量重放批次或源 ID|Batch repeat tag or source ID",
     "rule:|命中的规则行号或动词|Matched rule line or verb",

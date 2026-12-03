@@ -73,7 +73,7 @@
 | `失败` / `fail` / `err` / `error` | 筛选发生错误（状态为 `ERR` 或状态码 `>= 400`）的请求 | `失败` |
 | `type:<类型>` 或 `ct:<类型>` | 匹配响应 `Content-Type` 子串 | `type:json`、`ct:html`、`type:image` |
 | `body:<关键词>` | 在解压后的请求正文、响应正文与 WebSocket/SSE 消息中搜索（支持检索落盘的大体积正文） | `body:access_token` |
-| `header:<关键词>` | 在请求头与响应头的名称和值中搜索 | `header:authorization`、`header:x-trace-id` |
+| `header:<条件>` | 在请求头与响应头中搜索：`<关键词>` 模糊匹配头名或头值；`<名>=<值>` 或 `<名>:<值>` 绑定同一条请求/响应头（精确匹配头名，头值包含子串，仅写 `<名>=` 检查是否携带该头），支持 `\|` 多项 OR | `header:authorization`、`header:x-real-ip=10.1.225.22`、`header:x-real-ip:10.1.225.22` |
 | `note:<关键词>` 或 `comment:<关键词>` | 按流量备注子串匹配（仅写 `note:` 匹配所有带备注的流量） | `note:复现`、`note:` |
 | `repeat:` 或 `repeat:<id>` | 匹配批量重放生成的流量及其源请求；`repeat:<id>` 限定某个源请求 | `repeat:`、`repeat:42` |
 | `op:<操作名>` / `gql:<操作名>` / `operation:<操作名>` | 匹配 GraphQL 操作名（显式 `operationName`、推断命名操作、`anonymous`、批量数组），支持 `*` 通配与 `\|` | `op:GetUser*\|Checkout` |

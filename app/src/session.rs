@@ -3139,13 +3139,62 @@ fn content_type_matches(flow: &Flow, kinds: &[String]) -> bool {
         })
 }
 
+enum HeaderFilterTerm<'a> {
+    Pair { name: &'a str, value: &'a str },
+    Keyword(&'a str),
+}
+
+fn strip_matching_quotes(s: &str) -> &str {
+    s.strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(s)
+}
+
+fn is_header_name_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && s.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
+fn split_header_pair(term: &str, sep: char, reject_url_slash: bool) -> Option<(&str, &str)> {
+    let (raw_name, raw_val) = term.split_once(sep)?;
+    let name = strip_matching_quotes(raw_name.trim());
+    let value = strip_matching_quotes(raw_val.trim());
+    if !is_header_name_token(name) || (reject_url_slash && value.starts_with("//")) {
+        return None;
+    }
+    Some((name, value))
+}
+
+fn parse_header_filter_term(raw: &str) -> HeaderFilterTerm<'_> {
+    let term = strip_matching_quotes(raw.trim());
+    // Prefer `=` over `:` so values containing colons (`x-real-ip=::1`, URLs) keep intact.
+    if let Some((name, value)) =
+        split_header_pair(term, '=', false).or_else(|| split_header_pair(term, ':', true))
+    {
+        return HeaderFilterTerm::Pair { name, value };
+    }
+    HeaderFilterTerm::Keyword(term)
+}
+
 fn header_contains(flow: &Flow, keyword: &str) -> bool {
-    flow.request_headers
+    let mut headers = flow
+        .request_headers
         .iter()
-        .chain(flow.response_headers.iter())
-        .any(|(name, value)| {
-            contains_ascii_ignore_case(name, keyword) || contains_ascii_ignore_case(value, keyword)
-        })
+        .chain(flow.response_headers.iter());
+    match parse_header_filter_term(keyword) {
+        HeaderFilterTerm::Pair { name, value } => headers.any(|(h_name, h_val)| {
+            h_name.eq_ignore_ascii_case(name)
+                && (value.is_empty() || contains_ascii_ignore_case(h_val, value))
+        }),
+        HeaderFilterTerm::Keyword(kw) => {
+            !kw.is_empty()
+                && headers.any(|(h_name, h_val)| {
+                    contains_ascii_ignore_case(h_name, kw) || contains_ascii_ignore_case(h_val, kw)
+                })
+        }
+    }
 }
 
 const METHODS: &[&str] = &[
@@ -5985,6 +6034,96 @@ mod tests {
                 .find(|entry| entry.label == "tcp.vicanso.dev")
                 .map(|entry| (entry.count, entry.error_count)),
             Some((1, 0))
+        );
+    }
+
+    #[test]
+    fn header_filter_supports_keyword_key_value_and_negation() {
+        let mut session = Session::default();
+
+        let mut d_a = draft("api.vicanso.dev");
+        d_a.request_headers = vec![
+            ("X-Real-Ip".into(), "10.1.225.22".into()),
+            ("Origin".into(), "https://api.vicanso.dev".into()),
+            ("Cookie".into(), "a=b; c=d".into()),
+            ("Authorization".into(), "Bearer tok 1".into()),
+        ];
+        let a = session.open(d_a);
+        session.set_response(
+            a,
+            200,
+            vec![("X-Resp-Time".into(), "12:34:56".into())],
+            None,
+        );
+
+        let mut d_b = draft("api.vicanso.dev");
+        d_b.request_headers = vec![
+            ("X-Real-Ip".into(), "10.0.0.1".into()),
+            ("X-Forwarded-For".into(), "10.1.225.22".into()),
+        ];
+        let b = session.open(d_b);
+
+        let mut d_c = draft("api.vicanso.dev");
+        d_c.request_headers = vec![
+            ("X-My-X-Real-Ip".into(), "10.1.225.22".into()),
+            ("X-Real-Ip".into(), "::1".into()),
+        ];
+        let c = session.open(d_c);
+
+        let mut d_d = draft("api.vicanso.dev");
+        d_d.request_headers = vec![("Content-Type".into(), "application/json".into())];
+        let d = session.open(d_d);
+
+        // 1. Keyword matches any header name or value.
+        assert_eq!(session.ids_matching("header:x-real-ip"), vec![a, b, c]);
+        assert_eq!(session.ids_matching("header:10.1.225.22"), vec![a, b, c]);
+
+        // 2 & 3. `=` and `:` bind exact header name + value substring on the same header.
+        assert_eq!(
+            session.ids_matching("header:x-real-ip=10.1.225.22"),
+            vec![a]
+        );
+        assert_eq!(
+            session.ids_matching("header:X-Real-Ip=10.1.225.22"),
+            vec![a]
+        );
+        assert_eq!(
+            session.ids_matching("header:x-real-ip:10.1.225.22"),
+            vec![a]
+        );
+
+        // 4. Negation works for paired matches and presence checks.
+        assert_eq!(
+            session.ids_matching("-header:x-real-ip=10.1.225.22"),
+            vec![b, c, d]
+        );
+        assert_eq!(
+            session.ids_matching("-header:x-real-ip:10.1.225.22"),
+            vec![b, c, d]
+        );
+        assert_eq!(session.ids_matching("header:x-real-ip="), vec![a, b, c]);
+        assert_eq!(session.ids_matching("-header:x-real-ip="), vec![d]);
+
+        // Colons/equals inside values, URLs, timestamps, quotes, response headers, and OR groups.
+        assert_eq!(session.ids_matching("header:x-real-ip=::1"), vec![c]);
+        assert_eq!(session.ids_matching("header:cookie=a=b"), vec![a]);
+        assert_eq!(
+            session.ids_matching("header:origin=https://api.vicanso.dev"),
+            vec![a]
+        );
+        assert_eq!(
+            session.ids_matching("header:https://api.vicanso.dev"),
+            vec![a]
+        );
+        assert_eq!(session.ids_matching("header:12:34:56"), vec![a]);
+        assert_eq!(session.ids_matching("header:x-resp-time=12:34:56"), vec![a]);
+        assert_eq!(
+            session.ids_matching("header:authorization=\"bearer tok 1\""),
+            vec![a]
+        );
+        assert_eq!(
+            session.ids_matching("header:x-real-ip=10.1.225.22|x-real-ip=10.0.0.1"),
+            vec![a, b]
         );
     }
 }

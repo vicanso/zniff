@@ -73,7 +73,7 @@ Filters use **space-separated `AND` tokens**, with `|` or `,` inside a token for
 | `fail` / `error` / `err` / `失败` | Match failed flows (`ERR` or status `>= 400`) | `fail` |
 | `type:<kind>` or `ct:<kind>` | Match response `Content-Type` substring | `type:json`, `ct:html`, `type:image` |
 | `body:<keyword>` | Search decompressed request/response bodies and WebSocket/SSE messages (including disk-spilled bodies) | `body:access_token` |
-| `header:<keyword>` | Search request and response header names and values | `header:authorization`, `header:x-trace-id` |
+| `header:<expr>` | Search request and response headers: `<keyword>` matches names/values by substring; `<name>=<val>` or `<name>:<val>` matches exact header name + value substring on the same header (`<name>=` checks header presence); supports `\|` OR | `header:authorization`, `header:x-real-ip=10.1.225.22`, `header:x-real-ip:10.1.225.22` |
 | `note:<keyword>` or `comment:<keyword>` | Match flow notes by substring (bare `note:` matches any annotated flow) | `note:bug`, `note:` |
 | `repeat:` or `repeat:<id>` | Match batch-replayed flows and their source flow; `repeat:<id>` narrows to one source | `repeat:`, `repeat:42` |
 | `op:<name>` / `gql:<name>` / `operation:<name>` | Match GraphQL operation names (explicit `operationName`, inferred named operations, `anonymous`, batched arrays); supports `*` and `\|` | `op:GetUser*\|Checkout` |

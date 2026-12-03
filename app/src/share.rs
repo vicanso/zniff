@@ -1795,6 +1795,41 @@ function matchHostTerm(host, pat) {
   return host.includes(pat);
 }
 
+function unquoteHeaderPart(s) {
+  return s.length >= 2 && s.startsWith("\"") && s.endsWith("\"") ? s.slice(1, -1) : s;
+}
+
+function isHeaderNameToken(s) {
+  return /^[a-z0-9_-]+$/i.test(s) && /[a-z]/i.test(s);
+}
+
+function matchHeaderTerm(allH, raw) {
+  const k = unquoteHeaderPart(String(raw || "").trim());
+  if (!k) return false;
+  const splitPair = (sep, rejectSlash) => {
+    const idx = k.indexOf(sep);
+    if (idx <= 0) return null;
+    const name = unquoteHeaderPart(k.slice(0, idx).trim());
+    const val = unquoteHeaderPart(k.slice(idx + 1).trim());
+    if (!isHeaderNameToken(name) || (rejectSlash && val.startsWith("//"))) return null;
+    return [name, val];
+  };
+  const pair = splitPair("=", false) || splitPair(":", true);
+  if (pair) {
+    const [name, val] = pair;
+    return allH.some(h => {
+      const hn = String(h[0] || "").toLowerCase();
+      const hv = String(h[1] || "").toLowerCase();
+      return hn === name && (!val || hv.includes(val));
+    });
+  }
+  return allH.some(h => {
+    const hn = String(h[0] || "").toLowerCase();
+    const hv = String(h[1] || "").toLowerCase();
+    return hn.includes(k) || hv.includes(k);
+  });
+}
+
 function evalSingleToken(flow, rawTok, ctx) {
   const { host, path, comment, method, failed, ct, clientIp, gqlLabel } = ctx;
   let neg = false;
@@ -1858,15 +1893,7 @@ function evalSingleToken(flow, rawTok, ctx) {
     const terms = tok.slice(7).split(/[|,]/).filter(Boolean);
     if (!terms.length) return true;
     const allH = (flow.request_headers || []).concat(flow.response_headers || []);
-    return apply(terms.some(k => {
-      const col = k.indexOf(":");
-      return allH.some(h => {
-        const hn = String(h[0] || "").toLowerCase();
-        const hv = String(h[1] || "").toLowerCase();
-        if (hn.includes(k) || hv.includes(k) || (hn + ": " + hv).includes(k)) return true;
-        return col > 0 && hn.includes(k.slice(0, col)) && hv.includes(k.slice(col + 1));
-      });
-    }));
+    return apply(terms.some(k => matchHeaderTerm(allH, k)));
   }
   if (tok.startsWith("note:") || tok.startsWith("comment:")) {
     const val = tok.replace(/^(note|comment):/, "");
@@ -4899,6 +4926,9 @@ mod tests {
             true,
         );
         assert!(html.contains("function applyShareUpdate(prevData, next)"));
+        assert!(html.contains("function matchHeaderTerm(allH, raw)"));
+        assert!(html.contains("splitPair(\"=\", false) || splitPair(\":\", true)"));
+        assert!(html.contains("return hn === name && (!val || hv.includes(val));"));
         assert!(html.contains("token: \"status:4xx|5xx|err\""));
         assert!(html.contains("label: tr(\"出错\", \"Errors\")"));
         assert!(html.contains("state.data.rev"));

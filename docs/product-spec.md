@@ -17,7 +17,7 @@
   - 列菜单底部可切换路径展示模式（`path_display`：`自动` / `仅展示 Path` / `域名 + Path` / `完整 URL`，兼容旧 `show_full_url`）与省略位置（`ellipsize`：`head` / `middle` / `tail`，默认 `middle`），悬停显示完整全文。
   - 列表滚动距离底部不超过一行时自动跟随新流量，向上翻滚即暂停跟随。
 - **过滤语法与双过滤**：
-  - 过滤框常驻（停半秒写入 `config.toml` 的 `filter`），词间 AND、词内 `|` 或 `,` 表示 OR：支持 `host:` / `domain:`（含 `*.` 通配）、`path:`、`ip:` / `client:` / `app:` / `proc:`、方法精确、状态精确或 `1xx`–`5xx`、`失败`、`type:` / `ct:`、`body:`（搜请求/响应体与 WS 消息）、`header:`（头名与头值）、`note:` / `comment:`、`repeat:` / `repeat:<id>`、`op:` / `gql:` / `operation:`（GraphQL 操作名，含 `anonymous` 与批量数组；详情摘要带 `gql:<操作名>` 徽章）、`pin:`、`mute:`、`slow:`（`>= 1s`）、`-词` 及各类 `-前缀:` 否定词；其余匹配主机、路径或备注。
+  - 过滤框常驻（停半秒写入 `config.toml` 的 `filter`），词间 AND、词内 `|` 或 `,` 表示 OR：支持 `host:` / `domain:`（含 `*.` 通配）、`path:`、`ip:` / `client:` / `app:` / `proc:`、方法精确、状态精确或 `1xx`–`5xx`、`失败`、`type:` / `ct:`、`body:`（搜请求/响应体与 WS 消息）、`header:`（关键词或 `名=值` / `名:值`）、`note:` / `comment:`、`repeat:` / `repeat:<id>`、`op:` / `gql:` / `operation:`（GraphQL 操作名，含 `anonymous` 与批量数组；详情摘要带 `gql:<操作名>` 徽章）、`pin:`、`mute:`、`slow:`（`>= 1s`）、`-词` 及各类 `-前缀:` 否定词；其余匹配主机、路径或备注。
   - 左栏顶部搜索框用于实时过滤（存在生效主过滤时进入「二次过滤」，右侧提供「并入主过滤」一键去重合并并保存；无主过滤时提供「设为主过滤」固定进顶栏主过滤）。
 - **右键菜单、快捷键与命令面板**：
   - 行右键菜单使用临时 `picked` 行跟踪（不暗改当前选中流或清掉草稿），支持复制 URL / cURL / 给 AI、只看、屏蔽、星标、基准、备注、重放、批量重放、编辑重发（断点队首时为编辑请求/响应）、填入 `break`、本地映射与快速规则（其中 Mock 统一拉起内联 Mock 编辑器）。
