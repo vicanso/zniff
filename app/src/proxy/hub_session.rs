@@ -514,7 +514,7 @@ impl Hub {
         &self,
         flow: &crate::session::Flow,
     ) -> Option<crate::script_spec::ScriptInspectLookup> {
-        let configured = self.scripts();
+        let snap = self.cfg_snap.load();
         let target = crate::script_inspect::InspectFlowTarget {
             flow_id: flow.id,
             wire_hash: Self::flow_inspect_wire_hash(flow),
@@ -526,7 +526,7 @@ impl Hub {
         let tx = self.state_tx.clone();
         crate::script_inspect::inspect_flow_lookup(
             self.ca.dir(),
-            &configured,
+            &snap.scripts,
             self.hook_session_host(),
             target,
             || self.hydrate_inspect_input(flow),
@@ -544,7 +544,7 @@ impl Hub {
         &self,
         flow: &crate::session::Flow,
     ) -> Option<crate::script_spec::ScriptInspectResult> {
-        let configured = self.scripts();
+        let snap = self.cfg_snap.load();
         let target = crate::script_inspect::InspectFlowTarget {
             flow_id: flow.id,
             wire_hash: Self::flow_inspect_wire_hash(flow),
@@ -553,7 +553,7 @@ impl Hub {
         };
         crate::script_inspect::inspect_flow_async(
             self.ca.dir(),
-            &configured,
+            &snap.scripts,
             self.hook_session_host(),
             target,
             || self.hydrate_inspect_input(flow),
@@ -578,10 +578,7 @@ impl Hub {
         if body.is_empty() {
             return None;
         }
-        let specs = {
-            let guard = self.rules.lock().unwrap_or_else(|err| err.into_inner());
-            rules::proto_specs(&guard, &flow.host, &flow.path)
-        };
+        let specs = rules::proto_specs(&self.cfg_snap.load().rules, &flow.host, &flow.path);
         crate::proto_schema::decode_with_specs(&specs, &flow.path, body, is_response)
     }
 

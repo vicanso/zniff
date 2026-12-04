@@ -141,8 +141,11 @@ pub(crate) fn compile_script_program(source: &str) -> Result<CompiledScriptProgr
     })
 }
 
-pub(crate) fn transpile_expr(source: &str) -> Result<String, String> {
-    TsxCompiler::new(source, TsxScriptKind::Hook).compile_program()
+#[inline(always)]
+pub(crate) fn transpile_expr_into(source: &str, out: &mut String) -> Result<(), String> {
+    TsxCompiler::new(source, TsxScriptKind::Hook)
+        .compile_until(out, &[])
+        .map(|_| ())
 }
 
 pub(crate) struct TsxCompiler<'a> {
@@ -178,6 +181,7 @@ impl<'a> TsxCompiler<'a> {
         }
     }
 
+    #[inline(always)]
     fn finish_atom(&mut self, can_call_generic: bool) {
         self.expect_expr = false;
         self.stmt_boundary = false;
@@ -186,50 +190,69 @@ impl<'a> TsxCompiler<'a> {
         self.can_call_generic = can_call_generic;
     }
 
+    #[inline(always)]
     pub(crate) fn is_eof(&self) -> bool {
         self.pos >= self.bytes.len()
     }
 
+    #[inline(always)]
     pub(crate) fn peek(&self) -> Option<u8> {
         self.bytes.get(self.pos).copied()
     }
 
+    #[inline(always)]
     fn peek_at(&self, offset: usize) -> Option<u8> {
         self.bytes.get(self.pos + offset).copied()
     }
 
+    #[inline(always)]
     pub(crate) fn advance(&mut self, count: usize) {
         self.pos += count;
     }
 
+    #[inline(always)]
     pub(crate) fn starts_with(&self, pat: &str) -> bool {
-        self.src[self.pos..].starts_with(pat)
+        self.bytes[self.pos..].starts_with(pat.as_bytes())
     }
 
+    #[inline(always)]
     pub(crate) fn skip_ws_and_comments(&mut self) -> Result<(), String> {
-        let mut discard = String::new();
-        self.copy_ws_and_comments(&mut discard)
+        self.scan_ws_and_comments(None)
     }
 
+    #[inline(always)]
     fn copy_ws_and_comments(&mut self, out: &mut String) -> Result<(), String> {
+        self.scan_ws_and_comments(Some(out))
+    }
+
+    fn scan_ws_and_comments(&mut self, mut out: Option<&mut String>) -> Result<(), String> {
         while !self.is_eof() {
             let b = self.bytes[self.pos];
             if b.is_ascii_whitespace() {
                 let start = self.pos;
-                while !self.is_eof() && self.bytes[self.pos].is_ascii_whitespace() {
+                let mut saw_nl = false;
+                while let Some(&ch) = self.bytes.get(self.pos) {
+                    if !ch.is_ascii_whitespace() {
+                        break;
+                    }
+                    saw_nl |= ch == b'\n';
                     self.pos += 1;
                 }
-                let slice = &self.src[start..self.pos];
-                if !self.after_dot && slice.contains('\n') {
+                if saw_nl && !self.after_dot {
                     self.stmt_boundary = true;
                 }
-                out.push_str(slice);
+                if let Some(buf) = out.as_deref_mut() {
+                    buf.push_str(&self.src[start..self.pos]);
+                }
             } else if self.starts_with("//") {
                 let start = self.pos;
-                while !self.is_eof() && self.bytes[self.pos] != b'\n' {
-                    self.pos += 1;
+                self.pos = match memchr::memchr(b'\n', &self.bytes[start..]) {
+                    Some(off) => start + off,
+                    None => self.bytes.len(),
+                };
+                if let Some(buf) = out.as_deref_mut() {
+                    buf.push_str(&self.src[start..self.pos]);
                 }
-                out.push_str(&self.src[start..self.pos]);
             } else if self.starts_with("/*") {
                 let start = self.pos;
                 let end = self.src[self.pos + 2..]
@@ -238,10 +261,12 @@ impl<'a> TsxCompiler<'a> {
                     .ok_or_else(|| "unterminated block comment".to_string())?;
                 self.pos = end;
                 let slice = &self.src[start..self.pos];
-                if !self.after_dot && slice.contains('\n') {
+                if !self.after_dot && memchr::memchr(b'\n', slice.as_bytes()).is_some() {
                     self.stmt_boundary = true;
                 }
-                out.push_str(slice);
+                if let Some(buf) = out.as_deref_mut() {
+                    buf.push_str(slice);
+                }
             } else {
                 break;
             }
@@ -263,8 +288,7 @@ impl<'a> TsxCompiler<'a> {
                 return Ok(Some(b));
             }
             if b == b'<' && self.expect_expr && self.looks_like_jsx_start() {
-                let jsx = parse_jsx_element(self)?;
-                out.push_str(&jsx);
+                parse_jsx_element(self, out)?;
                 self.finish_atom(false);
             } else if b == b'<'
                 && !self.expect_expr
@@ -806,7 +830,7 @@ impl<'a> TsxCompiler<'a> {
         Err("unterminated interface declaration".to_string())
     }
 
-    pub(crate) fn read_braced_inner(&mut self) -> Result<String, String> {
+    pub(crate) fn read_braced_inner(&mut self) -> Result<&'a str, String> {
         if self.peek() != Some(b'{') {
             return Err("expected `{`".to_string());
         }
@@ -825,7 +849,7 @@ impl<'a> TsxCompiler<'a> {
             } else if b == b'}' {
                 depth -= 1;
                 if depth == 0 {
-                    let inner = self.src[start..self.pos].to_string();
+                    let inner = &self.src[start..self.pos];
                     self.pos += 1;
                     return Ok(inner);
                 }
@@ -835,22 +859,44 @@ impl<'a> TsxCompiler<'a> {
         Err("unterminated `{ ... }` block".to_string())
     }
 
-    pub(crate) fn read_quoted_json(&mut self) -> Result<String, String> {
+    #[inline(always)]
+    pub(crate) fn take_ident_slice(&mut self, allow_dot: bool) -> Option<&'a str> {
+        if !self.peek().is_some_and(is_ident_start) {
+            return None;
+        }
+        let start = self.pos;
+        self.pos += 1;
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if is_ident_continue(b) || (allow_dot && b == b'.') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        Some(&self.src[start..self.pos])
+    }
+
+    pub(crate) fn push_quoted_json(&mut self, out: &mut String) -> Result<(), String> {
         let start = self.pos;
         self.skip_string()?;
         let raw = &self.src[start..self.pos];
         if raw.starts_with('"') {
-            Ok(raw.to_string())
+            out.push_str(raw);
+            Ok(())
         } else {
-            serde_json::to_string(&unescape_single_quoted(&raw[1..raw.len() - 1]))
-                .map_err(|err| err.to_string())
+            let escaped = serde_json::to_string(&unescape_single_quoted(&raw[1..raw.len() - 1]))
+                .map_err(|err| err.to_string())?;
+            out.push_str(&escaped);
+            Ok(())
         }
     }
 
+    #[inline(always)]
     pub(crate) fn take_jsx_text(&mut self) -> &'a str {
         let start = self.pos;
-        while !self.is_eof() && !matches!(self.peek(), Some(b'<') | Some(b'{')) {
-            self.next_char();
+        match memchr::memchr2(b'<', b'{', &self.bytes[start..]) {
+            Some(off) => self.pos = start + off,
+            None => self.pos = self.bytes.len(),
         }
         &self.src[start..self.pos]
     }
@@ -968,7 +1014,14 @@ impl<'a> TsxCompiler<'a> {
         self.next_same_line_byte().is_some_and(is_ident_start)
     }
 
+    #[inline(always)]
     fn next_char(&mut self) -> char {
+        if let Some(&b) = self.bytes.get(self.pos)
+            && b.is_ascii()
+        {
+            self.pos += 1;
+            return b as char;
+        }
         let ch = self.src[self.pos..].chars().next().unwrap_or('\0');
         self.pos += ch.len_utf8();
         ch
@@ -1014,10 +1067,12 @@ fn extract_import_specifier(stmt: &str) -> Option<&str> {
     Some(&rest[..end])
 }
 
+#[inline(always)]
 pub(crate) const fn is_ident_start(b: u8) -> bool {
     b.is_ascii_alphabetic() || b == b'_' || b == b'$'
 }
 
+#[inline(always)]
 pub(crate) const fn is_ident_continue(b: u8) -> bool {
     is_ident_start(b) || b.is_ascii_digit()
 }

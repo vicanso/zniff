@@ -402,32 +402,37 @@ mod tests {
                 flow.method, flow.path
             );
         }
-        let tls_err = imported
-            .iter()
-            .find(|f| f.status.is_none() && f.error.as_deref().unwrap_or("").contains("证书被拒绝"))
-            .expect("TLS pinning ERR sample flow");
-        assert_eq!(
-            crate::ui::classify_error(tls_err.status, tls_err.error.as_deref().unwrap_or("")),
-            Some(crate::ui::ErrorCategory::TlsTrust)
-        );
-        assert!(
-            !crate::ui::actions_for_error(
-                tls_err.status,
-                tls_err.error.as_deref().unwrap_or(""),
-                &tls_err.host,
-                true,
-            )
-            .is_empty()
-        );
-        assert!(
-            !crate::ui::actions_for_error(
-                tls_err.status,
-                tls_err.error.as_deref().unwrap_or(""),
-                &tls_err.host,
-                false,
-            )
-            .is_empty()
-        );
+        #[cfg(any(feature = "desktop", target_arch = "wasm32"))]
+        {
+            let tls_err = imported
+                .iter()
+                .find(|f| {
+                    f.status.is_none() && f.error.as_deref().unwrap_or("").contains("证书被拒绝")
+                })
+                .expect("TLS pinning ERR sample flow");
+            assert_eq!(
+                crate::ui::classify_error(tls_err.status, tls_err.error.as_deref().unwrap_or("")),
+                Some(crate::ui::ErrorCategory::TlsTrust)
+            );
+            assert!(
+                !crate::ui::actions_for_error(
+                    tls_err.status,
+                    tls_err.error.as_deref().unwrap_or(""),
+                    &tls_err.host,
+                    true,
+                )
+                .is_empty()
+            );
+            assert!(
+                !crate::ui::actions_for_error(
+                    tls_err.status,
+                    tls_err.error.as_deref().unwrap_or(""),
+                    &tls_err.host,
+                    false,
+                )
+                .is_empty()
+            );
+        }
 
         // Verify slow flow (>= 1s) exists.
         assert!(imported.iter().any(|f| {

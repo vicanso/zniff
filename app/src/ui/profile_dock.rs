@@ -235,6 +235,7 @@ fn profile_import_header(
 }
 
 fn profile_import_editor(import_text: Signal<String>) -> View {
+    ensure_highlighters_registered();
     guard_culled_pointer_events(view())
         .w_full()
         .h(px(116.0))

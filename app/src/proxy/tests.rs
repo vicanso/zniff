@@ -3003,13 +3003,7 @@ fn rule_switches_skip_matching_without_rewriting_the_text() {
     assert!(!kept.delay.is_zero());
     hub.set_rules_enabled(false);
     assert_eq!(hub.plan("example.com", "/"), rules::Effect::default());
-    assert_eq!(
-        hub.rules
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .len(),
-        2
-    );
+    assert_eq!(hub.effective_rules_count(), 2);
     let id = hub.with_session(|session| {
         session.open(FlowDraft {
             protocol: Protocol::Http11,

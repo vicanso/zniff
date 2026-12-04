@@ -27,16 +27,20 @@ pub(super) struct PlainHttpReq {
     pub(super) opts: PlainHttpOpts,
 }
 
+pub(super) trait AsyncStream: AsyncRead + AsyncWrite + Unpin + Send {}
+
+impl<T: AsyncRead + AsyncWrite + Unpin + Send + ?Sized> AsyncStream for T {}
+
 pub(super) async fn plain_http<S>(client: &mut S, head: &Head, hub: Arc<Hub>) -> Result<()>
 where
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin + Send,
 {
     let (method, host, port, path) = request_target(head)?;
     if !hub.host_allowed(&host) {
         hub.record_allow_denied(&host);
         return write_host_not_allowed(client, &host, method.eq_ignore_ascii_case("HEAD")).await;
     }
-    let client = Prefixed {
+    let client: Prefixed<&mut dyn AsyncStream> = Prefixed {
         prefix: Vec::new(),
         pos: 0,
         inner: client,
@@ -82,16 +86,13 @@ where
     res
 }
 
-pub(super) async fn plain_http_inner<S>(
-    mut client: Prefixed<&mut S>,
+pub(super) async fn plain_http_inner(
+    mut client: Prefixed<&mut dyn AsyncStream>,
     head: &Head,
     hub: Arc<Hub>,
     id: u64,
     req: PlainHttpReq,
-) -> Result<()>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
+) -> Result<()> {
     let mut method = req.method;
     let mut host = req.host;
     let mut port = req.port;

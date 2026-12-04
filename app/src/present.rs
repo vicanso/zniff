@@ -853,21 +853,30 @@ pub fn message_matches_filter(name: &str, value: &str, query: &str, dir: u8, kin
 }
 
 /// Formats a non-negative integer with ASCII thousands separators (`1545` -> `"1,545"`).
-pub fn format_thousands(n: u64) -> String {
-    let digits = n.to_string();
-    let len = digits.len();
-    if len <= 3 {
-        return digits;
+pub fn format_thousands(mut n: u64) -> String {
+    if n < 1000 {
+        return format_u128_suffix(n as u128, "");
     }
-    let mut out = String::with_capacity(len + (len - 1) / 3);
-    let first = len % 3;
-    let first = if first == 0 { 3 } else { first };
-    out.push_str(&digits[..first]);
-    for chunk in digits.as_bytes()[first..].chunks(3) {
-        out.push(',');
-        out.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+    let mut buf = [0u8; 28];
+    let mut pos = buf.len();
+    let mut group = 0u8;
+    loop {
+        if group == 3 {
+            pos -= 1;
+            buf[pos] = b',';
+            group = 0;
+        }
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+        group += 1;
+        if n == 0 {
+            break;
+        }
     }
-    out
+    std::str::from_utf8(&buf[pos..])
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// Formats an exact byte count with thousands separators (`12698` -> `"12,698 B"`).
@@ -1525,6 +1534,7 @@ pub fn editor_language(content_type: Option<&str>, text: &str) -> Option<&'stati
 /// Parses HTML or Markdown bodies into an [`nsh_base::text_view::Document`] when
 /// `content_type` indicates `html` or `markdown` and the parsed document has at
 /// least one visible block (empty SPA shells return `None`).
+#[cfg(any(feature = "desktop", target_arch = "wasm32"))]
 pub fn parse_text_view_doc(
     content_type: Option<&str>,
     bytes: &[u8],
@@ -3388,16 +3398,31 @@ fn format_unix_utc(secs: i64) -> String {
     format!("{y:04}-{m:02}-{d:02} {hour:02}:{minute:02}:{second:02} UTC")
 }
 
+#[inline(always)]
 pub fn format_clock(time: SystemTime) -> String {
     let duration = time.duration_since(UNIX_EPOCH).unwrap_or_default();
     let secs = duration.as_secs() as i64;
-    let millis = duration.subsec_millis();
+    let millis = duration.subsec_millis() as u16;
     let local = secs + local_offset_secs();
-    let day = local.rem_euclid(86_400);
-    let hour = day / 3600;
-    let minute = (day % 3600) / 60;
-    let second = day % 60;
-    format!("{hour:02}:{minute:02}:{second:02}.{millis:03}")
+    let day = local.rem_euclid(86_400) as u32;
+    let hour = (day / 3600) as u8;
+    let minute = ((day % 3600) / 60) as u8;
+    let second = (day % 60) as u8;
+    let buf = [
+        b'0' + hour / 10,
+        b'0' + hour % 10,
+        b':',
+        b'0' + minute / 10,
+        b'0' + minute % 10,
+        b':',
+        b'0' + second / 10,
+        b'0' + second % 10,
+        b'.',
+        b'0' + (millis / 100) as u8,
+        b'0' + ((millis / 10) % 10) as u8,
+        b'0' + (millis % 10) as u8,
+    ];
+    std::str::from_utf8(&buf).unwrap_or_default().to_owned()
 }
 
 /// Gap from the previous arrival. The first flow, and a clock that steps
@@ -3412,10 +3437,54 @@ pub fn format_gap(previous: Option<SystemTime>, started: SystemTime) -> String {
     }
 }
 
+#[inline(always)]
+fn format_u128_suffix(mut n: u128, suffix: &str) -> String {
+    let mut buf = [0u8; 48];
+    let mut pos = 40;
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let suffix_bytes = suffix.as_bytes();
+    let end = 40 + suffix_bytes.len();
+    buf[40..end].copy_from_slice(suffix_bytes);
+    std::str::from_utf8(&buf[pos..end])
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[inline(always)]
+fn format_tenths_suffix(tenths: u128, suffix: &str) -> String {
+    let mut whole = tenths / 10;
+    let frac = (tenths % 10) as u8;
+    let mut buf = [0u8; 48];
+    let mut pos = 40;
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (whole % 10) as u8;
+        whole /= 10;
+        if whole == 0 {
+            break;
+        }
+    }
+    buf[40] = b'.';
+    buf[41] = b'0' + frac;
+    let suffix_bytes = suffix.as_bytes();
+    let end = 42 + suffix_bytes.len();
+    buf[42..end].copy_from_slice(suffix_bytes);
+    std::str::from_utf8(&buf[pos..end])
+        .unwrap_or_default()
+        .to_owned()
+}
+
 fn format_delta(duration: Duration) -> String {
     let ms = duration.as_millis();
     if ms < 1_000 {
-        return format!("{ms} ms");
+        return format_u128_suffix(ms, " ms");
     }
     if ms < 60_000 {
         return format_seconds(ms);
@@ -3424,15 +3493,15 @@ fn format_delta(duration: Duration) -> String {
         // Tenths of a minute. 60_000 ms is `1.0 m`. From 10 minutes the fraction is dropped.
         let tenths = ms.saturating_add(3_000) / 6_000;
         if tenths < 100 {
-            return format!("{}.{} m", tenths / 10, tenths % 10);
+            return format_tenths_suffix(tenths, " m");
         }
-        return format!("{} m", tenths / 10);
+        return format_u128_suffix(tenths / 10, " m");
     }
     let tenths = ms / 360_000;
     if tenths < 100 {
-        format!("{}.{} h", tenths / 10, tenths % 10)
+        format_tenths_suffix(tenths, " h")
     } else {
-        format!("{} h", tenths / 10)
+        format_u128_suffix(tenths / 10, " h")
     }
 }
 
@@ -3483,17 +3552,20 @@ fn format_duration(duration: Duration) -> String {
     if ms >= 1000 {
         format_seconds(ms)
     } else {
-        format!("{ms} ms")
+        format_u128_suffix(ms, " ms")
     }
 }
 
 /// One decimal second, half up. 1_240 ms is `1.2 s`, 1_250 ms is `1.3 s`.
 fn format_seconds(ms: u128) -> String {
     let tenths = ms.saturating_add(50) / 100;
-    format!("{}.{} s", tenths / 10, tenths % 10)
+    format_tenths_suffix(tenths, " s")
 }
 
 fn format_count(bytes: u64) -> String {
+    if bytes < 1000 {
+        return format_u128_suffix(bytes as u128, " B");
+    }
     if bytes >= 1024 * 1024 {
         let mb = bytes as f64 / (1024.0 * 1024.0);
         if mb >= 99.95 {
@@ -4845,16 +4917,21 @@ mod tests {
             Some("markdown")
         );
         assert_eq!(editor_language(Some("text/xml"), "<a/>"), Some("xml"));
-        assert!(parse_text_view_doc(Some("text/html"), b"<h1>Hello</h1><p>World</p>").is_some());
-        assert!(parse_text_view_doc(Some("text/markdown"), b"# Hello\n\n- item").is_some());
-        assert!(
-            parse_text_view_doc(
-                Some("text/html"),
-                b"<!doctype html><html><head><script src='a.js'></script></head><body><div id='app'></div></body></html>"
-            )
-            .is_none()
-        );
-        assert!(parse_text_view_doc(Some("application/json"), b"{\"a\":1}").is_none());
+        #[cfg(any(feature = "desktop", target_arch = "wasm32"))]
+        {
+            assert!(
+                parse_text_view_doc(Some("text/html"), b"<h1>Hello</h1><p>World</p>").is_some()
+            );
+            assert!(parse_text_view_doc(Some("text/markdown"), b"# Hello\n\n- item").is_some());
+            assert!(
+                parse_text_view_doc(
+                    Some("text/html"),
+                    b"<!doctype html><html><head><script src='a.js'></script></head><body><div id='app'></div></body></html>"
+                )
+                .is_none()
+            );
+            assert!(parse_text_view_doc(Some("application/json"), b"{\"a\":1}").is_none());
+        }
         let long = "a\n".repeat(50);
         assert_eq!(
             editor_language(Some("text/plain"), &long),

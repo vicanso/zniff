@@ -15,6 +15,7 @@ pub(crate) struct OnboardingTraffic {
 }
 
 impl OnboardingTraffic {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn from_flows<'a>(flows: impl IntoIterator<Item = &'a session::Flow>) -> Self {
         let mut out = Self::default();
         for flow in flows {
@@ -26,6 +27,28 @@ impl OnboardingTraffic {
                 out.has_decrypted_https = true;
             } else if is_tls_failure_flow(flow) {
                 out.has_tls_error = true;
+            }
+        }
+        out
+    }
+
+    pub(crate) fn from_session(session: &session::Session) -> Self {
+        let mut out = Self {
+            total_flows: session.non_marker_len(),
+            has_decrypted_https: false,
+            has_tls_error: false,
+        };
+        for flow in session.iter().rev() {
+            if flow.is_marker() {
+                continue;
+            }
+            if is_decrypted_https_flow(flow) {
+                out.has_decrypted_https = true;
+            } else if is_tls_failure_flow(flow) {
+                out.has_tls_error = true;
+            }
+            if out.has_decrypted_https && out.has_tls_error {
+                break;
             }
         }
         out

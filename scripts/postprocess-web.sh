@@ -34,8 +34,6 @@ mkdir -p "$web_dir/fonts"
 rm -f "$web_dir"/fonts/JetBrainsMonoNL-*
 for stem in \
   JetBrainsMonoNL-Regular \
-  JetBrainsMonoNL-Medium \
-  JetBrainsMonoNL-SemiBold \
   JetBrainsMonoNL-Bold
 do
   src="${fonts_dir}/${stem}.ttf"

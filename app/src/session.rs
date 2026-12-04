@@ -5,7 +5,8 @@
 //! spill to rotating temporary segment files so the 256 MB in-memory cap keeps
 //! flow metadata and small payloads resident.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use rustc_hash::FxHashMap;
+use std::collections::{HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Once;
@@ -58,11 +59,38 @@ pub(crate) struct SpillIo {
 
 impl SpillIo {
     pub(crate) fn read(&self) -> Vec<u8> {
+        self.try_read().unwrap_or_default()
+    }
+
+    pub(crate) fn try_read(&self) -> Option<Vec<u8>> {
         let mut buf = vec![0u8; self.len as usize];
-        if read_at(&self.file, &mut buf, self.offset).is_err() {
-            return Vec::new();
+        read_at(&self.file, &mut buf, self.offset).ok()?;
+        Some(buf)
+    }
+}
+
+/// Snapshot plan for hydrating one full [`Flow`] with spill `pread` performed outside the lock.
+pub(crate) struct DeferredFlowHydration {
+    flow: Flow,
+    req_spill: Option<(SpillRef, SpillIo)>,
+    res_spill: Option<(SpillRef, SpillIo)>,
+}
+
+impl DeferredFlowHydration {
+    pub(crate) fn hydrate(mut self) -> Flow {
+        if let Some((sref, io)) = self.req_spill {
+            match io.try_read() {
+                Some(bytes) => self.flow.request_body = bytes,
+                None => self.flow.request_expired = Some(sref.len as usize),
+            }
         }
-        buf
+        if let Some((sref, io)) = self.res_spill {
+            match io.try_read() {
+                Some(bytes) => self.flow.response_body = bytes,
+                None => self.flow.response_expired = Some(sref.len as usize),
+            }
+        }
+        self.flow
     }
 }
 
@@ -297,6 +325,9 @@ impl SpillStore {
     }
 
     fn gc(&mut self, now: SystemTime) -> bool {
+        if self.segments.is_empty() {
+            return false;
+        }
         let before = self.segments.len();
         self.segments.retain(|seg| {
             let expired = now
@@ -570,7 +601,7 @@ pub const TUNNEL_NOTICE_SERVER_FIRST: &str = "服务端先发包或空闲建连�
 pub const TUNNEL_NOTICE_NON_HTTP_TLS: &str = "非 HTTP TLS 载荷，已改为隧道";
 
 pub fn is_tunnel_notice(error: &str) -> bool {
-    let lower = error.trim().to_ascii_lowercase();
+    let trimmed = error.trim();
     const TUNNEL_HINTS: &[&str] = &[
         "直通名单，未解密",
         "bypass list, not decrypted",
@@ -583,12 +614,15 @@ pub fn is_tunnel_notice(error: &str) -> bool {
         "非 http tls 载荷",
         "non-http tls payload",
     ];
-    TUNNEL_HINTS.iter().any(|needle| lower.contains(needle))
+    TUNNEL_HINTS
+        .iter()
+        .any(|needle| contains_ascii_ignore_case(trimmed, needle))
 }
 
 pub fn is_decrypted_non_http_tls_notice(error: &str) -> bool {
-    let lower = error.trim().to_ascii_lowercase();
-    lower.contains("非 http tls 载荷") || lower.contains("non-http tls payload")
+    let trimmed = error.trim();
+    contains_ascii_ignore_case(trimmed, "非 http tls 载荷")
+        || contains_ascii_ignore_case(trimmed, "non-http tls payload")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -689,33 +723,55 @@ pub struct SessionFacets {
 impl SessionFacets {
     pub fn from_flows<'a>(flows: impl IntoIterator<Item = &'a Flow>) -> Self {
         const FACET_CAP: usize = 64;
-        let mut domain_map: HashMap<String, FacetEntry> = HashMap::new();
-        let mut app_map: HashMap<String, FacetEntry> = HashMap::new();
-        let mut raw_app_cache: HashMap<&'a str, Option<(String, bool)>> = HashMap::new();
-        for flow in flows {
+        let iter = flows.into_iter();
+        let mut domains: Vec<FacetEntry> = Vec::new();
+        let mut domain_idx_by_token: FxHashMap<String, usize> = FxHashMap::default();
+        let mut raw_host_cache: FxHashMap<&'a str, Option<usize>> = FxHashMap::default();
+        let mut apps: Vec<FacetEntry> = Vec::new();
+        let mut app_idx_by_token: FxHashMap<String, usize> = FxHashMap::default();
+        let mut raw_app_cache: FxHashMap<&'a str, Option<(usize, bool)>> = FxHashMap::default();
+        for flow in iter {
             if flow.is_marker() {
                 continue;
             }
             let is_err = flow.is_failed() || flow.status.is_some_and(|code| code >= 400);
-            let host = flow.host.trim();
-            if !host.is_empty() {
-                let entry = if host.bytes().all(|b| !b.is_ascii_uppercase())
-                    && let Some(existing) = domain_map.get_mut(host)
-                {
-                    existing
+            let raw_host = flow.host.as_str();
+            if !raw_host.is_empty() {
+                if let Some(cached) = raw_host_cache.get(raw_host) {
+                    if let Some(idx) = *cached {
+                        let entry = &mut domains[idx];
+                        entry.count += 1;
+                        if is_err {
+                            entry.error_count += 1;
+                        }
+                    }
                 } else {
-                    let key = host.to_ascii_lowercase();
-                    domain_map.entry(key.clone()).or_insert_with(|| FacetEntry {
-                        label: host.to_string(),
-                        token: key,
-                        kind: FacetKind::Domain,
-                        count: 0,
-                        error_count: 0,
-                    })
-                };
-                entry.count += 1;
-                if is_err {
-                    entry.error_count += 1;
+                    let host = raw_host.trim();
+                    if host.is_empty() {
+                        raw_host_cache.insert(raw_host, None);
+                    } else {
+                        let key = host.to_ascii_lowercase();
+                        let idx = if let Some(&existing_idx) = domain_idx_by_token.get(&key) {
+                            existing_idx
+                        } else {
+                            let new_idx = domains.len();
+                            domains.push(FacetEntry {
+                                label: host.to_string(),
+                                token: key.clone(),
+                                kind: FacetKind::Domain,
+                                count: 0,
+                                error_count: 0,
+                            });
+                            domain_idx_by_token.insert(key, new_idx);
+                            new_idx
+                        };
+                        raw_host_cache.insert(raw_host, Some(idx));
+                        let entry = &mut domains[idx];
+                        entry.count += 1;
+                        if is_err {
+                            entry.error_count += 1;
+                        }
+                    }
                 }
             }
             let raw_client = flow.client_ip.as_str();
@@ -723,32 +779,29 @@ impl SessionFacets {
                 continue;
             }
             if let Some(cached) = raw_app_cache.get(raw_client) {
-                let Some((key, bare_loopback)) = cached else {
+                let Some((idx, bare_loopback)) = *cached else {
                     continue;
                 };
-                if let Some(entry) = app_map.get_mut(key.as_str()) {
-                    if !*bare_loopback
-                        && matches!(entry.kind, FacetKind::Desktop | FacetKind::Mobile)
+                let entry = &mut apps[idx];
+                if !bare_loopback && matches!(entry.kind, FacetKind::Desktop | FacetKind::Mobile) {
+                    if entry.kind == FacetKind::Desktop
+                        && classify_client_facet_kind(raw_client, &flow.request_headers)
+                            == FacetKind::Mobile
                     {
-                        if entry.kind == FacetKind::Desktop
-                            && classify_client_facet_kind(raw_client, &flow.request_headers)
-                                == FacetKind::Mobile
-                        {
-                            entry.kind = FacetKind::Mobile;
-                        }
-                        if !entry.label.contains(" · ")
-                            && let Some(hint) =
-                                infer_client_os_hint(request_user_agent(&flow.request_headers))
-                        {
-                            entry.label = format!("{} · {hint}", entry.label);
-                        }
+                        entry.kind = FacetKind::Mobile;
                     }
-                    entry.count += 1;
-                    if is_err {
-                        entry.error_count += 1;
+                    if !entry.label.contains(" · ")
+                        && let Some(hint) =
+                            infer_client_os_hint(request_user_agent(&flow.request_headers))
+                    {
+                        entry.label = format!("{} · {hint}", entry.label);
                     }
-                    continue;
                 }
+                entry.count += 1;
+                if is_err {
+                    entry.error_count += 1;
+                }
+                continue;
             }
             let Some((mut label, token)) = extract_client_app_facet(raw_client) else {
                 raw_app_cache.insert(raw_client, None);
@@ -763,14 +816,22 @@ impl SessionFacets {
                 label = format!("{label} · {hint}");
             }
             let key = token.to_ascii_lowercase();
-            raw_app_cache.insert(raw_client, Some((key.clone(), bare_loopback)));
-            let entry = app_map.entry(key).or_insert_with(|| FacetEntry {
-                label,
-                token,
-                kind: flow_kind,
-                count: 0,
-                error_count: 0,
-            });
+            let idx = if let Some(&existing_idx) = app_idx_by_token.get(&key) {
+                existing_idx
+            } else {
+                let new_idx = apps.len();
+                apps.push(FacetEntry {
+                    label,
+                    token,
+                    kind: flow_kind,
+                    count: 0,
+                    error_count: 0,
+                });
+                app_idx_by_token.insert(key, new_idx);
+                new_idx
+            };
+            raw_app_cache.insert(raw_client, Some((idx, bare_loopback)));
+            let entry = &mut apps[idx];
             if entry.kind == FacetKind::Desktop && flow_kind == FacetKind::Mobile && !bare_loopback
             {
                 entry.kind = FacetKind::Mobile;
@@ -793,8 +854,8 @@ impl SessionFacets {
             items
         };
         Self {
-            domains: sort_facets(domain_map.into_values().collect()),
-            apps: sort_facets(app_map.into_values().collect()),
+            domains: sort_facets(domains),
+            apps: sort_facets(apps),
         }
     }
 }
@@ -827,10 +888,11 @@ pub fn format_client_label(raw: &str, lang: crate::i18n::Lang) -> String {
 }
 
 pub fn is_bare_loopback_ip(raw: &str) -> bool {
-    matches!(
-        raw.trim().to_ascii_lowercase().as_str(),
-        "127.0.0.1" | "::1" | "[::1]" | "localhost"
-    )
+    let trimmed = raw.trim();
+    trimmed == "127.0.0.1"
+        || trimmed == "::1"
+        || trimmed == "[::1]"
+        || trimmed.eq_ignore_ascii_case("localhost")
 }
 
 fn request_user_agent(request_headers: &[(String, String)]) -> &str {
@@ -842,29 +904,34 @@ fn request_user_agent(request_headers: &[(String, String)]) -> &str {
 }
 
 pub fn infer_client_os_hint(ua: &str) -> Option<&'static str> {
-    let lower = ua.to_ascii_lowercase();
-    if lower.is_empty() {
+    if ua.is_empty() {
         return None;
     }
-    if lower.contains("harmonyos") {
+    if contains_ascii_ignore_case(ua, "harmonyos") {
         return Some("HarmonyOS");
     }
-    if lower.contains("ipad") {
+    if contains_ascii_ignore_case(ua, "ipad") {
         return Some("iPadOS");
     }
-    if lower.contains("iphone") || lower.contains("ipod") {
+    if contains_ascii_ignore_case(ua, "iphone") || contains_ascii_ignore_case(ua, "ipod") {
         return Some("iOS");
     }
-    if lower.contains("android") || lower.contains("dalvik") {
+    if contains_ascii_ignore_case(ua, "android") || contains_ascii_ignore_case(ua, "dalvik") {
         return Some("Android");
     }
-    if lower.contains("macintosh") || lower.contains("mac os x") || lower.contains("darwin/") {
+    if contains_ascii_ignore_case(ua, "macintosh")
+        || contains_ascii_ignore_case(ua, "mac os x")
+        || contains_ascii_ignore_case(ua, "darwin/")
+    {
         return Some("macOS");
     }
-    if lower.contains("windows nt") || lower.contains("win64") || lower.contains("win32") {
+    if contains_ascii_ignore_case(ua, "windows nt")
+        || contains_ascii_ignore_case(ua, "win64")
+        || contains_ascii_ignore_case(ua, "win32")
+    {
         return Some("Windows");
     }
-    if lower.contains("linux") {
+    if contains_ascii_ignore_case(ua, "linux") {
         return Some("Linux");
     }
     None
@@ -902,16 +969,18 @@ pub fn strip_subprocess_suffix(raw: &str) -> &str {
 }
 
 pub fn is_mobile_user_agent(ua: &str) -> bool {
-    let lower = ua.to_ascii_lowercase();
-    lower.contains("iphone")
-        || lower.contains("ipad")
-        || lower.contains("ipod")
-        || lower.contains("android")
-        || lower.contains("harmonyos")
-        || lower.contains("mobile")
-        || lower.contains("dalvik")
-        || lower.contains("okhttp")
-        || lower.contains("alamofire")
+    if ua.is_empty() {
+        return false;
+    }
+    contains_ascii_ignore_case(ua, "iphone")
+        || contains_ascii_ignore_case(ua, "ipad")
+        || contains_ascii_ignore_case(ua, "ipod")
+        || contains_ascii_ignore_case(ua, "android")
+        || contains_ascii_ignore_case(ua, "harmonyos")
+        || contains_ascii_ignore_case(ua, "mobile")
+        || contains_ascii_ignore_case(ua, "dalvik")
+        || contains_ascii_ignore_case(ua, "okhttp")
+        || contains_ascii_ignore_case(ua, "alamofire")
 }
 
 fn extract_enclosed_proc(raw: &str) -> Option<&str> {
@@ -958,7 +1027,18 @@ pub fn extract_client_app_facet(client_ip: &str) -> Option<(String, String)> {
     } else {
         raw
     };
-    let token = label.split_whitespace().collect::<Vec<_>>().join("_");
+    let token = if label.as_bytes().iter().any(u8::is_ascii_whitespace) {
+        let mut out = String::with_capacity(label.len());
+        for part in label.split_whitespace() {
+            if !out.is_empty() {
+                out.push('_');
+            }
+            out.push_str(part);
+        }
+        out
+    } else {
+        label.to_string()
+    };
     if token.is_empty() {
         None
     } else {
@@ -1217,8 +1297,7 @@ pub const CLEAR_UNDO_TTL: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 struct ClearUndoSnapshot {
-    order: VecDeque<u64>,
-    flows: HashMap<u64, Flow>,
+    flows: VecDeque<Flow>,
     dropped: u64,
     cached_total: Option<usize>,
     expires_at: SystemTime,
@@ -1226,8 +1305,11 @@ struct ClearUndoSnapshot {
 
 #[derive(Debug, Default)]
 pub struct Session {
-    order: VecDeque<u64>,
-    flows: HashMap<u64, Flow>,
+    flows: VecDeque<Flow>,
+    ids_unsorted: bool,
+    id_index: FxHashMap<u64, usize>,
+    prefix_epoch: u64,
+    marker_count: usize,
     spill: SpillStore,
     bytes: usize,
     dropped: u64,
@@ -1238,6 +1320,8 @@ pub struct Session {
 }
 
 impl Session {
+    const TAIL_MUTATION_WINDOW: usize = 8;
+
     #[cfg(test)]
     pub fn with_spill_limits(
         inline_cap: usize,
@@ -1253,6 +1337,107 @@ impl Session {
 
     pub fn rev(&self) -> u64 {
         self.next_rev
+    }
+
+    pub(crate) fn prefix_epoch(&self) -> u64 {
+        self.prefix_epoch
+    }
+
+    pub(crate) fn is_prefix_cacheable(&self) -> bool {
+        !self.ids_unsorted
+    }
+
+    #[inline(always)]
+    pub(crate) fn as_slices(&self) -> (&[Flow], &[Flow]) {
+        self.flows.as_slices()
+    }
+
+    pub fn non_marker_len(&self) -> usize {
+        self.flows.len().saturating_sub(self.marker_count)
+    }
+
+    #[inline(always)]
+    fn index_of(&self, id: u64) -> Option<usize> {
+        let len = self.flows.len();
+        if len == 0 {
+            return None;
+        }
+        if self.flows[len - 1].id == id {
+            return Some(len - 1);
+        }
+        let back_check = len.min(4);
+        for back in 1..back_check {
+            let idx = len - 1 - back;
+            if self.flows[idx].id == id {
+                return Some(idx);
+            }
+        }
+        if !self.ids_unsorted {
+            let (front, back) = self.flows.as_slices();
+            if let Some(last_front) = front.last() {
+                if id <= last_front.id {
+                    return front.binary_search_by_key(&id, |flow| flow.id).ok();
+                }
+                return back
+                    .binary_search_by_key(&id, |flow| flow.id)
+                    .ok()
+                    .map(|i| front.len() + i);
+            }
+            return back.binary_search_by_key(&id, |flow| flow.id).ok();
+        }
+        if self.id_index.len() == len && !self.id_index.is_empty() {
+            return self.id_index.get(&id).copied();
+        }
+        self.flows.iter().position(|flow| flow.id == id)
+    }
+
+    fn ensure_id_index_if_unsorted(&mut self) {
+        if self.ids_unsorted && self.id_index.len() != self.flows.len() {
+            self.id_index.clear();
+            self.id_index.reserve(self.flows.len());
+            for (idx, flow) in self.flows.iter().enumerate() {
+                self.id_index.insert(flow.id, idx);
+            }
+        }
+    }
+
+    fn get_mut_touch(&mut self, id: u64) -> Option<&mut Flow> {
+        self.ensure_id_index_if_unsorted();
+        let idx = self.index_of(id)?;
+        if self.ids_unsorted || idx + Self::TAIL_MUTATION_WINDOW < self.flows.len() {
+            self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
+        }
+        Some(&mut self.flows[idx])
+    }
+
+    fn push_flow(&mut self, flow: Flow) {
+        if flow.is_marker() {
+            self.marker_count += 1;
+        }
+        let id = flow.id;
+        let non_monotonic = self.flows.back().is_some_and(|last| last.id >= id);
+        if non_monotonic {
+            self.ids_unsorted = true;
+            self.id_index.clear();
+            self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
+        } else if self.ids_unsorted && !self.id_index.is_empty() {
+            self.id_index.insert(id, self.flows.len());
+        }
+        self.flows.push_back(flow);
+    }
+
+    fn recompute_bookkeeping(&mut self) {
+        self.bytes = 0;
+        self.marker_count = 0;
+        for flow in &self.flows {
+            self.bytes += flow.accounted;
+            if flow.is_marker() {
+                self.marker_count += 1;
+            }
+        }
+        self.ids_unsorted = !is_strictly_ascending_flows(&self.flows);
+        self.id_index.clear();
+        self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
     }
 
     pub fn open(&mut self, draft: FlowDraft) -> u64 {
@@ -1307,8 +1492,7 @@ impl Session {
             accounted: headers_size,
         };
         self.bytes += headers_size;
-        self.order.push_back(id);
-        self.flows.insert(id, flow);
+        self.push_flow(flow);
         self.evict(id);
         id
     }
@@ -1368,17 +1552,22 @@ impl Session {
             cached_detail_rev: None,
             accounted: 0,
         };
-        self.order.push_back(id);
-        self.flows.insert(id, flow);
+        self.push_flow(flow);
         id
     }
 
     pub fn remove_marker(&mut self, id: u64) -> bool {
-        if !self.flows.get(&id).is_some_and(Flow::is_marker) {
+        self.ensure_id_index_if_unsorted();
+        let Some(idx) = self.index_of(id) else {
+            return false;
+        };
+        if !self.flows[idx].is_marker() {
             return false;
         }
-        self.flows.remove(&id);
-        self.order.retain(|item| *item != id);
+        self.flows.remove(idx);
+        self.marker_count = self.marker_count.saturating_sub(1);
+        self.id_index.clear();
+        self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
         self.next_rev += 1;
         true
     }
@@ -1388,22 +1577,28 @@ impl Session {
         if trimmed.is_empty() {
             return false;
         }
-        let Some(flow) = self.flows.get_mut(&id) else {
+        self.ensure_id_index_if_unsorted();
+        let Some(idx) = self.index_of(id) else {
             return false;
         };
-        if !flow.is_marker() {
+        if !self.flows[idx].is_marker() {
             return false;
         }
         self.next_rev += 1;
+        let rev = self.next_rev;
+        if self.ids_unsorted || idx + Self::TAIL_MUTATION_WINDOW < self.flows.len() {
+            self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
+        }
+        let flow = &mut self.flows[idx];
         flow.path = trimmed;
-        flow.rev = self.next_rev;
+        flow.rev = rev;
         true
     }
 
     pub fn set_client_ip(&mut self, id: u64, client_ip: impl Into<String>) {
         self.next_rev += 1;
         let rev = self.next_rev;
-        if let Some(flow) = self.flows.get_mut(&id) {
+        if let Some(flow) = self.get_mut_touch(id) {
             flow.client_ip = client_ip.into();
             flow.rev = rev;
         }
@@ -1412,7 +1607,7 @@ impl Session {
     pub fn set_conn_info(&mut self, id: u64, conn_info: ConnInfo) {
         self.next_rev += 1;
         let rev = self.next_rev;
-        if let Some(flow) = self.flows.get_mut(&id) {
+        if let Some(flow) = self.get_mut_touch(id) {
             if !conn_info.client_cert.is_empty()
                 && !flow.rule_hit.split_whitespace().any(|t| t == "client-cert")
             {
@@ -1447,7 +1642,7 @@ impl Session {
         let extra = headers_size(&headers);
         self.next_rev += 1;
         let rev = self.next_rev;
-        let Some(flow) = self.flows.get_mut(&id) else {
+        let Some(flow) = self.get_mut_touch(id) else {
             return;
         };
         flow.status = Some(status);
@@ -1467,7 +1662,7 @@ impl Session {
     pub fn set_error(&mut self, id: u64, error: impl Into<String>) {
         self.next_rev += 1;
         let rev = self.next_rev;
-        if let Some(flow) = self.flows.get_mut(&id) {
+        if let Some(flow) = self.get_mut_touch(id) {
             flow.error = Some(error.into());
             if flow.finished_at.is_none() {
                 flow.finished_at = Some(crate::clock::now());
@@ -1481,7 +1676,7 @@ impl Session {
     pub fn set_tunnel_notice(&mut self, id: u64, notice: impl Into<String>) {
         self.next_rev += 1;
         let rev = self.next_rev;
-        if let Some(flow) = self.flows.get_mut(&id) {
+        if let Some(flow) = self.get_mut_touch(id) {
             flow.error = Some(notice.into());
             flow.rev = rev;
         }
@@ -1490,7 +1685,7 @@ impl Session {
     pub fn add_transfer(&mut self, id: u64, direction: Direction, bytes: u64) {
         self.next_rev += 1;
         let rev = self.next_rev;
-        let Some(flow) = self.flows.get_mut(&id) else {
+        let Some(flow) = self.get_mut_touch(id) else {
             return;
         };
         match direction {
@@ -1511,7 +1706,7 @@ impl Session {
         const BYTE_CAP: usize = 256 * 1024;
         self.next_rev += 1;
         let rev = self.next_rev;
-        let Some(flow) = self.flows.get_mut(&id) else {
+        let Some(flow) = self.get_mut_touch(id) else {
             return;
         };
         flow.rev = rev;
@@ -1541,7 +1736,7 @@ impl Session {
     pub fn retarget(&mut self, id: u64, host: String, path: String, url: String) {
         self.next_rev += 1;
         let rev = self.next_rev;
-        if let Some(flow) = self.flows.get_mut(&id) {
+        if let Some(flow) = self.get_mut_touch(id) {
             flow.host = host;
             flow.path = path;
             flow.url = url;
@@ -1552,7 +1747,7 @@ impl Session {
     pub fn mark_messages_truncated(&mut self, id: u64) {
         self.next_rev += 1;
         let rev = self.next_rev;
-        if let Some(flow) = self.flows.get_mut(&id) {
+        if let Some(flow) = self.get_mut_touch(id) {
             flow.messages_truncated = true;
             flow.rev = rev;
         }
@@ -1561,7 +1756,7 @@ impl Session {
     pub fn replace_request(&mut self, id: u64, headers: Vec<(String, String)>, body: Vec<u8>) {
         self.next_rev += 1;
         let rev = self.next_rev;
-        let Some(flow) = self.flows.get_mut(&id) else {
+        let Some(flow) = self.get_mut_touch(id) else {
             return;
         };
         let old = headers_size(&flow.request_headers) + flow.request_body.len();
@@ -1585,7 +1780,7 @@ impl Session {
     ) {
         self.next_rev += 1;
         let rev = self.next_rev;
-        let Some(flow) = self.flows.get_mut(&id) else {
+        let Some(flow) = self.get_mut_touch(id) else {
             return;
         };
         let old = headers_size(&flow.response_headers) + flow.response_body.len();
@@ -1609,7 +1804,7 @@ impl Session {
     pub fn clear_response(&mut self, id: u64) {
         self.next_rev += 1;
         let rev = self.next_rev;
-        let Some(flow) = self.flows.get_mut(&id) else {
+        let Some(flow) = self.get_mut_touch(id) else {
             return;
         };
         let old = headers_size(&flow.response_headers) + flow.response_body.len();
@@ -1632,8 +1827,8 @@ impl Session {
         let doomed: Vec<u64> = self
             .flows
             .iter()
-            .filter(|(_, flow)| flow.relay_source.as_deref() == Some(source))
-            .map(|(id, _)| *id)
+            .filter(|flow| flow.relay_source.as_deref() == Some(source))
+            .map(|flow| flow.id)
             .collect();
         let count = doomed.len();
         self.drop_ids(&doomed);
@@ -1647,13 +1842,13 @@ impl Session {
         let doomed: Vec<u64> = self
             .flows
             .iter()
-            .filter(|(_, flow)| {
+            .filter(|flow| {
                 flow.relay_source.as_deref() == Some(source)
                     && flow
                         .relay_remote_id
                         .is_some_and(|remote| !incoming.contains(&remote))
             })
-            .map(|(id, _)| *id)
+            .map(|flow| flow.id)
             .collect();
         self.drop_ids(&doomed);
         let label = relay_label(source);
@@ -1697,7 +1892,7 @@ impl Session {
         let Some(id) = self.relay_local_id(source, remote_id) else {
             return false;
         };
-        let Some(flow) = self.flows.get(&id) else {
+        let Some(flow) = self.get(id) else {
             return false;
         };
         let request_headers = flow.request_headers.clone();
@@ -1706,7 +1901,7 @@ impl Session {
         self.replace_request(id, request_headers, request);
         self.replace_response(id, status, response_headers, response);
         if !messages.is_empty() {
-            if let Some(flow) = self.flows.get_mut(&id) {
+            if let Some(flow) = self.get_mut_touch(id) {
                 flow.messages.clear();
                 flow.messages_truncated = false;
             }
@@ -1718,10 +1913,10 @@ impl Session {
     }
 
     fn relay_local_id(&self, source: &str, remote_id: u64) -> Option<u64> {
-        self.flows.iter().find_map(|(id, flow)| {
+        self.flows.iter().find_map(|flow| {
             (flow.relay_source.as_deref() == Some(source)
                 && flow.relay_remote_id == Some(remote_id))
-            .then_some(*id)
+            .then_some(flow.id)
         })
     }
 
@@ -1729,12 +1924,23 @@ impl Session {
         if ids.is_empty() {
             return;
         }
-        for id in ids {
-            if let Some(flow) = self.flows.remove(id) {
+        let drop_set: HashSet<u64> = ids.iter().copied().collect();
+        let before = self.flows.len();
+        self.flows.retain(|flow| {
+            if drop_set.contains(&flow.id) {
                 self.bytes = self.bytes.saturating_sub(flow.accounted);
+                if flow.is_marker() {
+                    self.marker_count = self.marker_count.saturating_sub(1);
+                }
+                false
+            } else {
+                true
             }
+        });
+        if self.flows.len() != before {
+            self.id_index.clear();
+            self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
         }
-        self.order.retain(|id| self.flows.contains_key(id));
         self.next_rev += 1;
     }
 
@@ -1742,7 +1948,7 @@ impl Session {
         self.next_rev += 1;
         let rev = self.next_rev;
         {
-            let Some(flow) = self.flows.get_mut(&id) else {
+            let Some(flow) = self.get_mut_touch(id) else {
                 return;
             };
             let old = headers_size(&flow.request_headers)
@@ -1818,12 +2024,13 @@ impl Session {
     /// Pinned flows promote any spilled bodies back to inline memory so segment rotation
     /// cannot expire them.
     pub fn set_pinned(&mut self, id: u64, pinned: bool) -> bool {
+        self.ensure_id_index_if_unsorted();
         if pinned {
-            let count = self.flows.values().filter(|flow| flow.pinned).count();
-            let Some(flow) = self.flows.get_mut(&id) else {
+            let count = self.flows.iter().filter(|flow| flow.pinned).count();
+            let Some(idx) = self.index_of(id) else {
                 return false;
             };
-            if flow.pinned {
+            if self.flows[idx].pinned {
                 return true;
             }
             if count >= PIN_CAP {
@@ -1831,26 +2038,24 @@ impl Session {
             }
             self.next_rev += 1;
             let rev = self.next_rev;
-            let Some(flow) = self.flows.get_mut(&id) else {
-                return false;
+            if self.ids_unsorted || idx + Self::TAIL_MUTATION_WINDOW < self.flows.len() {
+                self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
+            }
+            let (req_spill, res_spill) = {
+                let flow = &mut self.flows[idx];
+                flow.pinned = true;
+                flow.rev = rev;
+                (flow.request_spill.take(), flow.response_spill.take())
             };
-            flow.pinned = true;
-            flow.rev = rev;
-            let req_spill = flow.request_spill.take();
-            let res_spill = flow.response_spill.take();
             let mut added = 0usize;
             if let Some(sref) = req_spill {
                 match self.spill.read(sref) {
                     Some(bytes) => {
                         added += bytes.len();
-                        if let Some(flow) = self.flows.get_mut(&id) {
-                            flow.request_body = bytes;
-                        }
+                        self.flows[idx].request_body = bytes;
                     }
                     None => {
-                        if let Some(flow) = self.flows.get_mut(&id) {
-                            flow.request_expired = Some(sref.len as usize);
-                        }
+                        self.flows[idx].request_expired = Some(sref.len as usize);
                     }
                 }
             }
@@ -1858,28 +2063,27 @@ impl Session {
                 match self.spill.read(sref) {
                     Some(bytes) => {
                         added += bytes.len();
-                        if let Some(flow) = self.flows.get_mut(&id) {
-                            flow.response_body = bytes;
-                        }
+                        self.flows[idx].response_body = bytes;
                     }
                     None => {
-                        if let Some(flow) = self.flows.get_mut(&id) {
-                            flow.response_expired = Some(sref.len as usize);
-                        }
+                        self.flows[idx].response_expired = Some(sref.len as usize);
                     }
                 }
             }
-            if added > 0
-                && let Some(flow) = self.flows.get_mut(&id)
-            {
-                flow.accounted += added;
+            if added > 0 {
+                self.flows[idx].accounted += added;
                 self.bytes += added;
             }
             true
-        } else if let Some(flow) = self.flows.get_mut(&id) {
+        } else if let Some(idx) = self.index_of(id) {
             self.next_rev += 1;
+            let rev = self.next_rev;
+            if self.ids_unsorted || idx + Self::TAIL_MUTATION_WINDOW < self.flows.len() {
+                self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
+            }
+            let flow = &mut self.flows[idx];
             flow.pinned = false;
-            flow.rev = self.next_rev;
+            flow.rev = rev;
             self.spill_flow_if_needed(id, crate::clock::now());
             true
         } else {
@@ -1899,7 +2103,7 @@ impl Session {
         self.spill.gc(now);
         self.next_rev += 1;
         let rev = self.next_rev;
-        if let Some(flow) = self.flows.get_mut(&id) {
+        if let Some(flow) = self.get_mut_touch(id) {
             if flow.finished_at.is_none() {
                 flow.finished_at = Some(now);
             }
@@ -1915,17 +2119,20 @@ impl Session {
         self.spill.gc(now);
         self.next_rev += 1;
         let rev = self.next_rev;
-        if let Some(flow) = self.flows.get_mut(&id) {
+        self.ensure_id_index_if_unsorted();
+        let Some(idx) = self.index_of(id) else {
+            return FinishSpill { writes: Vec::new() };
+        };
+        if self.ids_unsorted || idx + Self::TAIL_MUTATION_WINDOW < self.flows.len() {
+            self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
+        }
+        let inline_cap = self.spill.inline_cap;
+        let (request, response) = {
+            let flow = &mut self.flows[idx];
             if flow.finished_at.is_none() {
                 flow.finished_at = Some(now);
             }
             flow.rev = rev;
-        }
-        let inline_cap = self.spill.inline_cap;
-        let (request, response) = {
-            let Some(flow) = self.flows.get(&id) else {
-                return FinishSpill { writes: Vec::new() };
-            };
             if flow.pinned {
                 return FinishSpill { writes: Vec::new() };
             }
@@ -1952,9 +2159,12 @@ impl Session {
     /// Attaches spill refs after the out-of-lock write and drops inline copies only
     /// when the write succeeded and the flow was not pinned or rewritten in between.
     pub fn commit_finish(&mut self, id: u64, writes: Vec<(SpillWrite, bool)>) {
-        let can_attach = self.flows.get(&id).is_some_and(|flow| !flow.pinned);
+        self.ensure_id_index_if_unsorted();
+        let idx = self.index_of(id);
+        let can_attach = idx.is_some_and(|i| !self.flows[i].pinned);
         for (write, ok) in writes.iter().rev() {
-            let body_unchanged = self.flows.get(&id).is_some_and(|flow| {
+            let body_unchanged = idx.is_some_and(|i| {
+                let flow = &self.flows[i];
                 if write.request {
                     flow.request_spill.is_none() && flow.request_body == write.data
                 } else {
@@ -1966,6 +2176,9 @@ impl Session {
                     .rewind_if_tail(write.segment_id, write.offset, write.len);
             }
         }
+        let Some(idx) = idx else {
+            return;
+        };
         if !can_attach {
             return;
         }
@@ -1973,37 +2186,32 @@ impl Session {
             if !ok {
                 continue;
             }
-            let freed = {
-                let Some(flow) = self.flows.get_mut(&id) else {
-                    return;
-                };
-                let unchanged = if write.request {
-                    flow.request_spill.is_none() && flow.request_body == write.data
-                } else {
-                    flow.response_spill.is_none() && flow.response_body == write.data
-                };
-                if !unchanged {
-                    continue;
-                }
-                let sref = SpillRef {
-                    segment_id: write.segment_id,
-                    offset: write.offset,
-                    len: write.len,
-                };
-                let freed = if write.request {
-                    let len = flow.request_body.len();
-                    flow.request_body = Vec::new();
-                    flow.request_spill = Some(sref);
-                    len
-                } else {
-                    let len = flow.response_body.len();
-                    flow.response_body = Vec::new();
-                    flow.response_spill = Some(sref);
-                    len
-                };
-                flow.accounted = flow.accounted.saturating_sub(freed);
-                freed
+            let flow = &mut self.flows[idx];
+            let unchanged = if write.request {
+                flow.request_spill.is_none() && flow.request_body == write.data
+            } else {
+                flow.response_spill.is_none() && flow.response_body == write.data
             };
+            if !unchanged {
+                continue;
+            }
+            let sref = SpillRef {
+                segment_id: write.segment_id,
+                offset: write.offset,
+                len: write.len,
+            };
+            let freed = if write.request {
+                let len = flow.request_body.len();
+                flow.request_body = Vec::new();
+                flow.request_spill = Some(sref);
+                len
+            } else {
+                let len = flow.response_body.len();
+                flow.response_body = Vec::new();
+                flow.response_spill = Some(sref);
+                len
+            };
+            flow.accounted = flow.accounted.saturating_sub(freed);
             self.bytes = self.bytes.saturating_sub(freed);
         }
     }
@@ -2015,11 +2223,13 @@ impl Session {
     }
 
     fn spill_flow_if_needed(&mut self, id: u64, now: SystemTime) {
+        self.ensure_id_index_if_unsorted();
+        let Some(idx) = self.index_of(id) else {
+            return;
+        };
         let inline_cap = self.spill.inline_cap;
         let (req_to_spill, res_to_spill) = {
-            let Some(flow) = self.flows.get(&id) else {
-                return;
-            };
+            let flow = &self.flows[idx];
             if flow.pinned || flow.finished_at.is_none() {
                 return;
             }
@@ -2029,11 +2239,9 @@ impl Session {
             )
         };
         if req_to_spill {
-            let body_opt = self.flows.get(&id).map(|flow| flow.request_body.clone());
-            if let Some(body) = body_opt
-                && let Some(sref) = self.spill.write(&body, now)
-                && let Some(flow) = self.flows.get_mut(&id)
-            {
+            let body = self.flows[idx].request_body.clone();
+            if let Some(sref) = self.spill.write(&body, now) {
+                let flow = &mut self.flows[idx];
                 let freed = flow.request_body.len();
                 flow.request_body = Vec::new();
                 flow.request_spill = Some(sref);
@@ -2042,11 +2250,9 @@ impl Session {
             }
         }
         if res_to_spill {
-            let body_opt = self.flows.get(&id).map(|flow| flow.response_body.clone());
-            if let Some(body) = body_opt
-                && let Some(sref) = self.spill.write(&body, now)
-                && let Some(flow) = self.flows.get_mut(&id)
-            {
+            let body = self.flows[idx].response_body.clone();
+            if let Some(sref) = self.spill.write(&body, now) {
+                let flow = &mut self.flows[idx];
                 let freed = flow.response_body.len();
                 flow.response_body = Vec::new();
                 flow.response_spill = Some(sref);
@@ -2059,7 +2265,7 @@ impl Session {
     pub fn set_started(&mut self, id: u64, started: SystemTime) {
         self.next_rev += 1;
         let rev = self.next_rev;
-        if let Some(flow) = self.flows.get_mut(&id) {
+        if let Some(flow) = self.get_mut_touch(id) {
             flow.started = started;
             flow.rev = rev;
         }
@@ -2078,7 +2284,7 @@ impl Session {
     ) {
         self.next_rev += 1;
         let rev = self.next_rev;
-        let Some(flow) = self.flows.get_mut(&id) else {
+        let Some(flow) = self.get_mut_touch(id) else {
             return;
         };
         if let Some(at) = response_at {
@@ -2117,7 +2323,7 @@ impl Session {
 
     /// Hydrates a single flow only if it matches `filter`.
     pub fn hydrated_matching(&self, id: u64, filter: &str) -> Option<Flow> {
-        let flow = self.flows.get(&id)?;
+        let flow = self.get(id)?;
         let query = FlowQuery::parse(filter);
         let active_marker = if query.needs_marker() {
             self.active_marker_for(id)
@@ -2134,14 +2340,11 @@ impl Session {
     /// (the marker itself if `target_id` is a marker, or the most recent preceding marker).
     pub fn active_marker_for(&self, target_id: u64) -> Option<&str> {
         let mut current: Option<&str> = None;
-        for id in &self.order {
-            let Some(flow) = self.flows.get(id) else {
-                continue;
-            };
+        for flow in &self.flows {
             if flow.is_marker() {
                 current = Some(flow.path.as_str());
             }
-            if *id == target_id {
+            if flow.id == target_id {
                 return current;
             }
         }
@@ -2152,11 +2355,8 @@ impl Session {
     pub fn flows_in_marker_section(&self, marker_id: u64) -> usize {
         let mut inside = false;
         let mut count = 0usize;
-        for id in &self.order {
-            let Some(flow) = self.flows.get(id) else {
-                continue;
-            };
-            if *id == marker_id {
+        for flow in &self.flows {
+            if flow.id == marker_id {
                 if !flow.is_marker() {
                     return 0;
                 }
@@ -2176,10 +2376,12 @@ impl Session {
     pub fn clear(&mut self) {
         self.next_rev += 1;
         self.clear_undo = None;
-        self.order.clear();
-        self.order.shrink_to_fit();
         self.flows.clear();
         self.flows.shrink_to_fit();
+        self.ids_unsorted = false;
+        self.id_index.clear();
+        self.marker_count = 0;
+        self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
         self.spill.clear();
         self.bytes = 0;
         self.dropped = 0;
@@ -2202,8 +2404,11 @@ impl Session {
         self.clear_undo = None;
         self.next_rev += 1;
         self.bytes = 0;
+        self.ids_unsorted = false;
+        self.id_index.clear();
+        self.marker_count = 0;
+        self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
         let snapshot = ClearUndoSnapshot {
-            order: std::mem::take(&mut self.order),
             flows: std::mem::take(&mut self.flows),
             dropped: std::mem::take(&mut self.dropped),
             cached_total: self.cached_total.take(),
@@ -2220,7 +2425,7 @@ impl Session {
     }
 
     pub fn undo_clear_at(&mut self, now: SystemTime) -> usize {
-        let Some(snapshot) = self.clear_undo.take() else {
+        let Some(mut snapshot) = self.clear_undo.take() else {
             return 0;
         };
         if now >= snapshot.expires_at {
@@ -2232,38 +2437,42 @@ impl Session {
         }
         self.next_rev += 1;
         let rev = self.next_rev;
-        let mut merged_order = VecDeque::with_capacity(snapshot.order.len() + self.order.len());
-        let mut old_flows = snapshot.flows;
-        let mut restored = 0usize;
-        let mut remapped = false;
-        for id in snapshot.order {
-            let Some(mut flow) = old_flows.remove(&id) else {
-                continue;
-            };
-            if self.flows.contains_key(&flow.id) {
-                self.next_id += 1;
-                flow.id = self.next_id;
-                remapped = true;
-            } else {
+        let restored = if self.flows.is_empty() {
+            let count = snapshot.flows.len();
+            for flow in &mut snapshot.flows {
                 self.next_id = self.next_id.max(flow.id);
+                flow.rev = rev;
             }
-            flow.rev = rev;
-            let fid = flow.id;
-            self.flows.insert(fid, flow);
-            merged_order.push_back(fid);
-            restored += 1;
-        }
-        if !remapped
-            && !self.order.is_empty()
-            && is_strictly_ascending(&merged_order)
-            && is_strictly_ascending(&self.order)
-        {
-            self.order = merge_ascending_ids(merged_order, std::mem::take(&mut self.order));
+            self.flows = snapshot.flows;
+            count
         } else {
-            merged_order.extend(self.order.drain(..));
-            self.order = merged_order;
-        }
-        self.bytes = self.flows.values().map(|flow| flow.accounted).sum();
+            self.ensure_id_index_if_unsorted();
+            let mut merged = VecDeque::with_capacity(snapshot.flows.len() + self.flows.len());
+            let mut remapped = false;
+            let count = snapshot.flows.len();
+            for mut flow in snapshot.flows {
+                if self.index_of(flow.id).is_some() {
+                    self.next_id += 1;
+                    flow.id = self.next_id;
+                    remapped = true;
+                } else {
+                    self.next_id = self.next_id.max(flow.id);
+                }
+                flow.rev = rev;
+                merged.push_back(flow);
+            }
+            if !remapped
+                && is_strictly_ascending_flows(&merged)
+                && is_strictly_ascending_flows(&self.flows)
+            {
+                self.flows = merge_ascending_flows(merged, std::mem::take(&mut self.flows));
+            } else {
+                merged.extend(self.flows.drain(..));
+                self.flows = merged;
+            }
+            count
+        };
+        self.recompute_bookkeeping();
         self.dropped = self.dropped.saturating_add(snapshot.dropped);
         if let Some(old_total) = snapshot.cached_total {
             self.cached_total = Some(old_total.saturating_add(self.cached_total.unwrap_or(0)));
@@ -2312,21 +2521,16 @@ impl Session {
             self.expire_clear_undo_at(now);
             return 0;
         }
-        let mut stashed_order = VecDeque::new();
-        let mut kept_order = VecDeque::with_capacity(self.order.len());
-        let mut stashed_flows = HashMap::new();
-        for id in self.order.drain(..) {
-            let Some(flow) = self.flows.get(&id) else {
-                continue;
-            };
+        let mut stashed_flows = VecDeque::new();
+        let mut kept_flows = VecDeque::with_capacity(self.flows.len());
+        for flow in self.flows.drain(..) {
             if flow.pinned {
-                kept_order.push_back(id);
-            } else if let Some(flow) = self.flows.remove(&id) {
-                stashed_order.push_back(id);
-                stashed_flows.insert(id, flow);
+                kept_flows.push_back(flow);
+            } else {
+                stashed_flows.push_back(flow);
             }
         }
-        self.order = kept_order;
+        self.flows = kept_flows;
         let removed = stashed_flows.len();
         if removed == 0 {
             self.expire_clear_undo_at(now);
@@ -2334,9 +2538,8 @@ impl Session {
         }
         self.clear_undo = None;
         self.next_rev += 1;
-        self.order.shrink_to_fit();
         self.flows.shrink_to_fit();
-        self.bytes = self.flows.values().map(|flow| flow.accounted).sum();
+        self.recompute_bookkeeping();
         let dropped = std::mem::take(&mut self.dropped);
         let stashed_total = self.cached_total.map(|total| {
             let kept = total.saturating_sub(removed);
@@ -2344,7 +2547,6 @@ impl Session {
             removed
         });
         self.clear_undo = Some(ClearUndoSnapshot {
-            order: stashed_order,
             flows: stashed_flows,
             dropped,
             cached_total: stashed_total,
@@ -2355,21 +2557,21 @@ impl Session {
     }
 }
 
-fn is_strictly_ascending(ids: &VecDeque<u64>) -> bool {
+fn is_strictly_ascending_flows(flows: &VecDeque<Flow>) -> bool {
     let mut prev: Option<u64> = None;
-    for &id in ids {
-        if prev.is_some_and(|p| id <= p) {
+    for flow in flows {
+        if prev.is_some_and(|p| flow.id <= p) {
             return false;
         }
-        prev = Some(id);
+        prev = Some(flow.id);
     }
     true
 }
 
-fn merge_ascending_ids(mut left: VecDeque<u64>, mut right: VecDeque<u64>) -> VecDeque<u64> {
+fn merge_ascending_flows(mut left: VecDeque<Flow>, mut right: VecDeque<Flow>) -> VecDeque<Flow> {
     let mut out = VecDeque::with_capacity(left.len() + right.len());
-    while let (Some(&l), Some(&r)) = (left.front(), right.front()) {
-        if l <= r {
+    while let (Some(l), Some(r)) = (left.front(), right.front()) {
+        if l.id <= r.id {
             out.push_back(left.pop_front().unwrap());
         } else {
             out.push_back(right.pop_front().unwrap());
@@ -2397,12 +2599,13 @@ pub fn trim_memory() {
 
 impl Session {
     pub fn set_comment(&mut self, id: u64, comment: impl Into<String>) -> bool {
-        let Some(flow) = self.flows.get_mut(&id) else {
+        self.next_rev += 1;
+        let rev = self.next_rev;
+        let Some(flow) = self.get_mut_touch(id) else {
             return false;
         };
-        self.next_rev += 1;
         flow.comment = comment.into().trim().to_string();
-        flow.rev = self.next_rev;
+        flow.rev = rev;
         true
     }
 
@@ -2410,7 +2613,7 @@ impl Session {
     pub fn set_rule_hit(&mut self, id: u64, hit: impl Into<String>) {
         self.next_rev += 1;
         let rev = self.next_rev;
-        if let Some(flow) = self.flows.get_mut(&id) {
+        if let Some(flow) = self.get_mut_touch(id) {
             flow.rule_hit = hit.into();
             flow.rev = rev;
         }
@@ -2425,7 +2628,7 @@ impl Session {
         hits.truncate(MAX_RULE_HITS);
         self.next_rev += 1;
         let rev = self.next_rev;
-        if let Some(flow) = self.flows.get_mut(&id) {
+        if let Some(flow) = self.get_mut_touch(id) {
             flow.rule_hit = hit.into();
             flow.rule_hits = hits;
             flow.rev = rev;
@@ -2435,7 +2638,7 @@ impl Session {
     pub fn append_rule_hit(&mut self, id: u64, rule_hit: RuleHit) {
         self.next_rev += 1;
         let rev = self.next_rev;
-        if let Some(flow) = self.flows.get_mut(&id) {
+        if let Some(flow) = self.get_mut_touch(id) {
             if !rule_hit.verb.is_empty()
                 && !flow
                     .rule_hit
@@ -2458,20 +2661,20 @@ impl Session {
 
     #[cfg(test)]
     pub fn ttfb(&self, id: u64) -> Option<Duration> {
-        let flow = self.flows.get(&id)?;
+        let flow = self.get(id)?;
         flow.response_at?.duration_since(flow.started).ok()
     }
 
     #[cfg(test)]
     pub fn duration(&self, id: u64) -> Option<Duration> {
-        let flow = self.flows.get(&id)?;
+        let flow = self.get(id)?;
         flow.finished_at?.duration_since(flow.started).ok()
     }
 
     pub fn set_protocol(&mut self, id: u64, protocol: Protocol) {
         self.next_rev += 1;
         let rev = self.next_rev;
-        if let Some(flow) = self.flows.get_mut(&id) {
+        if let Some(flow) = self.get_mut_touch(id) {
             flow.protocol = protocol;
             flow.rev = rev;
         }
@@ -2480,7 +2683,7 @@ impl Session {
     pub fn set_encoding_error(&mut self, id: u64, direction: Direction, error: impl Into<String>) {
         self.next_rev += 1;
         let rev = self.next_rev;
-        let Some(flow) = self.flows.get_mut(&id) else {
+        let Some(flow) = self.get_mut_touch(id) else {
             return;
         };
         flow.rev = rev;
@@ -2510,8 +2713,7 @@ impl Session {
         }
         if data.is_empty() {
             return self
-                .flows
-                .get(&id)
+                .get(id)
                 .map(|flow| match direction {
                     Direction::Request => flow.request_truncated,
                     Direction::Response => flow.response_truncated,
@@ -2520,7 +2722,7 @@ impl Session {
         }
         self.next_rev += 1;
         let rev = self.next_rev;
-        let Some(flow) = self.flows.get_mut(&id) else {
+        let Some(flow) = self.get_mut_touch(id) else {
             return false;
         };
         flow.rev = rev;
@@ -2541,21 +2743,54 @@ impl Session {
         }
         let added = take;
         flow.accounted += added;
-        self.bytes += added;
         let truncated_now = *truncated;
+        self.bytes += added;
         self.evict(id);
         truncated_now
     }
 
     pub fn get(&self, id: u64) -> Option<&Flow> {
-        self.flows.get(&id)
+        let idx = self.index_of(id)?;
+        self.flows.get(idx)
+    }
+
+    /// Prepares a [`Flow`] snapshot and open spill handles so disk `pread` can run outside the session lock.
+    pub(crate) fn deferred_hydration(&self, id: u64) -> Option<DeferredFlowHydration> {
+        let mut flow = self.get(id)?.clone();
+        let req_spill = if let Some(sref) = flow.request_spill {
+            match self.spill.reader(sref) {
+                Some(io) => Some((sref, io)),
+                None => {
+                    flow.request_expired = Some(sref.len as usize);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let res_spill = if let Some(sref) = flow.response_spill {
+            match self.spill.reader(sref) {
+                Some(io) => Some((sref, io)),
+                None => {
+                    flow.response_expired = Some(sref.len as usize);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        Some(DeferredFlowHydration {
+            flow,
+            req_spill,
+            res_spill,
+        })
     }
 
     /// Clones flow `id` and loads any spilled request/response bodies from the
     /// temporary segment store. If a segment was rotated or expired, sets
     /// `request_expired` / `response_expired` to the original byte length.
     pub fn hydrated(&self, id: u64) -> Option<Flow> {
-        let mut flow = self.flows.get(&id)?.clone();
+        let mut flow = self.get(id)?.clone();
         if let Some(sref) = flow.request_spill {
             match self.spill.read(sref) {
                 Some(bytes) => flow.request_body = bytes,
@@ -2573,7 +2808,7 @@ impl Session {
 
     /// Clones inline bytes or prepares an unlocked spill descriptor for one flow direction.
     pub(crate) fn plan_body_read(&self, id: u64, direction: Direction) -> Option<BodyReadPlan> {
-        let flow = self.flows.get(&id)?;
+        let flow = self.get(id)?;
         if flow.is_marker() {
             return None;
         }
@@ -2594,16 +2829,22 @@ impl Session {
     }
 
     pub fn set_method(&mut self, id: u64, method: impl Into<String>) -> bool {
-        let Some(flow) = self.flows.get_mut(&id) else {
+        self.ensure_id_index_if_unsorted();
+        let Some(idx) = self.index_of(id) else {
             return false;
         };
         let next = method.into().trim().to_ascii_uppercase();
-        if next.is_empty() || flow.method == next {
+        if next.is_empty() || self.flows[idx].method == next {
             return false;
         }
         self.next_rev += 1;
+        let rev = self.next_rev;
+        if self.ids_unsorted || idx + Self::TAIL_MUTATION_WINDOW < self.flows.len() {
+            self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
+        }
+        let flow = &mut self.flows[idx];
         flow.method = next;
-        flow.rev = self.next_rev;
+        flow.rev = rev;
         true
     }
 
@@ -2611,18 +2852,30 @@ impl Session {
     /// body already filled for that id. Desktop capture does not call this.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn replace_cached_views(&mut self, rows: Vec<CachedFlowView>) {
-        let mut next = HashMap::new();
-        let mut order = VecDeque::new();
+        let order_same = self.flows.len() == rows.len()
+            && self.flows.iter().zip(&rows).all(|(f, r)| f.id == r.id);
+        let mut old_by_id: FxHashMap<u64, Flow> = if self.flows.is_empty() {
+            FxHashMap::default()
+        } else {
+            let mut map = FxHashMap::default();
+            map.reserve(self.flows.len());
+            for flow in self.flows.drain(..) {
+                map.insert(flow.id, flow);
+            }
+            map
+        };
+        let mut next = VecDeque::with_capacity(rows.len());
         let mut max_id = 0_u64;
+        let mut any_rev_changed = false;
         for row in rows {
             max_id = max_id.max(row.id);
-            let mut flow = self
-                .flows
+            let mut flow = old_by_id
                 .remove(&row.id)
                 .unwrap_or_else(|| blank_cached_flow(row.id));
             if !same_cached_view(&flow, &row) {
                 self.next_rev += 1;
                 flow.rev = self.next_rev;
+                any_rev_changed = true;
             }
             flow.cached_server_rev = row.rev;
             flow.protocol = row.protocol;
@@ -2644,14 +2897,17 @@ impl Session {
             flow.rule_hits = row.rule_hits;
             flow.comment = row.comment;
             flow.relay_source = row.relay_source;
-            next.insert(flow.id, flow);
-            order.push_back(row.id);
+            next.push_back(flow);
         }
-        if order != self.order {
+        if !order_same {
             self.next_rev += 1;
         }
         self.flows = next;
-        self.order = order;
+        let prev_epoch = self.prefix_epoch;
+        self.recompute_bookkeeping();
+        if order_same && !any_rev_changed {
+            self.prefix_epoch = prev_epoch;
+        }
         self.next_id = self.next_id.max(max_id.saturating_add(1));
     }
 
@@ -2667,17 +2923,26 @@ impl Session {
     /// or its server `rev` advanced since the last [`Session::fill_cached_detail`].
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn cached_needs_detail(&self, id: u64) -> bool {
-        self.flows.get(&id).is_some_and(Flow::detail_pending)
+        self.get(id).is_some_and(Flow::detail_pending)
     }
 
     /// Removes a stale web-cache entry after the server returns `404`.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn drop_cached_flow(&mut self, id: u64) -> bool {
-        if !self.flows.get(&id).is_some_and(|flow| flow.cached_view) {
+        self.ensure_id_index_if_unsorted();
+        let Some(idx) = self.index_of(id) else {
+            return false;
+        };
+        if !self.flows[idx].cached_view {
             return false;
         }
-        self.flows.remove(&id);
-        self.order.retain(|row_id| *row_id != id);
+        let was_marker = self.flows[idx].is_marker();
+        self.flows.remove(idx);
+        if was_marker {
+            self.marker_count = self.marker_count.saturating_sub(1);
+        }
+        self.id_index.clear();
+        self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
         self.next_rev += 1;
         true
     }
@@ -2685,59 +2950,69 @@ impl Session {
     /// Stores one detail payload. Advances `rev` when payload or pending state changes.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn fill_cached_detail(&mut self, detail: CachedFlowDetail) -> Option<u64> {
-        let flow = self.flows.get_mut(&detail.id)?;
-        if detail.rev > 0 && flow.cached_detail_rev.is_some_and(|prev| detail.rev < prev) {
-            return Some(flow.rev);
+        self.ensure_id_index_if_unsorted();
+        let idx = self.index_of(detail.id)?;
+        let detail_changed;
+        {
+            let flow = &mut self.flows[idx];
+            if detail.rev > 0 && flow.cached_detail_rev.is_some_and(|prev| detail.rev < prev) {
+                return Some(flow.rev);
+            }
+            let same = flow.request_headers == detail.request_headers
+                && flow.response_headers == detail.response_headers
+                && flow.request_body == detail.request_body
+                && flow.response_body == detail.response_body
+                && flow.request_truncated == detail.request_truncated
+                && flow.response_truncated == detail.response_truncated
+                && flow.request_encoding_error == detail.request_encoding_error
+                && flow.response_encoding_error == detail.response_encoding_error
+                && flow.request_expired == detail.request_expired
+                && flow.response_expired == detail.response_expired
+                && flow.messages == detail.messages
+                && flow.messages_truncated == detail.messages_truncated;
+            let was_unloaded = flow.detail_unloaded();
+            let was_pending = flow.detail_pending();
+            if detail.rev > 0 {
+                flow.cached_server_rev = flow.cached_server_rev.max(detail.rev);
+                flow.cached_detail_rev = Some(detail.rev);
+            } else {
+                flow.cached_detail_rev = Some(flow.cached_server_rev);
+            }
+            let now_unloaded = flow.detail_unloaded();
+            let now_pending = flow.detail_pending();
+            if !same {
+                flow.request_headers = detail.request_headers;
+                flow.response_headers = detail.response_headers;
+                flow.request_body = detail.request_body;
+                flow.response_body = detail.response_body;
+                flow.request_truncated = detail.request_truncated;
+                flow.response_truncated = detail.response_truncated;
+                flow.request_encoding_error = detail.request_encoding_error;
+                flow.response_encoding_error = detail.response_encoding_error;
+                flow.request_expired = detail.request_expired;
+                flow.response_expired = detail.response_expired;
+                flow.messages = detail.messages;
+                flow.messages_truncated = detail.messages_truncated;
+            }
+            detail_changed = !same || was_pending != now_pending || was_unloaded != now_unloaded;
         }
-        let same = flow.request_headers == detail.request_headers
-            && flow.response_headers == detail.response_headers
-            && flow.request_body == detail.request_body
-            && flow.response_body == detail.response_body
-            && flow.request_truncated == detail.request_truncated
-            && flow.response_truncated == detail.response_truncated
-            && flow.request_encoding_error == detail.request_encoding_error
-            && flow.response_encoding_error == detail.response_encoding_error
-            && flow.request_expired == detail.request_expired
-            && flow.response_expired == detail.response_expired
-            && flow.messages == detail.messages
-            && flow.messages_truncated == detail.messages_truncated;
-        let was_unloaded = flow.detail_unloaded();
-        let was_pending = flow.detail_pending();
-        if detail.rev > 0 {
-            flow.cached_server_rev = flow.cached_server_rev.max(detail.rev);
-            flow.cached_detail_rev = Some(detail.rev);
-        } else {
-            flow.cached_detail_rev = Some(flow.cached_server_rev);
-        }
-        let now_unloaded = flow.detail_unloaded();
-        let now_pending = flow.detail_pending();
-        if !same {
-            flow.request_headers = detail.request_headers;
-            flow.response_headers = detail.response_headers;
-            flow.request_body = detail.request_body;
-            flow.response_body = detail.response_body;
-            flow.request_truncated = detail.request_truncated;
-            flow.response_truncated = detail.response_truncated;
-            flow.request_encoding_error = detail.request_encoding_error;
-            flow.response_encoding_error = detail.response_encoding_error;
-            flow.request_expired = detail.request_expired;
-            flow.response_expired = detail.response_expired;
-            flow.messages = detail.messages;
-            flow.messages_truncated = detail.messages_truncated;
-        }
-        if !same || was_pending != now_pending || was_unloaded != now_unloaded {
+        if detail_changed {
             self.next_rev += 1;
-            flow.rev = self.next_rev;
+            let rev = self.next_rev;
+            if self.ids_unsorted || idx + Self::TAIL_MUTATION_WINDOW < self.flows.len() {
+                self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
+            }
+            self.flows[idx].rev = rev;
         }
-        Some(flow.rev)
+        Some(self.flows[idx].rev)
     }
 
     pub fn len(&self) -> usize {
         self.cached_total.unwrap_or(self.flows.len())
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &Flow> {
-        self.order.iter().filter_map(|id| self.flows.get(id))
+    pub fn iter(&self) -> std::collections::vec_deque::Iter<'_, Flow> {
+        self.flows.iter()
     }
 
     pub fn memory_bytes(&self) -> usize {
@@ -2759,36 +3034,46 @@ impl Session {
     /// Splits a filter into metadata hits and spill probes. [`FilterPlan::finish`]
     /// reads spilled bodies without the session lock.
     pub fn plan_filter(&self, filter: &str) -> FilterPlan {
+        if filter.trim().is_empty() {
+            let mut out = Vec::with_capacity(self.flows.len());
+            let mut previous = None;
+            for flow in &self.flows {
+                out.push((flow.id, previous));
+                previous = Some(flow.started);
+            }
+            return FilterPlan(FilterPlanInner::ReadyOnly(out));
+        }
         let query = FlowQuery::parse(filter);
         let need_body = query.needs_body();
         let need_op = query.needs_op();
+        if !need_body && !need_op {
+            let mut out = Vec::new();
+            let mut previous = None;
+            let mut current_marker: Option<&str> = None;
+            for flow in &self.flows {
+                if flow.is_marker() {
+                    current_marker = Some(flow.path.as_str());
+                }
+                if query.matches_meta(flow, current_marker) {
+                    out.push((flow.id, previous));
+                    previous = Some(flow.started);
+                }
+            }
+            return FilterPlan(FilterPlanInner::ReadyOnly(out));
+        }
         let mut items = Vec::new();
         let mut current_marker: Option<&str> = None;
-        for id in &self.order {
-            let Some(flow) = self.flows.get(id) else {
-                continue;
-            };
+        for flow in &self.flows {
             if flow.is_marker() {
                 current_marker = Some(flow.path.as_str());
             }
             if !query.matches_meta(flow, current_marker) {
                 continue;
             }
-            if !need_body && !need_op {
-                items.push(PlanItem::Ready {
-                    id: *id,
-                    started: flow.started,
-                });
-                continue;
-            }
-            let req_on_disk = (need_body || need_op) && flow.request_spill.is_some();
+            let req_on_disk = flow.request_spill.is_some();
             let res_on_disk = need_body && flow.response_spill.is_some();
             if !req_on_disk && !res_on_disk {
-                let req = if need_body || need_op {
-                    flow.request_body.as_slice()
-                } else {
-                    &[]
-                };
+                let req = flow.request_body.as_slice();
                 let res = if need_body {
                     flow.response_body.as_slice()
                 } else {
@@ -2801,7 +3086,7 @@ impl Session {
                 };
                 if query.matches_payload(&flow.path, req, res, messages) {
                     items.push(PlanItem::Ready {
-                        id: *id,
+                        id: flow.id,
                         started: flow.started,
                     });
                 }
@@ -2812,10 +3097,8 @@ impl Session {
                     .and_then(|sref| self.spill.reader(sref))
                     .map(BodySource::File)
                     .unwrap_or(BodySource::Empty)
-            } else if need_body || need_op {
-                BodySource::Memory(flow.request_body.clone())
             } else {
-                BodySource::Empty
+                BodySource::Memory(flow.request_body.clone())
             };
             let res = if res_on_disk {
                 flow.response_spill
@@ -2828,7 +3111,7 @@ impl Session {
                 BodySource::Empty
             };
             items.push(PlanItem::Probe {
-                id: *id,
+                id: flow.id,
                 started: flow.started,
                 path: if need_op {
                     flow.path.clone()
@@ -2844,7 +3127,7 @@ impl Session {
                 },
             });
         }
-        FilterPlan { query, items }
+        FilterPlan(FilterPlanInner::Deferred { query, items })
     }
 
     /// Matching ids, oldest first. The time is when the previous *visible*
@@ -2861,8 +3144,11 @@ impl Session {
 
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn facets_matching(&self, filter: &str) -> SessionFacets {
+        if filter.trim().is_empty() {
+            return SessionFacets::from_flows(&self.flows);
+        }
         let matched = self.plan_filter(filter).finish();
-        SessionFacets::from_flows(matched.iter().filter_map(|(id, _)| self.flows.get(id)))
+        SessionFacets::from_flows(matched.iter().filter_map(|(id, _)| self.get(*id)))
     }
 
     #[cfg(test)]
@@ -2870,50 +3156,43 @@ impl Session {
         let query = FlowQuery::parse(filter);
         let mut current_marker: Option<&str> = None;
         let matching: Vec<&Flow> = self
-            .order
+            .flows
             .iter()
-            .filter_map(|id| {
-                let flow = self.flows.get(id)?;
+            .filter(|flow| {
                 if flow.is_marker() {
                     current_marker = Some(flow.path.as_str());
                 }
-                query
-                    .matches(flow, current_marker, &self.spill)
-                    .then_some(flow)
+                query.matches(flow, current_marker, &self.spill)
             })
             .collect();
         FilteredStats::from_flows(matching)
     }
 
     fn evict(&mut self, keep: u64) {
-        while self.bytes > SESSION_CAP && self.order.len() > 1 {
-            let front_ok = self.order.front().is_some_and(|id| {
-                *id != keep
-                    && self
-                        .flows
-                        .get(id)
-                        .is_some_and(|flow| !flow.pinned && !flow.is_marker())
-            });
-            let old = if front_ok {
-                self.order.pop_front()
+        while self.bytes > SESSION_CAP && self.flows.len() > 1 {
+            let removed = if self
+                .flows
+                .front()
+                .is_some_and(|flow| flow.id != keep && !flow.pinned && !flow.is_marker())
+            {
+                self.flows.pop_front()
             } else {
-                let Some(pos) = self.order.iter().position(|id| {
-                    *id != keep
-                        && self
-                            .flows
-                            .get(id)
-                            .is_some_and(|flow| !flow.pinned && !flow.is_marker())
-                }) else {
+                let Some(pos) = self
+                    .flows
+                    .iter()
+                    .position(|flow| flow.id != keep && !flow.pinned && !flow.is_marker())
+                else {
                     break;
                 };
-                self.order.remove(pos)
+                self.flows.remove(pos)
             };
-            let Some(old) = old else {
-                break;
-            };
-            if let Some(flow) = self.flows.remove(&old) {
+            if let Some(flow) = removed {
                 self.bytes = self.bytes.saturating_sub(flow.accounted);
                 self.dropped += 1;
+                self.id_index.clear();
+                self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
+            } else {
+                break;
             }
         }
     }
@@ -3053,23 +3332,42 @@ pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+#[inline(always)]
 fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
     contains_bytes_ascii_ignore_case(haystack.as_bytes(), needle.as_bytes())
 }
 
+#[inline(always)]
 fn contains_bytes_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() {
+    let Some((&first, rest)) = needle.split_first() else {
         return true;
-    }
+    };
     if needle.len() > haystack.len() {
         return false;
     }
-    haystack.windows(needle.len()).any(|window| {
-        window
-            .iter()
-            .zip(needle)
-            .all(|(hay, pat)| hay.to_ascii_lowercase() == *pat)
-    })
+    let last_start = haystack.len() - needle.len();
+    let search_head = &haystack[..=last_start];
+    let first_lo = first.to_ascii_lowercase();
+    let first_up = first.to_ascii_uppercase();
+    let mut offset = 0;
+    if first_lo != first_up {
+        while let Some(rel) = memchr::memchr2(first_lo, first_up, &search_head[offset..]) {
+            let tail_start = offset + rel + 1;
+            if haystack[tail_start..tail_start + rest.len()].eq_ignore_ascii_case(rest) {
+                return true;
+            }
+            offset = tail_start;
+        }
+    } else {
+        while let Some(rel) = memchr::memchr(first, &search_head[offset..]) {
+            let tail_start = offset + rel + 1;
+            if haystack[tail_start..tail_start + rest.len()].eq_ignore_ascii_case(rest) {
+                return true;
+            }
+            offset = tail_start;
+        }
+    }
+    false
 }
 
 fn starts_with_ignore_ascii(text: &str, prefix: &str) -> bool {
@@ -3536,6 +3834,7 @@ impl FlowQuery {
             .any(|stage| !stage.marks.is_empty() || !stage.neg_marks.is_empty())
     }
 
+    #[inline(always)]
     fn matches_meta(&self, flow: &Flow, active_marker: Option<&str>) -> bool {
         self.stages
             .iter()
@@ -3594,40 +3893,50 @@ enum PlanItem {
     },
 }
 
-/// Metadata matches plus spill probes. [`FilterPlan::finish`] runs outside the session lock.
-pub struct FilterPlan {
-    query: FlowQuery,
-    items: Vec<PlanItem>,
+enum FilterPlanInner {
+    ReadyOnly(Vec<(u64, Option<SystemTime>)>),
+    Deferred {
+        query: FlowQuery,
+        items: Vec<PlanItem>,
+    },
 }
+
+/// Metadata matches plus spill probes. [`FilterPlan::finish`] runs outside the session lock.
+pub struct FilterPlan(FilterPlanInner);
 
 impl FilterPlan {
     pub fn finish(self) -> Vec<(u64, Option<SystemTime>)> {
-        let mut previous = None;
-        let mut out = Vec::new();
-        for item in self.items {
-            let (id, started, matched) = match item {
-                PlanItem::Ready { id, started } => (id, started, true),
-                PlanItem::Probe {
-                    id,
-                    started,
-                    path,
-                    req,
-                    res,
-                    messages,
-                } => {
-                    let req = req.read();
-                    let res = res.read();
-                    let matched = self.query.matches_payload(&path, &req, &res, &messages);
-                    (id, started, matched)
+        match self.0 {
+            FilterPlanInner::ReadyOnly(out) => out,
+            FilterPlanInner::Deferred { query, items } => {
+                let mut previous = None;
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    let (id, started, matched) = match item {
+                        PlanItem::Ready { id, started } => (id, started, true),
+                        PlanItem::Probe {
+                            id,
+                            started,
+                            path,
+                            req,
+                            res,
+                            messages,
+                        } => {
+                            let req = req.read();
+                            let res = res.read();
+                            let matched = query.matches_payload(&path, &req, &res, &messages);
+                            (id, started, matched)
+                        }
+                    };
+                    if !matched {
+                        continue;
+                    }
+                    out.push((id, previous));
+                    previous = Some(started);
                 }
-            };
-            if !matched {
-                continue;
+                out
             }
-            out.push((id, previous));
-            previous = Some(started);
         }
-        out
     }
 }
 
@@ -4690,7 +4999,7 @@ mod tests {
         session.add_transfer(f1, Direction::Request, 100);
         session.add_transfer(f1, Direction::Response, 300);
         session.mark_finished(f1);
-        if let Some(flow) = session.flows.get_mut(&f1) {
+        if let Some(flow) = session.get_mut_touch(f1) {
             flow.finished_at = Some(flow.started + Duration::from_millis(120));
         }
 
@@ -4706,7 +5015,7 @@ mod tests {
         session.add_transfer(f2, Direction::Request, 200);
         session.add_transfer(f2, Direction::Response, 400);
         session.mark_finished(f2);
-        if let Some(flow) = session.flows.get_mut(&f2) {
+        if let Some(flow) = session.get_mut_touch(f2) {
             flow.finished_at = Some(flow.started + Duration::from_millis(480));
         }
 
@@ -4719,7 +5028,7 @@ mod tests {
             request_headers: Vec::new(),
         });
         session.set_error(f3, "connection reset");
-        if let Some(flow) = session.flows.get_mut(&f3) {
+        if let Some(flow) = session.get_mut_touch(f3) {
             flow.finished_at = Some(flow.started + Duration::from_millis(300));
         }
 
@@ -5676,7 +5985,7 @@ mod tests {
         // Restore within 5s merges old flows before new flows with no ID collisions.
         assert_eq!(session.undo_clear_at(t0 + Duration::from_secs(3)), 2);
         assert_eq!(session.len(), 3);
-        let ids: Vec<u64> = session.order.iter().copied().collect();
+        let ids: Vec<u64> = session.flows.iter().map(|flow| flow.id).collect();
         assert_eq!(ids, vec![a, b, c]);
         assert_eq!(session.get(a).unwrap().host, "a.example");
         assert_eq!(session.get(b).unwrap().host, "b.example");
@@ -5702,12 +6011,12 @@ mod tests {
         assert_eq!(session.undo_clear_at(t0 + Duration::from_secs(1)), 1);
         assert_eq!(session.len(), 2);
         let hosts: Vec<&str> = session
-            .order
+            .flows
             .iter()
-            .map(|id| session.get(*id).unwrap().host.as_str())
+            .map(|flow| flow.host.as_str())
             .collect();
         assert_eq!(hosts, vec!["old.example", "new.example"]);
-        assert_ne!(session.order[0], session.order[1]);
+        assert_ne!(session.flows[0].id, session.flows[1].id);
     }
 
     #[test]

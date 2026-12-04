@@ -17,12 +17,12 @@ fn candidate_from_row(row: &RowLine, flow: Option<&crate::session::Flow>) -> Seq
     } else {
         SeqCandidate {
             id: row.id,
-            method: row.method.clone(),
-            host: row.host.clone(),
-            path: row.path.clone(),
+            method: row.method.to_string(),
+            host: row.host.to_string(),
+            path: row.path.to_string(),
             status: row.status,
             failed: row.failed,
-            elapsed: row.elapsed.clone(),
+            elapsed: row.elapsed.to_string(),
             comment: row.comment.clone(),
             checked: true,
         }

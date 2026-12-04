@@ -80,6 +80,22 @@ impl<T: PartialEq + Clone> Debounce<T> {
             None
         }
     }
+
+    fn poll_with(&mut self, same: impl FnOnce(&T) -> bool, make: impl FnOnce() -> T) -> Option<T> {
+        if !same(&self.val) {
+            self.val = make();
+            self.since = Some(clock::now());
+            None
+        } else if self
+            .since
+            .is_some_and(|at| clock::elapsed(at) >= Duration::from_millis(self.ms))
+        {
+            self.since = None;
+            Some(self.val.clone())
+        } else {
+            None
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -464,8 +480,8 @@ fn project_runtime_list(
     let now = clock::now();
     (proj.onboarding, proj.tls_burst) = rt.controls.hub.with_session(|live| {
         (
-            OnboardingTraffic::from_flows(live.iter()),
-            TlsFailureBurst::from_flows(live.iter(), now),
+            OnboardingTraffic::from_session(live),
+            TlsFailureBurst::from_session(live, now),
         )
     });
     proj
@@ -571,9 +587,20 @@ pub(crate) fn run_watch_evaluation(rt: &AppRuntime, generation: u64) {
     }
     rt.seen_watch_gen.replace(generation);
     rt.seen_watch_rules.replace(rules.clone());
-    let eval = rt
-        .watch_tracker
-        .with(|t| rt.controls.hub.with_session(|s| t.evaluate(&rules, s)));
+    let prepared = rt
+        .controls
+        .hub
+        .with_session(|s| crate::watch::WatchTracker::prepare(&rules, s));
+    let finished = prepared.finish();
+    let eval = rt.watch_tracker.with(|t| {
+        t.apply(finished, |id| {
+            rt.controls.hub.with_session(|s| {
+                s.get(id)
+                    .map(crate::watch::format_alert_target)
+                    .unwrap_or_else(|| format!("#{id}"))
+            })
+        })
+    });
     for alert in &eval.new_alerts {
         set_status(
             &rt.controls,
@@ -678,6 +705,17 @@ fn history_snap(rt: &AppRuntime, ws: Ws) -> HistorySnap {
         p.breaks_on.get_untracked(),
         p.show_tunnels.get_untracked(),
     )
+}
+
+fn history_snap_eq(rt: &AppRuntime, ws: Ws, cur: &HistorySnap) -> bool {
+    let p = ws.profiles;
+    p.rules_on.get_untracked() == cur.4
+        && p.breaks_on.get_untracked() == cur.5
+        && p.show_tunnels.get_untracked() == cur.6
+        && rt.filter.with_untracked(|s| s == &cur.0)
+        && p.bypass.with_untracked(|s| s == &cur.1)
+        && p.rules.with_untracked(|s| s == &cur.2)
+        && p.upstream.with_untracked(|s| s == &cur.3)
 }
 
 fn init_tick_sync(
@@ -902,10 +940,16 @@ fn tick_rules_paused_and_lan(rt: &AppRuntime, ws: Ws, sync: &mut TickSync) {
 }
 
 fn tick_debounced_saves(rt: &AppRuntime, ws: Ws, sync: &mut TickSync) {
-    if let Some(settled) = sync.filter_db.poll(&rt.filter.get_untracked()) {
+    if let Some(settled) = sync.filter_db.poll_with(
+        |cur| rt.filter.with_untracked(|s| s == cur),
+        || rt.filter.get_untracked(),
+    ) {
         remember_filter(&rt.controls, &settled);
     }
-    if let Some(h) = sync.history_db.poll(&history_snap(rt, ws)) {
+    if let Some(h) = sync
+        .history_db
+        .poll_with(|cur| history_snap_eq(rt, ws, cur), || history_snap(rt, ws))
+    {
         record_profile_history(
             &ws.profiles.name.get_untracked(),
             &h.0,
@@ -971,7 +1015,7 @@ fn tick_tabs_and_replay(rt: &AppRuntime, ws: Ws, sync: &mut TickSync) -> (bool, 
         let was_synced = ws.active_tab.get_untracked() == tab_now;
         sync.seen_tab = tab_now;
         ws.active_tab.set(tab_now);
-        sync.row_cache.rows.clear();
+        sync.row_cache.clear();
         if !was_synced && rt.selected.get_untracked().is_some() {
             rt.selected.set(None);
         }

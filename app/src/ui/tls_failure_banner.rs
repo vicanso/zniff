@@ -56,6 +56,52 @@ impl TlsFailureBurst {
             latest_flow_id,
         }
     }
+
+    /// Scans backwards from newest flows so idle historical sessions exit early.
+    pub(crate) fn from_session(session: &session::Session, now: SystemTime) -> Self {
+        if !session.is_prefix_cacheable() {
+            return Self::from_flows(session.iter(), now);
+        }
+        let mut failure_count = 0_usize;
+        let mut latest_flow_id = 0_u64;
+        let mut hosts = HashSet::new();
+        let mut stale_streak = 0_usize;
+        for flow in session.iter().rev() {
+            let ts = flow.finished_at.unwrap_or(flow.started);
+            if now
+                .duration_since(ts)
+                .is_ok_and(|age| age > TLS_BURST_WINDOW)
+            {
+                stale_streak += 1;
+                if stale_streak >= 64
+                    && now
+                        .duration_since(flow.started)
+                        .is_ok_and(|age| age > TLS_BURST_WINDOW + Duration::from_secs(300))
+                {
+                    break;
+                }
+                continue;
+            }
+            stale_streak = 0;
+            let Some(err) = flow.error.as_deref() else {
+                continue;
+            };
+            if classify_error(flow.status, err) != Some(ErrorCategory::TlsTrust) {
+                continue;
+            }
+            failure_count += 1;
+            latest_flow_id = latest_flow_id.max(flow.id);
+            let host = flow.host.trim();
+            if !host.is_empty() {
+                hosts.insert(host.to_ascii_lowercase());
+            }
+        }
+        Self {
+            failure_count,
+            distinct_hosts: hosts.len(),
+            latest_flow_id,
+        }
+    }
 }
 
 /// Returns true when the batch TLS failure banner should be visible.

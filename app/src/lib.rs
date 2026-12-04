@@ -15,6 +15,8 @@ mod ca;
 #[path = "ca_web.rs"]
 mod ca;
 #[cfg(not(target_arch = "wasm32"))]
+mod cli;
+#[cfg(not(target_arch = "wasm32"))]
 mod client_hello;
 mod clock;
 mod collections;
@@ -44,11 +46,14 @@ mod hook_e2e_tests;
 mod hook_params;
 mod hook_view_spec;
 mod i18n;
+#[cfg(any(feature = "desktop", target_arch = "wasm32"))]
 mod icon;
 mod import_charles;
 mod import_whistle;
+mod inline_mock_io;
 #[cfg(not(target_arch = "wasm32"))]
 mod ios_guide;
+mod lan_addrs;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod launcher;
@@ -70,7 +75,7 @@ mod mcp_tools;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod mock_gen;
 mod openapi;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 pub mod perf_bench;
 mod present;
 #[cfg(not(target_arch = "wasm32"))]
@@ -114,6 +119,7 @@ mod transparent_proxy;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(not(all(target_os = "linux", feature = "desktop")), allow(dead_code))]
 mod transparent_proxy_linux;
+#[cfg(any(feature = "desktop", target_arch = "wasm32"))]
 mod ui;
 #[cfg(not(target_arch = "wasm32"))]
 mod updater;
@@ -132,7 +138,10 @@ mod ws;
 #[cfg(not(target_arch = "wasm32"))]
 pub use ca::clear_ios_simulator_proxies;
 #[cfg(not(target_arch = "wasm32"))]
+pub use cli::{apply_runtime_cli_flags_best_effort, maybe_run_cli_mode};
+#[cfg(not(target_arch = "wasm32"))]
 pub use launcher::cleanup_on_exit as cleanup_launchers;
+#[cfg(any(feature = "desktop", target_arch = "wasm32"))]
 use nsh_core::prelude::{Registry, native_module};
 #[cfg(not(target_arch = "wasm32"))]
 pub use relay::shutdown_relay_push;
@@ -141,11 +150,10 @@ pub use startup_metrics::mark_process_start;
 pub use sysproxy::restore_if_dirty;
 #[cfg(not(target_arch = "wasm32"))]
 pub use transparent_proxy::cleanup_on_exit as cleanup_transparent_proxy;
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
+pub use ui::apply_initial_window_options;
+#[cfg(any(feature = "desktop", target_arch = "wasm32"))]
 pub use ui::{App, initial_window_size};
-#[cfg(not(target_arch = "wasm32"))]
-pub use ui::{
-    apply_initial_window_options, apply_runtime_cli_flags_best_effort, maybe_run_cli_mode,
-};
 
 /// Windows `CreateProcessW` flag (`CREATE_NO_WINDOW`) that suppresses
 /// allocating a console window when a GUI app spawns console child processes.
@@ -230,6 +238,7 @@ pub fn ensure_desktop_runtime_init() {
 
 /// The app's UI set (`nsh.json` `"rust"`). The web package calls this entry
 /// even though `rust_app!` also sets the root.
+#[cfg(any(feature = "desktop", target_arch = "wasm32"))]
 #[native_module("zniff/native")]
 fn native(registry: &mut Registry) {
     registry.register::<App>();

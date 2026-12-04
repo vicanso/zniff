@@ -11,6 +11,71 @@ pub(super) struct PooledH2 {
 
 pub(super) type PlainPoolMap = HashMap<(String, u16), Vec<(u64, TcpStream)>>;
 
+pub(super) struct HubConfigSnap {
+    pub(super) bypass: Arc<BypassRules>,
+    pub(super) bypass_text: Arc<str>,
+    pub(super) rules: Arc<[Rule]>,
+    pub(super) attributed_rules: Arc<[rules::AttributedRule]>,
+    pub(super) rules_text: Arc<str>,
+    pub(super) rule_groups: Arc<[crate::config::RuleGroup]>,
+    pub(super) scripts: Arc<[crate::script_spec::ScriptConfig]>,
+    pub(super) upstream: Option<Upstream>,
+    pub(super) upstream_text: Arc<str>,
+    pub(super) reverse_routes: Arc<[crate::reverse_proxy::ReverseRoute]>,
+    pub(super) reverse_routes_text: Arc<str>,
+    pub(super) proxy_auth: Arc<str>,
+    pub(super) proxy_auth_expected: Option<Arc<str>>,
+    pub(super) allow_hosts: Arc<AllowHostRules>,
+    pub(super) allow_hosts_text: Arc<str>,
+    pub(super) has_origin_dial_rules: bool,
+}
+
+impl Clone for HubConfigSnap {
+    fn clone(&self) -> Self {
+        Self {
+            bypass: Arc::clone(&self.bypass),
+            bypass_text: Arc::clone(&self.bypass_text),
+            rules: Arc::clone(&self.rules),
+            attributed_rules: Arc::clone(&self.attributed_rules),
+            rules_text: Arc::clone(&self.rules_text),
+            rule_groups: Arc::clone(&self.rule_groups),
+            scripts: Arc::clone(&self.scripts),
+            upstream: self.upstream.clone(),
+            upstream_text: Arc::clone(&self.upstream_text),
+            reverse_routes: Arc::clone(&self.reverse_routes),
+            reverse_routes_text: Arc::clone(&self.reverse_routes_text),
+            proxy_auth: Arc::clone(&self.proxy_auth),
+            proxy_auth_expected: self.proxy_auth_expected.clone(),
+            allow_hosts: Arc::clone(&self.allow_hosts),
+            allow_hosts_text: Arc::clone(&self.allow_hosts_text),
+            has_origin_dial_rules: self.has_origin_dial_rules,
+        }
+    }
+}
+
+impl Default for HubConfigSnap {
+    fn default() -> Self {
+        Self {
+            bypass: Arc::new(BypassRules::default()),
+            bypass_text: Arc::from(""),
+            rules: Arc::from([]),
+            attributed_rules: Arc::from([]),
+            rules_text: Arc::from(""),
+            rule_groups: Arc::from([]),
+            scripts: Arc::from([]),
+            upstream: None,
+            upstream_text: Arc::from(""),
+            reverse_routes: Arc::from([]),
+            reverse_routes_text: Arc::from(""),
+            proxy_auth: Arc::from(""),
+            proxy_auth_expected: None,
+            allow_hosts: Arc::new(AllowHostRules::default()),
+            allow_hosts_text: Arc::from(""),
+            has_origin_dial_rules: false,
+        }
+    }
+}
+
 pub struct Hub {
     pub(super) session: Arc<Mutex<Session>>,
     pub(super) generation: Arc<AtomicU64>,
@@ -21,13 +86,8 @@ pub struct Hub {
     pub ca: Arc<Ca>,
     pub(super) roots: RootCertStore,
     pub(super) default_client_config: ClientConfig,
-    pub(super) bypass: Mutex<BypassRules>,
-    pub(super) bypass_text: Mutex<String>,
-    pub(super) rules: Mutex<Vec<Rule>>,
-    pub(super) attributed_rules: Mutex<Vec<rules::AttributedRule>>,
-    pub(super) rules_text: Mutex<String>,
-    pub(super) rule_groups: Mutex<Vec<crate::config::RuleGroup>>,
-    pub(super) scripts: Mutex<Vec<crate::script_spec::ScriptConfig>>,
+    pub(super) cfg_snap: arc_swap::ArcSwap<HubConfigSnap>,
+    pub(super) cfg_write: Mutex<HubConfigSnap>,
     pub(super) rules_rev: AtomicU64,
     /// Session-only. Off skips every rule without rewriting the text.
     pub(super) apply_rules: AtomicBool,
@@ -35,13 +95,6 @@ pub struct Hub {
     pub(super) apply_breaks: AtomicBool,
     /// Off by default. On records an origin TLS probe that fell back to a tunnel.
     pub(super) show_tunnel_failures: AtomicBool,
-    pub(super) upstream: Mutex<Option<Upstream>>,
-    pub(super) upstream_text: Mutex<String>,
-    pub(super) reverse_routes: Mutex<Vec<crate::reverse_proxy::ReverseRoute>>,
-    pub(super) reverse_routes_text: Mutex<String>,
-    pub(super) proxy_auth: Mutex<String>,
-    pub(super) allow_hosts: Mutex<AllowHostRules>,
-    pub(super) allow_hosts_text: Mutex<String>,
     pub(super) allow_hosts_strict: AtomicBool,
     pub(super) allow_hosts_locked: AtomicBool,
     pub(super) allow_denied: Mutex<crate::allow_hosts::DeniedHostStats>,
@@ -174,6 +227,7 @@ impl Hub {
             .with_root_certificates(roots.clone())
             .with_no_client_auth();
         let (state_tx, _) = watch::channel(0_u64);
+        let cfg_init = HubConfigSnap::default();
         Ok(Self {
             session: Arc::new(Mutex::new(Session::default())),
             generation: Arc::new(AtomicU64::new(1)),
@@ -183,24 +237,12 @@ impl Hub {
             ca,
             roots,
             default_client_config,
-            bypass: Mutex::new(BypassRules::default()),
-            bypass_text: Mutex::new(String::new()),
-            rules: Mutex::new(Vec::new()),
-            attributed_rules: Mutex::new(Vec::new()),
-            rules_text: Mutex::new(String::new()),
-            rule_groups: Mutex::new(Vec::new()),
-            scripts: Mutex::new(Vec::new()),
+            cfg_snap: arc_swap::ArcSwap::from_pointee(cfg_init.clone()),
+            cfg_write: Mutex::new(cfg_init),
             rules_rev: AtomicU64::new(0),
             apply_rules: AtomicBool::new(true),
             apply_breaks: AtomicBool::new(true),
             show_tunnel_failures: AtomicBool::new(false),
-            upstream: Mutex::new(None),
-            upstream_text: Mutex::new(String::new()),
-            reverse_routes: Mutex::new(Vec::new()),
-            reverse_routes_text: Mutex::new(String::new()),
-            proxy_auth: Mutex::new(String::new()),
-            allow_hosts: Mutex::new(AllowHostRules::default()),
-            allow_hosts_text: Mutex::new(String::new()),
             allow_hosts_strict: AtomicBool::new(false),
             allow_hosts_locked: AtomicBool::new(false),
             allow_denied: Mutex::new(crate::allow_hosts::DeniedHostStats::default()),
@@ -578,56 +620,53 @@ impl Hub {
         slot.bodies.get(&flow_id).cloned()
     }
 
+    fn update_cfg<R>(&self, mutate: impl FnOnce(&mut HubConfigSnap) -> R) -> R {
+        let mut guard = self.cfg_write.lock().unwrap_or_else(|err| err.into_inner());
+        let out = mutate(&mut guard);
+        self.cfg_snap.store(Arc::new(guard.clone()));
+        out
+    }
+
     pub fn set_bypass(&self, text: &str) {
-        *self
-            .bypass_text
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = text.to_string();
-        *self.bypass.lock().unwrap_or_else(|err| err.into_inner()) = BypassRules::parse(text);
+        let bypass = Arc::new(BypassRules::parse(text));
+        let bypass_text: Arc<str> = Arc::from(text);
+        self.update_cfg(|snap| {
+            snap.bypass_text = bypass_text;
+            snap.bypass = bypass;
+        });
     }
 
     pub fn bypass_text(&self) -> String {
-        self.bypass_text
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone()
+        self.cfg_snap.load().bypass_text.to_string()
     }
 
     pub fn pac_script(&self, proxy_authority: &str) -> String {
-        let allow = self
-            .allow_hosts
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone();
-        self.bypass
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .pac_script_with_allow_hosts(proxy_authority, &allow)
+        let snap = self.cfg_snap.load();
+        snap.bypass
+            .pac_script_with_allow_hosts(proxy_authority, &snap.allow_hosts)
     }
 
-    fn rebuild_rules(&self) {
-        let workspace = self
-            .rules_text
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone();
-        let groups = self
-            .rule_groups
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone();
-        let attributed = rules::parse_rules_attributed(&groups, &workspace);
+    fn rebuild_rules_locked(snap: &mut HubConfigSnap) -> bool {
+        let attributed = rules::parse_rules_attributed(&snap.rule_groups, &snap.rules_text);
         let next_rules: Vec<Rule> = attributed.iter().map(|entry| entry.rule.clone()).collect();
-        let origin_rules_changed = {
-            let mut guard = self.rules.lock().unwrap_or_else(|err| err.into_inner());
-            let changed = origin_dial_rules(&guard) != origin_dial_rules(&next_rules);
-            *guard = next_rules;
-            changed
-        };
-        *self
-            .attributed_rules
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = attributed;
+        let origin_rules_changed = origin_dial_rules(&snap.rules) != origin_dial_rules(&next_rules);
+        snap.has_origin_dial_rules = next_rules.iter().any(|r| {
+            matches!(
+                r,
+                rules::Rule::ClientCert { .. } | rules::Rule::Resolve { .. }
+            )
+        });
+        snap.rules = Arc::from(next_rules);
+        snap.attributed_rules = Arc::from(attributed);
+        origin_rules_changed
+    }
+
+    pub fn set_rules(&self, text: &str) {
+        let next_text: Arc<str> = Arc::from(text);
+        let origin_rules_changed = self.update_cfg(|snap| {
+            snap.rules_text = next_text;
+            Self::rebuild_rules_locked(snap)
+        });
         self.rules_rev.fetch_add(1, Ordering::Relaxed);
         self.preview_rev.fetch_add(1, Ordering::AcqRel);
         if origin_rules_changed {
@@ -635,50 +674,41 @@ impl Hub {
         }
     }
 
-    pub fn set_rules(&self, text: &str) {
-        *self
-            .rules_text
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = text.to_string();
-        self.rebuild_rules();
-    }
-
     pub fn set_rule_groups(&self, groups: &[crate::config::RuleGroup]) {
-        *self
-            .rule_groups
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) =
-            crate::config::sanitize_rule_groups(groups.to_vec());
-        self.rebuild_rules();
+        let next_groups: Arc<[crate::config::RuleGroup]> =
+            Arc::from(crate::config::sanitize_rule_groups(groups.to_vec()));
+        let origin_rules_changed = self.update_cfg(|snap| {
+            snap.rule_groups = next_groups;
+            Self::rebuild_rules_locked(snap)
+        });
+        self.rules_rev.fetch_add(1, Ordering::Relaxed);
+        self.preview_rev.fetch_add(1, Ordering::AcqRel);
+        if origin_rules_changed {
+            self.invalidate_origin_pools();
+        }
     }
 
     pub fn rule_groups(&self) -> Vec<crate::config::RuleGroup> {
-        self.rule_groups
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone()
+        self.cfg_snap.load().rule_groups.to_vec()
     }
 
     pub fn set_scripts(&self, scripts: &[crate::script_spec::ScriptConfig]) {
-        *self.scripts.lock().unwrap_or_else(|err| err.into_inner()) =
-            crate::script_spec::sanitize_scripts(scripts.to_vec());
+        let sanitized: Arc<[crate::script_spec::ScriptConfig]> =
+            Arc::from(crate::script_spec::sanitize_scripts(scripts.to_vec()));
+        self.update_cfg(|snap| {
+            snap.scripts = sanitized;
+        });
         crate::script_inspect::clear_inspect_cache();
         self.rules_rev.fetch_add(1, Ordering::Relaxed);
         self.preview_rev.fetch_add(1, Ordering::AcqRel);
     }
 
     pub fn scripts(&self) -> Vec<crate::script_spec::ScriptConfig> {
-        self.scripts
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone()
+        self.cfg_snap.load().scripts.to_vec()
     }
 
     pub fn effective_rules_count(&self) -> usize {
-        self.rules
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .len()
+        self.cfg_snap.load().rules.len()
     }
 
     pub fn rules_revision(&self) -> u64 {
@@ -696,28 +726,14 @@ impl Hub {
     }
 
     pub fn rules_text(&self) -> String {
-        self.rules_text
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone()
+        self.cfg_snap.load().rules_text.to_string()
     }
 
     pub fn set_rules_enabled(&self, enabled: bool) {
         let prev = self.apply_rules.swap(enabled, Ordering::Relaxed);
         if prev != enabled {
             self.preview_rev.fetch_add(1, Ordering::AcqRel);
-            let has_origin_dial_rules = self
-                .rules
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .iter()
-                .any(|r| {
-                    matches!(
-                        r,
-                        rules::Rule::ClientCert { .. } | rules::Rule::Resolve { .. }
-                    )
-                });
-            if has_origin_dial_rules {
+            if self.cfg_snap.load().has_origin_dial_rules {
                 self.invalidate_origin_pools();
             }
         }
@@ -744,17 +760,14 @@ impl Hub {
     }
 
     pub fn set_upstream(&self, text: &str) {
-        *self
-            .upstream_text
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = text.to_string();
+        let upstream_text: Arc<str> = Arc::from(text);
         let next = parse_upstream(text);
-        let changed = {
-            let mut guard = self.upstream.lock().unwrap_or_else(|err| err.into_inner());
-            let changed = *guard != next;
-            *guard = next;
+        let changed = self.update_cfg(|snap| {
+            let changed = snap.upstream != next;
+            snap.upstream_text = upstream_text;
+            snap.upstream = next;
             changed
-        };
+        });
         if changed {
             self.invalidate_origin_pools();
         }
@@ -772,45 +785,31 @@ impl Hub {
     }
 
     pub fn upstream_text(&self) -> String {
-        self.upstream_text
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone()
+        self.cfg_snap.load().upstream_text.to_string()
     }
 
     pub(super) fn upstream(&self) -> Option<Upstream> {
-        self.upstream
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone()
+        self.cfg_snap.load().upstream.clone()
     }
 
     /// Parses and installs reverse-proxy host routes, invalidating if needed and notifying waiters.
     pub fn set_reverse_routes(&self, text: &str) {
         let parsed = crate::reverse_proxy::parse_reverse_routes(text);
-        *self
-            .reverse_routes_text
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = text.to_string();
-        *self
-            .reverse_routes
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = parsed.routes;
+        let next_text: Arc<str> = Arc::from(text);
+        let next_routes: Arc<[crate::reverse_proxy::ReverseRoute]> = Arc::from(parsed.routes);
+        self.update_cfg(|snap| {
+            snap.reverse_routes_text = next_text;
+            snap.reverse_routes = next_routes;
+        });
         self.touch();
     }
 
     pub fn reverse_routes_text(&self) -> String {
-        self.reverse_routes_text
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone()
+        self.cfg_snap.load().reverse_routes_text.to_string()
     }
 
     pub fn reverse_route_count(&self) -> usize {
-        self.reverse_routes
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .len()
+        self.cfg_snap.load().reverse_routes.len()
     }
 
     pub(super) fn resolve_reverse_route(
@@ -818,19 +817,18 @@ impl Hub {
         raw_host: &str,
         req_path: &str,
     ) -> Option<crate::reverse_proxy::ResolvedReverseTarget> {
-        let routes = self
-            .reverse_routes
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        crate::reverse_proxy::resolve_reverse_target(&routes, raw_host, req_path)
+        crate::reverse_proxy::resolve_reverse_target(
+            &self.cfg_snap.load().reverse_routes,
+            raw_host,
+            req_path,
+        )
     }
 
     pub(super) fn resolve_for_host(&self, host: &str) -> Option<(String, Option<u16>)> {
         if !self.apply_rules.load(Ordering::Relaxed) {
             return None;
         }
-        let rules = self.rules.lock().unwrap_or_else(|err| err.into_inner());
-        rules::custom_resolve(&rules, host)
+        rules::custom_resolve(&self.cfg_snap.load().rules, host)
     }
 
     pub(super) fn upstream_for_host(&self, host: &str) -> Option<Upstream> {
@@ -842,25 +840,32 @@ impl Hub {
     }
 
     pub fn set_proxy_auth(&self, auth: &str) {
-        *self
-            .proxy_auth
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = auth.trim().to_string();
+        let trimmed = auth.trim();
+        let proxy_auth: Arc<str> = Arc::from(trimmed);
+        let expected = if trimmed.is_empty() {
+            None
+        } else if trimmed.contains(':') {
+            Some(Arc::clone(&proxy_auth))
+        } else {
+            Some(Arc::from(format!("{trimmed}:")))
+        };
+        self.update_cfg(|snap| {
+            snap.proxy_auth = proxy_auth;
+            snap.proxy_auth_expected = expected;
+        });
     }
 
     /// Configures host allow-list policy, strictness, and CLI/env lock state on startup.
     pub fn configure_allow_hosts(&self, text: &str, strict: bool, locked: bool) {
-        let trimmed = text.trim().to_string();
+        let trimmed = text.trim();
+        let allow_hosts_text: Arc<str> = Arc::from(trimmed);
+        let allow_hosts = Arc::new(AllowHostRules::parse(trimmed, strict));
         self.allow_hosts_strict.store(strict, Ordering::Relaxed);
         self.allow_hosts_locked.store(locked, Ordering::Relaxed);
-        *self
-            .allow_hosts_text
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = trimmed.clone();
-        *self
-            .allow_hosts
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = AllowHostRules::parse(&trimmed, strict);
+        self.update_cfg(|snap| {
+            snap.allow_hosts_text = allow_hosts_text;
+            snap.allow_hosts = allow_hosts;
+        });
     }
 
     /// Updates editable allow-list rules unless locked by startup flags or environment variables.
@@ -868,25 +873,20 @@ impl Hub {
         if self.allow_hosts_locked.load(Ordering::Relaxed) {
             return Err("允许域名已由启动参数或环境变量锁定".to_string());
         }
-        let trimmed = text.trim().to_string();
+        let trimmed = text.trim();
         let strict = self.allow_hosts_strict.load(Ordering::Relaxed);
-        *self
-            .allow_hosts_text
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = trimmed.clone();
-        *self
-            .allow_hosts
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = AllowHostRules::parse(&trimmed, strict);
+        let allow_hosts_text: Arc<str> = Arc::from(trimmed);
+        let allow_hosts = Arc::new(AllowHostRules::parse(trimmed, strict));
+        self.update_cfg(|snap| {
+            snap.allow_hosts_text = allow_hosts_text;
+            snap.allow_hosts = allow_hosts;
+        });
         Ok(())
     }
 
     /// Returns the raw configured allow-hosts text.
     pub fn allow_hosts_text(&self) -> String {
-        self.allow_hosts_text
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone()
+        self.cfg_snap.load().allow_hosts_text.to_string()
     }
 
     /// Returns whether strict deny-by-default host mode is enabled.
@@ -901,18 +901,12 @@ impl Hub {
 
     /// Returns whether the current policy denies every proxied host.
     pub fn allow_hosts_denies_all(&self) -> bool {
-        self.allow_hosts
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .denies_all()
+        self.cfg_snap.load().allow_hosts.denies_all()
     }
 
     /// Checks whether `host` is permitted by the active allow-list policy.
     pub(super) fn host_allowed(&self, host: &str) -> bool {
-        self.allow_hosts
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .allows(host)
+        self.cfg_snap.load().allow_hosts.allows(host)
     }
 
     /// Records a request rejected by `allow_hosts` and wakes UI/web state observers.
@@ -945,47 +939,32 @@ impl Hub {
     }
 
     pub fn proxy_auth_text(&self) -> String {
-        self.proxy_auth
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone()
+        self.cfg_snap.load().proxy_auth.to_string()
     }
 
     pub(super) fn proxy_auth_ok(&self, headers: &[(String, String)]) -> bool {
-        let expected_raw = self
-            .proxy_auth
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone();
-        if expected_raw.is_empty() {
+        let snap = self.cfg_snap.load();
+        let Some(expected) = snap.proxy_auth_expected.as_deref() else {
             return true;
-        }
-        let expected = if expected_raw.contains(':') {
-            expected_raw
-        } else {
-            format!("{expected_raw}:")
         };
         headers
             .iter()
             .filter(|(name, _)| name.eq_ignore_ascii_case("proxy-authorization"))
-            .any(|(_, value)| verify_basic_auth(&expected, value))
+            .any(|(_, value)| verify_basic_auth(expected, value))
     }
 
     pub(super) fn skips_tls(&self, host: &str) -> bool {
-        self.bypass
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .skips(host)
+        self.cfg_snap.load().bypass.skips(host)
     }
 
     pub fn has_request_interceptors(&self, host: &str, path: &str) -> bool {
         if !self.rules_enabled() {
             return false;
         }
-        let configured = self.scripts();
+        let snap = self.cfg_snap.load();
         crate::script_store::has_matching_interceptors(
             self.ca.dir(),
-            &configured,
+            &snap.scripts,
             host,
             path,
             false,
@@ -996,24 +975,32 @@ impl Hub {
         if !self.rules_enabled() {
             return false;
         }
-        let configured = self.scripts();
-        crate::script_store::has_matching_interceptors(self.ca.dir(), &configured, host, path, true)
+        let snap = self.cfg_snap.load();
+        crate::script_store::has_matching_interceptors(
+            self.ca.dir(),
+            &snap.scripts,
+            host,
+            path,
+            true,
+        )
     }
 
     pub(super) fn needs_request_body_buffer(&self, host: &str, path: &str) -> bool {
         if !self.apply_rules.load(Ordering::Relaxed) {
             return false;
         }
-        let rules = self
-            .rules
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone();
-        rules::has_op_rules(&rules, host, path)
-            || crate::rule_vars::rules_need_request_body(&rules, host, path)
-            || rules::has_request_hooks(&rules, host, path)
-            || rules::has_request_body_break(&rules, host, path)
-            || self.has_request_interceptors(host, path)
+        let snap = self.cfg_snap.load();
+        rules::has_op_rules(&snap.rules, host, path)
+            || crate::rule_vars::rules_need_request_body(&snap.rules, host, path)
+            || rules::has_request_hooks(&snap.rules, host, path)
+            || rules::has_request_body_break(&snap.rules, host, path)
+            || crate::script_store::has_matching_interceptors(
+                self.ca.dir(),
+                &snap.scripts,
+                host,
+                path,
+                false,
+            )
     }
 
     #[cfg(test)]
@@ -1025,12 +1012,8 @@ impl Hub {
         if !self.apply_rules.load(Ordering::Relaxed) {
             return rules::Effect::default();
         }
-        let rules = self
-            .rules
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone();
-        let effect = rules::effect_with_ops(&rules, host, path, ops);
+        let snap = self.cfg_snap.load();
+        let effect = rules::effect_with_ops(&snap.rules, host, path, ops);
         if self.apply_breaks.load(Ordering::Relaxed) {
             effect
         } else {
@@ -1044,12 +1027,7 @@ impl Hub {
         alpn: &[u8],
     ) -> Result<Arc<rustls::ServerConfig>> {
         let rule_cert = if self.apply_rules.load(Ordering::Relaxed) {
-            let rules = self
-                .rules
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .clone();
-            rules::custom_cert(&rules, host)
+            rules::custom_cert(&self.cfg_snap.load().rules, host)
         } else {
             None
         };
@@ -1060,15 +1038,10 @@ impl Hub {
     }
 
     pub(super) fn has_client_cert_for_host(&self, host: &str) -> bool {
-        if self.apply_rules.load(Ordering::Relaxed) {
-            let rules = self
-                .rules
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .clone();
-            if rules::custom_client_cert(&rules, host).is_some() {
-                return true;
-            }
+        if self.apply_rules.load(Ordering::Relaxed)
+            && rules::custom_client_cert(&self.cfg_snap.load().rules, host).is_some()
+        {
+            return true;
         }
         self.ca.has_client_cert_in_dir(host)
     }
@@ -1079,12 +1052,7 @@ impl Hub {
         alpn: &[Vec<u8>],
     ) -> Result<(ClientConfig, Option<String>)> {
         let rule_cert = if self.apply_rules.load(Ordering::Relaxed) {
-            let rules = self
-                .rules
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .clone();
-            rules::custom_client_cert(&rules, host)
+            rules::custom_client_cert(&self.cfg_snap.load().rules, host)
         } else {
             None
         };
@@ -1130,14 +1098,10 @@ impl Hub {
         if !self.apply_rules.load(Ordering::Relaxed) {
             return;
         }
-        let attributed = self
-            .attributed_rules
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone();
+        let snap = self.cfg_snap.load();
         let include_breaks = self.apply_breaks.load(Ordering::Relaxed);
         let (hit, details) =
-            rules::hit_details_with_ops(&attributed, host, path, ops, include_breaks);
+            rules::hit_details_with_ops(&snap.attributed_rules, host, path, ops, include_breaks);
         if !hit.is_empty() || !details.is_empty() {
             self.with_session(|session| session.set_rule_hit_details(id, hit, details));
             self.touch();
@@ -1148,12 +1112,8 @@ impl Hub {
         if !self.apply_rules.load(Ordering::Relaxed) {
             return;
         }
-        let attributed = self
-            .attributed_rules
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone();
-        if let Some(hit) = rules::matching_resolve_hit(&attributed, host) {
+        let snap = self.cfg_snap.load();
+        if let Some(hit) = rules::matching_resolve_hit(&snap.attributed_rules, host) {
             self.with_session(|session| session.append_rule_hit(id, hit));
             self.touch();
         }

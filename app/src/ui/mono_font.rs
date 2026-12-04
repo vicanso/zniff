@@ -1,10 +1,10 @@
 //! UI and monospaced font sets, custom font overrides, and bundled JetBrains Mono NL loading.
 //!
 //! The NL cut has no ligatures, so `!=`, `->` and `==` stay one column per
-//! character in headers, JSON and hex. The four faces cover the weights the
-//! UI draws mono text in (regular, medium, semibold, bold). Native desktop
-//! builds inflate zlib-compressed faces embedded by `build.rs`; `wasm32`
-//! builds lazily fetch hashed `fonts/*.ttf` assets when bundled mode is active.
+//! character in headers, JSON and hex. Regular + Bold cover the family while
+//! keeping binary & web font footprint minimal. Native desktop builds inflate
+//! zlib-compressed faces embedded by `build.rs`; `wasm32` builds lazily fetch
+//! hashed `fonts/*.ttf` assets when bundled mode is active.
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::Read;
@@ -22,10 +22,8 @@ pub(crate) const MONO_SENTINEL_SYSTEM: &str = "system";
 /// Zlib-compressed JetBrains Mono NL 2.304 faces built by `build.rs`
 /// (SIL Open Font License 1.1, `assets/fonts/OFL.txt`).
 #[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
-const BUNDLED_FACES_ZZ: [&[u8]; 4] = [
+const BUNDLED_FACES_ZZ: [&[u8]; 2] = [
     include_bytes!(concat!(env!("OUT_DIR"), "/JetBrainsMonoNL-Regular.ttf.zz")),
-    include_bytes!(concat!(env!("OUT_DIR"), "/JetBrainsMonoNL-Medium.ttf.zz")),
-    include_bytes!(concat!(env!("OUT_DIR"), "/JetBrainsMonoNL-SemiBold.ttf.zz")),
     include_bytes!(concat!(env!("OUT_DIR"), "/JetBrainsMonoNL-Bold.ttf.zz")),
 ];
 
@@ -33,12 +31,7 @@ const BUNDLED_FACES_ZZ: [&[u8]; 4] = [
 const BUNDLED_FACES_ZZ: [&[u8]; 0] = [];
 
 #[cfg(target_arch = "wasm32")]
-const WEB_FONT_REL_PATHS: [&str; 4] = [
-    env!("ZNIFF_MONO_REGULAR"),
-    env!("ZNIFF_MONO_MEDIUM"),
-    env!("ZNIFF_MONO_SEMIBOLD"),
-    env!("ZNIFF_MONO_BOLD"),
-];
+const WEB_FONT_REL_PATHS: [&str; 2] = [env!("ZNIFF_MONO_REGULAR"), env!("ZNIFF_MONO_BOLD")];
 
 #[cfg(not(target_arch = "wasm32"))]
 fn inflate_face(compressed: &[u8]) -> std::io::Result<Vec<u8>> {

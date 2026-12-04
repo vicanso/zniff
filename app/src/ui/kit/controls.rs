@@ -146,6 +146,7 @@ where
     V: IntoProp<Option<SharedString>, Mv>,
     L: IntoProp<Option<SharedString>, Ml>,
 {
+    ensure_highlighters_registered();
     guard_culled_pointer_events(view()).size_full().child({
         let mut ed = editor()
             .value(value)

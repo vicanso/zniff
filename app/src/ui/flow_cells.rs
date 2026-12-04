@@ -27,7 +27,12 @@ impl CellCtx {
         }
     }
 
-    fn text(self, get: fn(&RowLine) -> String) -> String {
+    fn text(self, get: fn(&RowLine) -> SharedString) -> SharedString {
+        self.rows
+            .with(|rows| rows.get(self.index).map(|r| get(r)).unwrap_or_default())
+    }
+
+    fn tip_text(self, get: fn(&RowLine) -> String) -> String {
         self.rows
             .with(|rows| rows.get(self.index).map(|r| get(r)).unwrap_or_default())
     }
@@ -206,7 +211,7 @@ fn cell_frame(ctx: CellCtx, col: ListColumn, align_right: bool) -> View {
     if align_right { v.justify_end() } else { v }
 }
 
-fn cell_mono(label: impl Fn() -> String + 'static) -> Text {
+fn cell_mono(label: impl IntoReactive<SharedString>) -> Text {
     mono(label)
         .min_w(px(0.0))
         .number_of_lines(1)
@@ -225,7 +230,7 @@ fn simple_cell(
     right: bool,
     color: AdaptiveColor,
     tabular: bool,
-    get: fn(&RowLine) -> String,
+    get: fn(&RowLine) -> SharedString,
 ) -> View {
     let txt = cell_mono(move || ctx.text(get)).text_color(color);
     cell_frame(ctx, col, right).child(if tabular { txt.tabular_nums() } else { txt })
@@ -235,7 +240,7 @@ fn ellip_hover_cell(
     ctx: CellCtx,
     col: ListColumn,
     hover: CellHover,
-    get: fn(&RowLine) -> String,
+    get: fn(&RowLine) -> SharedString,
     tip: fn(&RowLine) -> String,
 ) -> View {
     let txt = cell_mono(move || ctx.text(get))
@@ -243,7 +248,7 @@ fn ellip_hover_cell(
         .text_overflow(move || ctx.columns.get().ellipsize_mode())
         .text_color(fg_secondary());
     with_cell_hover(cell_frame(ctx, col, false).child(txt), hover, move || {
-        ctx.text(tip)
+        ctx.tip_text(tip)
     })
 }
 
@@ -325,9 +330,9 @@ pub(crate) fn id_cell(
         true,
         |r| {
             if r.is_marker {
-                "—".into()
+                SharedString::new_static("—")
             } else {
-                r.id.to_string()
+                SharedString::from(r.id.to_string())
             }
         },
     )
@@ -386,7 +391,7 @@ pub(crate) fn time_cell(
             r.time.clone()
         }),
         hover,
-        move || ctx.text(|r| r.clock.clone()),
+        move || ctx.tip_text(RowLine::clock_label),
     )
 }
 
@@ -423,7 +428,7 @@ pub(crate) fn host_cell(
         ListColumn::Host,
         hover,
         |r| r.host.clone(),
-        |r| r.host.clone(),
+        |r| r.host.to_string(),
     )
 }
 
@@ -444,7 +449,7 @@ pub(crate) fn client_ip_cell(
             if r.client_ip == "—" {
                 String::new()
             } else {
-                r.client_ip.clone()
+                r.client_ip.to_string()
             }
         },
     )
@@ -567,7 +572,7 @@ pub(crate) fn path_cell(
                         format!(
                             "{} {}",
                             t(ui_lang(langs), "中继", "relay"),
-                            ctx.text(|r| r.relay_short.clone())
+                            ctx.tip_text(|r| r.relay_short.clone())
                         )
                     })
                     .number_of_lines(1)

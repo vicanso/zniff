@@ -244,7 +244,7 @@ async fn handle_reverse_inner(mut socket: TcpStream, hub: Arc<Hub>) -> Result<()
         request_headers: out_headers.clone(),
     });
 
-    let client = Prefixed {
+    let client: Prefixed<&mut dyn super::plain_http::AsyncStream> = Prefixed {
         prefix: rest,
         pos: 0,
         inner: &mut socket,

@@ -156,6 +156,7 @@ pub fn App() -> impl IntoElement {
     #[cfg(not(target_arch = "wasm32"))]
     crate::ensure_desktop_runtime_init();
     crate::startup_metrics::mark_app_mount();
+    ensure_highlighters_registered();
     let initial_cfg = saved_config();
     let rt = init_app_runtime(&initial_cfg);
     #[cfg(not(target_arch = "wasm32"))]

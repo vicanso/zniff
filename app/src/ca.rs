@@ -3,7 +3,7 @@
 //! The root is installed into the current user's trust store and kept when
 //! the app exits. The private key stays in that directory.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 use std::fs;
 use std::io::Write;
 use std::net::IpAddr;
@@ -33,7 +33,7 @@ struct CachedLeaf {
     base: ServerConfig,
     h1: Arc<ServerConfig>,
     h2: Arc<ServerConfig>,
-    used_seq: u64,
+    used_seq: AtomicU64,
 }
 
 struct CachedCustomCert {
@@ -65,7 +65,7 @@ pub struct Ca {
     leaf_key_der: Vec<u8>,
     leaf_spki_der: Vec<u8>,
     leaf_seq: AtomicU64,
-    leaves: Mutex<HashMap<String, CachedLeaf>>,
+    leaves: RwLock<FxHashMap<String, CachedLeaf>>,
     custom_certs: Mutex<Vec<CachedCustomCert>>,
 }
 
@@ -192,7 +192,7 @@ impl Ca {
             leaf_key_der,
             leaf_spki_der,
             leaf_seq: AtomicU64::new(0),
-            leaves: Mutex::new(HashMap::new()),
+            leaves: RwLock::new(FxHashMap::default()),
             custom_certs: Mutex::new(Vec::new()),
         })
     }
@@ -261,7 +261,7 @@ impl Ca {
             self.root_epoch.fetch_add(1, Ordering::Release);
         }
         self.leaves
-            .lock()
+            .write()
             .unwrap_or_else(|err| err.into_inner())
             .clear();
     }
@@ -483,9 +483,10 @@ impl Ca {
             normalized.as_str()
         };
         {
-            let mut guard = self.leaves.lock().unwrap_or_else(|err| err.into_inner());
-            if let Some(entry) = guard.get_mut(target) {
-                entry.used_seq = self.leaf_seq.fetch_add(1, Ordering::Relaxed) + 1;
+            let guard = self.leaves.read().unwrap_or_else(|err| err.into_inner());
+            if let Some(entry) = guard.get(target) {
+                let seq = self.leaf_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                entry.used_seq.store(seq, Ordering::Relaxed);
                 return Ok(select_leaf_alpn(entry, alpn));
             }
         }
@@ -496,15 +497,16 @@ impl Ca {
         if self.root_epoch.load(Ordering::Acquire) != epoch {
             return Ok(out);
         }
-        let mut guard = self.leaves.lock().unwrap_or_else(|err| err.into_inner());
-        if let Some(existing) = guard.get_mut(target) {
-            existing.used_seq = self.leaf_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut guard = self.leaves.write().unwrap_or_else(|err| err.into_inner());
+        if let Some(existing) = guard.get(target) {
+            let seq = self.leaf_seq.fetch_add(1, Ordering::Relaxed) + 1;
+            existing.used_seq.store(seq, Ordering::Relaxed);
             return Ok(select_leaf_alpn(existing, alpn));
         }
         while guard.len() >= MAX_CACHED_LEAVES {
             if let Some(oldest_key) = guard
                 .iter()
-                .min_by_key(|(_, v)| v.used_seq)
+                .min_by_key(|(_, v)| v.used_seq.load(Ordering::Relaxed))
                 .map(|(k, _)| k.clone())
             {
                 guard.remove(&oldest_key);
@@ -552,7 +554,7 @@ impl Ca {
             base,
             h1: Arc::new(h1_cfg),
             h2: Arc::new(h2_cfg),
-            used_seq,
+            used_seq: AtomicU64::new(used_seq),
         })
     }
 }
@@ -2043,9 +2045,9 @@ Cert 0: zniff CA
         // Trailing dot, uppercase, and bracketed IPv6 normalize to the same leaf cache entry.
         let _ = ca.server_config("Example.COM.", b"http/1.1").unwrap();
         let _ = ca.server_config("example.com", b"http/1.1").unwrap();
-        assert_eq!(ca.leaves.lock().unwrap().len(), 1);
+        assert_eq!(ca.leaves.read().unwrap().len(), 1);
         let _ = ca.server_config("[::1]", b"http/1.1").unwrap();
-        assert_eq!(ca.leaves.lock().unwrap().len(), 2);
+        assert_eq!(ca.leaves.read().unwrap().len(), 2);
 
         // > 64 byte multi-byte UTF-8 hostname must not panic at non-char boundary (index 64).
         // 22 * 3 bytes = 66 bytes ("测" is 3 bytes in UTF-8, so byte 64 is inside a character).
@@ -2216,7 +2218,7 @@ Cert 0: zniff CA
                 .server_config_with_custom(&host, b"http/1.1", None)
                 .unwrap();
         }
-        assert_eq!(ca.leaves.lock().unwrap().len(), MAX_CACHED_LEAVES);
+        assert_eq!(ca.leaves.read().unwrap().len(), MAX_CACHED_LEAVES);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2243,7 +2245,7 @@ Cert 0: zniff CA
         let leaf_digest = ring::digest::digest(&ring::digest::SHA256, leaf_spki);
         let expected = crate::session::base64_encode(leaf_digest.as_ref());
         assert_eq!(hashes[1], expected);
-        assert_eq!(leaf_entry.used_seq, 1);
+        assert_eq!(leaf_entry.used_seq.load(Ordering::Relaxed), 1);
 
         let _ = fs::remove_dir_all(&dir);
     }

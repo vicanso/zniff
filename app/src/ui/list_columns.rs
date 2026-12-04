@@ -1,33 +1,28 @@
 #[allow(unused_imports)]
 use super::*;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct LanAddr {
-    pub(crate) name: String,
-    pub(crate) ip: Ipv4Addr,
-}
-
 #[derive(Clone, PartialEq)]
 pub(crate) struct RowLine {
     pub(crate) id: u64,
-    pub(crate) method: String,
+    pub(crate) method: SharedString,
     pub(crate) status: Option<u16>,
-    pub(crate) time: String,
+    pub(crate) time: SharedString,
     pub(crate) gap_nanos: u128,
-    /// Local `HH:MM:SS.mmm`, shown when the gap cell is hovered.
-    pub(crate) clock: String,
+    /// Local `HH:MM:SS.mmm`, populated lazily on hover unless explicitly provided.
+    pub(crate) clock: SharedString,
+    pub(crate) clock_at: Option<SystemTime>,
     /// Request start until the full response. `—` while it is still open.
-    pub(crate) elapsed: String,
+    pub(crate) elapsed: SharedString,
     pub(crate) elapsed_nanos: Option<u128>,
     pub(crate) elapsed_slow: bool,
-    pub(crate) host: String,
-    pub(crate) client_ip: String,
-    pub(crate) path: String,
-    pub(crate) host_path: String,
-    pub(crate) url: String,
+    pub(crate) host: SharedString,
+    pub(crate) client_ip: SharedString,
+    pub(crate) path: SharedString,
+    pub(crate) host_path: SharedString,
+    pub(crate) url: SharedString,
     pub(crate) comment: String,
-    pub(crate) protocol: String,
-    pub(crate) size: String,
+    pub(crate) protocol: SharedString,
+    pub(crate) size: SharedString,
     pub(crate) size_bytes: u64,
     pub(crate) failed: bool,
     pub(crate) tunnel_passthrough: bool,
@@ -40,6 +35,18 @@ pub(crate) struct RowLine {
     pub(crate) rule_summary: String,
     /// First 8 hex characters of the share that pushed this row. Empty for local capture.
     pub(crate) relay_short: String,
+}
+
+impl RowLine {
+    pub(crate) fn clock_label(&self) -> String {
+        if !self.clock.is_empty() {
+            self.clock.to_string()
+        } else if let Some(at) = self.clock_at {
+            present::format_clock(at)
+        } else {
+            String::new()
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

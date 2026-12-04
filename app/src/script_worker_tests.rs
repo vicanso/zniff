@@ -202,12 +202,15 @@ fn cargo_manifest_and_lockfile_guard_against_heavy_js_deps() {
         "rquickjs must live strictly under non-wasm32 target dependencies"
     );
 
-    // Ensure `nsh-engine/js` and heavy compilers are NOT pulled into the dependency graph.
+    // Ensure `nsh-engine/js` and heavy compilers/grammars are NOT pulled into the dependency graph.
     for forbidden in [
         "name = \"nsh-js\"",
         "name = \"nsh-bundler\"",
         "name = \"oxc_parser\"",
         "name = \"swc_ecma_parser\"",
+        "name = \"syntect\"",
+        "name = \"two-face\"",
+        "name = \"onig_sys\"",
     ] {
         assert!(
             !cargo_lock.contains(forbidden),

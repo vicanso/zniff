@@ -688,6 +688,7 @@ pub(crate) fn code_body_with_ref(
             api.set_scroll_offset(Point::new(px(0.0), px(0.0)));
         }
     });
+    ensure_highlighters_registered();
     guard_culled_pointer_events(view())
         .w_full()
         .h(move || px(editor_box_height(&shown_text(), width.get())))

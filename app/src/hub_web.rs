@@ -264,7 +264,7 @@ impl Hub {
             }
         }
         if let Some(raw_addrs) = value.get("lan_addrs").and_then(Value::as_array) {
-            let parsed_addrs: Vec<crate::ui::LanAddr> = raw_addrs
+            let parsed_addrs: Vec<crate::lan_addrs::LanAddr> = raw_addrs
                 .iter()
                 .filter_map(|item| {
                     let ip_str = item.get("ip").and_then(Value::as_str)?;
@@ -274,7 +274,7 @@ impl Hub {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-                    Some(crate::ui::LanAddr { name, ip })
+                    Some(crate::lan_addrs::LanAddr { name, ip })
                 })
                 .collect();
             let parsed_routed = value
@@ -1087,11 +1087,14 @@ fn web_base_slot() -> &'static Mutex<String> {
     &BASE
 }
 
-static WEB_LAN_ADDRS: Mutex<Vec<crate::ui::LanAddr>> = Mutex::new(Vec::new());
+static WEB_LAN_ADDRS: Mutex<Vec<crate::lan_addrs::LanAddr>> = Mutex::new(Vec::new());
 static WEB_ROUTED_V4: Mutex<Option<std::net::Ipv4Addr>> = Mutex::new(None);
 static WEB_LAN_REV: AtomicU64 = AtomicU64::new(0);
 
-fn update_server_lan(addrs: Vec<crate::ui::LanAddr>, routed: Option<std::net::Ipv4Addr>) -> bool {
+fn update_server_lan(
+    addrs: Vec<crate::lan_addrs::LanAddr>,
+    routed: Option<std::net::Ipv4Addr>,
+) -> bool {
     let mut changed = false;
     {
         let mut guard = WEB_LAN_ADDRS.lock().unwrap_or_else(|err| err.into_inner());
@@ -1113,7 +1116,7 @@ fn update_server_lan(addrs: Vec<crate::ui::LanAddr>, routed: Option<std::net::Ip
     changed
 }
 
-pub fn server_lan_addrs() -> Vec<crate::ui::LanAddr> {
+pub fn server_lan_addrs() -> Vec<crate::lan_addrs::LanAddr> {
     WEB_LAN_ADDRS
         .lock()
         .unwrap_or_else(|err| err.into_inner())

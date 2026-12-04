@@ -529,6 +529,7 @@ fn guarded_compose_editor<L, Ml>(
 where
     L: nsh_core::element::IntoProp<Option<SharedString>, Ml>,
 {
+    ensure_highlighters_registered();
     guard_culled_pointer_events(view())
         .w_full()
         .h(px(height))

@@ -393,7 +393,7 @@ fn list_columns_round_trip_and_the_pane_clamps() {
     assert_eq!(super::ListColumns::from_config(&config), columns);
     assert_eq!(columns.ellipsize_mode(), super::EllipsizeMode::Tail);
     let row = super::RowLine {
-        protocol: "HTTP/2".to_string(),
+        protocol: "HTTP/2".into(),
         ..super::tests_v05::make_row(1, "api.example.com", "/v1/users")
     };
     assert_eq!(
@@ -409,7 +409,7 @@ fn list_columns_round_trip_and_the_pane_clamps() {
         "https://api.example.com/v1/users"
     );
     let empty_url_row = super::RowLine {
-        url: String::new(),
+        url: SharedString::new_static(""),
         ..row
     };
     assert_eq!(
@@ -450,7 +450,7 @@ fn list_columns_round_trip_and_the_pane_clamps() {
         "tcp.vicanso.dev:9000"
     );
     let open_tunnel_row = super::RowLine {
-        method: "TCP".to_string(),
+        method: "TCP".into(),
         status: None,
         tunnel_passthrough: true,
         tunnel_open: true,
@@ -1243,9 +1243,9 @@ fn list_sort_cycles_asc_desc_none_and_orders_rows() {
                     host: &str,
                     path: &str| super::RowLine {
         gap_nanos: id as u128 * 10,
-        elapsed: "—".to_string(),
-        size: "0 B".to_string(),
-        method: method.to_string(),
+        elapsed: "—".into(),
+        size: "0 B".into(),
+        method: method.to_owned().into(),
         status,
         failed,
         size_bytes,

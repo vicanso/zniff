@@ -4,7 +4,7 @@ use super::*;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const GIT_SHA: &str = env!("ZNIFF_GIT_SHA");
 const BUILD_YEAR: &str = env!("ZNIFF_BUILD_YEAR");
-const ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
+const ICON_PNG: &[u8] = include_bytes!("../../assets/about-icon.png");
 
 const GITHUB_URL: &str = "https://github.com/vicanso/zniff";
 const DOCS_URL: &str = "https://github.com/vicanso/zniff#readme";

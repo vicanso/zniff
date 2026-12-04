@@ -1,102 +1,110 @@
 //! JSX element, prop, and child parser used by [`crate::layout_tsx`].
 
-use crate::layout_tsx::{TsxCompiler, is_ident_continue, is_ident_start, transpile_expr};
+use crate::layout_tsx::{TsxCompiler, transpile_expr_into};
 
-pub(crate) fn parse_jsx_element(compiler: &mut TsxCompiler<'_>) -> Result<String, String> {
+pub(crate) fn parse_jsx_element(
+    compiler: &mut TsxCompiler<'_>,
+    out: &mut String,
+) -> Result<(), String> {
     if compiler.peek() != Some(b'<') {
         return Err("expected `<` at JSX element".to_string());
     }
     compiler.advance(1);
     if compiler.peek() == Some(b'>') {
         compiler.advance(1);
-        let children = parse_jsx_children(compiler, "")?;
-        let mut out = String::from("__zniff_h(__zniff_fragment, null");
-        for c in children {
-            out.push_str(", ");
-            out.push_str(&c);
-        }
+        out.push_str("__zniff_h(__zniff_fragment, null");
+        parse_jsx_children(compiler, "", out)?;
         out.push(')');
-        return Ok(out);
+        return Ok(());
     }
 
     let tag = read_jsx_name(compiler)?;
-    let props = parse_jsx_props(compiler)?;
+    out.push_str("__zniff_h(");
+    out.push_str(tag);
+    out.push_str(", ");
+    parse_jsx_props(compiler, out)?;
     compiler.skip_ws_and_comments()?;
     if compiler.starts_with("/>") {
         compiler.advance(2);
-        return Ok(format!("__zniff_h({tag}, {props})"));
+        out.push(')');
+        return Ok(());
     }
     if compiler.peek() != Some(b'>') {
         return Err(format!("expected `>` or `/>` in `<{tag}>`"));
     }
     compiler.advance(1);
-    let children = parse_jsx_children(compiler, &tag)?;
-    let mut out = format!("__zniff_h({tag}, {props}");
-    for c in children {
-        out.push_str(", ");
-        out.push_str(&c);
-    }
+    parse_jsx_children(compiler, tag, out)?;
     out.push(')');
-    Ok(out)
+    Ok(())
 }
 
-fn parse_jsx_props(compiler: &mut TsxCompiler<'_>) -> Result<String, String> {
-    let mut entries = Vec::new();
+fn parse_jsx_props(compiler: &mut TsxCompiler<'_>, out: &mut String) -> Result<(), String> {
+    let mut count = 0usize;
     loop {
         compiler.skip_ws_and_comments()?;
         if compiler.starts_with("/>") || compiler.peek() == Some(b'>') {
             break;
         }
+        if count == 0 {
+            out.push_str("{ ");
+        } else {
+            out.push_str(", ");
+        }
+        count += 1;
         if compiler.peek() == Some(b'{') {
             let expr = compiler.read_braced_inner()?;
             let trimmed = expr.trim();
             let spread = trimmed
                 .strip_prefix("...")
                 .ok_or_else(|| format!("invalid JSX spread prop `{{{trimmed}}}`"))?;
-            let compiled = transpile_expr(spread)?;
-            entries.push(format!("...({compiled})"));
+            out.push_str("...(");
+            transpile_expr_into(spread, out)?;
+            out.push(')');
             continue;
         }
         let key = read_jsx_attr_name(compiler)?;
+        out.push_str(key);
         compiler.skip_ws_and_comments()?;
         if compiler.peek() == Some(b'=') {
             compiler.advance(1);
             compiler.skip_ws_and_comments()?;
-            let val = match compiler.peek() {
-                Some(b'\'' | b'"') => compiler.read_quoted_json()?,
+            out.push_str(": ");
+            match compiler.peek() {
+                Some(b'\'' | b'"') => compiler.push_quoted_json(out)?,
                 Some(b'{') => {
                     let inner = compiler.read_braced_inner()?;
-                    let compiled = transpile_expr(&inner)?;
-                    format!("({compiled})")
+                    out.push('(');
+                    transpile_expr_into(inner, out)?;
+                    out.push(')');
                 }
                 _ => {
                     return Err(format!(
                         "expected quoted string or `{{expr}}` for prop `{key}`"
                     ));
                 }
-            };
-            entries.push(format!("{key}: {val}"));
+            }
         } else {
-            entries.push(format!("{key}: true"));
+            out.push_str(": true");
         }
     }
-    if entries.is_empty() {
-        Ok("null".to_string())
+    if count == 0 {
+        out.push_str("null");
     } else {
-        Ok(format!("{{ {} }}", entries.join(", ")))
+        out.push_str(" }");
     }
+    Ok(())
 }
 
 fn parse_jsx_children(
     compiler: &mut TsxCompiler<'_>,
     closing_tag: &str,
-) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
+    out: &mut String,
+) -> Result<(), String> {
     while !compiler.is_eof() {
         if compiler.starts_with("</") {
             compiler.advance(2);
             let end_tag = if compiler.peek() == Some(b'>') {
-                String::new()
+                ""
             } else {
                 read_jsx_name(compiler)?
             };
@@ -110,71 +118,65 @@ fn parse_jsx_children(
                     "mismatched JSX closing tag `</{end_tag}>`, expected `</{closing_tag}>`"
                 ));
             }
-            return Ok(out);
+            return Ok(());
         }
         if compiler.peek() == Some(b'<') {
-            out.push(parse_jsx_element(compiler)?);
+            out.push_str(", ");
+            parse_jsx_element(compiler, out)?;
             continue;
         }
         if compiler.peek() == Some(b'{') {
             let inner = compiler.read_braced_inner()?;
-            let compiled = transpile_expr(&inner)?;
-            if !compiled.trim().is_empty() {
-                out.push(format!("({compiled})"));
+            let before = out.len();
+            out.push_str(", (");
+            let expr_start = out.len();
+            transpile_expr_into(inner, out)?;
+            if out[expr_start..].trim().is_empty() {
+                out.truncate(before);
+            } else {
+                out.push(')');
             }
             continue;
         }
         let raw = compiler.take_jsx_text();
-        if let Some(clean) = clean_jsx_text(raw) {
-            out.push(serde_json::to_string(&clean).unwrap_or_else(|_| "\"\"".to_string()));
-        }
+        push_clean_jsx_text(raw, out);
     }
     Err(format!("unclosed JSX tag `<{closing_tag}>`"))
 }
 
-fn read_jsx_name(compiler: &mut TsxCompiler<'_>) -> Result<String, String> {
+#[inline(always)]
+fn read_jsx_name<'a>(compiler: &mut TsxCompiler<'a>) -> Result<&'a str, String> {
     compiler.skip_ws_and_comments()?;
-    let mut name = String::new();
-    if !compiler.peek().is_some_and(is_ident_start) {
-        return Err("expected JSX tag name".to_string());
-    }
-    while let Some(b) = compiler.peek() {
-        if is_ident_continue(b) || b == b'.' {
-            name.push(b as char);
-            compiler.advance(1);
-        } else {
-            break;
-        }
-    }
-    Ok(name)
+    compiler
+        .take_ident_slice(true)
+        .ok_or_else(|| "expected JSX tag name".to_string())
 }
 
-fn read_jsx_attr_name(compiler: &mut TsxCompiler<'_>) -> Result<String, String> {
-    let mut name = String::new();
-    if !compiler.peek().is_some_and(is_ident_start) {
-        return Err("expected JSX attribute name".to_string());
-    }
-    while let Some(b) = compiler.peek() {
-        if is_ident_continue(b) {
-            name.push(b as char);
-            compiler.advance(1);
-        } else {
-            break;
-        }
-    }
-    Ok(name)
+#[inline(always)]
+fn read_jsx_attr_name<'a>(compiler: &mut TsxCompiler<'a>) -> Result<&'a str, String> {
+    compiler
+        .take_ident_slice(false)
+        .ok_or_else(|| "expected JSX attribute name".to_string())
 }
 
-fn clean_jsx_text(raw: &str) -> Option<String> {
-    if !raw.contains('\n') {
-        return (!raw.is_empty()).then(|| raw.to_string());
+fn push_clean_jsx_text(raw: &str, out: &mut String) {
+    if raw.is_empty() {
+        return;
     }
-    let lines: Vec<&str> = raw.split('\n').collect();
+    if memchr::memchr(b'\n', raw.as_bytes()).is_none() {
+        out.push_str(", ");
+        push_json_string(raw, out);
+        return;
+    }
+    if raw.bytes().all(|b| b.is_ascii_whitespace()) {
+        return;
+    }
     let mut parts = Vec::new();
-    for (idx, line) in lines.iter().enumerate() {
+    let total = raw.split('\n').count();
+    for (idx, line) in raw.split('\n').enumerate() {
         let trimmed = if idx == 0 {
             line.trim_end()
-        } else if idx + 1 == lines.len() {
+        } else if idx + 1 == total {
             line.trim_start()
         } else {
             line.trim()
@@ -183,9 +185,25 @@ fn clean_jsx_text(raw: &str) -> Option<String> {
             parts.push(trimmed);
         }
     }
-    if parts.is_empty() {
-        None
+    if !parts.is_empty() {
+        out.push_str(", ");
+        let joined = parts.join(" ");
+        push_json_string(&joined, out);
+    }
+}
+
+#[inline(always)]
+fn push_json_string(text: &str, out: &mut String) {
+    if text
+        .bytes()
+        .all(|b| b >= 0x20 && b != b'"' && b != b'\\' && b.is_ascii())
+    {
+        out.push('"');
+        out.push_str(text);
+        out.push('"');
+    } else if let Ok(encoded) = serde_json::to_string(text) {
+        out.push_str(&encoded);
     } else {
-        Some(parts.join(" "))
+        out.push_str("\"\"");
     }
 }

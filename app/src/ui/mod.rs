@@ -97,6 +97,7 @@ mod app_shell;
 mod appearance;
 mod break_bar;
 mod cli_state;
+mod code_highlight;
 mod column_picker;
 mod command_palette;
 mod compose_box;
@@ -195,12 +196,11 @@ pub(crate) use self::app_runtime::*;
 pub use self::app_shell::App;
 pub(crate) use self::appearance::*;
 pub(crate) use self::break_bar::*;
+#[cfg(not(target_arch = "wasm32"))]
+pub use self::cli_state::apply_initial_window_options;
 pub use self::cli_state::initial_window_size;
 pub(crate) use self::cli_state::*;
-#[cfg(not(target_arch = "wasm32"))]
-pub use self::cli_state::{
-    apply_initial_window_options, apply_runtime_cli_flags_best_effort, maybe_run_cli_mode,
-};
+pub(crate) use self::code_highlight::*;
 pub(crate) use self::column_picker::*;
 pub(crate) use self::command_palette::*;
 pub(crate) use self::compose_box::*;

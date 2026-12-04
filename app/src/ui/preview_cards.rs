@@ -510,6 +510,7 @@ fn code_mode_toggle(tree_mode: Signal<bool>) -> impl IntoElement {
 fn render_highlighted_code_editor(code: String, lang: String) -> impl IntoElement {
     let width = signal(0.0_f32);
     let code_for_h = code.clone();
+    ensure_highlighters_registered();
     guard_culled_pointer_events(view())
         .w_full()
         .h(move || px(inspect_code_box_height(&code_for_h, width.get())))

@@ -4,7 +4,7 @@
 //!   `make bench`
 //!   `ZNIFF_BENCH_SIZES=10000,100000 ZNIFF_BENCH_ITERS=5 make bench`
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 fn main() {
     let sizes: Vec<usize> = std::env::var("ZNIFF_BENCH_SIZES")
         .ok()
@@ -35,5 +35,5 @@ fn main() {
     );
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", not(feature = "desktop")))]
 fn main() {}

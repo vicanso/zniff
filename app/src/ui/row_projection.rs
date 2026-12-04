@@ -88,6 +88,178 @@ pub(crate) fn list_url(
     }
 }
 
+const FAST_MS_TABLE: [&str; 100] = [
+    "0 ms", "1 ms", "2 ms", "3 ms", "4 ms", "5 ms", "6 ms", "7 ms", "8 ms", "9 ms", "10 ms",
+    "11 ms", "12 ms", "13 ms", "14 ms", "15 ms", "16 ms", "17 ms", "18 ms", "19 ms", "20 ms",
+    "21 ms", "22 ms", "23 ms", "24 ms", "25 ms", "26 ms", "27 ms", "28 ms", "29 ms", "30 ms",
+    "31 ms", "32 ms", "33 ms", "34 ms", "35 ms", "36 ms", "37 ms", "38 ms", "39 ms", "40 ms",
+    "41 ms", "42 ms", "43 ms", "44 ms", "45 ms", "46 ms", "47 ms", "48 ms", "49 ms", "50 ms",
+    "51 ms", "52 ms", "53 ms", "54 ms", "55 ms", "56 ms", "57 ms", "58 ms", "59 ms", "60 ms",
+    "61 ms", "62 ms", "63 ms", "64 ms", "65 ms", "66 ms", "67 ms", "68 ms", "69 ms", "70 ms",
+    "71 ms", "72 ms", "73 ms", "74 ms", "75 ms", "76 ms", "77 ms", "78 ms", "79 ms", "80 ms",
+    "81 ms", "82 ms", "83 ms", "84 ms", "85 ms", "86 ms", "87 ms", "88 ms", "89 ms", "90 ms",
+    "91 ms", "92 ms", "93 ms", "94 ms", "95 ms", "96 ms", "97 ms", "98 ms", "99 ms",
+];
+
+#[inline(always)]
+fn static_method_str(method: &str) -> SharedString {
+    match method {
+        "GET" => SharedString::new_static("GET"),
+        "POST" => SharedString::new_static("POST"),
+        "PUT" => SharedString::new_static("PUT"),
+        "DELETE" => SharedString::new_static("DELETE"),
+        "PATCH" => SharedString::new_static("PATCH"),
+        "OPTIONS" => SharedString::new_static("OPTIONS"),
+        "HEAD" => SharedString::new_static("HEAD"),
+        "CONNECT" => SharedString::new_static("CONNECT"),
+        "MARK" => SharedString::new_static("MARK"),
+        "TCP" => SharedString::new_static("TCP"),
+        "TLS" => SharedString::new_static("TLS"),
+        _ => SharedString::from(method.to_owned()),
+    }
+}
+
+#[inline(always)]
+fn format_ms_or<F>(ns: u128, fallback: F) -> SharedString
+where
+    F: FnOnce() -> String,
+{
+    let ms = ns / 1_000_000;
+    if ms < 100 {
+        SharedString::new_static(FAST_MS_TABLE[ms as usize])
+    } else {
+        SharedString::from(fallback())
+    }
+}
+
+#[derive(Default)]
+struct RowInterner {
+    hosts: rustc_hash::FxHashMap<String, SharedString>,
+    clients: rustc_hash::FxHashMap<String, SharedString>,
+    endpoints: rustc_hash::FxHashMap<String, SharedString>,
+    host_paths: rustc_hash::FxHashMap<(usize, usize), SharedString>,
+    sizes: rustc_hash::FxHashMap<u64, SharedString>,
+    scratch: String,
+}
+
+impl RowInterner {
+    fn clear(&mut self) {
+        self.hosts.clear();
+        self.clients.clear();
+        self.endpoints.clear();
+        self.host_paths.clear();
+        self.sizes.clear();
+    }
+
+    #[inline(always)]
+    fn intern(
+        map: &mut rustc_hash::FxHashMap<String, SharedString>,
+        cap: usize,
+        value: &str,
+    ) -> SharedString {
+        Self::intern_tracked(map, cap, value).0
+    }
+
+    #[inline(always)]
+    fn intern_tracked(
+        map: &mut rustc_hash::FxHashMap<String, SharedString>,
+        cap: usize,
+        value: &str,
+    ) -> (SharedString, bool) {
+        if value.is_empty() {
+            return (SharedString::new_static(""), true);
+        }
+        if let Some(hit) = map.get(value) {
+            return (hit.clone(), true);
+        }
+        let shared = SharedString::from(value.to_owned());
+        if map.len() < cap {
+            map.insert(value.to_owned(), shared.clone());
+            (shared, true)
+        } else {
+            (shared, false)
+        }
+    }
+
+    #[inline(always)]
+    fn host_tracked(&mut self, value: &str) -> (SharedString, bool) {
+        Self::intern_tracked(&mut self.hosts, 512, value)
+    }
+
+    #[inline(always)]
+    fn client(&mut self, raw: &str, lang: Lang) -> SharedString {
+        if raw.is_empty() {
+            return SharedString::new_static("—");
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return SharedString::new_static("—");
+        }
+        if let Some(hit) = self.clients.get(trimmed) {
+            return hit.clone();
+        }
+        let label = session::format_client_label(trimmed, lang);
+        let shared = SharedString::from(label);
+        if self.clients.len() < 256 {
+            self.clients.insert(trimmed.to_owned(), shared.clone());
+        }
+        shared
+    }
+
+    #[inline(always)]
+    fn endpoint(&mut self, value: &str) -> SharedString {
+        Self::intern(&mut self.endpoints, 4096, value)
+    }
+
+    #[inline(always)]
+    fn endpoint_tracked(&mut self, value: &str) -> (SharedString, bool) {
+        Self::intern_tracked(&mut self.endpoints, 4096, value)
+    }
+
+    #[inline(always)]
+    fn join_host_path(
+        &mut self,
+        host: &SharedString,
+        host_pinned: bool,
+        path: &SharedString,
+        path_pinned: bool,
+    ) -> SharedString {
+        if host_pinned && path_pinned {
+            let key = (host.as_ptr() as usize, path.as_ptr() as usize);
+            if let Some(hit) = self.host_paths.get(&key) {
+                return hit.clone();
+            }
+            self.scratch.clear();
+            self.scratch.push_str(host.as_str());
+            self.scratch.push_str(path.as_str());
+            let shared = SharedString::from(self.scratch.clone());
+            if self.host_paths.len() < 4096 {
+                self.host_paths.insert(key, shared.clone());
+            }
+            return shared;
+        }
+        self.scratch.clear();
+        self.scratch.push_str(host.as_str());
+        self.scratch.push_str(path.as_str());
+        Self::intern(&mut self.endpoints, 4096, &self.scratch)
+    }
+
+    #[inline(always)]
+    fn size(&mut self, bytes: u64) -> SharedString {
+        if bytes == 0 {
+            return SharedString::new_static("0 B");
+        }
+        if let Some(hit) = self.sizes.get(&bytes) {
+            return hit.clone();
+        }
+        let shared = SharedString::from(format_bytes(bytes as usize));
+        if self.sizes.len() < 512 {
+            self.sizes.insert(bytes, shared.clone());
+        }
+        shared
+    }
+}
+
 pub(crate) struct CachedRow {
     pub(crate) rev: u64,
     pub(crate) prev: Option<SystemTime>,
@@ -98,7 +270,13 @@ pub(crate) struct CachedRow {
 pub(crate) struct RowCache {
     pub(crate) lang: Lang,
     pub(crate) stamp: u64,
-    pub(crate) rows: HashMap<u64, CachedRow>,
+    fallback_rows: rustc_hash::FxHashMap<u64, CachedRow>,
+    interner: RowInterner,
+    prefix_epoch: u64,
+    prefix_path_display: Option<EffectivePathDisplay>,
+    sorted_keys: Vec<(u64, Option<SystemTime>)>,
+    sorted_revs: Vec<u64>,
+    sorted_lines: Vec<Arc<RowLine>>,
 }
 
 impl RowCache {
@@ -106,8 +284,22 @@ impl RowCache {
         Self {
             lang,
             stamp: 0,
-            rows: HashMap::new(),
+            fallback_rows: rustc_hash::FxHashMap::default(),
+            interner: RowInterner::default(),
+            prefix_epoch: 0,
+            prefix_path_display: None,
+            sorted_keys: Vec::new(),
+            sorted_revs: Vec::new(),
+            sorted_lines: Vec::new(),
         }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.fallback_rows.clear();
+        self.sorted_keys.clear();
+        self.sorted_revs.clear();
+        self.sorted_lines.clear();
+        self.prefix_epoch = 0;
     }
 }
 
@@ -119,6 +311,435 @@ pub(crate) fn same_row_arcs(current: &[Arc<RowLine>], next: &[Arc<RowLine>]) -> 
             .all(|(left, right)| Arc::ptr_eq(left, right))
 }
 
+struct FlowCursor<'a> {
+    first: &'a [session::Flow],
+    second: &'a [session::Flow],
+    idx: usize,
+}
+
+impl<'a> FlowCursor<'a> {
+    #[inline(always)]
+    fn new(session: &'a session::Session) -> Self {
+        let (first, second) = session.as_slices();
+        Self {
+            first,
+            second,
+            idx: 0,
+        }
+    }
+
+    #[inline(always)]
+    fn flow_at(&self, global_idx: usize) -> Option<&'a session::Flow> {
+        if global_idx < self.first.len() {
+            Some(&self.first[global_idx])
+        } else {
+            self.second.get(global_idx - self.first.len())
+        }
+    }
+
+    #[inline(always)]
+    fn next_flow(&mut self, id: u64) -> Option<&'a session::Flow> {
+        for _ in 0..8 {
+            let flow = self.flow_at(self.idx)?;
+            if flow.id == id {
+                self.idx += 1;
+                return Some(flow);
+            }
+            if flow.id > id {
+                return None;
+            }
+            self.idx += 1;
+        }
+        self.seek_sparse(id)
+    }
+
+    #[cold]
+    fn seek_sparse(&mut self, id: u64) -> Option<&'a session::Flow> {
+        if self.idx < self.first.len() {
+            let rem = &self.first[self.idx..];
+            if rem.last().is_some_and(|flow| flow.id >= id) {
+                let rel = rem.partition_point(|flow| flow.id < id);
+                self.idx += rel;
+                let flow = self.first.get(self.idx)?;
+                if flow.id == id {
+                    self.idx += 1;
+                    return Some(flow);
+                }
+                return None;
+            }
+            self.idx = self.first.len();
+        }
+        let offset = self.idx.saturating_sub(self.first.len());
+        let rem = self.second.get(offset..)?;
+        let rel = rem.partition_point(|flow| flow.id < id);
+        self.idx = self.first.len() + offset + rel;
+        let flow = self.second.get(offset + rel)?;
+        if flow.id == id {
+            self.idx += 1;
+            Some(flow)
+        } else {
+            None
+        }
+    }
+}
+
+#[inline(always)]
+fn build_row_endpoints(
+    flow: &session::Flow,
+    is_marker: bool,
+    failed: bool,
+    lang: Lang,
+    interner: &mut RowInterner,
+) -> (SharedString, SharedString, SharedString, SharedString) {
+    let (host_shared, host_pinned) = interner.host_tracked(&flow.host);
+    let clean_path = match memchr::memchr(b'?', flow.path.as_bytes()) {
+        Some(idx) => &flow.path[..idx],
+        None => &flow.path,
+    };
+    let (path_str, path_pinned) = if is_marker {
+        (interner.endpoint(&flow.path), false)
+    } else if failed {
+        (
+            SharedString::from(list_path(&flow.path, flow.error.as_deref(), true, lang)),
+            false,
+        )
+    } else {
+        interner.endpoint_tracked(clean_path)
+    };
+    let host_path_str = if is_marker {
+        path_str.clone()
+    } else if !failed
+        && !flow.host.is_empty()
+        && (clean_path.starts_with('/') || clean_path.starts_with(':'))
+    {
+        interner.join_host_path(&host_shared, host_pinned, &path_str, path_pinned)
+    } else {
+        let formatted = list_host_path(&flow.host, &flow.path, flow.error.as_deref(), failed, lang);
+        interner.endpoint(&formatted)
+    };
+    let url_str = if is_marker {
+        path_str.clone()
+    } else if failed {
+        SharedString::from(list_url(
+            &flow.url,
+            &flow.path,
+            flow.error.as_deref(),
+            true,
+            lang,
+        ))
+    } else {
+        let raw = if flow.url.is_empty() {
+            flow.path.as_str()
+        } else {
+            flow.url.as_str()
+        };
+        if raw == clean_path {
+            path_str.clone()
+        } else {
+            interner.endpoint(raw)
+        }
+    };
+    (host_shared, path_str, host_path_str, url_str)
+}
+
+#[inline(always)]
+fn build_row_line(
+    id: u64,
+    flow: &session::Flow,
+    previous: Option<SystemTime>,
+    lang: Lang,
+    interner: &mut RowInterner,
+) -> Arc<RowLine> {
+    let is_marker = flow.is_marker();
+    let failed = !is_marker && flow.is_failed();
+    let tunnel_passthrough = !is_marker && flow.is_tunnel_passthrough();
+    let tunnel_open = tunnel_passthrough && flow.finished_at.is_none();
+    let size_bytes = if is_marker {
+        0
+    } else if flow.protocol == session::Protocol::Tunnel {
+        flow.transfer_bytes() as u64
+    } else {
+        flow.res_bytes() as u64
+    };
+    let gap_ns = previous
+        .and_then(|prev| flow.started.duration_since(prev).ok())
+        .map(|duration| duration.as_nanos());
+    let gap_nanos = gap_ns.unwrap_or(0);
+    let time = if is_marker {
+        SharedString::from(present::format_clock(flow.started))
+    } else if let Some(ns) = gap_ns {
+        format_ms_or(ns, || present::format_gap(previous, flow.started))
+    } else {
+        SharedString::new_static("0 ms")
+    };
+    let elapsed_nanos = if is_marker {
+        None
+    } else {
+        flow.finished_at
+            .and_then(|fin| fin.duration_since(flow.started).ok())
+            .map(|duration| duration.as_nanos())
+    };
+    let elapsed = if is_marker {
+        SharedString::new_static("")
+    } else if let Some(ns) = elapsed_nanos {
+        format_ms_or(ns, || {
+            present::format_elapsed(flow.started, flow.finished_at)
+        })
+    } else {
+        SharedString::new_static("—")
+    };
+    let slow_threshold = session::SLOW_AFTER.as_nanos();
+    let (host, path, host_path, url) = build_row_endpoints(flow, is_marker, failed, lang, interner);
+    let (rule_marker, rule_summary) = if flow.rule_hits.is_empty() && flow.rule_hit.is_empty() {
+        (String::new(), String::new())
+    } else {
+        (
+            rule_marker_for_flow(&flow.rule_hits, &flow.rule_hit),
+            rule_hover_summary(&flow.rule_hits, &flow.rule_hit),
+        )
+    };
+    Arc::new(RowLine {
+        id,
+        method: static_method_str(&flow.method),
+        status: flow.status,
+        time,
+        gap_nanos,
+        clock: SharedString::new_static(""),
+        clock_at: Some(flow.started),
+        elapsed,
+        elapsed_nanos,
+        elapsed_slow: !is_marker && elapsed_nanos.is_some_and(|ns| ns >= slow_threshold),
+        host,
+        client_ip: if is_marker {
+            SharedString::new_static("")
+        } else {
+            interner.client(&flow.client_ip, lang)
+        },
+        path,
+        host_path,
+        url,
+        comment: flow.comment.clone(),
+        protocol: SharedString::new_static(flow.protocol.label_in(lang)),
+        size: if is_marker {
+            SharedString::new_static("")
+        } else {
+            interner.size(size_bytes)
+        },
+        size_bytes,
+        failed,
+        tunnel_passthrough,
+        tunnel_open,
+        pinned: flow.pinned,
+        is_marker,
+        rule_marker,
+        rule_summary,
+        relay_short: flow
+            .relay_source
+            .as_deref()
+            .map(session::relay_short)
+            .unwrap_or_default(),
+    })
+}
+
+fn find_sorted_cached(
+    keys: &[(u64, Option<SystemTime>)],
+    revs: &[u64],
+    lines: &[Arc<RowLine>],
+    idx: &mut usize,
+    id: u64,
+    previous: Option<SystemTime>,
+    rev: u64,
+) -> Option<Arc<RowLine>> {
+    let len = keys.len();
+    if *idx >= len {
+        return None;
+    }
+    let mut cur_id = keys[*idx].0;
+    if cur_id < id {
+        let mut hops = 0usize;
+        while *idx + 1 < len && cur_id < id && hops < 8 {
+            *idx += 1;
+            cur_id = keys[*idx].0;
+            hops += 1;
+        }
+        if cur_id < id {
+            *idx += keys[*idx..].partition_point(|&(k, _)| k < id);
+            cur_id = keys.get(*idx).map_or(u64::MAX, |&(k, _)| k);
+        }
+    }
+    if cur_id == id && keys[*idx].1 == previous && revs[*idx] == rev {
+        let line = Arc::clone(&lines[*idx]);
+        *idx += 1;
+        Some(line)
+    } else {
+        None
+    }
+}
+
+fn project_monotonic_tail(
+    session: &session::Session,
+    matched: &[(u64, Option<SystemTime>)],
+    safe_prefix: usize,
+    lang: Lang,
+    cache: &mut RowCache,
+) -> Option<Vec<Arc<RowLine>>> {
+    let tail = &matched[safe_prefix..];
+    let mut tail_keys = Vec::with_capacity(tail.len());
+    let mut tail_revs = Vec::with_capacity(tail.len());
+    let mut tail_lines = Vec::with_capacity(tail.len());
+    let mut prev_id = cache.sorted_keys[safe_prefix - 1].0;
+    let mut old_idx = safe_prefix;
+    for &(id, previous) in tail {
+        if id <= prev_id {
+            return None;
+        }
+        prev_id = id;
+        let flow = session.get(id)?;
+        let line = find_sorted_cached(
+            &cache.sorted_keys,
+            &cache.sorted_revs,
+            &cache.sorted_lines,
+            &mut old_idx,
+            id,
+            previous,
+            flow.rev,
+        )
+        .unwrap_or_else(|| build_row_line(id, flow, previous, lang, &mut cache.interner));
+        tail_keys.push((id, previous));
+        tail_revs.push(flow.rev);
+        tail_lines.push(line);
+    }
+    let mut lines = Vec::with_capacity(matched.len());
+    lines.extend_from_slice(&cache.sorted_lines[..safe_prefix]);
+    lines.extend_from_slice(&tail_lines);
+    cache.sorted_keys.truncate(safe_prefix);
+    cache.sorted_keys.extend(tail_keys);
+    cache.sorted_revs.truncate(safe_prefix);
+    cache.sorted_revs.extend(tail_revs);
+    cache.sorted_lines.truncate(safe_prefix);
+    cache.sorted_lines.extend(tail_lines);
+    Some(lines)
+}
+
+fn project_monotonic(
+    session: &session::Session,
+    matched: &[(u64, Option<SystemTime>)],
+    lang: Lang,
+    session_epoch: u64,
+    path_display: EffectivePathDisplay,
+    cache: &mut RowCache,
+) -> Result<Vec<Arc<RowLine>>, ()> {
+    let mut cursor = FlowCursor::new(session);
+    let mut new_keys = Vec::with_capacity(matched.len());
+    let mut new_revs = Vec::with_capacity(matched.len());
+    let mut new_lines = Vec::with_capacity(matched.len());
+    let mut old_idx = 0usize;
+    let mut prev_id = None::<u64>;
+    for &(id, previous) in matched {
+        if prev_id.is_some_and(|prev| id <= prev) {
+            return Err(());
+        }
+        prev_id = Some(id);
+        let Some(flow) = cursor.next_flow(id) else {
+            continue;
+        };
+        let line = find_sorted_cached(
+            &cache.sorted_keys,
+            &cache.sorted_revs,
+            &cache.sorted_lines,
+            &mut old_idx,
+            id,
+            previous,
+            flow.rev,
+        )
+        .unwrap_or_else(|| build_row_line(id, flow, previous, lang, &mut cache.interner));
+        new_keys.push((id, previous));
+        new_revs.push(flow.rev);
+        new_lines.push(line);
+    }
+    cache.fallback_rows.clear();
+    let lines = new_lines.clone();
+    if new_lines.len() == matched.len() {
+        cache.prefix_epoch = session_epoch;
+        cache.prefix_path_display = Some(path_display);
+        cache.sorted_keys = new_keys;
+        cache.sorted_revs = new_revs;
+        cache.sorted_lines = new_lines;
+    } else {
+        cache.sorted_keys.clear();
+        cache.sorted_revs.clear();
+        cache.sorted_lines.clear();
+        cache.prefix_epoch = 0;
+    }
+    Ok(lines)
+}
+
+fn project_rows_fallback(
+    session: &session::Session,
+    matched: &[(u64, Option<SystemTime>)],
+    lang: Lang,
+    sort: Option<ListSort>,
+    path_display: EffectivePathDisplay,
+    stamp: u64,
+    cache: &mut RowCache,
+) -> Vec<Arc<RowLine>> {
+    if !session.is_prefix_cacheable() {
+        cache.sorted_keys.clear();
+        cache.sorted_revs.clear();
+        cache.sorted_lines.clear();
+        cache.prefix_epoch = 0;
+    }
+    if matched.len() > cache.fallback_rows.len() {
+        cache
+            .fallback_rows
+            .reserve(matched.len() - cache.fallback_rows.len());
+    }
+    let mut lines = Vec::with_capacity(matched.len());
+    for &(id, previous) in matched {
+        let Some(flow) = session.get(id) else {
+            continue;
+        };
+        if let Some(hit) = cache.fallback_rows.get_mut(&id)
+            && hit.rev == flow.rev
+            && hit.prev == previous
+        {
+            hit.stamp = stamp;
+            lines.push(Arc::clone(&hit.line));
+            continue;
+        }
+        let reused_sorted = cache
+            .sorted_keys
+            .binary_search_by_key(&id, |&(k, _)| k)
+            .ok()
+            .filter(|&pos| {
+                cache.sorted_keys[pos].1 == previous && cache.sorted_revs[pos] == flow.rev
+            })
+            .map(|pos| Arc::clone(&cache.sorted_lines[pos]));
+        let line = reused_sorted
+            .unwrap_or_else(|| build_row_line(id, flow, previous, lang, &mut cache.interner));
+        cache.fallback_rows.insert(
+            id,
+            CachedRow {
+                rev: flow.rev,
+                prev: previous,
+                stamp,
+                line: Arc::clone(&line),
+            },
+        );
+        lines.push(line);
+    }
+    if cache.fallback_rows.len() > lines.len() {
+        cache.fallback_rows.retain(|_, row| row.stamp == stamp);
+    }
+    if let Some(sort) = sort {
+        if sort.column != ListColumn::Id {
+            lines.retain(|row| !row.is_marker);
+        }
+        sort_row_lines(&mut lines, sort, path_display);
+    }
+    lines
+}
+
 pub(crate) fn project_rows(
     session: &session::Session,
     matched: &[(u64, Option<SystemTime>)],
@@ -128,133 +749,38 @@ pub(crate) fn project_rows(
     cache: &mut RowCache,
 ) -> Vec<Arc<RowLine>> {
     if cache.lang != lang {
-        cache.rows.clear();
+        cache.clear();
+        cache.interner.clear();
         cache.lang = lang;
     }
     cache.stamp = cache.stamp.wrapping_add(1);
     if cache.stamp == 0 {
-        cache.rows.clear();
+        cache.fallback_rows.clear();
         cache.stamp = 1;
     }
     let stamp = cache.stamp;
-    let mut lines = Vec::with_capacity(matched.len());
-    for (id, previous) in matched {
-        let Some(flow) = session.get(*id) else {
-            continue;
-        };
-        if let Some(hit) = cache.rows.get_mut(id)
-            && hit.rev == flow.rev
-            && hit.prev == *previous
+    let session_epoch = session.prefix_epoch();
+    if sort.is_none() && session.is_prefix_cacheable() {
+        if cache.prefix_epoch == session_epoch
+            && cache.prefix_path_display == Some(path_display)
+            && cache.sorted_keys.len() >= 64
+            && matched.len() >= cache.sorted_keys.len()
         {
-            hit.stamp = stamp;
-            lines.push(Arc::clone(&hit.line));
-            continue;
+            let safe_prefix = cache.sorted_keys.len() - 8;
+            if matched[..safe_prefix] == cache.sorted_keys[..safe_prefix]
+                && let Some(lines) =
+                    project_monotonic_tail(session, matched, safe_prefix, lang, cache)
+            {
+                return lines;
+            }
         }
-        let is_marker = flow.is_marker();
-        let failed = !is_marker && flow.is_failed();
-        let tunnel_passthrough = !is_marker && flow.is_tunnel_passthrough();
-        let tunnel_open = tunnel_passthrough && flow.finished_at.is_none();
-        let size_bytes = if is_marker {
-            0
-        } else if flow.protocol == session::Protocol::Tunnel {
-            flow.transfer_bytes() as u64
-        } else {
-            flow.res_bytes() as u64
-        };
-        let gap_nanos = previous
-            .and_then(|prev| flow.started.duration_since(prev).ok())
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let elapsed_nanos = if is_marker {
-            None
-        } else {
-            flow.finished_at
-                .and_then(|fin| fin.duration_since(flow.started).ok())
-                .map(|duration| duration.as_nanos())
-        };
-        let line = Arc::new(RowLine {
-            id: *id,
-            method: flow.method.clone(),
-            status: flow.status,
-            time: if is_marker {
-                present::format_clock(flow.started)
-            } else {
-                present::format_gap(*previous, flow.started)
-            },
-            gap_nanos,
-            clock: present::format_clock(flow.started),
-            elapsed: if is_marker {
-                String::new()
-            } else {
-                present::format_elapsed(flow.started, flow.finished_at)
-            },
-            elapsed_nanos,
-            elapsed_slow: !is_marker
-                && flow.finished_at.is_some()
-                && present::is_slow(flow.started, flow.finished_at, clock::now()),
-            host: flow.host.clone(),
-            client_ip: if is_marker {
-                String::new()
-            } else {
-                session::format_client_label(&flow.client_ip, lang)
-            },
-            path: if is_marker {
-                flow.path.clone()
-            } else {
-                list_path(&flow.path, flow.error.as_deref(), failed, lang)
-            },
-            host_path: if is_marker {
-                flow.path.clone()
-            } else {
-                list_host_path(&flow.host, &flow.path, flow.error.as_deref(), failed, lang)
-            },
-            url: if is_marker {
-                flow.path.clone()
-            } else {
-                list_url(&flow.url, &flow.path, flow.error.as_deref(), failed, lang)
-            },
-            comment: flow.comment.clone(),
-            protocol: flow.protocol.label_in(lang).to_string(),
-            size: if is_marker {
-                String::new()
-            } else {
-                format_bytes(size_bytes as usize)
-            },
-            size_bytes,
-            failed,
-            tunnel_passthrough,
-            tunnel_open,
-            pinned: flow.pinned,
-            is_marker,
-            rule_marker: rule_marker_for_flow(&flow.rule_hits, &flow.rule_hit),
-            rule_summary: rule_hover_summary(&flow.rule_hits, &flow.rule_hit),
-            relay_short: flow
-                .relay_source
-                .as_deref()
-                .map(session::relay_short)
-                .unwrap_or_default(),
-        });
-        cache.rows.insert(
-            *id,
-            CachedRow {
-                rev: flow.rev,
-                prev: *previous,
-                stamp,
-                line: Arc::clone(&line),
-            },
-        );
-        lines.push(line);
-    }
-    if cache.rows.len() > lines.len() {
-        cache.rows.retain(|_, row| row.stamp == stamp);
-    }
-    if let Some(sort) = sort {
-        if sort.column != ListColumn::Id {
-            lines.retain(|row| !row.is_marker);
+        if let Ok(lines) =
+            project_monotonic(session, matched, lang, session_epoch, path_display, cache)
+        {
+            return lines;
         }
-        sort_row_lines(&mut lines, sort, path_display);
     }
-    lines
+    project_rows_fallback(session, matched, lang, sort, path_display, stamp, cache)
 }
 
 pub(crate) fn sort_row_lines<T: std::borrow::Borrow<RowLine>>(

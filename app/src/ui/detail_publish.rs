@@ -128,10 +128,13 @@ pub(crate) fn publish_detail(
         clear_shown(*shown);
         return;
     };
-    let flow = hub.with_session(|s| s.hydrated(id));
-    let base_state = baseline
-        .filter(|&b| b != id)
-        .and_then(|b| hub.with_session(|s| s.hydrated(b)));
+    let flow = hub
+        .with_session(|s| s.deferred_hydration(id))
+        .map(session::DeferredFlowHydration::hydrate);
+    let base_state = baseline.filter(|&b| b != id).and_then(|b| {
+        hub.with_session(|s| s.deferred_hydration(b))
+            .map(session::DeferredFlowHydration::hydrate)
+    });
     publish_detail_with_flows(shown, hub, id, flow, base_state, lang);
 }
 
@@ -146,7 +149,7 @@ pub(crate) fn publish_detail_for_controls(
         clear_shown(*shown);
         return;
     };
-    let flow = with_active_session(controls, |s| s.hydrated(id));
+    let flow = hydrated_active_flow(controls, id);
     let base_state = resolve_baseline_flow(controls, Some(id), baseline);
     publish_detail_with_flows(shown, &controls.hub, id, flow, base_state, lang);
 }

@@ -1,6 +1,6 @@
 //! Prepares bundled JetBrains Mono NL font faces for UI targets:
-//! - Desktop builds (`desktop` feature, non-`wasm32`) zlib-compress the four
-//!   `.ttf` faces into `OUT_DIR` as `*.ttf.zz`.
+//! - Desktop builds (`desktop` feature, non-`wasm32`) zlib-compress the
+//!   Regular & Bold `.ttf` faces into `OUT_DIR` as `*.ttf.zz`.
 //! - `wasm32` builds emit `ZNIFF_MONO_*` relative paths stamped with a 10-char
 //!   SHA-256 content digest (`fonts/<stem>.<digest>.ttf`) so `scripts/postprocess-web.sh`
 //!   serves them as separate immutable assets instead of inflating `.wasm`.
@@ -15,10 +15,8 @@ use std::process::Command;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 
-const FACES: [(&str, &str); 4] = [
+const FACES: [(&str, &str); 2] = [
     ("JetBrainsMonoNL-Regular.ttf", "ZNIFF_MONO_REGULAR"),
-    ("JetBrainsMonoNL-Medium.ttf", "ZNIFF_MONO_MEDIUM"),
-    ("JetBrainsMonoNL-SemiBold.ttf", "ZNIFF_MONO_SEMIBOLD"),
     ("JetBrainsMonoNL-Bold.ttf", "ZNIFF_MONO_BOLD"),
 ];
 

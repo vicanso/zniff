@@ -308,6 +308,11 @@ pub(crate) fn with_active_session<R>(
     controls.hub.with_session(|s| f(s))
 }
 
+pub(crate) fn hydrated_active_flow(controls: &Controls, id: u64) -> Option<session::Flow> {
+    with_active_session(controls, |session| session.deferred_hydration(id))
+        .map(session::DeferredFlowHydration::hydrate)
+}
+
 pub(crate) fn active_matching_ids(
     controls: &Controls,
     filter: &str,
@@ -376,13 +381,14 @@ pub(crate) fn resolve_baseline_flow(
         if base.tab_id == LIVE_TAB_ID {
             return controls
                 .hub
-                .with_session(|session| session.hydrated(base.flow_id))
+                .with_session(|session| session.deferred_hydration(base.flow_id))
+                .map(session::DeferredFlowHydration::hydrate)
                 .or(Some(base.snapshot));
         }
         return Some(base.snapshot);
     }
     let base_id = fallback_baseline.filter(|&id| selected_id != Some(id))?;
-    with_active_session(controls, |session| session.hydrated(base_id))
+    hydrated_active_flow(controls, base_id)
 }
 
 #[derive(Clone)]

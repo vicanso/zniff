@@ -1405,14 +1405,14 @@ fn state_runtime(slot: &Slot) -> StateRuntime {
             .collect(),
         allow_denied_total: denied.total,
         allow_denied_hosts: denied.hosts,
-        lan_addrs: crate::ui::lan_addrs()
+        lan_addrs: crate::lan_addrs::lan_addrs()
             .into_iter()
             .map(|addr| LanAddrBody {
                 name: addr.name,
                 ip: addr.ip.to_string(),
             })
             .collect(),
-        routed_v4: crate::ui::routed_v4().map(|ip| ip.to_string()),
+        routed_v4: crate::lan_addrs::routed_v4().map(|ip| ip.to_string()),
     }
 }
 
@@ -2712,7 +2712,7 @@ fn save_inline_mock_op(
         .config_dir
         .clone()
         .unwrap_or_else(crate::ca::data_dir);
-    let input = crate::ui::InlineMockSaveInput {
+    let input = crate::inline_mock_io::InlineMockSaveInput {
         host,
         path,
         flow_id,
@@ -2722,15 +2722,14 @@ fn save_inline_mock_op(
         body_bytes: &body_bytes,
     };
     let (target, next_rules) =
-        crate::ui::persist_inline_mock_files(&base_dir, &slot.hub.rules_text(), &input).map_err(
-            |err| {
+        crate::inline_mock_io::persist_inline_mock_files(&base_dir, &slot.hub.rules_text(), &input)
+            .map_err(|err| {
                 Box::new(json_reply(
                     500,
                     "Internal Server Error",
                     &json!({"error": err.to_string()}),
                 ))
-            },
-        )?;
+            })?;
     slot.hub.set_rules(&next_rules);
     slot.hub.set_rules_enabled(true);
     *save_error = persist_slot_config(slot, |cfg| {
