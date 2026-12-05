@@ -1,3 +1,46 @@
+## [0.7.0] - 2026-12-05
+
+### 🚀 Features
+
+- *(hooks,ui)* Add in-app script hooks library, rules picker, and highlighted preview views
+- *(reverse,web,ui)* Add plain-HTTP reverse proxy MITM mode with CLI, /api/reverse, and Settings UI
+- *(scripts)* Add script spec, script store, meta matching, and [[scripts]] config
+- *(scripts)* Add QuickJS runtime for inspect, interceptor, and onAction
+- *(scripts)* Decouple rules to webhook-only and isolate read-only inspect
+- *(scripts)* Switch web API to /api/scripts and MCP to list_scripts/run_script
+- *(ui)* Add dedicated resizable Scripts window and remove retired hooks
+- *(filter)* Support key=value and key:value header filters with negation
+
+### 🐛 Bug Fixes
+
+- *(ui)* Fix Windows text selection and blur editor when selecting headers (#30)
+- *(scripts)* Normalize Windows path separators in script circuit keys and tests
+- *(ui)* Remove unix-only menu_action wrapper causing Windows dead_code error
+
+### 📚 Documentation
+
+- *(demo)* Update demo video pipeline and README video links
+- Add script domain glossary and ADR-0001
+- Align user docs, rules, and regression script with ADR-0001
+
+### ⚡ Performance
+
+- Optimize session, row projection, proxy paths, and slim binary assets
+
+### 🚜 Refactor
+
+- *(ui)* Expand Kit with nsh-base modal, popup, and control primitives
+- *(ui)* Slim modals, settings, onboarding, and scripts window via Kit
+- *(ui)* Slim toolbar, menus, command palette, pickers, and sequence views
+- *(ui)* Slim rules views and facet layout/sidebar via Kit and tables
+- *(ui)* Slim detail panes, compose/mock/break, preview cards, and json tree
+- *(ui)* Slim app shell, runtime controls, web polling, and flow table
+- *(ui)* Prune Kit, polish remaining views, and dedup test harnesses
+
+### ⚙️ Miscellaneous Tasks
+
+- *(nsh)* Upgrade to nsh 0.8.0 and adopt native UI components
+- *(nsh)* Upgrade to nsh 0.8.1
 ## [0.6.0] - 2026-11-30
 
 ### 🚀 Features
