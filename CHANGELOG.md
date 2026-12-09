@@ -1,3 +1,13 @@
+## [0.7.1] - 2026-12-09
+
+### 🚀 Features
+
+- *(proxy,ui)* Add configurable forwarding timeouts and upgrade to nsh 0.9.0
+- *(ui)* Adopt nsh 0.9 MarkdownStream, DiffView line press, NumberInput, and fix empty-state centering
+
+### ⚙️ Miscellaneous Tasks
+
+- Update rust version
 ## [0.7.0] - 2026-12-05
 
 ### 🚀 Features
