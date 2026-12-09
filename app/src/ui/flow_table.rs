@@ -183,11 +183,12 @@ pub(crate) fn list_empty(state: EmptyFilterState) -> impl IntoElement {
     let actions_state = state;
 
     ui_col()
-        .flex_1()
+        .w_full()
         .items_center()
         .justify_center()
         .gap_1p5()
         .px_6()
+        .py_6()
         .child(glyph_px(28.0, || Glyph::List, || color(fg_muted())))
         .child(
             text(move || -> SharedString {
@@ -204,11 +205,10 @@ pub(crate) fn list_empty(state: EmptyFilterState) -> impl IntoElement {
             .text_color(fg_secondary()),
         )
         .child(
-            ui_sm_text(move || {
-                empty_subtitle_text(filter, non_http_sub.clone(), diagnosis, running)
-            })
-            .text_center()
-            .text_color(fg_muted()),
+            text(move || empty_subtitle_text(filter, non_http_sub.clone(), diagnosis, running))
+                .text_center()
+                .text_size(px(TEXT_SM))
+                .text_color(fg_muted()),
         )
         .child(when(
             move || {

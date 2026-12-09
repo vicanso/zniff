@@ -1051,6 +1051,7 @@ impl ProxyTimeouts {
         std::time::Duration::from_secs(self.idle_secs.clamp(1, MAX_PROXY_TIMEOUT_SECS))
     }
 
+    #[cfg(test)]
     pub fn parse_secs(raw: &str, min: u64, max: u64) -> Option<u64> {
         let trimmed = raw.trim();
         if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {

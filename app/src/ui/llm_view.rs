@@ -289,11 +289,64 @@ fn llm_thinking_card(
         )
 }
 
+fn llm_markdown_body(summary: Signal<Option<llm_stream::LlmStreamSummary>>) -> impl IntoElement {
+    let langs = ui_langs();
+    let md_stream = Rc::new(RefCell::new(nsh_base::text_view::MarkdownStream::new(
+        nsh_base::text_view::Parser::new(),
+    )));
+    let md_doc = computed(move || {
+        let body = summary.with(|opt| opt.as_ref().map(|s| s.content.clone()).unwrap_or_default());
+        if body.is_empty() {
+            None
+        } else {
+            Some(md_stream.borrow_mut().update(body))
+        }
+    });
+    ui_col().w_full().child(ui_divider()).child(
+        guard_culled_pointer_events(view()).w_full().child(
+            scroll().w_full().max_h(px(320.0)).child(
+                when(
+                    move || md_doc.with(Option::is_some),
+                    move || {
+                        dismiss_keyboard_on_touch(view().w_full().p_2p5()).child(
+                            nsh_base::text_view::text_view()
+                                .document(move || md_doc.get())
+                                .selectable(true)
+                                .render_image(
+                                    |InContext(img, _): &InContext<
+                                        nsh_base::text_view::Image,
+                                        nsh_base::text_view::TextViewImageContext,
+                                    >| {
+                                        let label = if img.alt.is_empty() {
+                                            format!("[img: {}]", img.src)
+                                        } else {
+                                            format!("[img: {} ({})]", img.alt, img.src)
+                                        };
+                                        mono(label).text_size(px(TEXT_XS)).text_color(fg_muted())
+                                    },
+                                ),
+                        )
+                    },
+                )
+                .otherwise(move || {
+                    view().w_full().p_2p5().child(
+                        mono(move || -> SharedString {
+                            t(ui_lang(langs), "（无文本输出）", "(empty text output)").into()
+                        })
+                        .text_size(move || scaled_px(12.0))
+                        .line_height(move || scaled_px(18.0))
+                        .text_color(fg_muted()),
+                    )
+                }),
+            ),
+        ),
+    )
+}
+
 fn llm_output_card(
     summary: Signal<Option<llm_stream::LlmStreamSummary>>,
     controls: Arc<Controls>,
 ) -> impl IntoElement {
-    let langs = ui_langs();
     llm_card_frame()
         .child(
             ui_row_between()
@@ -320,24 +373,7 @@ fn llm_output_card(
                     },
                 )),
         )
-        .child(llm_card_body(
-            move || -> SharedString {
-                let body =
-                    summary.with(|opt| opt.as_ref().map(|s| s.content.clone()).unwrap_or_default());
-                if body.is_empty() {
-                    t(ui_lang(langs), "（无文本输出）", "(empty text output)").into()
-                } else {
-                    body.into()
-                }
-            },
-            move || {
-                ui_pick(
-                    summary.with(|opt| opt.as_ref().is_some_and(|s| s.content.is_empty())),
-                    fg_muted(),
-                    fg_primary(),
-                )
-            },
-        ))
+        .child(llm_markdown_body(summary))
 }
 
 fn tool_call_item_key((idx, tc): &(usize, llm_stream::LlmToolCall)) -> String {

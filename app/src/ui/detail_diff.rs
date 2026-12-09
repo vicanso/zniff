@@ -155,6 +155,7 @@ pub(crate) fn diff_card(
                                     .layout(DiffLayout::Unified)
                                     .language("plaintext")
                                     .soft_wrap(true)
+                                    .select_line_on_press(true)
                                     .font_size(move || scaled_px(12.0))
                                     .line_height(move || scaled_px(18.0))
                                     .size_full(),

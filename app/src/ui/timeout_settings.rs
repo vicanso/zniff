@@ -8,58 +8,36 @@ use crate::config::{
     DEFAULT_RESPONSE_HEADER_TIMEOUT_SECS, MAX_PROXY_TIMEOUT_SECS, MAX_RELAY_TIMEOUT_SECS,
     ProxyTimeouts,
 };
+use nsh_base::number_input;
+use nsh_core::element::StyleRefinement;
 
 #[derive(Clone, Copy)]
-struct TimeoutDrafts {
-    connect: Signal<String>,
-    response_header: Signal<String>,
-    idle: Signal<String>,
-    relay: Signal<String>,
+struct TimeoutFieldErrors {
+    connect: Signal<bool>,
+    response_header: Signal<bool>,
+    idle: Signal<bool>,
+    relay: Signal<bool>,
 }
 
-impl TimeoutDrafts {
-    fn from_timeouts(current: ProxyTimeouts) -> Self {
+impl TimeoutFieldErrors {
+    fn new() -> Self {
         Self {
-            connect: signal(current.connect_secs.to_string()),
-            response_header: signal(current.response_header_secs.to_string()),
-            idle: signal(current.idle_secs.to_string()),
-            relay: signal(current.relay_secs.to_string()),
+            connect: signal(false),
+            response_header: signal(false),
+            idle: signal(false),
+            relay: signal(false),
         }
     }
 
-    fn sync_from(&self, next: ProxyTimeouts) {
-        if ProxyTimeouts::parse_secs(&self.connect.get_untracked(), 1, MAX_PROXY_TIMEOUT_SECS)
-            != Some(next.connect_secs)
-        {
-            self.connect.set(next.connect_secs.to_string());
-        }
-        if ProxyTimeouts::parse_secs(
-            &self.response_header.get_untracked(),
-            0,
-            MAX_PROXY_TIMEOUT_SECS,
-        ) != Some(next.response_header_secs)
-        {
-            self.response_header
-                .set(next.response_header_secs.to_string());
-        }
-        if ProxyTimeouts::parse_secs(&self.idle.get_untracked(), 1, MAX_PROXY_TIMEOUT_SECS)
-            != Some(next.idle_secs)
-        {
-            self.idle.set(next.idle_secs.to_string());
-        }
-        if ProxyTimeouts::parse_secs(&self.relay.get_untracked(), 1, MAX_RELAY_TIMEOUT_SECS)
-            != Some(next.relay_secs)
-        {
-            self.relay.set(next.relay_secs.to_string());
-        }
+    fn any(self) -> bool {
+        self.connect.get() || self.response_header.get() || self.idle.get() || self.relay.get()
     }
 
-    fn reset_to(&self, defaults: ProxyTimeouts) {
-        self.connect.set(defaults.connect_secs.to_string());
-        self.response_header
-            .set(defaults.response_header_secs.to_string());
-        self.idle.set(defaults.idle_secs.to_string());
-        self.relay.set(defaults.relay_secs.to_string());
+    fn clear_all(self) {
+        self.connect.set(false);
+        self.response_header.set(false);
+        self.idle.set(false);
+        self.relay.set(false);
     }
 }
 
@@ -98,6 +76,15 @@ impl TimeoutField {
         }
     }
 
+    fn value(self, current: ProxyTimeouts) -> u64 {
+        match self {
+            Self::Connect => current.connect_secs,
+            Self::ResponseHeader => current.response_header_secs,
+            Self::Idle => current.idle_secs,
+            Self::Relay => current.relay_secs,
+        }
+    }
+
     fn apply(self, mut current: ProxyTimeouts, value: u64) -> ProxyTimeouts {
         match self {
             Self::Connect => current.connect_secs = value,
@@ -107,6 +94,14 @@ impl TimeoutField {
         }
         current.sanitized()
     }
+}
+
+fn parse_step_value(val: Option<f64>, min: u64, max: u64) -> Option<u64> {
+    let n = val?;
+    if !n.is_finite() || n.fract() != 0.0 || n < min as f64 || n > max as f64 {
+        return None;
+    }
+    Some(n as u64)
 }
 
 pub(crate) fn commit_proxy_timeouts(
@@ -124,14 +119,29 @@ pub(crate) fn commit_proxy_timeouts(
 
 fn timeout_field_cell(
     field: TimeoutField,
-    draft: Signal<String>,
+    invalid: Signal<bool>,
     timeouts: Signal<ProxyTimeouts>,
     controls: Arc<Controls>,
 ) -> impl IntoElement {
     let (min, max) = field.bounds();
     let (zh, en) = field.labels();
-    let placeholder = field.placeholder();
-    let invalid = move || ProxyTimeouts::parse_secs(&draft.get(), min, max).is_none();
+    let placeholder = SharedString::from(field.placeholder());
+    let focused = signal(false);
+    let submit_controls = controls.clone();
+
+    let step_btn_style = |s: StyleRefinement, is_left: bool| {
+        let s = s
+            .w(px(26.0))
+            .h_full()
+            .items_center()
+            .justify_center()
+            .bg(AdaptiveColor::TRANSPARENT);
+        if is_left {
+            s.border_r(px(1.0)).border_r_color(border_subtle())
+        } else {
+            s.border_l(px(1.0)).border_l_color(border_subtle())
+        }
+    };
 
     view()
         .flex_1()
@@ -145,31 +155,75 @@ fn timeout_field_cell(
                 .truncate(),
         )
         .child(
-            ui_validated_input(
-                draft,
-                tr(zh, en),
-                placeholder,
-                invalid,
-                || false,
-                move |raw| {
-                    draft.set(raw.to_string());
-                    if let Some(secs) = ProxyTimeouts::parse_secs(raw, min, max) {
-                        let next = field.apply(timeouts.get_untracked(), secs);
-                        commit_proxy_timeouts(timeouts, &controls, next);
-                    }
-                },
-            )
-            .h(px(30.0))
-            .tabular_nums()
-            .focus(move |s| {
-                s.border_color(move || {
-                    if invalid() {
+            number_input()
+                .w_full()
+                .h(px(30.0))
+                .flex_row()
+                .items_center()
+                .rounded(px(RADIUS_MD))
+                .border_1()
+                .border_color(move || {
+                    if invalid.get() {
                         status_err_fg()
-                    } else {
+                    } else if focused.get() {
                         accent_blue()
+                    } else {
+                        border_control()
                     }
                 })
-            }),
+                .bg(bg_control())
+                .overflow_hidden()
+                .value(move || Some(field.value(timeouts.get()) as f64))
+                .min(Some(min as f64))
+                .max(Some(max as f64))
+                .step(1.0)
+                .placeholder(Some(placeholder))
+                .accessibility_label(tr_opt(zh, en))
+                .input_style(move |s| {
+                    s.flex_1()
+                        .min_w(px(0.0))
+                        .h_full()
+                        .px_2()
+                        .text_center()
+                        .text_size(scaled_px(12.0))
+                        .text_color(fg_primary())
+                        .tabular_nums()
+                })
+                .decrement_button_class(Some(SharedString::new_static(
+                    "hover:opacity-80 active:opacity-60 disabled:opacity-35",
+                )))
+                .increment_button_class(Some(SharedString::new_static(
+                    "hover:opacity-80 active:opacity-60 disabled:opacity-35",
+                )))
+                .decrement_button_style(move |s| step_btn_style(s, true))
+                .increment_button_style(move |s| step_btn_style(s, false))
+                .decrement_button(text("−").text_xs().text_color(fg_secondary()))
+                .increment_button(text("+").text_xs().text_color(fg_secondary()))
+                .on_focus(move || focused.set(true))
+                .on_blur(move || {
+                    focused.set(false);
+                    invalid.set(false);
+                })
+                .on_change(move |val: &Option<f64>| {
+                    if let Some(secs) = parse_step_value(*val, min, max) {
+                        invalid.set(false);
+                        let next = field.apply(timeouts.get_untracked(), secs);
+                        if next != timeouts.get_untracked() {
+                            commit_proxy_timeouts(timeouts, &controls, next);
+                        }
+                    } else {
+                        invalid.set(true);
+                    }
+                })
+                .on_submit(move |val: &Option<f64>| {
+                    if let Some(secs) = parse_step_value(*val, min, max) {
+                        invalid.set(false);
+                        let next = field.apply(timeouts.get_untracked(), secs);
+                        if next != timeouts.get_untracked() {
+                            commit_proxy_timeouts(timeouts, &submit_controls, next);
+                        }
+                    }
+                }),
         )
 }
 
@@ -179,19 +233,8 @@ pub(crate) fn forwarding_timeouts_card(
     timeouts: Signal<ProxyTimeouts>,
     controls: Arc<Controls>,
 ) -> impl IntoElement {
-    let drafts = TimeoutDrafts::from_timeouts(timeouts.get_untracked());
-    effect(move || {
-        drafts.sync_from(timeouts.get());
-    });
-
-    let any_invalid = move || {
-        ProxyTimeouts::parse_secs(&drafts.connect.get(), 1, MAX_PROXY_TIMEOUT_SECS).is_none()
-            || ProxyTimeouts::parse_secs(&drafts.response_header.get(), 0, MAX_PROXY_TIMEOUT_SECS)
-                .is_none()
-            || ProxyTimeouts::parse_secs(&drafts.idle.get(), 1, MAX_PROXY_TIMEOUT_SECS).is_none()
-            || ProxyTimeouts::parse_secs(&drafts.relay.get(), 1, MAX_RELAY_TIMEOUT_SECS).is_none()
-    };
-
+    let errors = TimeoutFieldErrors::new();
+    let any_invalid = move || errors.any();
     let reset_disabled = move || timeouts.get().is_default() && !any_invalid();
     let reset_controls = controls.clone();
 
@@ -217,13 +260,13 @@ pub(crate) fn forwarding_timeouts_card(
                     .gap_2p5()
                     .child(timeout_field_cell(
                         TimeoutField::Connect,
-                        drafts.connect,
+                        errors.connect,
                         timeouts,
                         controls.clone(),
                     ))
                     .child(timeout_field_cell(
                         TimeoutField::ResponseHeader,
-                        drafts.response_header,
+                        errors.response_header,
                         timeouts,
                         controls.clone(),
                     )),
@@ -235,13 +278,13 @@ pub(crate) fn forwarding_timeouts_card(
                     .gap_2p5()
                     .child(timeout_field_cell(
                         TimeoutField::Idle,
-                        drafts.idle,
+                        errors.idle,
                         timeouts,
                         controls.clone(),
                     ))
                     .child(timeout_field_cell(
                         TimeoutField::Relay,
-                        drafts.relay,
+                        errors.relay,
                         timeouts,
                         controls,
                     )),
@@ -269,7 +312,7 @@ pub(crate) fn forwarding_timeouts_card(
                             .accessibility_label(tr_opt("恢复默认超时配置", "Reset default timeouts"))
                             .on_press(move || {
                                 let defaults = ProxyTimeouts::default();
-                                drafts.reset_to(defaults);
+                                errors.clear_all();
                                 commit_proxy_timeouts(timeouts, &reset_controls, defaults);
                             })
                             .child(text(tr("恢复默认", "Reset defaults")).text_xs()),
