@@ -30,7 +30,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_TOOLCHAIN: 1.99.1
+  RUST_TOOLCHAIN: 1.100.1
   NSH_VERSION: v0.9.0
   APP_NAME: zniff
   NIGHTLY_TAG: nightly

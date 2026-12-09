@@ -21,9 +21,9 @@
 # overridden to serve a custom UI directory.
 #
 # Daily and release images are published by .github/workflows/docker.yml.
-# The toolchain matches the GitHub workflows (1.99.1).
+# The toolchain matches the GitHub workflows (1.100.1).
 
-FROM rust:1.99.1-trixie AS build
+FROM rust:1.100.1-trixie AS build
 
 ENV CARGO_NET_RETRY=10 \
     CARGO_HTTP_TIMEOUT=120 \
