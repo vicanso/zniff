@@ -170,6 +170,7 @@ pub(crate) struct ProfileSignals {
     /// Optional `(group_name, 1-based line_no)` highlighted when jumping from a detail rule badge.
     pub(crate) focused_rule_line: Signal<Option<(Option<String>, usize)>>,
     pub(crate) upstream: Signal<String>,
+    pub(crate) timeouts: Signal<config::ProxyTimeouts>,
     pub(crate) rules_on: Signal<bool>,
     pub(crate) breaks_on: Signal<bool>,
     pub(crate) show_tunnels: Signal<bool>,
@@ -246,6 +247,7 @@ impl ProfileSignals {
             editing_group: signal(None),
             focused_rule_line: signal(None),
             upstream: signal(saved.upstream_proxy.clone()),
+            timeouts: signal(saved.timeouts),
             rules_on: signal(saved.rules_enabled),
             breaks_on: signal(saved.breaks_enabled),
             show_tunnels: signal(saved.show_tunnel_failures),

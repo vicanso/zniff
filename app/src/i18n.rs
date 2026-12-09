@@ -56,6 +56,7 @@ pub enum PrefName {
     UiZoom,
     TransparentProxy,
     ReverseProxy,
+    Timeouts,
     Onboarding,
 }
 
@@ -474,6 +475,11 @@ impl StatusMsg {
                         lang,
                         "反向代理配置没有记住:",
                         "Reverse proxy settings were not saved:",
+                    ),
+                    PrefName::Timeouts => t(
+                        lang,
+                        "转发超时设置没有记住:",
+                        "Forwarding timeout settings were not saved:",
                     ),
                     PrefName::Onboarding => t(
                         lang,

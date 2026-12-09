@@ -2132,7 +2132,7 @@ async fn nested_scroll_widgets_emit_scroll_content_under_content_culling() {
                                                     .h_full()
                                                     .w(px(960.0))
                                                     .child(
-                                                        virtual_list(
+                                                        list(
                                                             || 25usize,
                                                             |at| {
                                                                 view().h(px(28.0)).w_full().child(

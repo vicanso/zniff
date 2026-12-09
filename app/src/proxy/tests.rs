@@ -8150,3 +8150,62 @@ async fn map_local_https_file_and_static_dir_record_response_bytes() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn response_header_timeout_enforces_configured_limit_and_allows_unlimited() {
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    tokio::spawn(async move {
+        for _ in 0..2 {
+            let Ok((mut sock, _)) = origin.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let _ = read_header_block(&mut sock).await;
+                tokio::time::sleep(Duration::from_millis(1300)).await;
+                let _ = sock
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nslow-ok",
+                    )
+                    .await;
+            });
+        }
+    });
+
+    let dir =
+        std::env::temp_dir().join(format!("zniff-resp-header-timeout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(Hub::new(ca).unwrap());
+    let proxy = listen().await.unwrap();
+    let proxy_addr = proxy.local_addr().unwrap();
+    serve_proxy(proxy, Arc::clone(&hub));
+
+    // 1. With response_header_secs = 1, a 1.3s stalled upstream times out.
+    hub.set_timeouts(crate::config::ProxyTimeouts {
+        response_header_secs: 1,
+        ..Default::default()
+    });
+    let req = format!(
+        "GET http://{origin_addr}/slow-fail HTTP/1.1\r\nHost: {origin_addr}\r\nConnection: close\r\n\r\n"
+    );
+    let _ = send_proxy_http_raw(proxy_addr, req.as_bytes()).await;
+    let first = wait_first_finished_flow(&hub).await;
+    assert!(
+        first.error.is_some(),
+        "expected timeout error when response_header_secs=1, got {first:?}"
+    );
+
+    // 2. With response_header_secs = 0 (unlimited), the same 1.3s upstream succeeds.
+    hub.set_timeouts(crate::config::ProxyTimeouts {
+        response_header_secs: 0,
+        ..Default::default()
+    });
+    let req2 = format!(
+        "GET http://{origin_addr}/slow-ok HTTP/1.1\r\nHost: {origin_addr}\r\nConnection: close\r\n\r\n"
+    );
+    let raw = send_proxy_http_raw(proxy_addr, req2.as_bytes()).await;
+    assert!(raw.contains("slow-ok"), "{raw}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

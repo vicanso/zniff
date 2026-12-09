@@ -99,7 +99,7 @@ pub(crate) fn seq_dependency_view(
                 .size_full()
                 .child(dep_summary_header(seq_builder, langs))
                 .child(
-                    virtual_list(
+                    list(
                         move || flat_rows.with(Vec::len),
                         move |at| {
                             seq_dependency_row(seq_builder, flat_rows, selected, compose, langs, at)
@@ -534,7 +534,7 @@ pub(crate) fn seq_waterfall_view(
                 .child(wf_header_bar(seq_builder, langs))
                 .child(wf_ruler_bar(seq_builder, viewport_w, track_w))
                 .child(
-                    virtual_list(
+                    list(
                         move || seq_builder.diagram.with(|d| d.bars.len()),
                         move |at| seq_waterfall_row(seq_builder, track_w, selected, compose, at),
                     )

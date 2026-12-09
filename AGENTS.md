@@ -28,7 +28,7 @@
 ## 工程布局与版本基线
 
 - **单 crate 工作区**：`app/` 自带 `[workspace]`（入口 `app/src/main.rs`，根组件 `app/src/lib.rs::App`，清单 `app/nsh.json`）。禁止把仓库根也做成包含 `app/` 的 workspace。
-- **NSH 版本联动**：依赖 `nsh 0.8`（`0.8.1`），Edition `2024`（`gen` 为保留字）。升级 `app/Cargo.toml` 的 `nsh-*` 版本时，必须同步更新 `Makefile` 的 `NSH_VERSION` 与 `Dockerfile` 的 `ARG NSH_VERSION`。
+- **NSH 版本联动**：依赖 `nsh 0.9`（`0.9.0`），Edition `2024`（`gen` 为保留字）。升级 `app/Cargo.toml` 的 `nsh-*` 版本时，必须同步更新 `Makefile` 的 `NSH_VERSION` 与 `Dockerfile` 的 `ARG NSH_VERSION`。
 - **核心模块分布**：
   - `app/src/ui/` 与 `app/src/ui/kit/`：NSH 桌面/Web 共用界面与统一动效/按钮/浮层原语（`tokens.rs`、`button.rs`、`surface.rs`）
   - `app/src/proxy/`（`mod.rs`, `hub.rs`, `hub_session.rs`, `tls_mitm.rs`, `plain_http.rs`, `upstream_io.rs`, `local_routes.rs`, `replay.rs`, `wire.rs`, `hyper_forward.rs`, `hyper_helpers.rs`, `tests.rs`）与 `app/src/local_proc.rs`：抓包代理内核与回环进程识别

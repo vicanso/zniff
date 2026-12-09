@@ -28,6 +28,7 @@ pub(super) struct HubConfigSnap {
     pub(super) allow_hosts: Arc<AllowHostRules>,
     pub(super) allow_hosts_text: Arc<str>,
     pub(super) has_origin_dial_rules: bool,
+    pub(super) timeouts: crate::config::ProxyTimeouts,
 }
 
 impl Clone for HubConfigSnap {
@@ -49,6 +50,7 @@ impl Clone for HubConfigSnap {
             allow_hosts: Arc::clone(&self.allow_hosts),
             allow_hosts_text: Arc::clone(&self.allow_hosts_text),
             has_origin_dial_rules: self.has_origin_dial_rules,
+            timeouts: self.timeouts,
         }
     }
 }
@@ -72,6 +74,7 @@ impl Default for HubConfigSnap {
             allow_hosts: Arc::new(AllowHostRules::default()),
             allow_hosts_text: Arc::from(""),
             has_origin_dial_rules: false,
+            timeouts: crate::config::ProxyTimeouts::default(),
         }
     }
 }
@@ -771,6 +774,30 @@ impl Hub {
         if changed {
             self.invalidate_origin_pools();
         }
+    }
+
+    pub fn set_timeouts(&self, timeouts: crate::config::ProxyTimeouts) {
+        let next = timeouts.sanitized();
+        crate::relay::set_io_timeout(next.relay_secs);
+        self.update_cfg(|snap| {
+            snap.timeouts = next;
+        });
+    }
+
+    pub fn timeouts(&self) -> crate::config::ProxyTimeouts {
+        self.cfg_snap.load().timeouts
+    }
+
+    pub(super) fn connect_timeout(&self) -> Duration {
+        self.cfg_snap.load().timeouts.connect_timeout()
+    }
+
+    pub(super) fn response_header_timeout(&self) -> Option<Duration> {
+        self.cfg_snap.load().timeouts.response_header_timeout()
+    }
+
+    pub(super) fn idle_timeout(&self) -> Duration {
+        self.cfg_snap.load().timeouts.idle_timeout()
     }
 
     pub(super) fn invalidate_origin_pools(&self) {

@@ -22,7 +22,17 @@ pub(crate) const MAX_BODY: usize = 32 * 1024 * 1024;
 /// Same ceiling as the longest share in the menu.
 const MAX_TTL: Duration = Duration::from_secs(8 * 3600);
 pub(crate) const SLOT_CAP: usize = 32;
-const IO_TIMEOUT: Duration = Duration::from_secs(5);
+static RELAY_IO_TIMEOUT_SECS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(crate::config::DEFAULT_RELAY_TIMEOUT_SECS);
+
+pub fn set_io_timeout(secs: u64) {
+    let clamped = secs.clamp(1, crate::config::MAX_RELAY_TIMEOUT_SECS);
+    RELAY_IO_TIMEOUT_SECS.store(clamped, Ordering::Relaxed);
+}
+
+fn io_timeout() -> Duration {
+    Duration::from_secs(RELAY_IO_TIMEOUT_SECS.load(Ordering::Relaxed))
+}
 const PUSH_TICK: Duration = Duration::from_millis(100);
 const PUSH_TICKS: u32 = 10;
 /// Wait before answering a viewer with a missing or wrong credential.
@@ -787,7 +797,7 @@ async fn serve_one(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::
         Err(_) => (false, plain(400, "Bad Request", "bad request")),
     };
     let bytes = encode(&reply, is_head);
-    let _ = tokio::time::timeout(IO_TIMEOUT, socket.write_all(&bytes)).await;
+    let _ = tokio::time::timeout(io_timeout(), socket.write_all(&bytes)).await;
     Ok(())
 }
 
@@ -886,7 +896,7 @@ async fn read_upload(socket: &mut TcpStream, head: &Head, rest: &[u8]) -> Result
     body.extend_from_slice(&rest[..take]);
     while body.len() < len {
         let mut buf = [0_u8; 8192];
-        let read = match tokio::time::timeout(IO_TIMEOUT, socket.read(&mut buf)).await {
+        let read = match tokio::time::timeout(io_timeout(), socket.read(&mut buf)).await {
             Ok(Ok(0)) => return Err(plain(400, "Bad Request", "body ended early")),
             Ok(Ok(count)) => count,
             Ok(Err(_)) | Err(_) => return Err(plain(400, "Bad Request", "body read failed")),
@@ -1247,7 +1257,7 @@ async fn read_header(socket: &mut TcpStream) -> std::io::Result<(Vec<u8>, Vec<u8
                 "header too large",
             ));
         }
-        let count = tokio::time::timeout(IO_TIMEOUT, socket.read(&mut tmp))
+        let count = tokio::time::timeout(io_timeout(), socket.read(&mut tmp))
             .await
             .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "header timeout"))??;
         if count == 0 {
@@ -1325,7 +1335,7 @@ async fn request_with_type(
 
 async fn connect(base: &RelayBase) -> Result<Io, PushError> {
     let tcp = tokio::time::timeout(
-        IO_TIMEOUT,
+        io_timeout(),
         TcpStream::connect((base.host.as_str(), base.port)),
     )
     .await
@@ -1342,7 +1352,7 @@ async fn connect(base: &RelayBase) -> Result<Io, PushError> {
         .with_no_client_auth();
     let name = server_name(&base.host)?;
     let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-    let tls = tokio::time::timeout(IO_TIMEOUT, connector.connect(name, tcp))
+    let tls = tokio::time::timeout(io_timeout(), connector.connect(name, tcp))
         .await
         .map_err(|_| network_error("tls timed out"))?
         .map_err(|err| network_error(&err.to_string()))?;
@@ -1417,7 +1427,7 @@ impl AsyncWrite for Io {
 }
 
 async fn exchange(mut socket: Io, message: &[u8]) -> Result<u16, PushError> {
-    tokio::time::timeout(IO_TIMEOUT, socket.write_all(message))
+    tokio::time::timeout(io_timeout(), socket.write_all(message))
         .await
         .map_err(|_| network_error("timed out"))?
         .map_err(|err| network_error(&err.to_string()))?;
@@ -1427,7 +1437,7 @@ async fn exchange(mut socket: Io, message: &[u8]) -> Result<u16, PushError> {
         if header_end(&buf).is_some() {
             break;
         }
-        let count = tokio::time::timeout(IO_TIMEOUT, socket.read(&mut tmp))
+        let count = tokio::time::timeout(io_timeout(), socket.read(&mut tmp))
             .await
             .map_err(|_| network_error("timed out"))?
             .map_err(|err| network_error(&err.to_string()))?;

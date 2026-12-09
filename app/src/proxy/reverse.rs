@@ -204,9 +204,13 @@ async fn handle_reverse_inner(mut socket: TcpStream, hub: Arc<Hub>) -> Result<()
         .ok()
         .map(|addr| addr.ip().to_canonical().to_string())
         .unwrap_or_default();
-    let (head_bytes, rest) = timeout(IO_TIMEOUT, read_header_block(&mut socket))
-        .await
-        .context("读取反向代理请求超时")??;
+    let connect_limit = hub.connect_timeout();
+    let (head_bytes, rest) = timeout(
+        connect_limit,
+        read_header_block_with_timeout(&mut socket, Some(connect_limit)),
+    )
+    .await
+    .context("读取反向代理请求超时")??;
     let head = parse_head(&head_bytes)?;
     let mut parts = head.start.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();

@@ -609,7 +609,7 @@ pub(crate) fn seq_swimlane_view(
                         .w(move || layout.with(|(_, total_w)| px(*total_w)))
                         .child(swimlane_header_bar(seq_builder, layout))
                         .child(
-                            virtual_list(
+                            list(
                                 move || seq_builder.diagram.with(|d| d.steps.len()),
                                 move |at| {
                                     seq_swimlane_row(seq_builder, layout, selected, compose, at)

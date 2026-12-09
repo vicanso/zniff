@@ -175,7 +175,7 @@ pub(crate) fn seq_candidate_list(
     seq_builder: SeqBuilder,
     controls: Arc<Controls>,
 ) -> impl IntoElement {
-    virtual_list(
+    list(
         move || seq_builder.items.with(Vec::len),
         move |at| seq_candidate_row(seq_builder, controls.clone(), at),
     )

@@ -354,6 +354,7 @@ pub fn run_cli(args: &[String], config_port: u16) -> i32 {
     hub.set_rule_groups(&loaded.rule_groups);
     hub.set_scripts(&loaded.scripts);
     hub.set_upstream(&loaded.upstream_proxy);
+    hub.set_timeouts(loaded.timeouts);
     let allow = crate::config::runtime_allow_hosts(&loaded.allow_hosts);
     hub.configure_allow_hosts(&allow.text, allow.strict, allow.locked);
     hub.set_proxy_auth(&crate::config::runtime_proxy_auth(&loaded.proxy_auth));
@@ -815,6 +816,7 @@ struct PrefsBody {
     show_tunnels: bool,
     relay_accept: bool,
     relay_url: String,
+    timeouts: crate::config::ProxyTimeouts,
     active_profile: String,
     filter: String,
     saved_profiles: Vec<crate::config::SavedProfile>,
@@ -1462,6 +1464,7 @@ fn state_of(slot: &Slot) -> StateBody {
             show_tunnels: slot.hub.tunnel_failures_shown(),
             relay_accept: slot.hub.relay_accepts(),
             relay_url: slot.prefs.relay_url.clone(),
+            timeouts: slot.hub.timeouts(),
             active_profile: slot.prefs.active_profile.clone(),
             filter: slot.prefs.filter.clone(),
             saved_profiles: slot.prefs.saved_profiles.clone(),
@@ -2771,6 +2774,16 @@ fn sync_hub_op(slot: &mut Slot, op: &str, value: &Value) -> Reply {
             slot.hub.set_upstream(&text);
             save_error = persist_slot_config(slot, |cfg| cfg.upstream_proxy = text);
         }
+        "set_timeouts" => {
+            let parsed = value
+                .get("timeouts")
+                .cloned()
+                .and_then(|v| serde_json::from_value::<crate::config::ProxyTimeouts>(v).ok())
+                .unwrap_or_else(|| slot.hub.timeouts())
+                .sanitized();
+            slot.hub.set_timeouts(parsed);
+            save_error = persist_slot_config(slot, |cfg| cfg.timeouts = parsed);
+        }
         "set_proxy_auth" => {
             let text = json_text(value);
             slot.hub.set_proxy_auth(&text);
@@ -3070,6 +3083,7 @@ fn sync_hub_op(slot: &mut Slot, op: &str, value: &Value) -> Reply {
     if matches!(
         op,
         "set_rule_groups"
+            | "set_timeouts"
             | "set_relay_accept"
             | "set_relay_token"
             | "set_relay_url"
@@ -3089,6 +3103,7 @@ fn sync_hub_op(slot: &mut Slot, op: &str, value: &Value) -> Reply {
             | "set_rules"
             | "set_rule_groups"
             | "set_upstream"
+            | "set_timeouts"
             | "set_proxy_auth"
             | "set_allow_hosts"
             | "set_relay_token"
@@ -5396,6 +5411,67 @@ export default (ctx: LayoutContext) => (
         assert_eq!(status, 200, "{raw_stop}");
         let v_stop: Value = serde_json::from_str(body_of(&raw_stop)).unwrap();
         assert_eq!(v_stop["running"], false);
+
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn web_hub_sets_and_persists_proxy_timeouts() {
+        let dir = std::env::temp_dir().join(format!("zniff-web-timeouts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ca = Arc::new(Ca::open(&dir).unwrap());
+        let hub = Arc::new(Hub::new(ca).unwrap());
+        let server = WebServer::start_with_prefs(
+            "127.0.0.1:0".parse().unwrap(),
+            Arc::clone(&hub),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            reserve_port(),
+            None,
+            WebPrefs {
+                config_dir: Some(dir.clone()),
+                ..WebPrefs::default()
+            },
+        )
+        .unwrap();
+        let web = server.addr();
+
+        let (status, raw) = post(
+            web,
+            "/api/hub",
+            &json!({
+                "op": "set_timeouts",
+                "timeouts": {
+                    "connect_secs": 35,
+                    "response_header_secs": 12,
+                    "idle_secs": 90,
+                    "relay_secs": 15
+                }
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(status, 200, "{raw}");
+        let expected = crate::config::ProxyTimeouts {
+            connect_secs: 35,
+            response_header_secs: 12,
+            idle_secs: 90,
+            relay_secs: 15,
+        };
+        assert_eq!(hub.timeouts(), expected);
+        assert_eq!(crate::config::load(&dir).timeouts, expected);
+
+        let (s_state, raw_state) = exchange(
+            web,
+            "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(s_state, 200);
+        let body: Value = serde_json::from_str(body_of(&raw_state)).unwrap();
+        assert_eq!(body["prefs"]["timeouts"]["connect_secs"], 35);
+        assert_eq!(body["prefs"]["timeouts"]["response_header_secs"], 12);
+        assert_eq!(body["prefs"]["timeouts"]["idle_secs"], 90);
+        assert_eq!(body["prefs"]["timeouts"]["relay_secs"], 15);
 
         drop(server);
         let _ = std::fs::remove_dir_all(&dir);

@@ -199,9 +199,10 @@ pub(super) async fn replay_http(
     headers: &[(String, String)],
     body: &[u8],
 ) -> Result<()> {
-    let (mut origin, conn_info) = timeout(IO_TIMEOUT, dial_timed(host, port, hub, false))
-        .await
-        .context("连接源站超时")??;
+    let (mut origin, conn_info) =
+        timeout(hub.connect_timeout(), dial_timed(host, port, hub, false))
+            .await
+            .context("连接源站超时")??;
     hub.set_conn_info(id, conn_info);
     let target = if hub
         .upstream_for_host(host)
@@ -333,9 +334,12 @@ where
         hub.add_transfer(id, Direction::Request, body.len() as u64);
     }
     sender.ready().await.context("HTTP/2 上游")?;
-    let response = timeout(IO_TIMEOUT, sender.send_request(outbound))
+    let resp_timeout = hub
+        .response_header_timeout()
+        .unwrap_or_else(|| hub.connect_timeout());
+    let response = timeout(resp_timeout, sender.send_request(outbound))
         .await
-        .context("连接源站超时")?
+        .context("等待源站响应超时")?
         .context("HTTP/2 上游")?;
     let status = response.status().as_u16();
     let resp_headers = header_pairs(response.headers());
@@ -430,7 +434,12 @@ where
     if !body.is_empty() {
         hub.add_transfer(id, Direction::Request, body.len() as u64);
     }
-    let (mut resp_bytes, mut resp_rest) = read_header_block(&mut origin).await?;
+    let resp_timeout = Some(
+        hub.response_header_timeout()
+            .unwrap_or_else(|| hub.connect_timeout()),
+    );
+    let (mut resp_bytes, mut resp_rest) =
+        read_header_block_with_timeout(&mut origin, resp_timeout).await?;
     let mut resp = parse_head(&resp_bytes)?;
     let (mut status, _) = status_and_reason(&resp.start);
     let mut interim_count = 0;
@@ -439,7 +448,8 @@ where
         if interim_count > 16 {
             anyhow::bail!("过多 1xx 中间响应");
         }
-        let (next_bytes, next_rest) = read_header_block_prefixed(&mut origin, resp_rest).await?;
+        let (next_bytes, next_rest) =
+            read_header_block_prefixed_with_timeout(&mut origin, resp_rest, resp_timeout).await?;
         resp_bytes = next_bytes;
         resp_rest = next_rest;
         resp = parse_head(&resp_bytes)?;

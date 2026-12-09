@@ -31,16 +31,16 @@ anyhow = "1.0.105"
 
 # WebAssembly builds always include the shared UI runtime and editor.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-nsh-core = "0.8.1"
-nsh-base = { version = "0.8.1", default-features = false, features = ["editor"] }
+nsh-core = "0.9.0"
+nsh-base = { version = "0.9.0", default-features = false, features = ["editor"] }
 qrcode = { version = "0.15.0", default-features = false }
 
 # The browser build is the same view. It does not link the proxy, TLS, or CA stack.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rquickjs = { package = "quickjs-jit", version = "=0.14.2", default-features = false, features = ["std"] }
 arc-swap = "1.9.5"
-nsh-core = { version = "0.8.1", optional = true }
-nsh-base = { version = "0.8.1", default-features = false, features = ["editor"], optional = true }
+nsh-core = { version = "0.9.0", optional = true }
+nsh-base = { version = "0.9.0", default-features = false, features = ["editor"], optional = true }
 qrcode = { version = "0.15.0", default-features = false, optional = true }
 env_logger = { version = "0.11.12", default-features = false, features = ["auto-color"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
@@ -61,13 +61,13 @@ ring = "0.17.14"
 libc = "0.2.191"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "0.8.1", default-features = false, optional = true }
+nsh-platform-linux = { version = "0.9.0", default-features = false, features = ["webp"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "0.8.1", default-features = false, optional = true }
+nsh-platform-macos = { version = "0.9.0", default-features = false, optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "0.8.1", default-features = false, optional = true }
+nsh-platform-windows = { version = "0.9.0", default-features = false, features = ["webp"], optional = true }
 winreg = "0.55.0"
 windows-sys = { version = "0.59.0", features = [
     "Win32_Foundation",

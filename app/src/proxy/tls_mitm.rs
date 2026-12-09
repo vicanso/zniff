@@ -10,18 +10,20 @@ pub(super) async fn mitm_connect<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let probe_timeout = tunnel::client_hello_probe_timeout(port);
-    let hello = match read_client_hello_with_timeout(&mut client, probe_timeout, IO_TIMEOUT).await {
-        Ok(hello) => hello,
-        Err(err) if err.kind() == io::ErrorKind::TimedOut => {
-            record_tunnel(&hub, host, port, "读取 ClientHello 超时".into());
-            return Err(err.into());
-        }
-        Err(err) => {
-            record_tunnel(&hub, host, port, format!("读取 ClientHello 失败: {err}"));
-            return Err(err.into());
-        }
-    };
+    let connect_limit = hub.connect_timeout();
+    let probe_timeout = tunnel::client_hello_probe_timeout(port, connect_limit);
+    let hello =
+        match read_client_hello_with_timeout(&mut client, probe_timeout, connect_limit).await {
+            Ok(hello) => hello,
+            Err(err) if err.kind() == io::ErrorKind::TimedOut => {
+                record_tunnel(&hub, host, port, "读取 ClientHello 超时".into());
+                return Err(err.into());
+            }
+            Err(err) => {
+                record_tunnel(&hub, host, port, format!("读取 ClientHello 失败: {err}"));
+                return Err(err.into());
+            }
+        };
     let hello = match hello {
         ReadHello::Hello(hello) => hello,
         ReadHello::Idle => {
@@ -55,7 +57,9 @@ where
                     pos: 0,
                     inner: client,
                 };
-                let (head_bytes, rest) = read_header_block(&mut prefixed).await?;
+                let (head_bytes, rest) =
+                    read_header_block_with_timeout(&mut prefixed, Some(hub.connect_timeout()))
+                        .await?;
                 let mut head = parse_head(&head_bytes)?;
                 if header_value(&head.headers, "host").is_none() {
                     head.headers
@@ -150,7 +154,12 @@ where
     if let Err(err) = hub.client_config_for_host(&sni_host, &alpn) {
         return fail_client_cert_connect(client, hello.raw, &sni_host, port, &alpn, err, hub).await;
     }
-    match timeout(IO_TIMEOUT, connect_origin(&sni_host, port, &alpn, &hub)).await {
+    match timeout(
+        hub.connect_timeout(),
+        connect_origin(&sni_host, port, &alpn, &hub),
+    )
+    .await
+    {
         Ok(Ok((origin, selected, mut conn_info))) => {
             conn_info.dialed_before_start = true;
             intercept(
@@ -216,9 +225,12 @@ pub(super) async fn connect_origin_with_dial(
     crate::session::ConnInfo,
 )> {
     let (config, presented_cert) = hub.client_config_for_host(sni_host, alpn)?;
-    let (tcp, mut info) = timeout(IO_TIMEOUT, dial_timed(dial_host, dial_port, hub, true))
-        .await
-        .context("连接源站超时")??;
+    let (tcp, mut info) = timeout(
+        hub.connect_timeout(),
+        dial_timed(dial_host, dial_port, hub, true),
+    )
+    .await
+    .context("连接源站超时")??;
     tcp.set_nodelay(true).ok();
     if let Some(cert_path) = presented_cert {
         info.client_cert = cert_path;
@@ -278,7 +290,7 @@ where
         pos: 0,
         inner: client,
     };
-    let client_tls = match timeout(IO_TIMEOUT, acceptor.accept(rewound)).await {
+    let client_tls = match timeout(hub.connect_timeout(), acceptor.accept(rewound)).await {
         Ok(Ok(tls)) => tls,
         Ok(Err(_)) | Err(_) => {
             record_note(&hub, host, port, protocol, reason.clone());
@@ -393,7 +405,7 @@ where
         pos: 0,
         inner: client,
     };
-    let client_tls = match timeout(IO_TIMEOUT, acceptor.accept(rewound)).await {
+    let client_tls = match timeout(hub.connect_timeout(), acceptor.accept(rewound)).await {
         Ok(Ok(tls)) => tls,
         Ok(Err(err)) => {
             let reason = client_tls_reason(&err, host);
@@ -550,7 +562,7 @@ pub(super) async fn dial_h1(
     hub: &Hub,
 ) -> Result<(H1Sender, crate::session::ConnInfo)> {
     let (origin, _, conn_info) = timeout(
-        IO_TIMEOUT,
+        hub.connect_timeout(),
         connect_origin(host, port, &[b"http/1.1".to_vec()], hub),
     )
     .await
@@ -702,7 +714,7 @@ pub(super) async fn dial_h2(
     hub: &Arc<Hub>,
 ) -> Result<(H2Sender, u64, crate::session::ConnInfo, Arc<AtomicBool>)> {
     let (origin, selected, conn_info) = timeout(
-        IO_TIMEOUT,
+        hub.connect_timeout(),
         connect_origin(host, port, &[b"h2".to_vec()], hub),
     )
     .await
@@ -765,7 +777,7 @@ where
         pos: 0,
         inner: client,
     };
-    let client_tls = match timeout(IO_TIMEOUT, acceptor.accept(rewound)).await {
+    let client_tls = match timeout(hub.connect_timeout(), acceptor.accept(rewound)).await {
         Ok(Ok(tls)) => tls,
         Ok(Err(err)) => {
             let reason = client_tls_reason(&err, host);
@@ -1135,7 +1147,7 @@ pub(super) async fn tunnel_after_hello<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let mut origin = timeout(IO_TIMEOUT, dial(host, port, hub, true))
+    let mut origin = timeout(hub.connect_timeout(), dial(host, port, hub, true))
         .await
         .context("隧道连接源站超时")??;
     origin.set_nodelay(true).ok();

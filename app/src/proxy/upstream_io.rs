@@ -600,7 +600,9 @@ where
             hub.add_transfer(id, Direction::Request, body.len() as u64);
         }
     }
-    let (mut resp_bytes, mut resp_rest) = read_header_block(&mut origin).await?;
+    let resp_timeout = hub.response_header_timeout();
+    let (mut resp_bytes, mut resp_rest) =
+        read_header_block_with_timeout(&mut origin, resp_timeout).await?;
     let mut resp = parse_head(&resp_bytes)?;
     let (mut status, mut reason) = status_and_reason(&resp.start);
     let mut interim_count = 0;
@@ -610,7 +612,8 @@ where
             anyhow::bail!("过多 1xx 中间响应");
         }
         client.write_all(&resp_bytes).await?;
-        let (next_bytes, next_rest) = read_header_block_prefixed(&mut origin, resp_rest).await?;
+        let (next_bytes, next_rest) =
+            read_header_block_prefixed_with_timeout(&mut origin, resp_rest, resp_timeout).await?;
         resp_bytes = next_bytes;
         resp_rest = next_rest;
         resp = parse_head(&resp_bytes)?;

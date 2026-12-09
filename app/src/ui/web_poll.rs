@@ -121,6 +121,7 @@ struct WebServerSyncState {
     upstream: String,
     filter: String,
     relay_url: String,
+    timeouts: config::ProxyTimeouts,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -331,6 +332,9 @@ fn capture_server_sync(prefs: &serde_json::Value, prefs_rev: u64) -> WebServerSy
         upstream: str_or("upstream"),
         filter: str_or("filter"),
         relay_url: str_or("relay_url"),
+        timeouts: json_typed::<config::ProxyTimeouts>(prefs, "timeouts")
+            .map(config::ProxyTimeouts::sanitized)
+            .unwrap_or_default(),
     }
 }
 
@@ -424,6 +428,14 @@ fn sync_changed_server_prefs(
         &mut cfg.relay_url,
     ) {
         lock_set(&controls.relay_url, sync.relay_url.clone());
+    }
+    if let Some(next) =
+        json_typed::<config::ProxyTimeouts>(prefs, "timeouts").map(config::ProxyTimeouts::sanitized)
+        && next != sync.timeouts
+    {
+        sync.timeouts = next;
+        cfg.timeouts = next;
+        ui.profiles.timeouts.set(next);
     }
     sync_typed_list(
         prefs,
@@ -880,6 +892,12 @@ fn seed_web_profiles_and_redaction(
         cfg.relay_url = url.to_string();
         profiles.relay_url.set(url.to_string());
         lock_set(&controls.relay_url, url.to_string());
+    }
+    if let Some(timeouts) =
+        json_typed::<config::ProxyTimeouts>(prefs, "timeouts").map(config::ProxyTimeouts::sanitized)
+    {
+        cfg.timeouts = timeouts;
+        profiles.timeouts.set(timeouts);
     }
     seed_bool(
         prefs,

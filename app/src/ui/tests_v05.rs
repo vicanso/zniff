@@ -476,6 +476,7 @@ pub(super) fn make_profiles() -> ProfileSignals {
         editing_group: signal(None),
         focused_rule_line: signal(None),
         upstream: signal(String::new()),
+        timeouts: signal(config::ProxyTimeouts::default()),
         rules_on: signal(true),
         breaks_on: signal(true),
         show_tunnels: signal(false),
@@ -8861,6 +8862,28 @@ fn reverse_proxy_settings_save_start_restart_stop_zh_en() {
         let (net_zh, net_en) = SettingsTab::Network.label();
         assert!(tree.press_text(&mut core, t(lang, net_zh, net_en)));
         assert!(tree.has_text(t(lang, "反向代理", "Reverse Proxy")));
+        assert!(tree.has_text(t(lang, "转发超时", "Forwarding Timeouts")));
+
+        // Verify Forwarding Timeouts validation, live apply, and Reset defaults.
+        let find_exact_placeholder = |exact: &str| -> NodeId {
+            tree.live_node_ids()
+                .into_iter()
+                .find(|id| tree.placeholders.get(id).is_some_and(|p| p == exact))
+                .unwrap_or_else(|| panic!("missing input with exact placeholder `{exact}`"))
+        };
+        let connect_input = find_exact_placeholder("20");
+        let resp_input = find_exact_placeholder("0");
+        tree.set_input_text(&mut core, connect_input, EventKind::ChangeText, "0", 10);
+        assert!(tree.has_text_containing(t(lang, "请输入有效整数秒", "Enter integer seconds")));
+        assert_eq!(controls.hub.timeouts(), config::ProxyTimeouts::default());
+        tree.set_input_text(&mut core, connect_input, EventKind::ChangeText, "35", 11);
+        tree.set_input_text(&mut core, resp_input, EventKind::ChangeText, "12", 12);
+        assert!(!tree.has_text_containing(t(lang, "请输入有效整数秒", "Enter integer seconds")));
+        assert_eq!(controls.hub.timeouts().connect_secs, 35);
+        assert_eq!(controls.hub.timeouts().response_header_secs, 12);
+        assert!(tree.press_text(&mut core, t(lang, "恢复默认", "Reset defaults")));
+        assert_eq!(controls.hub.timeouts(), config::ProxyTimeouts::default());
+
         assert!(tree.has_text(t(lang, "未启动", "Stopped")));
         assert!(tree.has_text(t(lang, "0 条路由", "0 routes")));
 

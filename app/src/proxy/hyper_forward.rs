@@ -77,7 +77,7 @@ impl HttpSender for H2Lane {
                     let stale = guard.broken
                         || guard.origin_epoch != epoch_now
                         || guard.sender.is_closed()
-                        || guard.last_ok.elapsed() > H2_IDLE;
+                        || guard.last_ok.elapsed() > hub.idle_timeout();
                     #[cfg(test)]
                     let stale = stale || hub.take_h2_refresh();
                     if stale {
@@ -886,7 +886,14 @@ pub(super) async fn forward_request(
                 .remove(HeaderName::from_static("sec-websocket-extensions"));
         }
         let outbound = Request::from_parts(parts, outbound_body);
-        sender.send(outbound).await
+        if let Some(limit) = hub.response_header_timeout() {
+            match timeout(limit, sender.send(outbound)).await {
+                Ok(res) => res,
+                Err(_) => Err(anyhow!("等待源站响应超时")),
+            }
+        } else {
+            sender.send(outbound).await
+        }
     };
     let mut response = match send_result {
         Ok((response, conn_info)) => {

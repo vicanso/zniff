@@ -245,10 +245,11 @@ impl Hub {
         &self,
         key: &(String, u16),
     ) -> Option<(H2Sender, u64, crate::session::ConnInfo, Arc<AtomicBool>)> {
+        let idle_limit = self.idle_timeout();
         let mut pool = self.h2_pool.lock().unwrap_or_else(|err| err.into_inner());
         let expired = pool
             .get(key)
-            .is_some_and(|entry| entry.used.elapsed() > H2_IDLE);
+            .is_some_and(|entry| entry.used.elapsed() > idle_limit);
         if expired {
             pool.remove(key);
             return None;
@@ -274,10 +275,11 @@ impl Hub {
     ) -> (u64, Arc<AtomicBool>) {
         let generation = self.h2_generation.fetch_add(1, Ordering::Relaxed);
         let first_used = Arc::new(AtomicBool::new(false));
+        let idle_limit = self.idle_timeout();
         let mut pool = self.h2_pool.lock().unwrap_or_else(|err| err.into_inner());
         let replacing = pool.contains_key(&key);
         if !replacing && pool.len() >= H2_POOL_CAP {
-            pool.retain(|_, v| v.used.elapsed() < H2_IDLE);
+            pool.retain(|_, v| v.used.elapsed() < idle_limit);
             if pool.len() >= H2_POOL_CAP
                 && let Some(oldest_key) = pool
                     .iter()

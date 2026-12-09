@@ -43,7 +43,7 @@ pub(crate) use nsh_core::prelude::*;
 /// Writes `text` to the system clipboard, discarding `Answer<ClipboardWrite>`
 /// (the write still runs per `nsh-core` 0.8).
 pub(crate) fn set_clipboard(text: impl Into<String>) {
-    drop(nsh_core::prelude::set_clipboard(text));
+    drop(nsh_core::prelude::set_clipboard_text(text));
 }
 
 #[allow(unused_imports)]
@@ -177,6 +177,7 @@ mod settings_tabs;
 mod settings_window;
 mod shortcuts_modal;
 mod theme;
+mod timeout_settings;
 mod tls_failure_banner;
 mod toast_overlay;
 mod toolbar;
@@ -279,6 +280,7 @@ pub(crate) use self::settings_tabs::*;
 pub(crate) use self::settings_window::*;
 pub(crate) use self::shortcuts_modal::*;
 pub(crate) use self::theme::*;
+pub(crate) use self::timeout_settings::*;
 pub(crate) use self::tls_failure_banner::*;
 pub(crate) use self::toast_overlay::*;
 pub(crate) use self::toolbar::*;

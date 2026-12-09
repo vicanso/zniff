@@ -37,9 +37,9 @@ pub(super) fn is_standard_https_port(port: u16) -> bool {
     matches!(port, 443 | 8443)
 }
 
-pub(super) fn client_hello_probe_timeout(port: u16) -> Duration {
+pub(super) fn client_hello_probe_timeout(port: u16, connect_timeout: Duration) -> Duration {
     if is_standard_https_port(port) {
-        IO_TIMEOUT
+        connect_timeout
     } else {
         Duration::from_secs(1)
     }
@@ -243,7 +243,7 @@ where
         None,
     );
     let (origin, conn_info) = match timeout(
-        IO_TIMEOUT,
+        hub.connect_timeout(),
         dial_timed(spec.dial_host, spec.port, &hub, true),
     )
     .await

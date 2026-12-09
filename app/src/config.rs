@@ -973,6 +973,92 @@ pub struct Config {
     pub tp_block_quic: bool,
     /// Reverse proxy listener settings and host-to-upstream route mappings.
     pub reverse_proxy: crate::reverse_proxy::ReverseProxyConfig,
+    /// User-configurable proxy forwarding and relay timeouts (seconds).
+    pub timeouts: ProxyTimeouts,
+}
+
+pub const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 20;
+pub const DEFAULT_RESPONSE_HEADER_TIMEOUT_SECS: u64 = 0;
+pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 45;
+pub const DEFAULT_RELAY_TIMEOUT_SECS: u64 = 5;
+pub const MAX_PROXY_TIMEOUT_SECS: u64 = 3600;
+pub const MAX_RELAY_TIMEOUT_SECS: u64 = 300;
+
+fn default_connect_timeout_secs() -> u64 {
+    DEFAULT_CONNECT_TIMEOUT_SECS
+}
+
+fn default_idle_timeout_secs() -> u64 {
+    DEFAULT_IDLE_TIMEOUT_SECS
+}
+
+fn default_relay_timeout_secs() -> u64 {
+    DEFAULT_RELAY_TIMEOUT_SECS
+}
+
+/// User-configurable forwarding and relay timeouts (in seconds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxyTimeouts {
+    /// TCP/SOCKS dial, TLS handshake, and inbound request-header read timeout (`1..=3600` s).
+    #[serde(default = "default_connect_timeout_secs")]
+    pub connect_secs: u64,
+    /// Upstream response-header timeout (`0` = no limit, `1..=3600` s).
+    #[serde(default)]
+    pub response_header_secs: u64,
+    /// Upstream idle connection pool eviction timeout (`1..=3600` s).
+    #[serde(default = "default_idle_timeout_secs")]
+    pub idle_secs: u64,
+    /// Relay push/receive socket I/O timeout (`1..=300` s).
+    #[serde(default = "default_relay_timeout_secs")]
+    pub relay_secs: u64,
+}
+
+impl Default for ProxyTimeouts {
+    fn default() -> Self {
+        Self {
+            connect_secs: DEFAULT_CONNECT_TIMEOUT_SECS,
+            response_header_secs: DEFAULT_RESPONSE_HEADER_TIMEOUT_SECS,
+            idle_secs: DEFAULT_IDLE_TIMEOUT_SECS,
+            relay_secs: DEFAULT_RELAY_TIMEOUT_SECS,
+        }
+    }
+}
+
+impl ProxyTimeouts {
+    pub fn sanitized(self) -> Self {
+        Self {
+            connect_secs: self.connect_secs.clamp(1, MAX_PROXY_TIMEOUT_SECS),
+            response_header_secs: self.response_header_secs.min(MAX_PROXY_TIMEOUT_SECS),
+            idle_secs: self.idle_secs.clamp(1, MAX_PROXY_TIMEOUT_SECS),
+            relay_secs: self.relay_secs.clamp(1, MAX_RELAY_TIMEOUT_SECS),
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn connect_timeout(self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.connect_secs.clamp(1, MAX_PROXY_TIMEOUT_SECS))
+    }
+
+    pub fn response_header_timeout(self) -> Option<std::time::Duration> {
+        let secs = self.response_header_secs.min(MAX_PROXY_TIMEOUT_SECS);
+        (secs > 0).then(|| std::time::Duration::from_secs(secs))
+    }
+
+    pub fn idle_timeout(self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.idle_secs.clamp(1, MAX_PROXY_TIMEOUT_SECS))
+    }
+
+    pub fn parse_secs(raw: &str, min: u64, max: u64) -> Option<u64> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let val = trimmed.parse::<u64>().ok()?;
+        (min..=max).contains(&val).then_some(val)
+    }
 }
 
 pub fn normalize_external_ca(raw: &str) -> String {
@@ -1144,6 +1230,8 @@ struct RawConfig {
         skip_serializing_if = "crate::reverse_proxy::ReverseProxyConfig::is_default"
     )]
     reverse_proxy: crate::reverse_proxy::ReverseProxyConfig,
+    #[serde(default, skip_serializing_if = "ProxyTimeouts::is_default")]
+    timeouts: ProxyTimeouts,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     saved_filters: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1368,6 +1456,7 @@ impl From<RawConfig> for Config {
             tp_targets: raw.tp_targets,
             tp_block_quic: raw.tp_block_quic,
             reverse_proxy: raw.reverse_proxy.sanitized(),
+            timeouts: raw.timeouts.sanitized(),
         }
     }
 }
@@ -1493,6 +1582,7 @@ impl From<Config> for RawConfig {
             tp_targets: config.tp_targets,
             tp_block_quic: config.tp_block_quic,
             reverse_proxy: config.reverse_proxy.sanitized(),
+            timeouts: config.timeouts.sanitized(),
             saved_filters: config.saved_filters,
             saved_rules: config.saved_rules,
             saved_profiles: config.saved_profiles,
@@ -1588,6 +1678,7 @@ impl Default for Config {
             tp_targets: String::new(),
             tp_block_quic: true,
             reverse_proxy: crate::reverse_proxy::ReverseProxyConfig::default(),
+            timeouts: ProxyTimeouts::default(),
         }
     }
 }
@@ -3714,5 +3805,53 @@ region = "cn"
         assert!(!rewritten.contains("script_hooks"));
         assert!(!rewritten.contains("stages"));
         assert!(!rewritten.contains("match"));
+    }
+
+    #[test]
+    fn proxy_timeouts_roundtrip_defaults_and_sanitization() {
+        let dir = Scratch::new();
+        let def = ProxyTimeouts::default();
+        assert!(def.is_default());
+        assert_eq!(def.connect_secs, 20);
+        assert_eq!(def.response_header_secs, 0);
+        assert_eq!(def.idle_secs, 45);
+        assert_eq!(def.relay_secs, 5);
+        assert!(def.response_header_timeout().is_none());
+
+        // Default timeouts are omitted from TOML output.
+        update_mode(dir.path(), false, |cfg| cfg.timeouts = def).unwrap();
+        let raw_default = fs::read_to_string(config_path_for(dir.path(), false)).unwrap();
+        assert!(!raw_default.contains("[timeouts]"), "{raw_default}");
+
+        // Non-default values round-trip and clamp out-of-range values on load.
+        let custom = ProxyTimeouts {
+            connect_secs: 35,
+            response_header_secs: 12,
+            idle_secs: 120,
+            relay_secs: 15,
+        };
+        update_mode(dir.path(), false, |cfg| cfg.timeouts = custom).unwrap();
+        let loaded = load_mode(dir.path(), false);
+        assert_eq!(loaded.timeouts, custom);
+        assert_eq!(
+            loaded.timeouts.response_header_timeout(),
+            Some(std::time::Duration::from_secs(12))
+        );
+
+        let clamped = ProxyTimeouts {
+            connect_secs: 0,
+            response_header_secs: 99_999,
+            idle_secs: 0,
+            relay_secs: 999,
+        }
+        .sanitized();
+        assert_eq!(clamped.connect_secs, 1);
+        assert_eq!(clamped.response_header_secs, MAX_PROXY_TIMEOUT_SECS);
+        assert_eq!(clamped.idle_secs, 1);
+        assert_eq!(clamped.relay_secs, MAX_RELAY_TIMEOUT_SECS);
+        assert_eq!(ProxyTimeouts::parse_secs("0", 0, 3600), Some(0));
+        assert_eq!(ProxyTimeouts::parse_secs("0", 1, 3600), None);
+        assert_eq!(ProxyTimeouts::parse_secs("45", 1, 3600), Some(45));
+        assert_eq!(ProxyTimeouts::parse_secs("abc", 1, 3600), None);
     }
 }

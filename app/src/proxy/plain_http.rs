@@ -747,7 +747,12 @@ pub(super) async fn plain_http_inner(
                 },
             )
         }
-        None => match timeout(IO_TIMEOUT, dial_timed(dial_host, dial_port, &hub, false)).await {
+        None => match timeout(
+            hub.connect_timeout(),
+            dial_timed(dial_host, dial_port, &hub, false),
+        )
+        .await
+        {
             Ok(Ok(pair)) => pair,
             Ok(Err(err)) => return Err(err.context("连接源站")),
             Err(_) => return Err(anyhow!("连接源站超时")),
@@ -819,12 +824,16 @@ pub(super) async fn plain_http_inner(
     }
     outbound.push_str("\r\n");
     if origin.write_all(outbound.as_bytes()).await.is_err() {
-        let (next_origin, next_info) =
-            match timeout(IO_TIMEOUT, dial_timed(dial_host, dial_port, &hub, false)).await {
-                Ok(Ok(pair)) => pair,
-                Ok(Err(err)) => return Err(err.context("连接源站")),
-                Err(_) => return Err(anyhow!("连接源站超时")),
-            };
+        let (next_origin, next_info) = match timeout(
+            hub.connect_timeout(),
+            dial_timed(dial_host, dial_port, &hub, false),
+        )
+        .await
+        {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(err)) => return Err(err.context("连接源站")),
+            Err(_) => return Err(anyhow!("连接源站超时")),
+        };
         origin = next_origin;
         conn_info = next_info;
         origin.set_nodelay(true).ok();
@@ -856,7 +865,8 @@ pub(super) async fn plain_http_inner(
         .await?;
         request_body_copied = true;
     }
-    let (mut resp_bytes, mut resp_rest) = read_header_block(&mut origin)
+    let resp_timeout = hub.response_header_timeout();
+    let (mut resp_bytes, mut resp_rest) = read_header_block_with_timeout(&mut origin, resp_timeout)
         .await
         .context("读取源站响应")?;
     let mut resp = parse_head(&resp_bytes)?;
@@ -883,7 +893,8 @@ pub(super) async fn plain_http_inner(
             .await?;
             request_body_copied = true;
         }
-        let (next_bytes, next_rest) = read_header_block_prefixed(&mut origin, resp_rest).await?;
+        let (next_bytes, next_rest) =
+            read_header_block_prefixed_with_timeout(&mut origin, resp_rest, resp_timeout).await?;
         resp_bytes = next_bytes;
         resp_rest = next_rest;
         resp = parse_head(&resp_bytes)?;

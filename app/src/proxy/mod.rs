@@ -49,6 +49,7 @@ use crate::ws::{self, FrameFeed};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(20);
 /// Drop a cached origin HTTP/2 connection before a typical server idle timeout.
+#[cfg(test)]
 const H2_IDLE: Duration = Duration::from_secs(45);
 const H2_POOL_CAP: usize = 128;
 const HTTP1_POOL_CAP: usize = 128;
@@ -302,7 +303,8 @@ async fn handle_conn_inner(mut socket: TcpStream, hub: Arc<Hub>) -> Result<()> {
     socket.set_nodelay(true).ok();
     let local_addr = socket.local_addr().ok();
     let peer_addr = socket.peer_addr().ok();
-    let (head_bytes, rest) = read_header_block(&mut socket).await?;
+    let (head_bytes, rest) =
+        read_header_block_with_timeout(&mut socket, Some(hub.connect_timeout())).await?;
     let head = parse_head(&head_bytes)?;
     let mut parts = head.start.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();

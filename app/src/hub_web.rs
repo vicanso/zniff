@@ -593,6 +593,11 @@ impl Hub {
         post_op(json!({"op": "set_upstream", "text": text}));
     }
 
+    pub fn set_timeouts(&self, timeouts: crate::config::ProxyTimeouts) {
+        let next = timeouts.sanitized();
+        post_op(json!({"op": "set_timeouts", "timeouts": next}));
+    }
+
     pub fn set_proxy_auth(&self, auth: &str) {
         let trimmed = auth.trim().to_string();
         *self

@@ -121,7 +121,7 @@ pub(crate) fn restart_notice_banner(
     .py_1p5()
 }
 
-fn validation_err_line(zh: &'static str, en: &'static str) -> Text {
+pub(crate) fn validation_err_line(zh: &'static str, en: &'static str) -> Text {
     text(tr(zh, en))
         .px_1()
         .text_size(px(TEXT_XS))
@@ -353,7 +353,11 @@ pub(crate) fn settings_network_tab(props: SettingsWindowProps) -> impl IntoEleme
         .flex_col()
         .child(capture_listener_card(&props))
         .child(reverse_proxy_card(props.controls.clone()))
-        .child(upstream_proxy_card(props.profiles.upstream, controls))
+        .child(upstream_proxy_card(
+            props.profiles.upstream,
+            controls.clone(),
+        ))
+        .child(forwarding_timeouts_card(props.profiles.timeouts, controls))
         .child(network_bypass_card(&props))
 }
 

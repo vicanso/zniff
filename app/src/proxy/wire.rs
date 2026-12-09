@@ -456,12 +456,28 @@ pub(super) fn parse_head(bytes: &[u8]) -> Result<Head> {
 pub(super) async fn read_header_block<R: AsyncRead + Unpin>(
     reader: &mut R,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
-    read_header_block_prefixed(reader, Vec::new()).await
+    read_header_block_prefixed_with_timeout(reader, Vec::new(), Some(IO_TIMEOUT)).await
 }
 
+pub(super) async fn read_header_block_with_timeout<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    step_timeout: Option<Duration>,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    read_header_block_prefixed_with_timeout(reader, Vec::new(), step_timeout).await
+}
+
+#[cfg(test)]
 pub(super) async fn read_header_block_prefixed<R: AsyncRead + Unpin>(
     reader: &mut R,
+    buf: Vec<u8>,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    read_header_block_prefixed_with_timeout(reader, buf, Some(IO_TIMEOUT)).await
+}
+
+pub(super) async fn read_header_block_prefixed_with_timeout<R: AsyncRead + Unpin>(
+    reader: &mut R,
     mut buf: Vec<u8>,
+    step_timeout: Option<Duration>,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut tmp = [0u8; 2048];
     loop {
@@ -472,9 +488,12 @@ pub(super) async fn read_header_block_prefixed<R: AsyncRead + Unpin>(
         if buf.len() > 64 * 1024 {
             anyhow::bail!("请求头超过 64KB");
         }
-        let n = timeout(IO_TIMEOUT, reader.read(&mut tmp))
-            .await
-            .context("读请求头超时")??;
+        let n = match step_timeout {
+            Some(limit) => timeout(limit, reader.read(&mut tmp))
+                .await
+                .context("读请求头超时")??,
+            None => reader.read(&mut tmp).await?,
+        };
         if n == 0 {
             anyhow::bail!("连接在请求头结束前关闭");
         }
