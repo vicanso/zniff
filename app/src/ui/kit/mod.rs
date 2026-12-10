@@ -38,6 +38,9 @@ mod tests {
             assert!(TEXT_MD < TEXT_LG);
             assert!(RADIUS_SM < RADIUS_MD);
             assert!(RADIUS_MD < RADIUS_LG);
+            assert!(RADIUS_LG < RADIUS_XL);
+            assert!(TRACKING_TITLE < TRACKING_HEADING && TRACKING_HEADING < 0.0);
+            assert!(TRACKING_CAPTION > 0.0);
             assert!(MOTION_PRESS_MS < MOTION_EXIT_MS);
             assert!(MOTION_EXIT_MS < MOTION_INSTANT_MS);
             assert!(MOTION_INSTANT_MS < MOTION_FAST_MS);

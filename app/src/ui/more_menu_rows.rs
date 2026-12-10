@@ -612,6 +612,9 @@ pub(crate) fn primary_button(
 ) -> impl IntoElement {
     no_drag(
         ui_button(ButtonVariant::Primary, ControlSize::Sm)
+            .px_3()
+            .rounded_full()
+            .shadow_xs()
             .bg(move || primary_palette(danger()).0)
             .hover(move |s| s.bg(move || primary_palette(danger()).1))
             .active(move |s| s.bg(move || primary_palette(danger()).2))

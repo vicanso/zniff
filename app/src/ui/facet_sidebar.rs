@@ -193,7 +193,7 @@ pub(crate) fn facet_sidebar(
                     .h_full()
                     .flex_shrink_0()
             };
-            let panel = root.flex_row().bg(bg_chrome()).child(
+            let panel = root.flex_row().bg(bg_sidebar()).child(
                 view()
                     .flex_1()
                     .min_w(px(0.0))

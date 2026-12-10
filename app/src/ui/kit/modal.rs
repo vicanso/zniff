@@ -28,7 +28,7 @@ use super::surface::{
     bind_escape_while, popover_dismiss_context, ui_modal_backdrop, ui_modal_card,
     ui_modal_close_button,
 };
-use super::tokens::{ButtonVariant, ControlSize, TEXT_LG, TEXT_XS};
+use super::tokens::{ButtonVariant, ControlSize, TEXT_LG, TEXT_XS, TRACKING_TITLE};
 
 type SlotBuilder = Rc<dyn Fn() -> AnyElement>;
 
@@ -318,6 +318,7 @@ pub(crate) fn ui_modal_header(
     let mut left = view().flex_row().items_center().gap_2().child(
         text(title)
             .text_size(px(TEXT_LG))
+            .letter_spacing(px(TRACKING_TITLE))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(fg_primary()),
     );
@@ -354,12 +355,12 @@ pub(crate) fn ui_modal_icon_header(
         .gap_2()
         .border_b_1()
         .border_b_color(border_subtle())
-        .bg(bg_chrome())
         .child(glyph_px(14.0, move || icon, || color(accent_blue_text())))
         .child(
             text(title)
                 .flex_1()
                 .text_size(px(TEXT_LG))
+                .letter_spacing(px(TRACKING_TITLE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(fg_primary()),
         );

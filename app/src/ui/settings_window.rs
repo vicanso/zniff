@@ -110,7 +110,7 @@ pub(crate) fn settings_window(props: SettingsWindowProps) -> impl IntoElement {
             view()
                 .w_full()
                 .h_full()
-                .bg(bg_card())
+                .bg(bg_canvas())
                 .child(settings_shell(props.clone(), false))
         })
 }
@@ -164,7 +164,7 @@ pub(crate) fn settings_shell(props: SettingsWindowProps, is_modal: bool) -> impl
                 .min_w(px(0.0))
                 .h_full()
                 .flex_col()
-                .bg(bg_card())
+                .bg(bg_canvas())
                 .child(
                     view()
                         .w_full()
@@ -178,6 +178,7 @@ pub(crate) fn settings_shell(props: SettingsWindowProps, is_modal: bool) -> impl
                                 t(ui_lang(langs), zh, en).into()
                             })
                             .text_size(px(TEXT_LG))
+                            .letter_spacing(px(TRACKING_TITLE))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(fg_primary()),
                         ),
@@ -233,7 +234,7 @@ fn settings_sidebar(active_tab: Signal<SettingsTab>) -> impl IntoElement {
         .p_2p5()
         .gap_1()
         .flex_col()
-        .bg(bg_chrome())
+        .bg(bg_sidebar())
         .border_r_1()
         .border_r_color(border_subtle())
         .children(SettingsTab::ALL.into_iter().map(move |item| {

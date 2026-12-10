@@ -19,7 +19,7 @@ use nsh_core::element::IntoProp;
 use super::surface::{badge_tone_colors, style_compact_switch, ui_input_a11y, ui_rotating_chevron};
 use super::tokens::{
     BadgeTone, ControlSize, MOTION_INSTANT_MS, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_SM, TEXT_XS,
-    motion_ms,
+    TRACKING_CAPTION, motion_ms,
 };
 
 type EditorChangeCb = Box<dyn Fn(&SharedString)>;
@@ -217,6 +217,7 @@ pub(crate) fn ui_tone_badge(
 pub(crate) fn ui_group_label(title: impl IntoReactive<SharedString>) -> Text {
     text(title)
         .text_size(px(TEXT_XS))
+        .letter_spacing(px(TRACKING_CAPTION))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(fg_muted())
 }
@@ -253,6 +254,7 @@ pub(crate) fn ui_card() -> View {
         .border_1()
         .border_color(border_subtle())
         .bg(bg_card())
+        .shadow_xs()
 }
 
 fn banner_colors(tone: BadgeTone) -> (AdaptiveColor, AdaptiveColor, AdaptiveColor) {

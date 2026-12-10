@@ -20,7 +20,9 @@ use super::surface::{
     bind_escape_while, bind_popover_dismiss, ui_popup_ending_style, ui_popup_starting_style,
     ui_popup_style,
 };
-use super::tokens::{ControlSize, MOTION_INSTANT_MS, RADIUS_MD, RADIUS_SM, TEXT_XS, motion_ms};
+use super::tokens::{
+    ControlSize, MOTION_INSTANT_MS, RADIUS_MD, RADIUS_SM, TEXT_XS, TRACKING_CAPTION, motion_ms,
+};
 
 /// Controlled `nsh_base::popover()` with popup chrome, animations, Esc & outside-input dismiss.
 pub(crate) fn ui_popover(
@@ -132,6 +134,7 @@ pub(crate) fn ui_menu_group_label(zh: &'static str, en: &'static str) -> View {
         text(tr(zh, en))
             .number_of_lines(1)
             .text_size(px(TEXT_XS))
+            .letter_spacing(px(TRACKING_CAPTION))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(fg_muted()),
     )

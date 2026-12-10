@@ -206,9 +206,11 @@ pub(crate) fn footer(
         .pl(px(LIST_INSET))
         .pr_3()
         .gap_3()
-        .bg(bg_chrome())
+        .bg(bg_material_chrome())
+        .backdrop_blur(px(20.0))
+        .backdrop_saturate(1.8)
         .border_t_1()
-        .border_t_color(border_strong())
+        .border_t_color(border_material())
         .child(footer_listen_status(
             running,
             listen,

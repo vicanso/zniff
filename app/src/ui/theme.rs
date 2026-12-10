@@ -13,73 +13,90 @@ macro_rules! rgb_tokens {
 }
 
 rgb_tokens! {
-    bg_canvas => (0xf8fafc, 0x0d1017);
-    bg_chrome => (0xffffff, 0x131822);
-    bg_list => (0xffffff, 0x10141d);
-    bg_card => (0xffffff, 0x131822);
-    bg_code => (0xf8fafc, 0x0f131b);
-    bg_control => (0xf1f5f9, 0x1c2331);
-    bg_control_hover => (0xe2e8f0, 0x252e40);
-    bg_control_active => (0xcbd5e1, 0x2e3a4f);
-    border_strong => (0xe2e8f0, 0x222938);
-    border_subtle => (0xf1f5f9, 0x19202e);
-    border_control => (0xcbd5e1, 0x2b3448);
-    border_divider => (0x94a3b8, 0x475670);
-    fg_primary => (0x0f172a, 0xf1f5f9);
-    fg_secondary => (0x334155, 0xcbd5e1);
-    fg_muted => (0x475569, 0x9aa6bd);
+    bg_canvas => (0xf5f5f7, 0x141416);
+    bg_chrome => (0xffffff, 0x1c1c1e);
+    bg_sidebar => (0xf2f2f7, 0x18181a);
+    bg_list => (0xffffff, 0x141416);
+    bg_card => (0xffffff, 0x1e1e20);
+    bg_code => (0xf5f5f7, 0x161618);
+    bg_control => (0xefeff4, 0x28282b);
+    bg_control_hover => (0xe5e5ea, 0x323236);
+    bg_control_active => (0xd6d6dc, 0x3b3b40);
+    border_strong => (0xdddde2, 0x2e2e32);
+    border_subtle => (0xececf0, 0x242428);
+    border_control => (0xcfcfd6, 0x3e3e44);
+    border_divider => (0xc7c7cc, 0x48484d);
+    fg_primary => (0x1d1d1f, 0xf5f5f7);
+    fg_secondary => (0x3a3a3c, 0xd1d1d6);
+    fg_muted => (0x4d4d52, 0xb4b4ba);
     fg_on_accent => (0xffffff, 0xffffff);
-    accent_blue => (0x2563eb, 0x2563eb);
-    accent_blue_hover => (0x1d4ed8, 0x1d4ed8);
-    accent_blue_active => (0x1e40af, 0x1e40af);
-    accent_blue_soft => (0xdbeafe, 0x172554);
-    accent_blue_soft_hover => (0xbfdbfe, 0x1e3a8a);
-    accent_blue_border => (0x93c5fd, 0x1e40af);
-    accent_blue_text => (0x1d4ed8, 0x93c5fd);
+    accent_blue => (0x0071e3, 0x0071e3);
+    accent_blue_hover => (0x0060c4, 0x0060c4);
+    accent_blue_active => (0x004fa3, 0x004fa3);
+    accent_blue_soft => (0xe8f2ff, 0x142a47);
+    accent_blue_soft_hover => (0xd4e6ff, 0x1b385e);
+    accent_blue_border => (0x8ec0ff, 0x28548a);
+    accent_blue_text => (0x0058b8, 0x64b5ff);
     /// High-contrast keyboard focus ring color (`>= 3:1` WCAG 2.1 SC 1.4.11 on all surfaces).
-    focus_ring => (0x2563eb, 0x60a5fa);
+    focus_ring => (0x0071e3, 0x409cff);
     /// The baseline row's leading bar. Same red as the diff view's old side.
-    baseline_mark => (0xdc2626, 0xf87171);
+    baseline_mark => (0xd70015, 0xff6961);
     /// The current row in a diff. Same green as the diff view's new side.
-    diff_current_mark => (0x16a34a, 0x4ade80);
-    status_ok_fg => (0x047857, 0x34d399);
-    status_ok_bg => (0xd1fae5, 0x0a2e26);
-    status_ok_bg_hover => (0xc6f6e2, 0x0f3d33);
-    status_warn_fg => (0xb45309, 0xfbbf24);
-    status_warn_bg => (0xfef3c7, 0x33240b);
-    status_warn_bg_hover => (0xfde68a, 0x45300f);
-    status_err_fg => (0x9f1239, 0xfb7185);
-    status_err_bg => (0xffe4e6, 0x361320);
-    status_err_bg_hover => (0xfecdd3, 0x4c1d2e);
-    danger_button_bg => (0xdc2626, 0xe11d48);
-    danger_button_hover => (0xb91c1c, 0xbe123c);
-    danger_button_active => (0x991b1b, 0x9f1239);
-    timing_dns => (0x0284c7, 0x38bdf8);
-    timing_connect => (0xd97706, 0xfbbf24);
-    timing_tls => (0x7c3aed, 0xa78bfa);
-    timing_ttfb => (0x059669, 0x34d399);
-    timing_transfer => (0x2563eb, 0x60a5fa);
-    json_string_fg => (0x047857, 0x4ade80);
-    json_number_fg => (0x1d4ed8, 0x60a5fa);
-    json_literal_fg => (0x6d28d9, 0xc084fc);
-    switch_track_off => (0xcbd5e1, 0x334155);
-    switch_thumb => (0xffffff, 0xf8fafc);
+    diff_current_mark => (0x147034, 0x32d74b);
+    status_ok_fg => (0x147034, 0x32d74b);
+    status_ok_bg => (0xe6f7ec, 0x122d1c);
+    status_ok_bg_hover => (0xd3f0dd, 0x183d26);
+    status_warn_fg => (0x9e4b00, 0xff9f0a);
+    status_warn_bg => (0xfff4e5, 0x33230b);
+    status_warn_bg_hover => (0xffe8c8, 0x443010);
+    status_err_fg => (0xb81424, 0xff6961);
+    status_err_bg => (0xfdecef, 0x38151a);
+    status_err_bg_hover => (0xfad7dd, 0x4d1d24);
+    danger_button_bg => (0xd70015, 0xd70015);
+    danger_button_hover => (0xb80012, 0xb80012);
+    danger_button_active => (0x99000f, 0x99000f);
+    timing_dns => (0x0071e3, 0x5ac8fa);
+    timing_connect => (0xd97706, 0xff9f0a);
+    timing_tls => (0x8944ab, 0xda8fff);
+    timing_ttfb => (0x248a3d, 0x32d74b);
+    timing_transfer => (0x0058b8, 0x64b5ff);
+    json_string_fg => (0x147034, 0x32d74b);
+    json_number_fg => (0x0058b8, 0x64b5ff);
+    json_literal_fg => (0x6e27b8, 0xda8fff);
+    switch_track_off => (0xc7c7cc, 0x3a3a3c);
+    switch_thumb => (0xffffff, 0xffffff);
     qr_surface => (0xffffff, 0xffffff);
 }
 
 pub(crate) fn backdrop_scrim() -> AdaptiveColor {
-    AdaptiveColor::new(rgba(0x0F172A5C), rgba(0x0000008F))
+    AdaptiveColor::new(rgba(0x00000038), rgba(0x00000078))
+}
+
+pub(crate) fn bg_material_chrome() -> AdaptiveColor {
+    AdaptiveColor::new(rgba(0xFFFFFFDE), rgba(0x1C1C1EDE))
+}
+
+pub(crate) fn bg_material_popover() -> AdaptiveColor {
+    AdaptiveColor::new(rgba(0xFFFFFFEC), rgba(0x222226EE))
+}
+
+pub(crate) fn bg_material_modal() -> AdaptiveColor {
+    AdaptiveColor::new(rgba(0xFFFFFFF2), rgba(0x1E1E21F4))
+}
+
+pub(crate) fn border_material() -> AdaptiveColor {
+    AdaptiveColor::new(rgba(0x00000018), rgba(0xFFFFFF1F))
 }
 
 fn method_palette(method: &str) -> (AdaptiveColor, AdaptiveColor) {
     let (fl, fd, bl, bd) = match method {
-        "GET" => (0x0369a1, 0x38bdf8, 0xe0f2fe, 0x0c2a42),
-        "POST" => (0x046c4e, 0x34d399, 0xd1fae5, 0x0a2e26),
-        "PUT" | "PATCH" => (0x92400e, 0xfbbf24, 0xfef3c7, 0x33240b),
-        "DELETE" => (0x9f1239, 0xfb7185, 0xffe4e6, 0x361320),
-        "CONNECT" => (0x6d28d9, 0xa78bfa, 0xede9fe, 0x241842),
-        "TCP" => (0x115e59, 0x2dd4bf, 0xccfbf1, 0x0b2c2a),
-        "TLS" => (0x4338ca, 0xa5b4fc, 0xe0e7ff, 0x1b2144),
+        "GET" => (0x005ea8, 0x5ac8fa, 0xe5f4fd, 0x112b3e),
+        "POST" => (0x147034, 0x32d74b, 0xe6f7ec, 0x122d1c),
+        "PUT" | "PATCH" => (0x9e4b00, 0xff9f0a, 0xfff4e5, 0x33230b),
+        "DELETE" => (0xb81424, 0xff6961, 0xfdecef, 0x38151a),
+        "CONNECT" => (0x6e27b8, 0xda8fff, 0xf3eafc, 0x26183a),
+        "TCP" => (0x0e6b6b, 0x40c8e0, 0xe3f6f6, 0x102c30),
+        "TLS" => (0x3d37b5, 0xa29eff, 0xecebfe, 0x1d1e42),
         _ => return (fg_secondary(), bg_control()),
     };
     (AdaptiveColor::rgb(fl, fd), AdaptiveColor::rgb(bl, bd))
@@ -136,7 +153,7 @@ pub(crate) fn build_nsh_theme_with_fonts(
         ("border", border_strong),
         ("input", border_control),
         ("ring", focus_ring),
-        ("sidebar", bg_chrome),
+        ("sidebar", bg_sidebar),
         ("sidebar-foreground", fg_primary),
         ("sidebar-primary", accent_blue),
         ("sidebar-primary-foreground", fg_on_accent),
@@ -168,27 +185,27 @@ pub(crate) fn build_nsh_theme(mono_family: Option<&str>) -> nsh_base::Theme {
 /// Flow DataTable Tailwind utility classes aligned with the semantic surface/border/accent tokens.
 pub(crate) fn flow_table_theme_classes() -> DataTableClasses {
     let mut classes = DataTableClasses::default();
-    classes.root = Some("bg-white dark:bg-[#10141d]".into());
+    classes.root = Some("bg-white dark:bg-[#141416]".into());
     classes.header = Some(
-        "bg-[#f1f5f9] dark:bg-[#151b26] border-b border-b-[#e2e8f0] dark:border-b-[#222938]".into(),
+        "bg-[#f5f5f7] dark:bg-[#1c1c1e] border-b border-b-[#dddde2] dark:border-b-[#2e2e32]".into(),
     );
     classes.header_cell = Some(
-        "bg-[#f1f5f9] dark:bg-[#151b26] hover:bg-[#e2e8f0] dark:hover:bg-[#252e40] transition-colors cursor-grab active:cursor-grabbing"
+        "bg-[#f5f5f7] dark:bg-[#1c1c1e] hover:bg-[#e5e5ea] dark:hover:bg-[#323236] transition-colors cursor-grab active:cursor-grabbing"
             .into(),
     );
-    classes.header_cell_dragging = Some("opacity-60 bg-[#e2e8f0] dark:bg-[#222938]".into());
-    classes.move_indicator = Some("bg-[#2563eb] dark:bg-[#3b82f6]".into());
+    classes.header_cell_dragging = Some("opacity-60 bg-[#e5e5ea] dark:bg-[#2e2e32]".into());
+    classes.move_indicator = Some("bg-[#0071e3] dark:bg-[#409cff]".into());
     classes.row = Some(
-        "bg-white dark:bg-[#10141d] border-b border-b-[#f1f5f9] dark:border-b-[#19202e]".into(),
+        "bg-white dark:bg-[#141416] border-b border-b-[#ececf0] dark:border-b-[#242428]".into(),
     );
-    classes.row_odd = Some("bg-[#fafbfd] dark:bg-[#121722]".into());
-    classes.row_hover = Some("bg-[#f1f5f9] dark:bg-[#1a2232]".into());
-    classes.row_selected = Some("bg-[#eff6ff] dark:bg-[#172542]".into());
+    classes.row_odd = Some("bg-[#fafafa] dark:bg-[#171719]".into());
+    classes.row_hover = Some("bg-[#f2f2f7] dark:bg-[#222226]".into());
+    classes.row_selected = Some("bg-[#e8f2ff] dark:bg-[#142a47]".into());
     // The table draws a 1px rule after the pinned columns. Painting it made
     // a line only beside the first scrolling column. The drag target stays
     // and shows a thicker 3px bar across the full 5px hit band on hover/drag.
     classes.resize_handle = Some(
-        "w-[3px] bg-transparent hover:bg-[#2563eb] group-hover:bg-[#2563eb] group-active:bg-[#2563eb] dark:hover:bg-[#3b82f6] dark:group-hover:bg-[#3b82f6] dark:group-active:bg-[#3b82f6]"
+        "w-[3px] bg-transparent hover:bg-[#0071e3] group-hover:bg-[#0071e3] group-active:bg-[#0071e3] dark:hover:bg-[#409cff] dark:group-hover:bg-[#409cff] dark:group-active:bg-[#409cff]"
             .into(),
     );
     classes

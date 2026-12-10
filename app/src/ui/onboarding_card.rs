@@ -66,6 +66,7 @@ fn onboarding_header(props: &OnboardingProps) -> impl IntoElement {
                 .child(
                     text(tr("快速开始抓包", "Quick Start"))
                         .text_size(px(TEXT_LG))
+                        .letter_spacing(px(TRACKING_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(fg_primary()),
                 )
@@ -500,7 +501,7 @@ fn onboarding_tile(
     } else {
         (bg_canvas(), 12.0, 10.0, 10.0, RADIUS_MD)
     };
-    interactive_surface_button(rest_bg, border_strong(), active, on_press)
+    let tile = interactive_surface_button(rest_bg, border_subtle(), active, on_press)
         .w_full()
         .min_w(px(0.0))
         .px(px(px_pad))
@@ -508,7 +509,8 @@ fn onboarding_tile(
         .gap(px(gap_sz))
         .rounded(px(radius))
         .child(icon_well)
-        .child(onboarding_card_labels(title, subtitle, active))
+        .child(onboarding_card_labels(title, subtitle, active));
+    if primary { tile.shadow_xs() } else { tile }
 }
 
 fn onboarding_card_labels(

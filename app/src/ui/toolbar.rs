@@ -161,6 +161,7 @@ fn toolbar_brand_view(status: Signal<StatusMsg>, running: Signal<bool>) -> View 
                 .h(px(20.0))
                 .rounded(px(RADIUS_MD))
                 .bg(accent_blue())
+                .shadow_xs()
                 .items_center()
                 .justify_center()
                 .child(
@@ -173,6 +174,7 @@ fn toolbar_brand_view(status: Signal<StatusMsg>, running: Signal<bool>) -> View 
         .child(
             text("zniff")
                 .text_size(px(TEXT_MD))
+                .letter_spacing(px(TRACKING_HEADING))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(fg_primary()),
         )
@@ -402,9 +404,11 @@ fn toolbar_frame() -> View {
         .pl(move || px(toolbar_edge_insets().0))
         .pr(move || px(toolbar_edge_insets().1))
         .h(move || px(toolbar_edge_insets().2))
-        .bg(bg_chrome())
+        .bg(bg_material_chrome())
+        .backdrop_blur(px(20.0))
+        .backdrop_saturate(1.8)
         .border_b_1()
-        .border_b_color(border_strong())
+        .border_b_color(border_material())
 }
 
 fn toolbar_start_button(running: Signal<bool>, toggle: impl Fn() + 'static) -> impl IntoElement {

@@ -7,7 +7,8 @@ use nsh_core::element::StyleRefinement;
 
 use super::tokens::{
     BadgeTone, ControlSize, MOTION_EXIT_MS, MOTION_FAST_MS, MOTION_INSTANT_MS, MOTION_PRESS_MS,
-    PRESS_SCALE_ICON, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MD, TEXT_SM, TEXT_XS, motion_ms,
+    PRESS_SCALE_ICON, RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL, TEXT_MD, TEXT_SM, TEXT_XS,
+    TRACKING_HEADING, apple_spring_layout, apple_spring_smooth, apple_spring_snappy, motion_ms,
 };
 
 fn apple_ease_timing(duration_ms: f32) -> KeyframeTiming {
@@ -56,18 +57,21 @@ pub(crate) fn ui_modal_card() -> View {
     let spec = if reduce_motion() {
         spec
     } else {
-        spec.values(MotionChannel::Scale, [0.97, 1.0])
-            .values(MotionChannel::TranslateY, [4.0, 0.0])
+        spec.spring(apple_spring_smooth())
+            .values(MotionChannel::Scale, [0.97, 1.0])
+            .values(MotionChannel::TranslateY, [6.0, 0.0])
     };
     let reveal = motion().entering(spec);
     view()
         .flex_col()
         .overflow_hidden()
-        .rounded(px(RADIUS_LG))
+        .rounded(px(RADIUS_XL))
         .border_1()
-        .border_color(border_strong())
-        .bg(bg_card())
-        .shadow_lg()
+        .border_color(border_material())
+        .bg(bg_material_modal())
+        .backdrop_blur(px(28.0))
+        .backdrop_saturate(1.6)
+        .shadow_2xl()
         .bind_motion(&reveal)
 }
 
@@ -109,10 +113,10 @@ pub(super) fn style_compact_switch(sw: nsh_base::SwitchElement) -> nsh_base::Swi
             .h(px(12.0))
             .rounded_full()
             .bg(switch_thumb())
+            .shadow_xs()
             .checked(|c| c.translate_x(px(12.0)))
             .transition_transform()
-            .duration(move || motion_ms(MOTION_INSTANT_MS))
-            .ease_bezier(0.22, 1.0, 0.36, 1.0)
+            .ease_spring(apple_spring_snappy())
     };
     sw.track_style(|s| {
         s.w(px(28.0))
@@ -176,13 +180,14 @@ pub(crate) fn ui_switch_row(
 pub(crate) fn ui_popup_style(s: StyleRefinement) -> StyleRefinement {
     s.rounded(px(RADIUS_LG))
         .border_1()
-        .border_color(border_strong())
-        .bg(bg_card())
-        .shadow_lg()
+        .border_color(border_material())
+        .bg(bg_material_popover())
+        .backdrop_blur(px(24.0))
+        .backdrop_saturate(1.8)
+        .shadow_xl()
         .overflow_hidden()
         .transition()
-        .duration(move || motion_ms(MOTION_FAST_MS))
-        .ease_bezier(0.22, 1.0, 0.36, 1.0)
+        .ease_spring(apple_spring_snappy())
 }
 
 /// Shared popup reveal starting state honoring reduced-motion preferences.
@@ -190,7 +195,7 @@ pub(crate) fn ui_popup_starting_style(s: StyleRefinement) -> StyleRefinement {
     if reduce_motion() {
         s
     } else {
-        s.opacity(0.0).scale(0.97)
+        s.opacity(0.0_f32).scale(0.97_f32)
     }
 }
 
@@ -199,8 +204,8 @@ pub(crate) fn ui_popup_ending_style(s: StyleRefinement) -> StyleRefinement {
     if reduce_motion() {
         s
     } else {
-        s.opacity(0.0)
-            .scale(0.97)
+        s.opacity(0.0_f32)
+            .scale(0.97_f32)
             .duration(MOTION_EXIT_MS)
             .ease_bezier(0.32, 0.0, 0.67, 1.0)
     }
@@ -213,10 +218,8 @@ pub(crate) struct SidebarLayoutRef(pub(crate) ElementRef);
 impl SidebarLayoutRef {
     pub(crate) fn animate(self) {
         if !reduce_motion() {
-            self.0.animate_layout(nsh_core::LayoutTransition::new(
-                nsh_core::LayoutCurve::bezier(0.22, 1.0, 0.36, 1.0),
-                MOTION_FAST_MS,
-            ));
+            self.0
+                .animate_layout(nsh_core::LayoutTransition::spring(apple_spring_layout()));
         }
     }
 }
@@ -241,8 +244,7 @@ pub(crate) fn ui_rotating_chevron(
         .justify_center()
         .rotate(move || if open() { deg(90.0) } else { deg(0.0) })
         .transition_transform()
-        .duration(move || motion_ms(MOTION_INSTANT_MS))
-        .ease_bezier(0.22, 1.0, 0.36, 1.0)
+        .ease_spring(apple_spring_snappy())
         .child(glyph_px(size, || Glyph::ChevronRight, fill))
 }
 
@@ -253,10 +255,12 @@ pub(crate) fn ui_tooltip_surface(content: impl IntoElement) -> View {
         .px_2p5()
         .py_1p5()
         .rounded(px(RADIUS_MD))
-        .bg(bg_card())
+        .bg(bg_material_popover())
+        .backdrop_blur(px(16.0))
+        .backdrop_saturate(1.6)
         .border_1()
-        .border_color(border_strong())
-        .shadow_md()
+        .border_color(border_material())
+        .shadow_lg()
         .child(content)
 }
 
@@ -264,13 +268,14 @@ pub(crate) fn ui_tooltip_surface(content: impl IntoElement) -> View {
 pub(crate) fn ui_section_header(title: impl IntoReactive<SharedString>) -> Text {
     text(title)
         .text_size(px(TEXT_MD))
+        .letter_spacing(px(TRACKING_HEADING))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(fg_primary())
 }
 
 /// Single 1px horizontal divider owned by the enclosing container.
 pub(crate) fn ui_divider() -> View {
-    view().w_full().h(px(1.0)).bg(border_strong())
+    view().w_full().h(px(1.0)).bg(border_subtle())
 }
 
 /// Semantic background and foreground colors for a [`BadgeTone`].

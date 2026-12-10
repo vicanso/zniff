@@ -60,6 +60,14 @@ fn style_variant_button(
     } else {
         base
     };
+    let base = if matches!(
+        variant,
+        ButtonVariant::Primary | ButtonVariant::Danger | ButtonVariant::Outline
+    ) {
+        base.shadow_2xs()
+    } else {
+        base
+    };
     base.bg(bg).hover(move |s| s.bg(hover_bg)).active(move |s| {
         s.bg(active_bg)
             .duration(move || motion_ms(MOTION_PRESS_MS))
@@ -202,8 +210,13 @@ pub(crate) fn ui_radio_pill(
                 }
             })
         })
-        .active(|style| style.bg(bg_control_active()))
-        .transition_colors()
+        .active(|style| {
+            style
+                .bg(bg_control_active())
+                .duration(move || motion_ms(MOTION_PRESS_MS))
+                .scale(move || active_press_scale(PRESS_SCALE))
+        })
+        .transition()
         .duration(move || motion_ms(MOTION_INSTANT_MS))
         .ease_out()
         .focus_visible(apply_focus_ring)
@@ -279,8 +292,12 @@ pub(crate) fn ui_chip_button(
         .border_color(move || toggle_palette(active(), border_control(), bg_control()).0)
         .bg(move || toggle_palette(active(), border_control(), bg_control()).1)
         .hover(move |s| s.bg(move || toggle_palette(active(), border_control(), bg_control()).2))
-        .active(|s| s.bg(bg_control_active()))
-        .transition_colors()
+        .active(|s| {
+            s.bg(bg_control_active())
+                .duration(move || motion_ms(MOTION_PRESS_MS))
+                .scale(move || active_press_scale(PRESS_SCALE))
+        })
+        .transition()
         .duration(move || motion_ms(MOTION_INSTANT_MS))
         .ease_out()
         .focus_visible(apply_focus_ring)
@@ -312,8 +329,12 @@ pub(crate) fn ui_row_button(
         .border_color(move || toggle_palette(selected(), rest_b, rest_bg).0)
         .bg(move || toggle_palette(selected(), rest_b, rest_bg).1)
         .hover(move |s| s.bg(move || toggle_palette(selected(), rest_b, rest_bg).2))
-        .active(|s| s.bg(bg_control_active()))
-        .transition_colors()
+        .active(|s| {
+            s.bg(bg_control_active())
+                .duration(move || motion_ms(MOTION_PRESS_MS))
+                .scale(move || active_press_scale(PRESS_SCALE))
+        })
+        .transition()
         .duration(move || motion_ms(MOTION_INSTANT_MS))
         .ease_out()
         .focus_visible(apply_focus_ring)

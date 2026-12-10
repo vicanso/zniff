@@ -606,6 +606,7 @@ pub(crate) fn detail_button(
 pub(crate) fn section_title(label: impl IntoReactive<SharedString>) -> Text {
     text(label)
         .text_size(px(TEXT_SM))
+        .letter_spacing(px(TRACKING_HEADING))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(fg_secondary())
 }
