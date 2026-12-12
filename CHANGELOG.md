@@ -1,3 +1,17 @@
+## [0.7.2] - 2026-12-12
+
+### 🚀 Features
+
+- *(ui)* Adopt Apple design materials, three-zone chrome, gestures, and tooltip stability
+
+### 🐛 Bug Fixes
+
+- *(ui)* Center macOS CJK button labels, balance toolbar padding, and add desktop UI e2e tests
+- *(proxy)* Support TLS 1.2 ECDHE AES-CBC fallback for legacy upstreams (#33)
+
+### 🎨 Styling
+
+- *(ui)* Redesign theme, materials, springs, and typography with Apple design principles
 ## [0.7.1] - 2026-12-09
 
 ### 🚀 Features
