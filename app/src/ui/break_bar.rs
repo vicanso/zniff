@@ -44,8 +44,8 @@ fn broken_config_dismiss_btn(config_broken_dismissed: Signal<bool>) -> impl Into
         ))
         .child(
             ui_icon_button(ButtonVariant::Ghost, ControlSize::Sm)
-                .w(px(CONTROL_H))
-                .h(px(CONTROL_H))
+                .w(move || scaled_px(CONTROL_H))
+                .h(move || scaled_px(CONTROL_H))
                 .accessibility_label(tr_opt("隐藏横幅", "Dismiss banner"))
                 .on_press(move |_: &()| config_broken_dismissed.set(true))
                 .child(glyph_px(12.0, || Glyph::Close, || color(status_warn_fg()))),
@@ -95,7 +95,7 @@ pub(crate) fn config_broken_bar(
                 }))
                 .child(
                     ui_button(ButtonVariant::Primary, ControlSize::Sm)
-                        .h(px(CONTROL_H))
+                        .h(move || scaled_px(CONTROL_H))
                         .px_2p5()
                         .on_press(move |_: &()| {
                             reset_broken_config_action(
@@ -372,7 +372,7 @@ fn break_drop_button(
         ))
         .child(
             ui_button(ButtonVariant::Danger, ControlSize::Sm)
-                .h(px(CONTROL_H))
+                .h(move || scaled_px(CONTROL_H))
                 .px_2p5()
                 .on_press(move |_: &()| {
                     let paused_now = drop_c.hub.paused().or_else(|| paused.get());
@@ -421,7 +421,7 @@ fn break_actions_row(
                 ))
                 .child(
                     ui_button(ButtonVariant::Primary, ControlSize::Sm)
-                        .h(px(CONTROL_H))
+                        .h(move || scaled_px(CONTROL_H))
                         .px_2p5()
                         .on_press(move |_: &()| {
                             continue_break(&release_c, compose, selected, paused)

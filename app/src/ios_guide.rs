@@ -12,14 +12,17 @@ pub const IOS_CHECKLIST_STYLE: &str = r#"  .checklist { list-style: none; margin
   .checklist li { display: flex; align-items: flex-start; gap: 0.55rem; padding: 0.5rem 0; border-bottom: 1px solid var(--card-border); font-size: 0.92rem; }
   .checklist li:last-child { border-bottom: none; }
   .step-icon { width: 1.25rem; height: 1.25rem; border-radius: 999px; border: 1.5px solid var(--copy-border); color: var(--muted); display: inline-flex; align-items: center; justify-content: center; font-size: 0.78rem; font-weight: 700; flex-shrink: 0; margin-top: 0.1rem; transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease; }
-  .checklist li.done .step-icon { background: #16a34a; border-color: #16a34a; color: #fff; }
+  .checklist li.done .step-icon { background: var(--ok-fg); border-color: var(--ok-fg); color: #fff; }
   .checklist li.done .step-title { color: var(--ok-fg); }
   .probe-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; margin-top: 0.65rem; flex-wrap: wrap; }
   .probe-status { font-size: 0.85rem; color: var(--muted); flex: 1; min-width: 12rem; }
   .probe-status.ok { color: var(--ok-fg); }
   .probe-status.fail { color: var(--err-fg); }
-  .probe-btn { min-height: 40px; border: 1px solid var(--btn-bg); background: var(--btn-bg); color: #fff; border-radius: 8px; padding: 0.5rem 0.95rem; font-size: 0.85rem; font-weight: 600; cursor: pointer; touch-action: manipulation; transition: transform 100ms cubic-bezier(0.22, 1, 0.36, 1), opacity 100ms ease; }
-  .probe-btn:active { transform: scale(0.97); opacity: 0.88; }"#;
+  .probe-btn { min-height: 40px; border: 1px solid var(--btn-bg); background: var(--btn-bg); color: #fff; border-radius: 9px; padding: 0.5rem 0.95rem; font-size: 0.85rem; font-weight: 600; cursor: pointer; touch-action: manipulation; transition: transform 100ms cubic-bezier(0.22, 1, 0.36, 1), opacity 100ms ease; }
+  .probe-btn:active { transform: scale(0.97); opacity: 0.88; }
+  @media (prefers-color-scheme: dark) {
+    .checklist li.done .step-icon { color: #141416; }
+  }"#;
 
 /// Renders the bilingual iOS verification checklist card embedded into `/zniff`.
 pub fn install_page_ios_checklist(zh: bool) -> String {

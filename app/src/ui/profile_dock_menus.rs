@@ -97,7 +97,7 @@ fn menu_count_badge(count: impl Fn() -> usize + 'static) -> impl IntoElement {
 fn dock_menu_row(active: impl Fn() -> bool + Copy + 'static) -> nsh_base::MenuItemElement {
     ui_menu_item_base()
         .w_full()
-        .h(px(30.0))
+        .h(move || scaled_px(30.0))
         .px_2()
         .overflow_hidden()
         .border_1()
@@ -130,7 +130,7 @@ fn dock_trigger_pill(
     count: impl Fn() -> usize + Copy + 'static,
 ) -> View {
     ui_control_trigger(active)
-        .h(px(CONTROL_H))
+        .h(move || scaled_px(CONTROL_H))
         .disabled(empty)
         .disabled_style(|s| s.opacity(0.6))
         .hover(move |s| {
@@ -282,7 +282,7 @@ fn deselect_profile_section(
         .child(
             ui_menu_item_base()
                 .w_full()
-                .h(px(CONTROL_H))
+                .h(move || scaled_px(CONTROL_H))
                 .px_2()
                 .on_select(move || {
                     confirm_delete.set(None);
@@ -363,8 +363,8 @@ fn saved_profile_delete_btn(
             )))
             .child(
                 ui_icon_button(ButtonVariant::Ghost, ControlSize::Xs)
-                    .w(px(26.0))
-                    .h(px(26.0))
+                    .w(move || scaled_px(26.0))
+                    .h(move || scaled_px(26.0))
                     .rounded(px(RADIUS_MD))
                     .accessibility_label(tr_opt("删除预设", "Delete preset"))
                     .on_press(move || {

@@ -738,7 +738,7 @@ pub(crate) fn filter_assist_input(
                 },
             )
             .element_ref(&focus_ref)
-            .h(px(height))
+            .h(move || scaled_px(height))
             .pr(move || {
                 px(if value.get().is_empty() {
                     10.0

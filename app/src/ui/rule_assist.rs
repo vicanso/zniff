@@ -625,7 +625,7 @@ fn rule_chip_label(
             ui_button(ButtonVariant::Ghost, ControlSize::Xs)
                 .w_full()
                 .min_w(px(0.0))
-                .h(px(18.0))
+                .h(move || scaled_px(18.0))
                 .px_0p5()
                 .justify_start()
                 .on_press(move |_: &()| {
@@ -679,7 +679,7 @@ fn rule_chip_hit_badge(
                 .child(
                     ui_button(ButtonVariant::Ghost, ControlSize::Xs)
                         .px_1()
-                        .h(px(15.0))
+                        .h(move || scaled_px(15.0))
                         .disabled(move || hit_count() == 0)
                         .on_press(move |_: &()| {
                             if hit_count() == 0 {

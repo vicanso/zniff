@@ -192,7 +192,7 @@ fn append_template_and_notify(target: RuleEditTarget, controls: &Controls, rule_
 
 fn rule_templates_menu_trigger(open: Signal<bool>) -> impl IntoElement {
     ui_toolbar_trigger(move || open.get())
-        .h(px(ControlSize::Xs.height()))
+        .h(move || scaled_chrome_px(ControlSize::Xs.height()))
         .px_1p5()
         .gap_1()
         .rounded(px(RADIUS_SM))
@@ -379,7 +379,7 @@ fn form_kind_menu_row(
     on_select: impl Fn() + 'static,
 ) -> impl IntoElement {
     ui_menu_item_base()
-        .h(px(26.0))
+        .h(move || scaled_px(26.0))
         .px_2()
         .justify_between()
         .on_select(on_select)

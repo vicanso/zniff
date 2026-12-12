@@ -515,22 +515,20 @@ fn render_leaf_row(row: View, meta: JsonNodeMeta, kind: JsonNodeKind) -> View {
     if !show_tip {
         return leaf;
     }
-    leaf.tooltip(
-        tooltip().child(ui_tooltip_surface(
-            ui_col()
-                .max_w(px(420.0))
-                .gap_1()
-                .child(
-                    mono(tip_preview)
-                        .text_size(px(TEXT_XS))
-                        .text_color(fg_primary()),
-                )
-                .child(ui_muted_xs(tr(
-                    "双击或按 Enter 复制完整值",
-                    "Double-click or press Enter to copy full value",
-                ))),
-        )),
-    )
+    leaf.tooltip(ui_tooltip_box(
+        ui_col()
+            .max_w(px(420.0))
+            .gap_1()
+            .child(
+                mono(tip_preview)
+                    .text_size(px(TEXT_XS))
+                    .text_color(fg_primary()),
+            )
+            .child(ui_muted_xs(tr(
+                "双击或按 Enter 复制完整值",
+                "Double-click or press Enter to copy full value",
+            ))),
+    ))
 }
 
 fn render_node_row(

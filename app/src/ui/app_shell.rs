@@ -46,6 +46,10 @@ fn base_main_window_attrs() -> nsh_core::desktop::WindowAttributes {
     title_bar.height = Some(px(TOOLBAR_H));
     let mut attrs = nsh_core::desktop::WindowAttributes::default();
     attrs.title_bar = Some(title_bar);
+    #[cfg(target_os = "macos")]
+    {
+        attrs.transparent = Some(!saved_config().reduce_transparency);
+    }
     attrs.min_size = Some(Some(Size {
         width: px(960.0),
         height: px(640.0),
@@ -110,6 +114,10 @@ fn mount_main_window(rt: AppRuntime, initial_cfg: config::Config) -> impl IntoEl
         .attributes(move || {
             let mut attrs = nsh_core::desktop::WindowAttributes::default();
             attrs.close_on_press = Some(!(show_tray.get() && minimize_to_tray.get()));
+            #[cfg(target_os = "macos")]
+            {
+                attrs.transparent = Some(!reduce_transparency());
+            }
             attrs
         })
         .open(rt.main_open)
@@ -690,6 +698,15 @@ fn provide_workspace_contexts(rt: &AppRuntime, ws: Ws, install_ca_cb: Rc<dyn Fn(
     });
     provide_context(ws.seq_builder);
     provide_context(DiagramResumeRows(ws.rows));
+    provide_context(FlowListSummaryProps {
+        rows: ws.rows,
+        flow_total: ws.flow_total,
+        filter: ws.effective_filter,
+        selected: rt.selected,
+        shown_phase: ws.shown.phase,
+        compose: ws.compose,
+        seq_builder: ws.seq_builder,
+    });
 }
 
 fn build_flow_list_module(
@@ -1025,61 +1042,6 @@ fn attach_workspace_modals(root: View, rt: &AppRuntime, ws: Ws) -> View {
         ))
 }
 
-pub(crate) fn tick_toasts(controls: &Controls, ws: Ws, toast_ids: &mut [Option<u64>; 2]) {
-    let pending = std::mem::take(
-        &mut *controls
-            .toast_queue
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()),
-    );
-    let vis = |m: &mut ToastManager<u64, StatusMsg>| -> Vec<_> {
-        m.visible(3)
-            .map(|(id, data, st)| (*id, data.clone(), st))
-            .collect()
-    };
-    if !pending.is_empty() {
-        if ws.toast_shown.with_untracked(Vec::is_empty)
-            && let Some((last_id, _)) = pending.last()
-        {
-            ws.toast_overlay_gen.set(*last_id);
-        }
-        let now = nsh_core::time::now();
-        let next = ws.toast_manager.with(|m| {
-            for (tid, msg) in pending {
-                let (slot, ms) = match &msg {
-                    StatusMsg::ClearedFlows { .. } => (Some(0usize), 5000),
-                    StatusMsg::UiZoomChanged(_) => (Some(1usize), 1600),
-                    StatusMsg::UpdateUpToDate(_)
-                    | StatusMsg::UpdateAvailable(_)
-                    | StatusMsg::UpdateCheckFailed(_) => (None, 4000),
-                    _ => (None, 2800),
-                };
-                if let Some(i) = slot
-                    && let Some(id) = toast_ids[i].replace(tid)
-                {
-                    m.dismiss(&id, now);
-                }
-                m.push(
-                    tid,
-                    msg,
-                    ToastOptions::timeout(Some(Duration::from_millis(ms))),
-                    now,
-                );
-            }
-            vis(m)
-        });
-        ws.toast_shown.set(next);
-    }
-    let now = nsh_core::time::now();
-    if let Some(next) = ws.toast_manager.with(|m| {
-        m.advance(now, ws.toast_state.is_expanded())
-            .changed
-            .then(|| vis(m))
-    }) {
-        ws.toast_shown.set(next);
-    }
-}
-
 fn build_toolbar_view(rt: &AppRuntime, ws: Ws) -> impl IntoElement {
     let c = &rt.controls;
     let [c_ca, c_rm, c_px, c_cu, c_ex, c_env, c_st] = std::array::from_fn(|_| c.clone());
@@ -1145,7 +1107,13 @@ fn app_workspace(rt: AppRuntime) -> impl IntoElement {
     let (langs, selected, paused) = (rt.langs, rt.selected, ws.paused);
     let root = view()
         .flex_1()
-        .bg(bg_canvas())
+        .bg(move || {
+            if cfg!(target_os = "macos") && !reduce_transparency() {
+                AdaptiveColor::TRANSPARENT
+            } else {
+                bg_canvas()
+            }
+        })
         .text_color(fg_primary())
         .on_file_drop(move |ev: &FileDropEvent| {
             import_dropped(&c_drop, ev, ui_lang(langs), ws.profiles)

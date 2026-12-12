@@ -36,7 +36,7 @@ pub(crate) fn ui_text_input(
         .placeholder(placeholder)
         .placeholder_color(move || color(fg_muted()))
         .w_full()
-        .h(px(ControlSize::Sm.height()))
+        .h(move || scaled_px(ControlSize::Sm.height()))
         .px_2p5()
         .rounded(px(RADIUS_MD))
         .bg(bg_code())
@@ -46,7 +46,7 @@ pub(crate) fn ui_text_input(
         .transition_colors()
         .duration(move || motion_ms(MOTION_INSTANT_MS))
         .ease_out()
-        .text_size(px(TEXT_SM))
+        .text_size(move || scaled_px(TEXT_SM))
         .text_color(fg_primary())
         .on_change(on_change)
 }
@@ -61,7 +61,7 @@ pub(crate) fn ui_text_input_sized(
     on_change: impl Fn(&str) + 'static,
 ) -> Input {
     let field = ui_text_input(value, a11y_label, placeholder, on_change)
-        .h(px(height))
+        .h(move || scaled_px(height))
         .multiline(multiline);
     if multiline { field.py_2() } else { field }
 }
@@ -207,7 +207,7 @@ pub(crate) fn ui_tone_badge(
         .child(
             text(label)
                 .number_of_lines(1)
-                .text_size(px(TEXT_XS))
+                .text_size(move || scaled_px(TEXT_XS))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || badge_tone_colors(tone()).1),
         )
@@ -216,7 +216,7 @@ pub(crate) fn ui_tone_badge(
 /// Compact muted group heading (`TEXT_XS`, `SEMIBOLD`).
 pub(crate) fn ui_group_label(title: impl IntoReactive<SharedString>) -> Text {
     text(title)
-        .text_size(px(TEXT_XS))
+        .text_size(move || scaled_px(TEXT_XS))
         .letter_spacing(px(TRACKING_CAPTION))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(fg_muted())
@@ -237,7 +237,7 @@ pub(crate) fn ui_kv_row(
             text(label)
                 .flex_1()
                 .min_w(px(0.0))
-                .text_size(px(TEXT_SM))
+                .text_size(move || scaled_px(TEXT_SM))
                 .text_color(fg_secondary()),
         )
         .child(trailing)
@@ -293,8 +293,8 @@ pub(crate) fn ui_reactive_banner(
 /// Standard 11px body text colored for a [`BadgeTone`] banner.
 pub(crate) fn ui_banner_text(tone: BadgeTone, label: impl IntoReactive<SharedString>) -> Text {
     text(label)
-        .text_size(px(TEXT_XS))
-        .line_height(Points(16.0))
+        .text_size(move || scaled_px(TEXT_XS))
+        .line_height(move || scaled_px(16.0))
         .text_color(banner_colors(tone).2)
 }
 

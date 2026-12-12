@@ -217,7 +217,7 @@ pub(crate) fn about_link_chip(
         .hover(|s| s.bg(bg_control_hover()))
         .active(|s| s.bg(bg_control_active()))
         .transition_colors()
-        .duration(MOTION_INSTANT_MS)
+        .duration(move || motion_ms(MOTION_INSTANT_MS))
         .ease_out()
         .focus_visible(apply_focus_ring)
         .child(glyph_px(12.0, move || glyph, || color(fg_muted())))
@@ -422,7 +422,7 @@ fn about_update_banner(
                 .border_color(move || visuals().1)
                 .bg(move || visuals().0)
                 .transition_colors()
-                .duration(MOTION_INSTANT_MS)
+                .duration(move || motion_ms(MOTION_INSTANT_MS))
                 .ease_out()
                 .gap_2()
                 .child(glyph_px(
@@ -448,7 +448,7 @@ fn about_update_banner(
                     move || {
                         let controls_go = controls_up.clone();
                         ui_button(ButtonVariant::Primary, ControlSize::Xs)
-                            .h(px(24.0))
+                            .h(move || scaled_px(24.0))
                             .px_2p5()
                             .accessibility_label(tr_opt("升级", "Upgrade"))
                             .on_press(move || {
@@ -501,7 +501,7 @@ fn about_system_card(lang: Lang, gpu_label: Signal<String>, controls_copy: Arc<C
         .child(ui_group_label(tr("系统与运行环境", "System & Runtime")))
         .child(
             ui_button(ButtonVariant::Outline, ControlSize::Xs)
-                .h(px(24.0))
+                .h(move || scaled_px(24.0))
                 .accessibility_label(tr_opt("复制环境信息", "Copy System Info"))
                 .on_press(move || {
                     set_clipboard(format_system_info_text(ui_lang(langs)));

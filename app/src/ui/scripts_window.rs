@@ -73,6 +73,7 @@ fn bind_open_refresh(open: Signal<bool>, state: ScriptsUiState, controls: Arc<Co
 
 #[cfg(not(target_arch = "wasm32"))]
 fn scripts_window_body(props: ScriptsWindowProps) -> impl IntoElement {
+    provide_context(DesktopChildChrome);
     let esc_state = props.state;
     let esc_profiles = props.profiles;
     on_key_with(
@@ -87,7 +88,13 @@ fn scripts_window_body(props: ScriptsWindowProps) -> impl IntoElement {
     view()
         .w_full()
         .h_full()
-        .bg(bg_card())
+        .bg(move || {
+            if cfg!(target_os = "macos") && !reduce_transparency() {
+                AdaptiveColor::TRANSPARENT
+            } else {
+                bg_card()
+            }
+        })
         .child(scripts_split_layout(props))
 }
 
@@ -104,6 +111,7 @@ pub(crate) fn scripts_window(props: ScriptsWindowProps) -> impl IntoElement {
         .parent("main")
         .default_size(Size::new(px(1040.0), px(700.0)))
         .restore_bounds(true)
+        .attributes(move || macos_child_window_attrs(40.0))
         .title(tr("脚本 — zniff", "Scripts — zniff"))
         .open(move || open.get())
         .on_open_change(move |ev| {

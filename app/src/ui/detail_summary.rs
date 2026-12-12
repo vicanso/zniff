@@ -134,36 +134,39 @@ fn detail_empty_state(
         .py_8()
         .child(glyph_px(28.0, || Glyph::List, || color(fg_muted())))
         .child(
-            text(move || {
-                msg(
-                    "这条记录已经不在了",
-                    "That flow is gone",
-                    "还没有选择",
-                    "Nothing selected",
-                )
-            })
-            .text_center()
-            .text_size(px(TEXT_MD))
-            .font_weight(FontWeight::SEMIBOLD)
+            apply_type_role(
+                text(move || {
+                    msg(
+                        "这条记录已经不在了",
+                        "That flow is gone",
+                        "还没有选择",
+                        "Nothing selected",
+                    )
+                })
+                .text_center(),
+                TypeRole::Heading,
+            )
             .text_color(fg_secondary()),
         )
         .child(
-            text(move || {
-                msg(
-                    "它因为内存上限被丢掉了。",
-                    "It was dropped because the session hit its memory cap.",
-                    "从左边选一条流量，查看请求头、响应头和 body。",
-                    "Pick a flow on the left to see headers and the body.",
-                )
-            })
-            .text_center()
-            .text_size(px(TEXT_SM))
+            apply_type_role(
+                text(move || {
+                    msg(
+                        "它因为内存上限被丢掉了。",
+                        "It was dropped because the session hit its memory cap.",
+                        "从左边选一条流量，查看请求头、响应头和 body。",
+                        "Pick a flow on the left to see headers and the body.",
+                    )
+                })
+                .text_center(),
+                TypeRole::Body,
+            )
             .text_color(fg_muted()),
         )
         .child(
             ui_button(ButtonVariant::Outline, ControlSize::Sm)
                 .mt_1p5()
-                .h(px(CONTROL_H))
+                .h(move || scaled_px(CONTROL_H))
                 .px_3()
                 .bg(bg_control())
                 .on_press(move || begin_new_request(compose, selected))
@@ -311,6 +314,26 @@ pub(crate) fn detail_pane(
     onboarding: OnboardingProps,
 ) -> impl IntoElement {
     let _ = layout_mode;
+    let sticky_h = signal(0.0_f32);
+    provide_context(DetailStickyHeight(sticky_h));
+    let prof = onboarding.profiles;
+    let sticky_props = DetailStickyProps {
+        shown,
+        controls: controls.clone(),
+        selected,
+        paused,
+        compose,
+        filter: effective_filter,
+        baseline,
+        profiles: prof,
+        sticky_h,
+    };
+    let is_sticky_visible = move || {
+        shown.phase.get() == Phase::Ready
+            && !compose.composing.get()
+            && !seq_builder.open.get()
+            && !seq_builder.redact_open.get()
+    };
     let ctx = Rc::new(DetailPaneCtx {
         shown,
         controls,
@@ -327,45 +350,74 @@ pub(crate) fn detail_pane(
         onboarding,
     });
     let (c1, c2, c3, c4) = (ctx.clone(), ctx.clone(), ctx.clone(), ctx.clone());
-    scroll()
-        .element_ref(&detail_scroll)
+    view()
+        .relative()
         .flex_1()
         .min_w(px(0.0))
         .bg(bg_canvas())
-        .on_layout(move |b: &Bounds<Points>| on_detail_pane_layout(&pane_px, shown.pane_width, b))
+        .overflow_hidden()
         .child(
-            when(
-                move || shown.phase.get() == Phase::Ready,
-                move || detail_ready_branch(ctx.clone()),
-            )
-            .otherwise(move || {
-                let (c2, c3, c4) = (c2.clone(), c3.clone(), c4.clone());
-                when(move || compose.composing.get(), {
-                    let c = c1.clone();
-                    move || pad_detail(uncull_nested_scroll(view())).child(c.compose_view())
+            scroll()
+                .element_ref(&detail_scroll)
+                .size_full()
+                .on_layout(move |b: &Bounds<Points>| {
+                    on_detail_pane_layout(&pane_px, shown.pane_width, b)
                 })
-                .otherwise(move || {
-                    let (c3, c4) = (c3.clone(), c4.clone());
-                    when(move || seq_builder.open.get(), {
-                        let c = c2.clone();
-                        move || pad_detail(uncull_nested_scroll(view())).child(c.seq_view())
-                    })
+                .child(
+                    when(
+                        move || shown.phase.get() == Phase::Ready,
+                        move || detail_ready_branch(ctx.clone()),
+                    )
                     .otherwise(move || {
-                        let c4 = c4.clone();
-                        when(move || seq_builder.redact_open.get(), {
-                            let c = c3.clone();
-                            move || pad_detail(uncull_nested_scroll(view())).child(c.redact_view())
+                        let (c2, c3, c4) = (c2.clone(), c3.clone(), c4.clone());
+                        when(move || compose.composing.get(), {
+                            let c = c1.clone();
+                            move || pad_detail(uncull_nested_scroll(view())).child(c.compose_view())
                         })
                         .otherwise(move || {
-                            pad_detail(uncull_nested_scroll(view()))
-                                .flex_grow(1.0)
-                                .flex_shrink_0()
-                                .child(detail_idle_contents(c4.clone()))
+                            let (c3, c4) = (c3.clone(), c4.clone());
+                            when(move || seq_builder.open.get(), {
+                                let c = c2.clone();
+                                move || pad_detail(uncull_nested_scroll(view())).child(c.seq_view())
+                            })
+                            .otherwise(move || {
+                                let c4 = c4.clone();
+                                when(move || seq_builder.redact_open.get(), {
+                                    let c = c3.clone();
+                                    move || {
+                                        pad_detail(uncull_nested_scroll(view()))
+                                            .child(c.redact_view())
+                                    }
+                                })
+                                .otherwise(move || {
+                                    pad_detail(uncull_nested_scroll(view()))
+                                        .flex_grow(1.0)
+                                        .flex_shrink_0()
+                                        .child(detail_idle_contents(c4.clone()))
+                                })
+                            })
                         })
-                    })
+                    }),
+                ),
+        )
+        .child(
+            ui_scroll_edge_fade(true, bg_canvas(), bg_canvas_fade_clear(), 16.0).top(move || {
+                px(if is_sticky_visible() {
+                    sticky_h.get()
+                } else {
+                    0.0
                 })
             }),
         )
+        .child(ui_scroll_edge_fade(
+            false,
+            bg_canvas(),
+            bg_canvas_fade_clear(),
+            16.0,
+        ))
+        .child(when(is_sticky_visible, move || {
+            detail_sticky_bar(sticky_props.clone())
+        }))
 }
 
 #[derive(Clone)]
@@ -497,8 +549,18 @@ pub(crate) fn ready_detail(
         inspect_ctx: inspect_ctx.clone(),
     };
     let side_b = side_a.clone();
+    let sticky_ctx = use_context::<DetailStickyHeight>();
     let (c_sum, c_cmp, c_mck) = (controls.clone(), controls.clone(), controls.clone());
     pad_detail(uncull_nested_scroll(view()))
+        .child(when(
+            move || sticky_ctx.is_some(),
+            move || {
+                view()
+                    .w_full()
+                    .h(move || px(sticky_ctx.map_or(0.0, |c| c.0.get())))
+                    .flex_shrink_0()
+            },
+        ))
         .child(summary(
             shown, c_sum, selected, paused, compose, filter, baseline, profiles,
         ))
@@ -632,7 +694,7 @@ fn summary_pill(bg: impl IntoReactive<AdaptiveColor>, content: impl IntoElement)
         .child(content)
 }
 
-fn summary_left_badges(
+pub(crate) fn summary_left_badges(
     shown: Shown,
     controls: Arc<Controls>,
     profiles: ProfileSignals,
@@ -687,7 +749,7 @@ fn summary_left_badges(
             move || !shown.comment.get().is_empty() && !shown.editing_comment.get(),
             move || {
                 ui_button(ButtonVariant::Outline, ControlSize::Xs)
-                    .h(px(20.0))
+                    .h(move || scaled_px(20.0))
                     .max_w(px(180.0))
                     .overflow_hidden()
                     .px_2()
@@ -710,7 +772,7 @@ fn summary_left_badges(
         ))
 }
 
-fn diagram_resume_btn(
+pub(crate) fn diagram_resume_btn(
     shown: Shown,
     controls: Arc<Controls>,
     selected: Signal<Option<u64>>,
@@ -836,6 +898,7 @@ pub(crate) fn summary(
     profiles: ProfileSignals,
 ) -> impl IntoElement {
     let is_compact = move || profiles.layout_mode.get() == config::LayoutMode::TopBottom;
+    let has_sticky = use_context::<DetailStickyHeight>().is_some();
     let langs = ui_langs();
     let (badge_c, diag_c, pri_c, mock_c, act_c, url_c, rpt_c, cmt_c, err_c) = (
         controls.clone(),
@@ -854,22 +917,38 @@ pub(crate) fn summary(
         .gap(move || px(if is_compact() { 7.0 } else { 10.0 }))
         .rounded(px(RADIUS_LG))
         .border_1()
-        .border_color(border_strong())
+        .border_color(border_subtle())
         .bg(bg_card())
-        .child(
-            ui_row()
-                .w_full()
-                .flex_wrap()
-                .gap_2()
-                .child(summary_left_badges(shown, badge_c, profiles))
-                .child(view().flex_1())
-                .child(diagram_resume_btn(shown, diag_c, selected, compose))
-                .child(summary_primary_actions(shown, pri_c, selected))
-                .child(inline_mock_trigger_button(shown, mock_c, selected, compose))
-                .child(detail_actions(
-                    shown, act_c, selected, paused, compose, filter, profiles, baseline,
-                )),
-        )
+        .shadow_xs()
+        .child(when(
+            move || !has_sticky,
+            move || {
+                ui_row()
+                    .w_full()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(summary_left_badges(shown, badge_c.clone(), profiles))
+                    .child(view().flex_1())
+                    .child(diagram_resume_btn(shown, diag_c.clone(), selected, compose))
+                    .child(summary_primary_actions(shown, pri_c.clone(), selected))
+                    .child(inline_mock_trigger_button(
+                        shown,
+                        mock_c.clone(),
+                        selected,
+                        compose,
+                    ))
+                    .child(detail_actions(
+                        shown,
+                        act_c.clone(),
+                        selected,
+                        paused,
+                        compose,
+                        filter,
+                        profiles,
+                        baseline,
+                    ))
+            },
+        ))
         .child(when(
             move || !shown.relay.get().is_empty(),
             move || {
@@ -924,13 +1003,11 @@ fn summary_url_box(
         view()
             .flex_1()
             .min_w(px(0.0))
-            .tooltip(
-                tooltip().child(ui_tooltip_surface(
-                    mono(move || shown.url.get())
-                        .text_size(px(TEXT_XS))
-                        .text_color(fg_primary()),
-                )),
-            )
+            .tooltip(ui_tooltip_box(
+                mono(move || shown.url.get())
+                    .text_size(px(TEXT_XS))
+                    .text_color(fg_primary()),
+            ))
             .child(url_text)
     } else {
         view().flex_1().min_w(px(0.0)).child(url_text)

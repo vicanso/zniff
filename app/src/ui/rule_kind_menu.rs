@@ -100,7 +100,7 @@ fn quick_kind_trigger(
         .hover(|s| s.bg(accent_blue_soft_hover()))
         .active(|s| s.bg(bg_control_active()))
         .transition_colors()
-        .duration(MOTION_INSTANT_MS)
+        .duration(move || motion_ms(MOTION_INSTANT_MS))
         .ease_out()
         .focus_visible(apply_focus_ring)
         .tooltip(label_tip_unless(open, "选择规则类型", "Select rule type"))
@@ -161,9 +161,12 @@ pub(crate) fn quick_kind_dropdown(draft: QuickRuleDraftSignals) -> impl IntoElem
         .offset(px(4.0))
         .margin(px(8.0))
         .accessibility_label(tr_opt("选择规则类型", "Select rule type"))
-        .popup_style(|s| ui_popup_style(s).w(px(276.0)))
-        .popup_starting_style(ui_popup_starting_style)
-        .popup_ending_style(ui_popup_ending_style)
+        .popup_style(|s| {
+            let nested = use_context::<InsideModalSurface>().is_some();
+            ui_popup_style_for(s, Placement::Bottom, Align::Start, nested).w(px(276.0))
+        })
+        .popup_starting_style(|s| ui_popup_starting_style_for(s, Placement::Bottom, Align::Start))
+        .popup_ending_style(|s| ui_popup_ending_style_for(s, Placement::Bottom, Align::Start))
         .list_style(|s| s.max_h(px(320.0)).p_1p5())
         .item_class("focus:bg-accent hover:bg-accent")
         .item_style(|s| {
@@ -217,7 +220,7 @@ pub(crate) fn quick_var_menu(target: Signal<String>) -> impl IntoElement {
     ];
     let open = signal(false);
     let trigger = ui_toolbar_trigger(move || open.get())
-        .h(px(CONTROL_H))
+        .h(move || scaled_chrome_px(CONTROL_H))
         .px_1p5()
         .gap_1()
         .tooltip(label_tip_unless(
@@ -237,7 +240,7 @@ pub(crate) fn quick_var_menu(target: Signal<String>) -> impl IntoElement {
         .gap_0p5()
         .children(VARS.iter().map(|&(label, snippet, desc_zh, desc_en)| {
             ui_menu_item_base()
-                .h(px(26.0))
+                .h(move || scaled_px(26.0))
                 .px_2()
                 .justify_between()
                 .on_select(move || {

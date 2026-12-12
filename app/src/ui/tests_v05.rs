@@ -30,12 +30,14 @@ pub(super) struct HeadlessTree {
     placeholders: HashMap<NodeId, String>,
     pressed: HashMap<NodeId, Option<nsh_core::Checked>>,
     roles: HashMap<NodeId, AccessibilityRole>,
-    labels: HashMap<NodeId, Option<String>>,
-    elements_hidden: HashMap<NodeId, bool>,
+    pub(super) labels: HashMap<NodeId, Option<String>>,
+    pub(super) elements_hidden: HashMap<NodeId, bool>,
     focusable: HashMap<NodeId, Option<bool>>,
     selectable_views: HashMap<NodeId, bool>,
     blur_commands: Vec<NodeId>,
     keymap: Option<Arc<nsh_core::keymap::Keymap>>,
+    pub(super) window_drag: HashMap<NodeId, Option<bool>>,
+    pub(super) events: HashMap<NodeId, nsh_core::EventMask>,
 }
 
 impl HeadlessTree {
@@ -95,6 +97,8 @@ impl HeadlessTree {
                             self.elements_hidden.remove(id);
                             self.focusable.remove(id);
                             self.selectable_views.remove(id);
+                            self.window_drag.remove(id);
+                            self.events.remove(id);
                         }
                         MountItem::Frame { id, frame } => {
                             self.frames.insert(*id, *frame);
@@ -116,6 +120,10 @@ impl HeadlessTree {
                             self.elements_hidden.insert(*id, props.accessibility.hidden);
                             self.focusable.insert(*id, props.focusable);
                             self.selectable_views.insert(*id, props.selectable_view);
+                            self.window_drag.insert(*id, props.window_drag);
+                        }
+                        MountItem::Events { id, events } => {
+                            self.events.insert(*id, *events);
                         }
                         MountItem::Command {
                             id,
@@ -232,11 +240,11 @@ impl HeadlessTree {
         self.pump(core);
     }
 
-    fn has_text(&self, needle: &str) -> bool {
+    pub(super) fn has_text(&self, needle: &str) -> bool {
         self.all_live_texts().iter().any(|t| t == needle)
     }
 
-    fn has_text_containing(&self, needle: &str) -> bool {
+    pub(super) fn has_text_containing(&self, needle: &str) -> bool {
         self.all_live_texts().iter().any(|t| t.contains(needle))
     }
 
@@ -275,11 +283,11 @@ impl HeadlessTree {
         true
     }
 
-    fn press_text(&mut self, core: &mut Core<ApproxTextEngine>, exact: &str) -> bool {
+    pub(super) fn press_text(&mut self, core: &mut Core<ApproxTextEngine>, exact: &str) -> bool {
         self.press_matching(core, |s| s == exact)
     }
 
-    fn press_label(&mut self, core: &mut Core<ApproxTextEngine>, exact: &str) -> bool {
+    pub(super) fn press_label(&mut self, core: &mut Core<ApproxTextEngine>, exact: &str) -> bool {
         let Some(target) = self
             .live_node_ids()
             .into_iter()
@@ -296,7 +304,7 @@ impl HeadlessTree {
         true
     }
 
-    fn live_node_ids(&self) -> Vec<NodeId> {
+    pub(super) fn live_node_ids(&self) -> Vec<NodeId> {
         let mut out = Vec::new();
         let mut stack = vec![ROOT_ID];
         while let Some(id) = stack.pop() {
@@ -310,7 +318,11 @@ impl HeadlessTree {
         out
     }
 
-    fn press_escape(&mut self, core: &mut Core<ApproxTextEngine>, editing: bool) -> bool {
+    pub(super) fn press_escape(
+        &mut self,
+        core: &mut Core<ApproxTextEngine>,
+        editing: bool,
+    ) -> bool {
         let Some(km) = self.keymap.as_ref() else {
             return false;
         };
@@ -391,7 +403,7 @@ pub(super) fn mount<C: Component + 'static>(
     mount_env::<C>(size, None)
 }
 
-fn mount_reduced<C: Component + 'static>(
+pub(super) fn mount_reduced<C: Component + 'static>(
     size: Size<Points>,
 ) -> (Core<ApproxTextEngine>, HeadlessTree) {
     mount_env::<C>(
@@ -403,16 +415,18 @@ fn mount_reduced<C: Component + 'static>(
     )
 }
 
-fn mount_desktop<C: Component + 'static>(
+pub(super) fn mount_desktop<C: Component + 'static>(
     size: Size<Points>,
 ) -> (Core<ApproxTextEngine>, HeadlessTree) {
     mount_env::<C>(size, Some(desktop_env(size)))
 }
 
-fn provide_base_contexts(lang: Lang) -> (AppearancePrefs, Signal<FilterSuggestionsCatalog>) {
+pub(super) fn provide_base_contexts(
+    lang: Lang,
+) -> (AppearancePrefs, Signal<FilterSuggestionsCatalog>) {
     provide_context(signal(Some(lang)));
     provide_mono_font(false);
-    let appearance = provide_appearance_prefs(config::ThemeMode::System, 100);
+    let appearance = provide_appearance_prefs(config::ThemeMode::System, 100, false);
     let catalog = signal(FilterSuggestionsCatalog::default());
     provide_context(catalog);
     (appearance, catalog)
@@ -459,7 +473,7 @@ pub(super) fn make_controls_at(tag: &str, listen: &str, port: u16) -> Arc<Contro
     })
 }
 
-fn make_controls(tag: &str) -> Arc<Controls> {
+pub(super) fn make_controls(tag: &str) -> Arc<Controls> {
     make_controls_at(tag, "127.0.0.1:8877", 8877)
 }
 
@@ -560,7 +574,7 @@ pub(super) fn make_seq_builder() -> SeqBuilder {
     }
 }
 
-fn make_ca_signals(trusted: bool) -> CaSignals {
+pub(super) fn make_ca_signals(trusted: bool) -> CaSignals {
     CaSignals {
         status: signal(if trusted {
             ca::CaStatus::Trusted
@@ -572,7 +586,7 @@ fn make_ca_signals(trusted: bool) -> CaSignals {
     }
 }
 
-fn make_rule_draft() -> QuickRuleDraftSignals {
+pub(super) fn make_rule_draft() -> QuickRuleDraftSignals {
     QuickRuleDraftSignals {
         kind: signal(0_u8),
         host: signal(String::new()),
@@ -4481,8 +4495,8 @@ fn a11y_backdrop_hidden_inputs_labeled_and_native_layout_and_kind_controls() {
         );
 
         // 4. Layout switcher opens native Button menu items with labels.
-        let switcher_label = t(lang, "分栏", "Layout");
-        assert!(tree.press_text(&mut core, switcher_label));
+        let switcher_label = t(lang, "分栏布局", "Split layout");
+        assert!(tree.press_label(&mut core, switcher_label));
         let tb_label = t(lang, "上下分栏", "Top / Bottom split");
         let tb_btn = tree
             .live_node_ids()
@@ -6870,7 +6884,7 @@ export function inspect(ctx: InspectContext) {{
             .child(action_run_modal(modal_open, selected, profiles))
     }
 
-    let (mut core, mut tree) = mount::<PureInsertHarness>(Size::new(px(960.0), px(760.0)));
+    let (mut core, mut tree) = mount_reduced::<PureInsertHarness>(Size::new(px(960.0), px(760.0)));
     assert!(tree.press_text(&mut core, "LOAD_A"));
     let flow_a = controls.hub.with_session(|s| s.hydrated(id_a)).unwrap();
     for _ in 0..80 {

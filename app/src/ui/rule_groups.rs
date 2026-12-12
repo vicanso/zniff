@@ -249,11 +249,11 @@ fn inline_group_name_row(
     let field = ui_text_input(draft_name, a11y, placeholder, move |t| {
         draft_name.set(t.to_string())
     })
-    .h(px(ControlSize::Xs.height()))
+    .h(move || scaled_px(ControlSize::Xs.height()))
     .px_1p5()
     .rounded(px(RADIUS_SM))
     .border_color(accent_blue_border())
-    .text_size(px(TEXT_XS))
+    .text_size(move || scaled_px(TEXT_XS))
     .multiline(false)
     .auto_focus(true)
     .on_key_press(move |key: &str| {
@@ -551,8 +551,8 @@ fn group_rename_btn(
         .tooltip(label_tip("重命名此规则分组", "Rename rule group"))
         .child(
             ui_icon_button(ButtonVariant::Ghost, ControlSize::Xs)
-                .w(px(18.0))
-                .h(px(18.0))
+                .w(move || scaled_px(18.0))
+                .h(move || scaled_px(18.0))
                 .accessibility_label(tr_opt("重命名分组", "Rename group"))
                 .on_press(move || {
                     confirm_delete.set(None);
@@ -634,7 +634,7 @@ fn delete_group_confirm_btn(
         ))
         .child(
             ui_button(ButtonVariant::Danger, ControlSize::Xs)
-                .h(px(20.0))
+                .h(move || scaled_px(20.0))
                 .px_1()
                 .accessibility_label(tr_opt(
                     "再次点击确认删除分组",
@@ -689,8 +689,8 @@ fn group_delete_button(
             ))
             .child(
                 ui_icon_button(ButtonVariant::Ghost, ControlSize::Xs)
-                    .w(px(20.0))
-                    .h(px(20.0))
+                    .w(move || scaled_px(20.0))
+                    .h(move || scaled_px(20.0))
                     .accessibility_label(tr_opt("删除分组", "Delete rule group"))
                     .on_press(move || {
                         confirm_delete.set(Some(group.with_untracked(|g| g.name.clone())))

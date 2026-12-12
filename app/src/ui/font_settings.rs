@@ -304,7 +304,7 @@ fn font_select_trigger(
 ) -> View {
     ui_control_trigger(move || open.get())
         .w(px(176.0))
-        .h(px(CONTROL_H))
+        .h(move || scaled_px(CONTROL_H))
         .justify_between()
         .child(
             ui_sm_text(move || -> SharedString {
@@ -362,9 +362,12 @@ fn font_choice_select(
         .offset(px(4.0))
         .margin(px(8.0))
         .accessibility_label(tr_opt(select_a11y.0, select_a11y.1))
-        .popup_style(|s| ui_popup_style(s).w(px(236.0)))
-        .popup_starting_style(ui_popup_starting_style)
-        .popup_ending_style(ui_popup_ending_style)
+        .popup_style(|s| {
+            let nested = use_context::<InsideModalSurface>().is_some();
+            ui_popup_style_for(s, Placement::Bottom, Align::Start, nested).w(px(236.0))
+        })
+        .popup_starting_style(|s| ui_popup_starting_style_for(s, Placement::Bottom, Align::Start))
+        .popup_ending_style(|s| ui_popup_ending_style_for(s, Placement::Bottom, Align::Start))
         .list_style(|s| s.max_h(px(260.0)).p_1p5())
         .item_class("focus:bg-accent hover:bg-accent")
         .item_style(|s| {
@@ -376,7 +379,7 @@ fn font_choice_select(
                 .items_center()
                 .selected(|sel| sel.bg(accent_blue_soft()))
                 .transition_colors()
-                .duration(MOTION_INSTANT_MS)
+                .duration(move || motion_ms(MOTION_INSTANT_MS))
                 .ease_out()
         })
         .render_item(move |entry: &SelectEntry| {

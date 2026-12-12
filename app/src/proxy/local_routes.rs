@@ -730,62 +730,73 @@ pub(super) fn gzip_bytes(body: &[u8]) -> Option<Vec<u8>> {
 
 const INSTALL_PAGE_STYLE: &str = r#"  :root {
     color-scheme: dark light;
-    --bg: #0d1017;
-    --fg: #f1f5f9;
-    --muted: #94a3b8;
-    --card-bg: #131926;
-    --card-border: #1e293b;
-    --code-bg: #0b0f19;
-    --sub-fg: #cbd5e1;
-    --btn-bg: #2563eb;
-    --copy-bg: #1e293b;
-    --copy-border: #334155;
-    --copy-fg: #f8fafc;
-    --ok-fg: #86efac;
-    --ok-bg: #052e16;
-    --ok-border: #16a34a;
-    --err-fg: #fca5a5;
+    --bg: #141416;
+    --fg: #f5f5f7;
+    --muted: #98989d;
+    --card-bg: #1c1c1f;
+    --card-border: rgba(255, 255, 255, 0.10);
+    --card-shadow: 0 2px 10px rgba(0, 0, 0, 0.36);
+    --code-bg: #161618;
+    --sub-fg: #d1d1d6;
+    --btn-bg: #0a84ff;
+    --copy-bg: #26262a;
+    --copy-border: rgba(255, 255, 255, 0.14);
+    --copy-fg: #f5f5f7;
+    --ok-fg: #30d158;
+    --ok-bg: rgba(48, 209, 88, 0.14);
+    --ok-border: rgba(48, 209, 88, 0.45);
+    --err-fg: #ff6961;
   }
   @media (prefers-color-scheme: light) {
     :root {
-      --bg: #f8fafc;
-      --fg: #0f172a;
-      --muted: #475569;
+      --bg: #f5f5f7;
+      --fg: #1d1d1f;
+      --muted: #6e6e73;
       --card-bg: #ffffff;
-      --card-border: #cbd5e1;
-      --code-bg: #f1f5f9;
-      --sub-fg: #334155;
-      --btn-bg: #2563eb;
+      --card-border: rgba(0, 0, 0, 0.08);
+      --card-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
+      --code-bg: #f5f5f7;
+      --sub-fg: #48484a;
+      --btn-bg: #007aff;
       --copy-bg: #ffffff;
-      --copy-border: #cbd5e1;
-      --copy-fg: #0f172a;
-      --ok-fg: #15803d;
-      --ok-bg: #dcfce7;
-      --ok-border: #86efac;
-      --err-fg: #b91c1c;
+      --copy-border: rgba(0, 0, 0, 0.12);
+      --copy-fg: #1d1d1f;
+      --ok-fg: #248a3d;
+      --ok-bg: rgba(40, 205, 65, 0.12);
+      --ok-border: rgba(40, 205, 65, 0.45);
+      --err-fg: #d70015;
     }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.55 -apple-system, BlinkMacSystemFont, sans-serif; -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; -webkit-text-size-adjust: 100%; -webkit-font-smoothing: antialiased; }
   main { max-width: 34rem; margin: 0 auto; padding: max(1.25rem, env(safe-area-inset-top)) max(1.1rem, env(safe-area-inset-right)) max(2.5rem, env(safe-area-inset-bottom)) max(1.1rem, env(safe-area-inset-left)); }
-  h1 { font-size: 1.35rem; margin: 0 0 0.6rem; }
-  h2 { font-size: 1rem; margin: 1.4rem 0 0.4rem; }
+  h1 { font-size: 1.35rem; font-weight: 700; letter-spacing: -0.02em; margin: 0 0 0.6rem; }
+  h2 { font-size: 1rem; font-weight: 600; letter-spacing: -0.01em; margin: 1.4rem 0 0.4rem; }
   p { margin: 0.4rem 0; }
   a.btn { display: flex; align-items: center; justify-content: center; min-height: 46px; margin: 1rem 0 0.4rem; padding: 0.75rem 1rem; border-radius: 10px; background: var(--btn-bg); color: #fff; font-weight: 600; text-align: center; text-decoration: none; touch-action: manipulation; transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1), opacity 110ms ease; }
-  a.btn:active { transform: scale(0.98); opacity: 0.9; }
+  a.btn:active { transform: scale(0.97); opacity: 0.9; }
   ol { margin: 0.3rem 0; padding-left: 1.2rem; }
   code { font-family: "JetBrains Mono", "JetBrains Mono NL", ui-monospace, Menlo, monospace; font-size: 0.88em; }
   .note { color: var(--muted); font-size: 0.9rem; }
-  details.card, section.card { margin: 0.9rem 0; padding: 0.8rem 0.95rem; border-radius: 10px; border: 1px solid var(--card-border); background: var(--card-bg); }
+  details.card, section.card { margin: 0.9rem 0; padding: 0.8rem 0.95rem; border-radius: 12px; border: 1px solid var(--card-border); background: var(--card-bg); box-shadow: var(--card-shadow); }
   details.card > summary { cursor: pointer; font-weight: 600; font-size: 0.95rem; min-height: 28px; }
   details.sub-card { margin-top: 0.75rem; padding-top: 0.65rem; border-top: 1px solid var(--card-border); }
   details.sub-card > summary { cursor: pointer; font-size: 0.9rem; color: var(--sub-fg); }
   .snippet { margin: 0.65rem 0; border-radius: 8px; border: 1px solid var(--card-border); background: var(--code-bg); overflow: hidden; }
   .snippet-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.45rem 0.65rem; border-bottom: 1px solid var(--card-border); font-size: 0.82rem; color: var(--sub-fg); }
-  .copy-btn { min-height: 36px; border: 1px solid var(--copy-border); background: var(--copy-bg); color: var(--copy-fg); border-radius: 6px; padding: 0.4rem 0.85rem; font-size: 0.8rem; font-weight: 500; cursor: pointer; flex-shrink: 0; touch-action: manipulation; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 90ms ease; }
-  .copy-btn:active { transform: scale(0.96); }
+  .copy-btn { min-height: 36px; border: 1px solid var(--copy-border); background: var(--copy-bg); color: var(--copy-fg); border-radius: 7px; padding: 0.4rem 0.85rem; font-size: 0.8rem; font-weight: 500; cursor: pointer; flex-shrink: 0; touch-action: manipulation; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 90ms ease; }
+  .copy-btn:active { transform: scale(0.97); }
   .copy-btn.copied { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok-fg); }
   pre { margin: 0; padding: 0.7rem; overflow-x: auto; font-size: 0.8rem; line-height: 1.45; color: var(--fg); }
+  @media (prefers-reduced-transparency: reduce) {
+    :root { --card-shadow: none; }
+  }
+  @media (prefers-contrast: more) {
+    :root { --card-border: rgba(255, 255, 255, 0.32); --copy-border: rgba(255, 255, 255, 0.36); --muted: #d1d1d6; }
+  }
+  @media (prefers-color-scheme: light) and (prefers-contrast: more) {
+    :root { --card-border: rgba(0, 0, 0, 0.28); --copy-border: rgba(0, 0, 0, 0.32); --muted: #3a3a3c; }
+  }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { transition: none !important; animation: none !important; }
   }"#;

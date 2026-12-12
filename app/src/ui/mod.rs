@@ -111,6 +111,7 @@ mod detail_body_search;
 mod detail_diff;
 mod detail_headers_msgs;
 mod detail_publish;
+mod detail_sticky;
 mod detail_summary;
 mod detail_timing;
 mod error_actions;
@@ -144,6 +145,7 @@ mod network_presets;
 mod onboarding_card;
 mod onboarding_checklist;
 mod onboarding_strip;
+mod pane_splitters;
 mod preset_sync;
 mod preview_cards;
 mod profile_dock;
@@ -215,6 +217,7 @@ pub(crate) use self::detail_body_search::*;
 pub(crate) use self::detail_diff::*;
 pub(crate) use self::detail_headers_msgs::*;
 pub(crate) use self::detail_publish::*;
+pub(crate) use self::detail_sticky::*;
 pub(crate) use self::detail_summary::*;
 pub(crate) use self::detail_timing::*;
 pub(crate) use self::error_actions::*;
@@ -249,6 +252,7 @@ pub(crate) use self::network_presets::*;
 pub(crate) use self::onboarding_card::*;
 pub(crate) use self::onboarding_checklist::*;
 pub(crate) use self::onboarding_strip::*;
+pub(crate) use self::pane_splitters::*;
 pub(crate) use self::preset_sync::*;
 pub(crate) use self::preview_cards::*;
 pub(crate) use self::profile_dock::*;
@@ -294,5 +298,7 @@ pub(crate) use self::web_poll::*;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_apple_design;
 #[cfg(test)]
 mod tests_v05;

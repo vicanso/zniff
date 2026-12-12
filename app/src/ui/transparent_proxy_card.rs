@@ -635,7 +635,7 @@ fn tp_targets_section(controls: Arc<Controls>, state: TpCardState) -> impl IntoE
             )
             .px_2()
             .bg(bg_card())
-            .text_size(px(11.5))
+            .text_size(move || scaled_px(11.5))
             .border_color(move || {
                 let empty = tp_has_no_effective_targets(false, &state.targets.get());
                 let warn = empty

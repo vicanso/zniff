@@ -1141,6 +1141,7 @@ macro_rules! define_web_local_prefs {
 define_web_local_prefs!(
     copy: {
         theme_mode: config::ThemeMode,
+        reduce_transparency: bool,
         layout_mode: config::LayoutMode,
         sidebar_collapsed: bool,
         list_width: u32,

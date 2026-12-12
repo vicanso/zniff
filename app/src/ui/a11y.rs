@@ -53,6 +53,25 @@ mod tests {
         (to_u32(c.light), to_u32(c.dark))
     }
 
+    fn composite_over(overlay: AdaptiveColor, base: AdaptiveColor) -> AdaptiveColor {
+        let blend = |fg_h: Hsla, bg_h: Hsla| -> Hsla {
+            let fg: Rgba = fg_h.into();
+            let bg: Rgba = bg_h.into();
+            let a = fg.a.clamp(0.0, 1.0);
+            let out = Rgba {
+                r: fg.r * a + bg.r * (1.0 - a),
+                g: fg.g * a + bg.g * (1.0 - a),
+                b: fg.b * a + bg.b * (1.0 - a),
+                a: 1.0,
+            };
+            out.into()
+        };
+        AdaptiveColor {
+            light: blend(overlay.light, base.light),
+            dark: blend(overlay.dark, base.dark),
+        }
+    }
+
     #[test]
     fn wcag_contrast_math_matches_reference_values() {
         assert!((contrast_ratio(0x000000, 0xffffff) - 21.0).abs() < 0.01);
@@ -61,10 +80,29 @@ mod tests {
 
     #[test]
     fn all_theme_text_and_focus_pairs_meet_wcag_aa() {
+        let pop_canvas = composite_over(bg_material_popover(), bg_canvas());
+        let mod_canvas = composite_over(bg_material_modal(), bg_canvas());
+        let sticky_list = composite_over(bg_material_sticky(), bg_list());
         let text_pairs: &[(&str, AdaptiveColor, AdaptiveColor, f64)] = &[
             ("fg_primary on bg_canvas", fg_primary(), bg_canvas(), 4.5),
             ("fg_primary on bg_card", fg_primary(), bg_card(), 4.5),
             ("fg_primary on bg_control", fg_primary(), bg_control(), 4.5),
+            ("fg_primary on bg_sidebar", fg_primary(), bg_sidebar(), 4.5),
+            (
+                "fg_primary on bg_popover_solid",
+                fg_primary(),
+                bg_popover_solid(),
+                4.5,
+            ),
+            (
+                "fg_primary on bg_modal_solid",
+                fg_primary(),
+                bg_modal_solid(),
+                4.5,
+            ),
+            ("fg_primary on pop_canvas", fg_primary(), pop_canvas, 4.5),
+            ("fg_primary on mod_canvas", fg_primary(), mod_canvas, 4.5),
+            ("fg_primary on sticky_list", fg_primary(), sticky_list, 4.5),
             (
                 "fg_secondary on bg_canvas",
                 fg_secondary(),
@@ -78,9 +116,61 @@ mod tests {
                 bg_control(),
                 4.5,
             ),
+            (
+                "fg_secondary on bg_sidebar",
+                fg_secondary(),
+                bg_sidebar(),
+                4.5,
+            ),
+            (
+                "fg_secondary on bg_popover_solid",
+                fg_secondary(),
+                bg_popover_solid(),
+                4.5,
+            ),
+            (
+                "fg_secondary on bg_modal_solid",
+                fg_secondary(),
+                bg_modal_solid(),
+                4.5,
+            ),
+            (
+                "fg_secondary on pop_canvas",
+                fg_secondary(),
+                pop_canvas,
+                4.5,
+            ),
+            (
+                "fg_secondary on mod_canvas",
+                fg_secondary(),
+                mod_canvas,
+                4.5,
+            ),
+            (
+                "fg_secondary on sticky_list",
+                fg_secondary(),
+                sticky_list,
+                4.5,
+            ),
             ("fg_muted on bg_canvas", fg_muted(), bg_canvas(), 4.5),
             ("fg_muted on bg_card", fg_muted(), bg_card(), 4.5),
             ("fg_muted on bg_control", fg_muted(), bg_control(), 4.5),
+            ("fg_muted on bg_sidebar", fg_muted(), bg_sidebar(), 4.5),
+            (
+                "fg_muted on bg_popover_solid",
+                fg_muted(),
+                bg_popover_solid(),
+                4.5,
+            ),
+            (
+                "fg_muted on bg_modal_solid",
+                fg_muted(),
+                bg_modal_solid(),
+                4.5,
+            ),
+            ("fg_muted on pop_canvas", fg_muted(), pop_canvas, 4.5),
+            ("fg_muted on mod_canvas", fg_muted(), mod_canvas, 4.5),
+            ("fg_muted on sticky_list", fg_muted(), sticky_list, 4.5),
             (
                 "fg_muted on bg_control_hover",
                 fg_muted(),
@@ -97,6 +187,30 @@ mod tests {
                 "accent_blue_text on bg_card",
                 accent_blue_text(),
                 bg_card(),
+                4.5,
+            ),
+            (
+                "accent_blue_text on bg_popover_solid",
+                accent_blue_text(),
+                bg_popover_solid(),
+                4.5,
+            ),
+            (
+                "accent_blue_text on bg_modal_solid",
+                accent_blue_text(),
+                bg_modal_solid(),
+                4.5,
+            ),
+            (
+                "accent_blue_text on pop_canvas",
+                accent_blue_text(),
+                pop_canvas,
+                4.5,
+            ),
+            (
+                "accent_blue_text on sticky_list",
+                accent_blue_text(),
+                sticky_list,
                 4.5,
             ),
             (
@@ -248,6 +362,19 @@ mod tests {
             ("focus_ring on bg_canvas", focus_ring(), bg_canvas(), 3.0),
             ("focus_ring on bg_chrome", focus_ring(), bg_chrome(), 3.0),
             ("focus_ring on bg_card", focus_ring(), bg_card(), 3.0),
+            ("focus_ring on bg_sidebar", focus_ring(), bg_sidebar(), 3.0),
+            (
+                "focus_ring on bg_popover_solid",
+                focus_ring(),
+                bg_popover_solid(),
+                3.0,
+            ),
+            (
+                "focus_ring on bg_modal_solid",
+                focus_ring(),
+                bg_modal_solid(),
+                3.0,
+            ),
             ("focus_ring on bg_control", focus_ring(), bg_control(), 3.0),
         ];
 

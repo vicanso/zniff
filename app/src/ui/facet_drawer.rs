@@ -1,139 +1,6 @@
 #[allow(unused_imports)]
 use super::*;
 
-pub(crate) fn pane_splitter(
-    width: Signal<f32>,
-    height: Signal<f32>,
-    layout_mode: Signal<config::LayoutMode>,
-    sidebar_width: Signal<f32>,
-    sidebar_collapsed: Signal<bool>,
-    controls: Arc<Controls>,
-) -> impl IntoElement {
-    let (row_controls, col_controls) = (controls.clone(), controls);
-    when(
-        move || layout_mode.get() == config::LayoutMode::TopBottom,
-        move || row_splitter(height, row_controls.clone()),
-    )
-    .otherwise(move || {
-        column_splitter(
-            width,
-            layout_mode,
-            sidebar_width,
-            sidebar_collapsed,
-            col_controls.clone(),
-        )
-    })
-}
-
-pub(crate) fn splitter_indicator(
-    axis: Axis,
-    state: Signal<ResizeHandleState>,
-    active_thickness: f32,
-) -> impl IntoElement {
-    let thickness = move || {
-        px(ui_pick(
-            state.get() != ResizeHandleState::Idle,
-            active_thickness,
-            1.0,
-        ))
-    };
-    let base = view().bg(move || {
-        ui_pick(
-            state.get() != ResizeHandleState::Idle,
-            accent_blue(),
-            border_strong(),
-        )
-    });
-    match axis {
-        Axis::Vertical => base.w_full().h(thickness),
-        Axis::Horizontal => base.w(thickness).h_full(),
-    }
-}
-
-pub(super) fn axis_splitter(
-    axis: Axis,
-    a11y: impl Fn() -> Option<SharedString> + Copy + 'static,
-    active_thickness: f32,
-    value: Signal<f32>,
-    clamp: impl Fn(f32) -> f32 + Copy + 'static,
-    on_commit: impl Fn(f32) + 'static,
-) -> nsh_base::ResizeHandleElement {
-    let origin = signal(0.0_f32);
-    let state = signal(ResizeHandleState::Idle);
-    resize_handle()
-        .axis(axis)
-        .accessibility_label(a11y)
-        .on_state_change(move |next: &ResizeHandleState| state.set(*next))
-        .on_drag_start(move || origin.set(clamp(value.get_untracked())))
-        .on_drag_move(move |offset: &Points| value.set(clamp(origin.get() + offset.0)))
-        .on_drag_end(move |offset: &Points| {
-            let next = clamp(origin.get() + offset.0);
-            value.set(next);
-            on_commit(next);
-        })
-        .child(splitter_indicator(axis, state, active_thickness))
-}
-
-pub(crate) fn row_splitter(height: Signal<f32>, controls: Arc<Controls>) -> impl IntoElement {
-    view()
-        .relative()
-        .z_index(10)
-        .w_full()
-        .h(px(1.0))
-        .flex_shrink_0()
-        .child(axis_splitter(
-            Axis::Vertical,
-            tr_opt("调整列表与详情高度", "Resize list and detail height"),
-            3.0,
-            height,
-            |target| clamp_list_height_for_window(target, window().height.0),
-            move |next| store_list_height(next, &controls),
-        ))
-}
-
-pub(crate) fn column_splitter(
-    width: Signal<f32>,
-    layout_mode: Signal<config::LayoutMode>,
-    sidebar_width: Signal<f32>,
-    sidebar_collapsed: Signal<bool>,
-    controls: Arc<Controls>,
-) -> impl IntoElement {
-    view()
-        .relative()
-        .z_index(10)
-        .w(px(1.0))
-        .self_stretch()
-        .flex_shrink_0()
-        .child(axis_splitter(
-            Axis::Horizontal,
-            tr_opt("调整列表与详情宽度", "Resize list and detail width"),
-            3.0,
-            width,
-            move |target| {
-                let mode = layout_mode.get();
-                let collapsed =
-                    sidebar_effectively_collapsed(sidebar_collapsed.get(), window().width.0);
-                let side = effective_sidebar_px(mode, sidebar_width.get(), collapsed);
-                clamp_list_px_for_layout(target, window().width.0, mode, side)
-            },
-            move |next| store_list_width(next, &controls),
-        ))
-}
-
-pub(crate) fn store_list_width(width: f32, controls: &Controls) {
-    let stored = clamp_list_px(width).round() as u32;
-    ui_save_pref(controls, PrefName::List, |config| {
-        config.list_width = stored
-    });
-}
-
-pub(crate) fn store_list_height(height: f32, controls: &Controls) {
-    let stored = clamp_list_height(height).round() as u32;
-    ui_save_pref(controls, PrefName::List, |config| {
-        config.list_height = stored
-    });
-}
-
 pub(crate) fn merge_secondary_filter(main: &str, secondary: &str) -> String {
     let norm_main = crate::session::normalize_filter_pipes(main);
     let norm_sec = crate::session::normalize_filter_pipes(secondary);
@@ -238,7 +105,7 @@ pub(super) fn facet_search_box(query: Signal<String>, compact: bool) -> impl Int
                 tr("过滤域名或应用…", "Filter domains / apps…"),
                 move |text: &str| query.set(text.to_string()),
             )
-            .h(px(h))
+            .h(move || scaled_px(h))
             .pl_2()
             .pr(move || px(ui_pick(query.get().is_empty(), pr_idle, pr_busy)))
             .rounded(px(radius)),
@@ -250,8 +117,8 @@ pub(super) fn facet_search_box(query: Signal<String>, compact: bool) -> impl Int
                     .absolute()
                     .right(px(right))
                     .top(px(3.0))
-                    .w(px(btn_sz))
-                    .h(px(btn_sz))
+                    .w(move || scaled_px(btn_sz))
+                    .h(move || scaled_px(btn_sz))
                     .accessibility_label(tr_opt(a11y_pair.0, a11y_pair.1))
                     .on_press(move || query.set(String::new()))
                     .child(
@@ -366,8 +233,8 @@ fn list_clear_button(controls: Arc<Controls>, on_clear: Rc<dyn Fn()>) -> impl In
             )
         },
         ui_icon_button(ButtonVariant::Ghost, ControlSize::Sm)
-            .w(px(CONTROL_H))
-            .h(px(CONTROL_H))
+            .w(move || scaled_px(CONTROL_H))
+            .h(move || scaled_px(CONTROL_H))
             .hover(move |style| {
                 let guard = controls.clone();
                 style.bg(move || {
@@ -424,7 +291,7 @@ fn list_non_http_toggle(
     tip_box(
         move || SharedString::from(label_text()),
         ui_toggle_button(ControlSize::Sm, move || show_non_http.get())
-            .h(px(CONTROL_H))
+            .h(move || scaled_px(CONTROL_H))
             .px_2()
             .gap_1()
             .border_color(move || {
@@ -555,7 +422,7 @@ fn list_merge_filter_button(
                     )
                 },
                 ui_button(ButtonVariant::Outline, ControlSize::Sm)
-                    .h(px(CONTROL_H))
+                    .h(move || scaled_px(CONTROL_H))
                     .px_2()
                     .border_color(accent_blue_border())
                     .bg(accent_blue_soft())
@@ -631,7 +498,7 @@ fn drawer_popup_width(profiles: ProfileSignals) -> f32 {
     (eff_w.max(280.0) - 12.0).clamp(260.0, max_w.min(420.0))
 }
 
-fn flow_list_toolbar(
+pub(crate) fn flow_list_toolbar(
     profiles: ProfileSignals,
     empty_state: EmptyFilterState,
     selected: Signal<Option<u64>>,
@@ -647,6 +514,7 @@ fn flow_list_toolbar(
     );
     let has_active_main = move || filter_enabled.get() && !main_filter.get().trim().is_empty();
     let non_http_controls = controls.clone();
+    let summary_ctx = use_context::<FlowListSummaryProps>();
     ui_row()
         .w_full()
         .h(px(46.0))
@@ -674,6 +542,15 @@ fn flow_list_toolbar(
                     selected,
                     non_http_controls.clone(),
                 )
+            },
+        ))
+        .child(when(
+            move || summary_ctx.is_some(),
+            move || {
+                let Some(props) = summary_ctx else {
+                    return view().into_element();
+                };
+                flow_list_summary_button(props).into_element()
             },
         ))
         .child(column_menu(columns, controls.clone(), profiles, selected))
@@ -761,7 +638,7 @@ pub(crate) fn flow_list(
         )
 }
 
-/// Left-edge Sheet hosting the narrow/top-bottom domain and app filter drawer.
+/// Responsive Sheet hosting the domain and app filter drawer (`Left` on desktop, swipeable `Bottom` detents < 640px).
 pub(crate) fn facet_drawer_overlay(
     facets: Signal<session::SessionFacets>,
     facets_open: Signal<bool>,
@@ -773,11 +650,40 @@ pub(crate) fn facet_drawer_overlay(
     bind_escape_while(open, nsh_core::keymap::When::Always, move || {
         facets_open.set(false);
     });
+    let narrow = move || {
+        let (w, h) = (window().width.0, window().height.0);
+        w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && w < 640.0
+    };
     sheet()
         .open(move || Some(open()))
-        .side(Placement::Left)
+        .side(move || {
+            if narrow() {
+                Placement::Bottom
+            } else {
+                Placement::Left
+            }
+        })
         .close_on_escape(true)
         .close_on_backdrop_press(true)
+        .close_on_swipe(narrow)
+        .grabber(narrow)
+        .grabber_style(|s| {
+            s.w(px(36.0))
+                .h(px(4.0))
+                .my_2()
+                .rounded_full()
+                .bg(border_strong())
+        })
+        .detents(move || {
+            if narrow() {
+                vec![
+                    nsh_core::SheetDetent::Fraction(Percentage(0.55)),
+                    nsh_core::SheetDetent::Fraction(Percentage(0.88)),
+                ]
+            } else {
+                Vec::new()
+            }
+        })
         .on_open_change(move |event: &SheetEvent| {
             if let SheetEvent::OpenChange(next, _) = event {
                 facets_open.set(*next);
@@ -785,19 +691,24 @@ pub(crate) fn facet_drawer_overlay(
         })
         .backdrop_style(|s| s.bg(backdrop_scrim()))
         .popup_style(|s| {
-            s.bg(bg_card())
-                .border_r_1()
-                .border_r_color(border_strong())
+            style_floating_material(s, MaterialTier::Sheet, false)
+                .border_1()
                 .shadow_lg()
                 .overflow_hidden()
         })
         .accessibility_label(tr_opt("域名与应用过滤", "Domains & Apps Filter"))
         .child(
             ui_col()
-                .w(move || px(popup_width()))
-                .max_w(move || px((window().width.0 - 24.0).max(240.0)))
-                .h_full()
                 .overflow_hidden()
+                .style_with(move |s| {
+                    if narrow() {
+                        s.flex_1().min_h(px(0.0)).w_full().max_w(relative(1.0))
+                    } else {
+                        s.h_full()
+                            .w(px(popup_width()))
+                            .max_w(px((window().width.0 - 24.0).max(240.0)))
+                    }
+                })
                 .child(facet_drawer(facets, facets_open, facet_tab, filter)),
         )
 }
@@ -919,6 +830,7 @@ pub(crate) fn facet_quick_bar(
 }
 
 fn facet_sheet_tab(
+    item_ref: ElementRef,
     facet_tab: Signal<u8>,
     idx: u8,
     zh: &'static str,
@@ -926,21 +838,20 @@ fn facet_sheet_tab(
     count: impl Fn() -> usize + Copy + 'static,
 ) -> impl IntoElement {
     let selected = move || facet_tab.get() == idx;
-    style_facet_pill(
-        tab()
-            .selected(selected)
-            .on_press(move |_: &()| facet_tab.set(idx)),
+    ui_tracked_tab(
+        item_ref,
         selected,
-        AdaptiveColor::TRANSPARENT,
-        AdaptiveColor::TRANSPARENT,
-    )
-    .child(
-        compact_control_text(tr(zh, en), TEXT_XS)
-            .text_color(move || ui_pick(selected(), accent_blue_text(), fg_secondary())),
-    )
-    .child(
-        facet_count_text(count)
-            .text_color(move || ui_pick(selected(), accent_blue_text(), fg_muted())),
+        move || facet_tab.set(idx),
+        ui_row()
+            .gap_1()
+            .child(
+                compact_control_text(tr(zh, en), TEXT_XS)
+                    .text_color(move || ui_pick(selected(), accent_blue_text(), fg_secondary())),
+            )
+            .child(
+                facet_count_text(count)
+                    .text_color(move || ui_pick(selected(), accent_blue_text(), fg_muted())),
+            ),
     )
 }
 
@@ -1070,24 +981,32 @@ pub(crate) fn facet_drawer(
             ui_row_between()
                 .pr(px(LIST_PAD_END))
                 .flex_shrink_0()
-                .child(
-                    tabs()
-                        .orientation(Axis::Horizontal)
-                        .accessibility_label(tr_opt("过滤维度", "Filter facets"))
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
+                .child({
+                    let (r_domains, r_apps) = (element_ref(), element_ref());
+                    let target_ref = move || match facet_tab.get() {
+                        0 => Some(r_domains),
+                        1 => Some(r_apps),
+                        _ => None,
+                    };
+                    ui_segmented_tabs_track(tr_opt("过滤维度", "Filter facets"))
+                        .child(ui_sliding_indicator(target_ref, SegmentedTone::Accent))
                         .child(facet_sheet_tab(
+                            r_domains,
                             facet_tab,
                             0,
                             "域名",
                             "Domains",
                             move || facets.with(|f| f.domains.len()),
                         ))
-                        .child(facet_sheet_tab(facet_tab, 1, "应用", "Apps", move || {
-                            facets.with(|f| f.apps.len())
-                        })),
-                )
+                        .child(facet_sheet_tab(
+                            r_apps,
+                            facet_tab,
+                            1,
+                            "应用",
+                            "Apps",
+                            move || facets.with(|f| f.apps.len()),
+                        ))
+                })
                 .child(
                     ui_icon_button(ButtonVariant::Ghost, ControlSize::Xs)
                         .accessibility_label(tr_opt("关闭", "Close"))

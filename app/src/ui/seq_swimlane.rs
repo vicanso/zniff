@@ -304,7 +304,7 @@ pub(crate) fn seq_action_button(
 ) -> impl IntoElement {
     let (enabled_off, enabled_text) = (enabled.clone(), enabled);
     ui_button(ButtonVariant::Outline, ControlSize::Sm)
-        .h(px(CONTROL_H))
+        .h(move || scaled_px(CONTROL_H))
         .bg(bg_control())
         .disabled(move || !enabled_off())
         .on_press(on_press)
@@ -334,7 +334,7 @@ pub(crate) fn seq_option_toggle(
     on_toggle: impl Fn() + 'static,
 ) -> impl IntoElement {
     ui_toggle_button(ControlSize::Sm, move || on.get())
-        .h(px(CONTROL_H))
+        .h(move || scaled_px(CONTROL_H))
         .gap_1p5()
         .border_color(move || opt_toggle_colors(on.get()).0)
         .bg(move || opt_toggle_colors(on.get()).1)
@@ -396,6 +396,7 @@ pub(crate) fn active_seq_mermaid(seq_builder: SeqBuilder) -> String {
 }
 
 pub(crate) fn seq_mode_tab(
+    item_ref: ElementRef,
     mode: Signal<u8>,
     source_flowchart: Signal<bool>,
     target: u8,
@@ -403,22 +404,23 @@ pub(crate) fn seq_mode_tab(
     en: &'static str,
 ) -> impl IntoElement {
     let is_active = move || mode.get() == target;
-    style_seg_pill(tab().selected(is_active).px_2p5(), is_active, 24.0)
-        .on_press(move |_: &()| {
+    ui_tracked_tab(
+        item_ref,
+        is_active,
+        move || {
             if target == 2 {
                 source_flowchart.set(true);
             } else if target == 0 || target == 1 {
                 source_flowchart.set(false);
             }
             mode.set(target);
-        })
-        .child(
-            text(tr(zh, en))
-                .number_of_lines(1)
-                .text_size(px(TEXT_XS))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(move || ui_pick(is_active(), fg_primary(), fg_muted())),
-        )
+        },
+        text(tr(zh, en))
+            .number_of_lines(1)
+            .text_size(move || scaled_px(TEXT_XS))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(move || ui_pick(is_active(), fg_primary(), fg_muted())),
+    )
 }
 
 pub(crate) fn swimlane_pill_width(host: &str) -> f32 {

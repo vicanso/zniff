@@ -347,7 +347,7 @@ fn inline_mock_header(
                 .gap_1p5()
                 .child(
                     ui_button(ButtonVariant::Outline, ControlSize::Sm)
-                        .h(px(26.0))
+                        .h(move || scaled_px(26.0))
                         .px_2p5()
                         .on_press(move |_: &()| mock.close())
                         .child(control_text(tr("取消", "Cancel")).text_color(fg_secondary())),
@@ -374,7 +374,7 @@ fn inline_mock_save_button(
         ))
         .child(
             ui_button(ButtonVariant::Primary, ControlSize::Sm)
-                .h(px(26.0))
+                .h(move || scaled_px(26.0))
                 .px_2p5()
                 .bg(move || ui_pick(save_disabled(), bg_control(), accent_blue()))
                 .hover(move |s| {

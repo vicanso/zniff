@@ -24,11 +24,15 @@ use super::super::*;
 use std::rc::Rc;
 
 use super::button::ui_button;
+use super::material::InsideModalSurface;
 use super::surface::{
-    bind_escape_while, popover_dismiss_context, ui_modal_backdrop, ui_modal_card,
-    ui_modal_close_button,
+    ModalCardMotion, bind_escape_while, modal_backdrop_enter_spec, modal_backdrop_exit_spec,
+    modal_card_enter_spec, modal_card_exit_spec, popover_dismiss_context, ui_modal_backdrop_with,
+    ui_modal_card, ui_modal_close_button,
 };
-use super::tokens::{ButtonVariant, ControlSize, TEXT_LG, TEXT_XS, TRACKING_TITLE};
+use super::tokens::{
+    ButtonVariant, ControlSize, MOTION_EXIT_MS, TEXT_XS, TypeRole, apply_type_role,
+};
 
 type SlotBuilder = Rc<dyn Fn() -> AnyElement>;
 
@@ -105,7 +109,23 @@ impl ModalBounds {
     }
 }
 
-/// Renders the core `dialog()` + `overlay()` + `ui_modal_backdrop` shell with Escape & popover coordination.
+fn seed_modal_enter_motion(backdrop_motion: Motion, card_motion: Motion) {
+    backdrop_motion.value(MotionChannel::Opacity).set(0.0);
+    card_motion.value(MotionChannel::Opacity).set(0.0);
+    if !reduce_motion() {
+        card_motion.value(MotionChannel::Scale).set(0.97);
+        card_motion.value(MotionChannel::TranslateY).set(6.0);
+    }
+    play_modal_enter_motion(backdrop_motion, card_motion);
+}
+
+fn play_modal_enter_motion(backdrop_motion: Motion, card_motion: Motion) {
+    let _ = backdrop_motion.play(modal_backdrop_enter_spec());
+    let _ = card_motion.play(modal_card_enter_spec());
+}
+
+/// Renders the core `dialog()` + `overlay()` + `ui_modal_backdrop` shell with Escape,
+/// popover dismissal, `InsideModalSurface` anti-stacking, and interruptible symmetric exit.
 pub(crate) fn ui_modal_shell(
     open: impl Fn() -> bool + Copy + 'static,
     escape_when: nsh_core::keymap::When,
@@ -117,49 +137,109 @@ pub(crate) fn ui_modal_shell(
     let esc_close = on_close.clone();
     bind_escape_while(open, escape_when, esc_close);
     let dismiss = popover_dismiss_context();
-    let was_open = stored(false);
-    effect(move || {
-        let is_open = open();
-        if is_open
-            && !was_open.get()
-            && let Some(d) = dismiss
-        {
+
+    let initial_open = open();
+    let mounted = signal(initial_open);
+    let exiting = signal(false);
+    let epoch = signal(0_u64);
+    let exit_timer = stored(None::<Spawned<()>>);
+    let backdrop_motion = motion();
+    let card_motion = motion();
+    if initial_open {
+        if let Some(d) = dismiss {
             d.dismiss();
         }
-        was_open.replace(is_open);
+        seed_modal_enter_motion(backdrop_motion, card_motion);
+    }
+    let was_open = stored(initial_open);
+
+    effect(move || {
+        let is_open = open();
+        let prev_open = was_open.replace(is_open);
+        if is_open == prev_open {
+            return;
+        }
+        epoch.update(|n| *n = n.wrapping_add(1));
+        if is_open {
+            exit_timer.replace(None);
+            exiting.set(false);
+            if let Some(d) = dismiss {
+                d.dismiss();
+            }
+            if mounted.get_untracked() {
+                play_modal_enter_motion(backdrop_motion, card_motion);
+            } else {
+                seed_modal_enter_motion(backdrop_motion, card_motion);
+                mounted.set(true);
+            }
+        } else if mounted.get_untracked() {
+            if reduce_motion() {
+                exit_timer.replace(None);
+                exiting.set(false);
+                mounted.set(false);
+            } else {
+                let my_epoch = epoch.get_untracked();
+                exiting.set(true);
+                let _ = backdrop_motion.play(modal_backdrop_exit_spec());
+                let _ = card_motion.play(modal_card_exit_spec());
+                exit_timer.replace(Some(set_timeout(
+                    Duration::from_millis(MOTION_EXIT_MS as u64),
+                    move || {
+                        if epoch.get_untracked() == my_epoch && !open() {
+                            exiting.set(false);
+                            mounted.set(false);
+                        }
+                    },
+                )));
+            }
+        }
     });
 
-    when(open, move || {
-        let cancel_dlg = on_close.clone();
-        let cancel_ov = on_close.clone();
-        let cancel_bg = on_close.clone();
-        let backdrop = ui_modal_backdrop(cancel_bg);
-        let host = if let Some(pt) = top_padding {
-            view()
-                .w_full()
-                .h_full()
-                .flex_col()
-                .items_center()
-                .pt(px(pt))
-                .px_4()
-                .child(backdrop)
-                .child(render_card())
-        } else {
-            view()
-                .w_full()
-                .h_full()
-                .items_center()
-                .justify_center()
-                .child(backdrop)
-                .child(render_card())
-        };
-        dialog()
-            .animation(nsh_core::ModalAnimation::None)
-            .close_on_escape(false)
-            .optional_label(a11y_label.clone())
-            .on_cancel(cancel_dlg)
-            .child(overlay().inset_0().on_cancel(cancel_ov).child(host))
-    })
+    when(
+        move || mounted.get(),
+        move || {
+            provide_context(InsideModalSurface);
+            provide_context(ModalCardMotion(card_motion));
+            let cancel_dlg = on_close.clone();
+            let cancel_ov = on_close.clone();
+            let cancel_bg = on_close.clone();
+            let backdrop = ui_modal_backdrop_with(backdrop_motion, cancel_bg);
+            let host = if let Some(pt) = top_padding {
+                view()
+                    .w_full()
+                    .h_full()
+                    .flex_col()
+                    .items_center()
+                    .pt(px(pt))
+                    .px_4()
+                    .child(backdrop)
+                    .child(render_card())
+            } else {
+                view()
+                    .w_full()
+                    .h_full()
+                    .items_center()
+                    .justify_center()
+                    .child(backdrop)
+                    .child(render_card())
+            }
+            .pointer_events(move || {
+                if exiting.get() {
+                    PointerEvents::None
+                } else {
+                    PointerEvents::Auto
+                }
+            })
+            .accessibility_elements_hidden(move || exiting.get());
+
+            dialog()
+                .animation(nsh_core::ModalAnimation::None)
+                .close_on_escape(false)
+                .optional_label(a11y_label.clone())
+                .on_cancel(cancel_dlg)
+                .child(overlay().inset_0().on_cancel(cancel_ov).child(host))
+        },
+    )
 }
 
 /// Fluent builder returned by [`ui_modal`].
@@ -315,13 +395,11 @@ pub(crate) fn ui_modal_header(
     extra: Option<AnyElement>,
     on_close: impl Fn() + 'static,
 ) -> View {
-    let mut left = view().flex_row().items_center().gap_2().child(
-        text(title)
-            .text_size(px(TEXT_LG))
-            .letter_spacing(px(TRACKING_TITLE))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(fg_primary()),
-    );
+    let mut left = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(apply_type_role(text(title), TypeRole::Title).text_color(fg_primary()));
     if let Some(el) = extra {
         left = left.child(el);
     }
@@ -357,11 +435,8 @@ pub(crate) fn ui_modal_icon_header(
         .border_b_color(border_subtle())
         .child(glyph_px(14.0, move || icon, || color(accent_blue_text())))
         .child(
-            text(title)
+            apply_type_role(text(title), TypeRole::Title)
                 .flex_1()
-                .text_size(px(TEXT_LG))
-                .letter_spacing(px(TRACKING_TITLE))
-                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(fg_primary()),
         );
     if let Some(extra) = trailing {
@@ -412,7 +487,7 @@ pub(crate) fn ui_modal_close_footer(
 ) -> View {
     let leading = hint.map(|(zh, en)| {
         text(tr(zh, en))
-            .text_size(px(TEXT_XS))
+            .text_size(move || scaled_px(TEXT_XS))
             .text_color(fg_muted())
             .into_element()
     });

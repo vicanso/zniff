@@ -135,8 +135,9 @@ pub(crate) fn detail_card_box() -> View {
     view()
         .rounded(px(RADIUS_LG))
         .border_1()
-        .border_color(border_strong())
+        .border_color(border_subtle())
         .bg(bg_card())
+        .shadow_xs()
         .overflow_hidden()
 }
 
@@ -152,32 +153,47 @@ pub(crate) fn detail_card_shell(
         .reveal(true)
         .rounded(px(RADIUS_LG))
         .border_1()
-        .border_color(border_strong())
+        .border_color(border_subtle())
         .bg(bg_card())
+        .shadow_xs()
         .overflow_hidden()
         .content(view().w_full().child(content))
         .child(header)
-}
-
-pub(crate) fn detail_segmented_group() -> nsh_base::RadioGroupElement {
-    radio_group()
-        .axis(Some(Axis::Horizontal))
-        .flex_row()
-        .items_center()
-        .h(px(ControlSize::Xs.height()))
-        .rounded(px(RADIUS_MD))
-        .border_1()
-        .border_color(border_control())
-        .overflow_hidden()
 }
 
 pub(crate) fn detail_filter_group(
     state: Signal<u8>,
     items: &[(u8, &'static str, &'static str)],
 ) -> nsh_base::RadioGroupElement {
-    let mut row = detail_segmented_group();
-    for &(val, zh, en) in items {
-        row = row.child(msg_filter_chip(state, val, zh, en));
+    let refs: Vec<(u8, &'static str, &'static str, ElementRef)> = items
+        .iter()
+        .map(|&(val, zh, en)| (val, zh, en, element_ref()))
+        .collect();
+    let ref_lookup = refs
+        .iter()
+        .map(|&(val, _, _, r)| (val, r))
+        .collect::<Vec<_>>();
+    let target_ref = move || {
+        let cur = state.get();
+        ref_lookup
+            .iter()
+            .find(|(val, _)| *val == cur)
+            .map(|(_, r)| *r)
+    };
+    let mut row = ui_segmented_radio_track(None)
+        .child(ui_sliding_indicator(target_ref, SegmentedTone::Accent));
+    for (val, zh, en, item_ref) in refs {
+        let checked = move || state.get() == val;
+        row = row.child(ui_tracked_radio(
+            item_ref,
+            checked,
+            tr_opt(zh, en),
+            move || state.set(val),
+            ui_xs(tr(zh, en))
+                .number_of_lines(1)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || ui_pick(checked(), accent_blue_text(), fg_secondary())),
+        ));
     }
     row
 }
@@ -521,80 +537,6 @@ pub(crate) fn chip_palette(
     }
 }
 
-pub(crate) fn segmented_chip(
-    active: impl Fn() -> bool + Copy + 'static,
-    accent_fill: bool,
-    zh: &'static str,
-    en: &'static str,
-    on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    let (on_bg, rest_bg, hov_on, act_on, fg_on) = chip_palette(accent_fill);
-    radio()
-        .checked(active)
-        .h(px(ControlSize::Xs.height()))
-        .px_2()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .bg(move || if active() { on_bg } else { rest_bg })
-        .hover(move |s| s.bg(move || if active() { hov_on } else { bg_control_hover() }))
-        .active(move |s| {
-            s.bg(move || {
-                if active() {
-                    act_on
-                } else {
-                    bg_control_active()
-                }
-            })
-        })
-        .transition_colors()
-        .duration(move || motion_ms(MOTION_INSTANT_MS))
-        .ease_out()
-        .focus_visible(apply_focus_ring)
-        .accessibility_label(tr_opt(zh, en))
-        .on_change(move |next: &bool| {
-            if *next {
-                on_press();
-            }
-        })
-        .child(
-            ui_xs(tr(zh, en))
-                .number_of_lines(1)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || if active() { fg_on } else { fg_secondary() }),
-        )
-}
-
-pub(crate) fn llm_mode_chip(
-    current: Signal<bool>,
-    target: bool,
-    zh: &'static str,
-    en: &'static str,
-) -> impl IntoElement {
-    segmented_chip(
-        move || current.get() == target,
-        false,
-        zh,
-        en,
-        move || current.set(target),
-    )
-}
-
-pub(crate) fn msg_filter_chip(
-    state: Signal<u8>,
-    val: u8,
-    zh: &'static str,
-    en: &'static str,
-) -> impl IntoElement {
-    segmented_chip(
-        move || state.get() == val,
-        true,
-        zh,
-        en,
-        move || state.set(val),
-    )
-}
-
 pub(crate) fn detail_search_input(
     search: Signal<String>,
     a11y: impl IntoReactive<SharedString> + 'static,
@@ -605,7 +547,7 @@ pub(crate) fn detail_search_input(
         tr("搜索…", "Search…"),
         move |val: &str| search.set(val.to_string()),
     )
-    .h(px(ControlSize::Xs.height()))
+    .h(move || scaled_px(ControlSize::Xs.height()))
     .border_color(move || {
         if search.get().trim().is_empty() {
             border_control()
@@ -613,7 +555,7 @@ pub(crate) fn detail_search_input(
             accent_blue_border()
         }
     })
-    .text_size(px(TEXT_XS))
+    .text_size(move || scaled_px(TEXT_XS))
 }
 
 pub(crate) fn detail_search_clear_chip(
@@ -709,10 +651,32 @@ fn messages_toolbar(shown: Shown, controls: Arc<Controls>) -> impl IntoElement {
         .flex_wrap()
         .gap_1p5()
         .child(when(has_llm, move || {
-            detail_segmented_group()
-                .accessibility_label(tr_opt("消息视图", "Messages view"))
-                .child(llm_mode_chip(msg_llm, true, "AI 聚合", "AI Stream"))
-                .child(llm_mode_chip(msg_llm, false, "原始帧", "Raw"))
+            let (r_llm, r_raw) = (element_ref(), element_ref());
+            let target_ref = move || Some(if msg_llm.get() { r_llm } else { r_raw });
+            let llm_on = move || msg_llm.get();
+            let raw_on = move || !msg_llm.get();
+            ui_segmented_radio_track(tr_opt("消息视图", "Messages view"))
+                .child(ui_sliding_indicator(target_ref, SegmentedTone::Accent))
+                .child(ui_tracked_radio(
+                    r_llm,
+                    llm_on,
+                    tr_opt("AI 聚合", "AI Stream"),
+                    move || msg_llm.set(true),
+                    ui_xs(tr("AI 聚合", "AI Stream"))
+                        .number_of_lines(1)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || ui_pick(llm_on(), accent_blue_text(), fg_secondary())),
+                ))
+                .child(ui_tracked_radio(
+                    r_raw,
+                    raw_on,
+                    tr_opt("原始帧", "Raw"),
+                    move || msg_llm.set(false),
+                    ui_xs(tr("原始帧", "Raw"))
+                        .number_of_lines(1)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || ui_pick(raw_on(), accent_blue_text(), fg_secondary())),
+                ))
         }))
         .child(when(
             move || !is_llm() && has_ws(),

@@ -204,7 +204,7 @@ fn compose_header(
                 ))
                 .child(
                     ui_button(ButtonVariant::Outline, ControlSize::Sm)
-                        .h(px(26.0))
+                        .h(move || scaled_px(26.0))
                         .px_2p5()
                         .on_press(move |_: &()| reset_compose(compose))
                         .child(control_text(tr("取消", "Cancel")).text_color(fg_secondary())),
@@ -248,7 +248,7 @@ fn compose_submit_button(
         }))
         .child(
             ui_button(ButtonVariant::Primary, ControlSize::Sm)
-                .h(px(26.0))
+                .h(move || scaled_px(26.0))
                 .px_2p5()
                 .bg(move || ui_pick(status_invalid(), bg_control(), accent_blue()))
                 .hover(move |s| {
@@ -368,7 +368,7 @@ fn compose_method_picker(compose: Compose, controls: Arc<Controls>) -> impl Into
     let method_open = signal(false);
     let trigger = ui_control_trigger(move || method_open.get())
         .w(px(26.0))
-        .h(px(30.0))
+        .h(move || scaled_px(30.0))
         .px_0()
         .gap_0()
         .justify_center()
@@ -710,7 +710,7 @@ fn compose_recent_menu(compose: Compose, controls: Arc<Controls>) -> impl IntoEl
         move || recent_open.set(false),
     );
     let trigger = ui_control_trigger(move || recent_open.get())
-        .h(px(CONTROL_H))
+        .h(move || scaled_px(CONTROL_H))
         .px_2()
         .gap_1()
         .child(glyph_px(

@@ -32,6 +32,10 @@ pub fn apply_initial_window_options(options: &mut nsh_core::desktop::MainWindowO
         "fullscreen" => Some(WindowMode::FullScreen),
         _ => None,
     };
+    #[cfg(target_os = "macos")]
+    {
+        options.attributes.transparent = Some(!cfg.reduce_transparency);
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

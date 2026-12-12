@@ -97,13 +97,11 @@ fn timing_tls_and_peer_pills(timing: Signal<present::TimingBreakdown>) -> impl I
                         .text_color(accent_blue_text()),
                     ),
                 )
-                .tooltip(
-                    tooltip().child(ui_tooltip_surface(
-                        mono(move || timing.with(|tb| tb.client_cert.clone()))
-                            .text_size(px(TEXT_SM))
-                            .text_color(fg_primary()),
-                    )),
-                )
+                .tooltip(ui_tooltip_box(
+                    mono(move || timing.with(|tb| tb.client_cert.clone()))
+                        .text_size(px(TEXT_SM))
+                        .text_color(fg_primary()),
+                ))
             },
         ))
         .child(when(
@@ -321,7 +319,7 @@ pub(crate) fn repeat_inline_bar(
         .child(view().flex_1())
         .child(
             ui_button(ButtonVariant::Primary, ControlSize::Sm)
-                .h(px(CONTROL_H))
+                .h(move || scaled_px(CONTROL_H))
                 .px_2p5()
                 .on_press(move || repeat_flow_batch(&run_controls, selected.get(), shown))
                 .child(

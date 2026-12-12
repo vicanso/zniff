@@ -484,7 +484,7 @@ fn quick_add_example_row(draft: QuickRuleDraftSignals) -> impl IntoElement {
                 ))
                 .child(
                     ui_button(ButtonVariant::Ghost, ControlSize::Xs)
-                        .h(px(20.0))
+                        .h(move || scaled_px(20.0))
                         .px_1p5()
                         .on_press(move |_: &()| {
                             fill_draft_from_rule_line(
@@ -549,7 +549,7 @@ fn quick_add_row_one(ctx: &QuickCtx) -> impl IntoElement {
                     ))
                     .child(
                         ui_button(ButtonVariant::Ghost, ControlSize::Xs)
-                            .h(px(26.0))
+                            .h(move || scaled_px(26.0))
                             .px_1p5()
                             .on_press(move |_: &()| op_open.set(true))
                             .child(

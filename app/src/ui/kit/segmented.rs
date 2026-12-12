@@ -1,0 +1,202 @@
+//! Segmented controls and sidebar navigation tracks with critically damped sliding selection pills
+//! built on `nsh_base::{tabs, radio_group}` and `ElementRef::follow`.
+
+#[allow(unused_imports)]
+use super::super::*;
+
+use nsh_core::LayoutTransition;
+use nsh_core::element::IntoProp;
+
+use super::tokens::{
+    ControlSize, MOTION_PRESS_MS, PRESS_SCALE, RADIUS_MD, RADIUS_SM, apple_spring_snappy, motion_ms,
+};
+
+/// Visual tone for a [`ui_sliding_indicator`] selection highlight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SegmentedTone {
+    /// Elevated card surface (`bg_card()` + hairline border + subtle shadow) for neutral segmented bars.
+    Card,
+    /// Soft accent tint (`accent_blue_soft()` + accent border) for filter/mode segmented tracks.
+    Accent,
+    /// Borderless accent tint (`accent_blue_soft()`, `RADIUS_MD`) for macOS-style sidebar navigation.
+    Nav,
+}
+
+/// Absolutely positioned highlight pill that tracks `target()` using strictly critically damped
+/// (`damping = 1.0`, zero overshoot) `apple_spring_snappy()` layout motion.
+///
+/// Must be mounted as the **first** child of the enclosing track container so interactive items paint above it.
+pub(crate) fn ui_sliding_indicator(
+    target: impl Fn() -> Option<ElementRef> + 'static,
+    tone: SegmentedTone,
+) -> View {
+    let target = computed(target);
+    let base = view()
+        .absolute()
+        .pointer_events(PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .follow(move || target.get())
+        .style_when(move || target.with(Option::is_none), |s| s.hidden())
+        .follow_transition(move || {
+            (!reduce_motion()).then_some(LayoutTransition::spring(apple_spring_snappy()))
+        });
+    match tone {
+        SegmentedTone::Card => base
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(border_control())
+            .bg(bg_card())
+            .shadow_2xs(),
+        SegmentedTone::Accent => base
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(accent_blue_border())
+            .bg(accent_blue_soft()),
+        SegmentedTone::Nav => base.rounded(px(RADIUS_MD)).bg(accent_blue_soft()),
+    }
+}
+
+/// Recessed segmented horizontal container built on `nsh_base::tabs()`.
+pub(crate) fn ui_segmented_tabs_track<A, Ma>(a11y_label: A) -> nsh_base::TabsElement
+where
+    A: IntoProp<Option<SharedString>, Ma>,
+{
+    tabs()
+        .orientation(Axis::Horizontal)
+        .accessibility_label(a11y_label)
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .h(move || scaled_px(ControlSize::Xs.height() + 4.0))
+        .p(px(2.0))
+        .gap(px(1.0))
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(border_subtle())
+        .bg(bg_control())
+        .overflow_hidden()
+}
+
+/// Recessed segmented horizontal container built on `nsh_base::radio_group()`.
+pub(crate) fn ui_segmented_radio_track<A, Ma>(a11y_label: A) -> nsh_base::RadioGroupElement
+where
+    A: IntoProp<Option<SharedString>, Ma>,
+{
+    radio_group()
+        .axis(Some(Axis::Horizontal))
+        .accessibility_label(a11y_label)
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .h(move || scaled_px(ControlSize::Xs.height() + 4.0))
+        .p(px(2.0))
+        .gap(px(1.0))
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(border_subtle())
+        .bg(bg_control())
+        .overflow_hidden()
+}
+
+/// Transparent foreground tab styled to float cleanly over [`ui_sliding_indicator`].
+pub(crate) fn ui_tracked_tab(
+    item_ref: ElementRef,
+    selected: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+    content: impl IntoElement,
+) -> nsh_base::TabElement {
+    tab()
+        .selected(selected)
+        .flex_shrink_0()
+        .rounded(px(RADIUS_SM))
+        .bg(AdaptiveColor::TRANSPARENT)
+        .hover(move |s| {
+            s.bg(move || {
+                if selected() {
+                    AdaptiveColor::TRANSPARENT
+                } else {
+                    bg_control_hover()
+                }
+            })
+        })
+        .active(|s| {
+            s.bg(bg_control_active()).scale(move || {
+                if reduce_motion() {
+                    1.0_f32
+                } else {
+                    PRESS_SCALE
+                }
+            })
+        })
+        .transition()
+        .duration(move || motion_ms(MOTION_PRESS_MS))
+        .ease_out()
+        .focus_visible(apply_focus_ring)
+        .on_press(move |_: &()| on_press())
+        .child(
+            view()
+                .element_ref(&item_ref)
+                .h(move || scaled_px(ControlSize::Xs.height() - 2.0))
+                .px_1p5()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .child(content),
+        )
+}
+
+/// Transparent foreground radio option styled to float cleanly over [`ui_sliding_indicator`].
+pub(crate) fn ui_tracked_radio<A, Ma>(
+    item_ref: ElementRef,
+    checked: impl Fn() -> bool + Copy + 'static,
+    a11y_label: A,
+    on_select: impl Fn() + 'static,
+    content: impl IntoElement,
+) -> nsh_base::RadioElement
+where
+    A: IntoProp<Option<SharedString>, Ma>,
+{
+    radio()
+        .checked(checked)
+        .flex_shrink_0()
+        .rounded(px(RADIUS_SM))
+        .bg(AdaptiveColor::TRANSPARENT)
+        .hover(move |s| {
+            s.bg(move || {
+                if checked() {
+                    AdaptiveColor::TRANSPARENT
+                } else {
+                    bg_control_hover()
+                }
+            })
+        })
+        .active(|s| {
+            s.bg(bg_control_active()).scale(move || {
+                if reduce_motion() {
+                    1.0_f32
+                } else {
+                    PRESS_SCALE
+                }
+            })
+        })
+        .transition()
+        .duration(move || motion_ms(MOTION_PRESS_MS))
+        .ease_out()
+        .focus_visible(apply_focus_ring)
+        .accessibility_label(a11y_label)
+        .on_change(move |next: &bool| {
+            if *next {
+                on_select();
+            }
+        })
+        .child(
+            view()
+                .element_ref(&item_ref)
+                .h(move || scaled_px(ControlSize::Xs.height() - 2.0))
+                .px_1p5()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .child(content),
+        )
+}

@@ -649,16 +649,8 @@ pub(crate) fn row_target_display(row: &RowLine, display: EffectivePathDisplay) -
     }
 }
 
-fn scaled_tooltip_content(zh: &'static str, en: &'static str) -> View {
-    ui_tooltip_surface(
-        text(tr(zh, en))
-            .text_size(move || scaled_px(TEXT_SM))
-            .text_color(fg_primary()),
-    )
-}
-
 pub(crate) fn label_tip(zh: &'static str, en: &'static str) -> impl IntoTooltip {
-    tooltip().child(scaled_tooltip_content(zh, en))
+    ui_tooltip(tr(zh, en))
 }
 
 /// Hover tooltip disabled while `open` is true so an open popup's trigger hint
@@ -668,9 +660,7 @@ pub(crate) fn label_tip_unless(
     zh: &'static str,
     en: &'static str,
 ) -> impl IntoTooltip {
-    tooltip()
-        .disabled(move || open.get())
-        .child(scaled_tooltip_content(zh, en))
+    ui_tooltip_disabled(move || open.get(), tr(zh, en))
 }
 
 /// The list's one hover bubble. It lives beside the table, not inside a

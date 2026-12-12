@@ -621,12 +621,12 @@ fn sync_wrapped_tooltip(
     msg: impl IntoReactive<SharedString>,
     max_w: f32,
 ) -> nsh_base::TooltipElement {
-    tooltip().child(ui_tooltip_surface(
+    ui_tooltip_box(
         text(msg)
             .text_size(px(TEXT_SM))
             .text_color(fg_primary())
             .max_w(move || px((window().width.0 - 32.0).clamp(220.0, max_w))),
-    ))
+    )
 }
 
 fn preset_sync_status(ctx: &SyncBarCtx) -> impl IntoElement {
@@ -767,7 +767,7 @@ fn preset_sync_action_button(ctx: SyncBarCtx) -> impl IntoElement {
     );
     let is_dirty = move || state.with(PresetSaveState::is_dirty);
     ui_button(ButtonVariant::Secondary, ControlSize::Sm)
-        .h(px(CONTROL_H))
+        .h(move || scaled_px(CONTROL_H))
         .border_1()
         .border_color(move || sync_action_colors(is_dirty()).0)
         .bg(move || sync_action_colors(is_dirty()).1)

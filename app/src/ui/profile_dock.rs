@@ -70,7 +70,7 @@ fn profile_export_menu(
     let (cur_c, all_c) = (controls.clone(), controls);
 
     let trigger = ui_control_trigger(move || open.get())
-        .h(px(CONTROL_H))
+        .h(move || scaled_px(CONTROL_H))
         .gap_1()
         .tooltip(ui_tooltip_disabled(
             move || open.get(),
@@ -352,7 +352,7 @@ fn profile_dock_top_row(ctx: &ProfileDockMenuCtx, import_open: Signal<bool>) -> 
                 .child(
                     ui_control_trigger(move || import_open.get())
                         .flex_shrink_0()
-                        .h(px(CONTROL_H))
+                        .h(move || scaled_px(CONTROL_H))
                         .px_2p5()
                         .justify_center()
                         .tooltip(tip)
@@ -427,7 +427,7 @@ fn profile_dock_name_row(
                 )))
                 .child(
                     ui_button(ButtonVariant::Outline, ControlSize::Sm)
-                        .h(px(CONTROL_H))
+                        .h(move || scaled_px(CONTROL_H))
                         .px_3()
                         .bg(bg_control())
                         .on_press(move || {

@@ -199,18 +199,22 @@ pub(crate) fn footer(
     watch: WatchPopoverProps,
     controls: Arc<Controls>,
 ) -> impl IntoElement {
-    let (port_controls, lan_controls, qr_controls) = (controls.clone(), controls.clone(), controls);
+    let (port_controls, lan_controls, qr_controls, net_controls) = (
+        controls.clone(),
+        controls.clone(),
+        controls.clone(),
+        controls,
+    );
     let qr_open = connect_hub.qr_open;
+    let profiles_ctx = use_context::<ProfileSignals>();
     ui_row()
-        .h(px(32.0))
+        .h(move || scaled_chrome_px(32.0))
         .pl(px(LIST_INSET))
         .pr_3()
         .gap_3()
-        .bg(bg_material_chrome())
-        .backdrop_blur(px(20.0))
-        .backdrop_saturate(1.8)
+        .bg(bg_chrome())
         .border_t_1()
-        .border_t_color(border_material())
+        .border_t_color(border_subtle())
         .child(footer_listen_status(
             running,
             listen,
@@ -239,6 +243,15 @@ pub(crate) fn footer(
                     .gap_3()
                     .child(port_field(port_text, port_controls.clone()))
                     .child(lan_toggle(listen_all, lan_controls.clone()))
+            },
+        ))
+        .child(when(
+            move || profiles_ctx.is_some(),
+            move || {
+                let Some(p) = profiles_ctx else {
+                    return view().into_element();
+                };
+                footer_network_preset_popover(p, net_controls.clone()).into_element()
             },
         ))
         .child(watch_popover(watch))

@@ -80,8 +80,8 @@ fn toast_card(
     }
     row = row.child(
         ui_icon_button(ButtonVariant::Ghost, ControlSize::Xs)
-            .w(px(20.0))
-            .h(px(20.0))
+            .w(move || scaled_px(20.0))
+            .h(move || scaled_px(20.0))
             .accessibility_label(tr_opt("关闭", "Dismiss"))
             .on_press(dismiss_one)
             .child(glyph_px(11.0, || Glyph::Close, || color(fg_muted()))),
@@ -93,16 +93,35 @@ fn toast_card(
     );
     toast()
         .transition_status(move || item.with(|(_, _, s)| *s))
+        .swipe_direction(Some(nsh_base::SwipeDirection::Right))
         .on_dismiss_request(dismiss_one)
         .rounded(px(RADIUS_LG))
         .border_1()
-        .border_color(border_material())
-        .bg(bg_material_popover())
-        .backdrop_blur(px(24.0))
-        .backdrop_saturate(1.8)
+        .border_color(move || {
+            if reduce_transparency() {
+                border_high_contrast()
+            } else {
+                border_material()
+            }
+        })
+        .bg(move || {
+            if use_solid_surface(false) {
+                MaterialTier::Popover.solid_bg()
+            } else {
+                MaterialTier::Popover.translucent_bg()
+            }
+        })
+        .style_with(move |s| {
+            if use_solid_surface(false) {
+                s
+            } else {
+                s.backdrop_blur(px(MaterialTier::Popover.blur_radius()))
+                    .backdrop_saturate(MaterialTier::Popover.saturate())
+            }
+        })
         .shadow_xl()
         .transition_all()
-        .ease_spring(apple_spring_snappy())
+        .ease_spring(apple_spring_momentum())
         .starting_class(enter_cls)
         .ending_class(exit_cls)
         .child(row)
@@ -168,7 +187,7 @@ fn undo_clear_button(
     on_dismiss: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     ui_button(ButtonVariant::Secondary, ControlSize::Xs)
-        .h(px(26.0))
+        .h(move || scaled_px(26.0))
         .px_2p5()
         .rounded(px(RADIUS_MD))
         .border_1()
@@ -184,4 +203,63 @@ fn undo_clear_button(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(accent_blue_text()),
         )
+}
+
+pub(crate) fn tick_toasts(
+    controls: &Controls,
+    ws: super::app_shell::Ws,
+    toast_ids: &mut [Option<u64>; 2],
+) {
+    let pending = std::mem::take(
+        &mut *controls
+            .toast_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()),
+    );
+    let vis = |m: &mut ToastManager<u64, StatusMsg>| -> Vec<_> {
+        m.visible(3)
+            .map(|(id, data, st)| (*id, data.clone(), st))
+            .collect()
+    };
+    if !pending.is_empty() {
+        if ws.toast_shown.with_untracked(Vec::is_empty)
+            && let Some((last_id, _)) = pending.last()
+        {
+            ws.toast_overlay_gen.set(*last_id);
+        }
+        let now = nsh_core::time::now();
+        let next = ws.toast_manager.with(|m| {
+            for (tid, msg) in pending {
+                let (slot, ms) = match &msg {
+                    StatusMsg::ClearedFlows { .. } => (Some(0usize), 5000),
+                    StatusMsg::UiZoomChanged(_) => (Some(1usize), 1600),
+                    StatusMsg::UpdateUpToDate(_)
+                    | StatusMsg::UpdateAvailable(_)
+                    | StatusMsg::UpdateCheckFailed(_) => (None, 4000),
+                    _ => (None, 2800),
+                };
+                if let Some(i) = slot
+                    && let Some(id) = toast_ids[i].replace(tid)
+                {
+                    m.dismiss(&id, now);
+                }
+                m.push(
+                    tid,
+                    msg,
+                    ToastOptions::timeout(Some(Duration::from_millis(ms))),
+                    now,
+                );
+            }
+            vis(m)
+        });
+        ws.toast_shown.set(next);
+    }
+    let now = nsh_core::time::now();
+    if let Some(next) = ws.toast_manager.with(|m| {
+        m.advance(now, ws.toast_state.is_expanded())
+            .changed
+            .then(|| vis(m))
+    }) {
+        ws.toast_shown.set(next);
+    }
 }

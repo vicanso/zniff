@@ -431,6 +431,7 @@ fn update_hover_card(
     update_state: Signal<UpdateState>,
     langs: Signal<Option<Lang>>,
 ) -> impl IntoElement {
+    let nested = use_context::<InsideModalSurface>().is_some();
     nsh_base::hover_card()
         .open_delay(250.0)
         .close_delay(250.0)
@@ -438,9 +439,9 @@ fn update_hover_card(
         .align(align)
         .offset(px(6.0))
         .margin(px(10.0))
-        .popup_style(ui_popup_style)
-        .popup_starting_style(ui_popup_starting_style)
-        .popup_ending_style(ui_popup_ending_style)
+        .popup_style(move |s| ui_popup_style_for(s, placement, align, nested))
+        .popup_starting_style(move |s| ui_popup_starting_style_for(s, placement, align))
+        .popup_ending_style(move |s| ui_popup_ending_style_for(s, placement, align))
         .trigger(trigger)
         .child(
             ui_col()
@@ -512,7 +513,7 @@ pub(crate) fn toolbar_update_pill(
             };
             let pill = no_drag(
                 ui_button(ButtonVariant::Outline, ControlSize::Sm)
-                    .h(px(CONTROL_H))
+                    .h(move || scaled_px(CONTROL_H))
                     .px_2()
                     .gap_1p5()
                     .border_color(accent_blue_border())

@@ -95,7 +95,7 @@ pub(crate) fn marker_modal(open: Signal<bool>, controls: Arc<Controls>) -> impl 
                         ),
                         move |v| draft.set(v.to_string()),
                     )
-                    .h(px(ControlSize::Md.height()))
+                    .h(move || scaled_px(ControlSize::Md.height()))
                     .bg(bg_canvas())
                     .element_ref(&focus)
                     .on_submit(move |_: &str| {
@@ -149,7 +149,7 @@ fn marker_preset_chips(
         .children((0..PRESETS_ZH.len()).map(move |idx| {
             let controls = controls.clone();
             ui_button(ButtonVariant::Secondary, ControlSize::Xs)
-                .h(px(24.0))
+                .h(move || scaled_px(24.0))
                 .border_1()
                 .border_color(border_control())
                 .on_press(move || {

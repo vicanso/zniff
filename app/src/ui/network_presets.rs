@@ -280,6 +280,54 @@ pub(crate) fn active_preset_from_state(state: NetworkGroupState) -> Option<Netwo
     }
 }
 
+fn footer_network_preset_trigger(
+    group_state: Memo<NetworkGroupState>,
+    open: Signal<bool>,
+    langs: Signal<Option<Lang>>,
+) -> View {
+    let is_throttled = move || !matches!(group_state.get(), NetworkGroupState::None);
+    let fg = move || {
+        ui_pick(
+            is_throttled(),
+            status_warn_fg(),
+            ui_pick(open.get(), accent_blue_text(), fg_muted()),
+        )
+    };
+    footer_warn_trigger_pill(is_throttled, move || open.get())
+        .label(tr("网络条件预设", "Network conditions"))
+        .tooltip(label_tip_unless(
+            open,
+            "网络条件预设（3G / 弱网 / 高延迟 / 离线）",
+            "Network conditions (3G / Slow 3G / High latency / Offline)",
+        ))
+        .child(glyph_px(
+            ControlSize::Xs.icon_size(),
+            || Glyph::Gauge,
+            move || color(fg()),
+        ))
+        .child(
+            text(move || -> SharedString {
+                let lang = ui_lang(langs);
+                match group_state.get() {
+                    NetworkGroupState::Preset(p) => p.badge_label(lang).into(),
+                    NetworkGroupState::Custom => t(lang, "自定义", "Custom").into(),
+                    NetworkGroupState::None => t(lang, "弱网", "Network").into(),
+                }
+            })
+            .number_of_lines(1)
+            .text_size(move || scaled_px(TEXT_XS))
+            .font_weight(FontWeight::MEDIUM)
+            .style_with(move |s| {
+                if is_throttled() {
+                    s.font_weight(FontWeight::SEMIBOLD)
+                } else {
+                    s
+                }
+            })
+            .text_color(fg),
+        )
+}
+
 fn network_preset_trigger(
     group_state: Memo<NetworkGroupState>,
     open: Signal<bool>,
@@ -294,7 +342,7 @@ fn network_preset_trigger(
         )
     };
     ui_toolbar_trigger(move || open.get() || is_throttled())
-        .h(px(CONTROL_H))
+        .h(move || scaled_chrome_px(CONTROL_H))
         .gap_1()
         .border_color(move || {
             ui_pick(
@@ -340,15 +388,17 @@ fn network_preset_trigger(
                 }
             })
             .number_of_lines(1)
-            .text_size(px(TEXT_SM))
+            .text_size(move || scaled_px(TEXT_SM))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(status_warn_fg())
         }))
 }
 
-pub(crate) fn toolbar_network_preset_popover(
+fn build_network_preset_popover(
     profiles: ProfileSignals,
     controls: Arc<Controls>,
+    placement: Placement,
+    in_footer: bool,
 ) -> impl IntoElement {
     let open = signal(false);
     let langs = ui_langs();
@@ -361,15 +411,20 @@ pub(crate) fn toolbar_network_preset_popover(
             .with(|groups| detect_network_group_state(groups))
     });
     let active_preset = computed(move || active_preset_from_state(group_state.get()));
+    let trigger = if in_footer {
+        footer_network_preset_trigger(group_state, open, langs)
+    } else {
+        network_preset_trigger(group_state, open, langs)
+    };
 
-    ui_popover_with(open, Placement::Bottom, Align::End, move |next| {
+    ui_popover_with(open, placement, Align::End, move |next| {
         if next {
             profiles.filter_panel_open.set(false);
             profiles.panel_open.set(false);
             profiles.preset_panel_open.set(false);
         }
     })
-    .trigger(network_preset_trigger(group_state, open, langs))
+    .trigger(trigger)
     .child(network_preset_menu(
         profiles,
         controls,
@@ -378,6 +433,38 @@ pub(crate) fn toolbar_network_preset_popover(
         open,
         langs,
     ))
+}
+
+pub(crate) fn toolbar_network_preset_popover(
+    profiles: ProfileSignals,
+    controls: Arc<Controls>,
+) -> impl IntoElement {
+    build_network_preset_popover(profiles, controls, Placement::Bottom, false)
+}
+
+/// Active-only warning chip shown inside the toolbar center island while throttling/offline rules are active.
+pub(crate) fn toolbar_active_network_alert(
+    profiles: ProfileSignals,
+    controls: Arc<Controls>,
+) -> impl IntoElement {
+    let is_throttled = computed(move || {
+        profiles.rules_on.get()
+            && profiles
+                .rule_groups
+                .with(|g| !matches!(detect_network_group_state(g), NetworkGroupState::None))
+    });
+    when(
+        move || is_throttled.get(),
+        move || toolbar_network_preset_popover(profiles, controls.clone()),
+    )
+}
+
+/// Always-accessible network condition preset popover mounted in the workspace footer.
+pub(crate) fn footer_network_preset_popover(
+    profiles: ProfileSignals,
+    controls: Arc<Controls>,
+) -> impl IntoElement {
+    build_network_preset_popover(profiles, controls, Placement::Top, true)
 }
 
 fn network_preset_row(
@@ -405,8 +492,8 @@ fn network_preset_row(
             s.bg(move || ui_pick(is_sel(), accent_blue_soft_hover(), bg_control_hover()))
         })
         .on_select(move || {
-            apply_network_preset(profiles, &ctrl, preset);
             open.set(false);
+            apply_network_preset(profiles, &ctrl, preset);
         })
         .child(
             ui_col()

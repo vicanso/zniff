@@ -66,14 +66,13 @@ rgb_tokens! {
     switch_track_off => (0xc7c7cc, 0x3a3a3c);
     switch_thumb => (0xffffff, 0xffffff);
     qr_surface => (0xffffff, 0xffffff);
+    bg_popover_solid => (0xffffff, 0x222226);
+    bg_modal_solid => (0xffffff, 0x1e1e21);
+    border_high_contrast => (0xb8b8c0, 0x48484f);
 }
 
 pub(crate) fn backdrop_scrim() -> AdaptiveColor {
     AdaptiveColor::new(rgba(0x00000038), rgba(0x00000078))
-}
-
-pub(crate) fn bg_material_chrome() -> AdaptiveColor {
-    AdaptiveColor::new(rgba(0xFFFFFFDE), rgba(0x1C1C1EDE))
 }
 
 pub(crate) fn bg_material_popover() -> AdaptiveColor {
@@ -82,6 +81,14 @@ pub(crate) fn bg_material_popover() -> AdaptiveColor {
 
 pub(crate) fn bg_material_modal() -> AdaptiveColor {
     AdaptiveColor::new(rgba(0xFFFFFFF2), rgba(0x1E1E21F4))
+}
+
+pub(crate) fn bg_material_sticky() -> AdaptiveColor {
+    AdaptiveColor::new(rgba(0xFFFFFFE6), rgba(0x1E1E21E8))
+}
+
+pub(crate) fn bg_canvas_fade_clear() -> AdaptiveColor {
+    AdaptiveColor::new(rgba(0xF5F5F700), rgba(0x14141600))
 }
 
 pub(crate) fn border_material() -> AdaptiveColor {

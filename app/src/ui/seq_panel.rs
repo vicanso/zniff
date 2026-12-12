@@ -384,15 +384,22 @@ fn seq_export_and_tabs_bar(seq_builder: SeqBuilder, controls: Arc<Controls>) -> 
     let (c_mermaid, c_md) = (controls.clone(), controls);
     let langs = ui_langs();
     let has_checked = move || checked_flow_count(seq_builder) > 0;
-    let mode_tabs = [
-        (0, "瀑布图", "Waterfall"),
-        (1, "时序图", "Sequence"),
-        (2, "依赖图", "Dependency"),
-        (3, "源码", "Mermaid"),
-    ]
-    .into_iter()
-    .map(move |(target, zh, en)| {
+    let tab_refs = [
+        (0_u8, "瀑布图", "Waterfall", element_ref()),
+        (1_u8, "时序图", "Sequence", element_ref()),
+        (2_u8, "依赖图", "Dependency", element_ref()),
+        (3_u8, "源码", "Mermaid", element_ref()),
+    ];
+    let target_ref = move || {
+        let cur = seq_builder.view_mode.get();
+        tab_refs
+            .iter()
+            .find(|(idx, ..)| *idx == cur)
+            .map(|(_, _, _, r)| *r)
+    };
+    let mode_tabs = tab_refs.into_iter().map(move |(target, zh, en, item_ref)| {
         seq_mode_tab(
+            item_ref,
             seq_builder.view_mode,
             seq_builder.source_flowchart,
             target,
@@ -407,7 +414,7 @@ fn seq_export_and_tabs_bar(seq_builder: SeqBuilder, controls: Arc<Controls>) -> 
             seq_row(6.0)
                 .child(
                     ui_button(ButtonVariant::Primary, ControlSize::Sm)
-                        .h(px(CONTROL_H))
+                        .h(move || scaled_px(CONTROL_H))
                         .px_3()
                         .disabled(move || !has_checked())
                         .on_press(move || copy_seq_output(&c_mermaid, seq_builder, false))
@@ -430,18 +437,8 @@ fn seq_export_and_tabs_bar(seq_builder: SeqBuilder, controls: Arc<Controls>) -> 
                 )),
         )
         .child(
-            tabs()
-                .orientation(Axis::Horizontal)
-                .accessibility_label(tr_opt("时序视图", "Sequence view"))
-                .h(px(CONTROL_H))
-                .px(px(2.0))
-                .rounded(px(RADIUS_MD))
-                .border_1()
-                .border_color(border_subtle())
-                .bg(bg_control())
-                .flex_row()
-                .items_center()
-                .gap(px(2.0))
+            ui_segmented_tabs_track(tr_opt("时序视图", "Sequence view"))
+                .child(ui_sliding_indicator(target_ref, SegmentedTone::Card))
                 .children(mode_tabs),
         )
 }

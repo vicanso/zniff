@@ -141,7 +141,7 @@ fn detail_rule_hit_badge(
                 .hover(|style| style.bg(bg_control_hover()))
                 .active(|style| style.bg(bg_control_active()))
                 .transition_colors()
-                .duration(MOTION_INSTANT_MS)
+                .duration(move || motion_ms(MOTION_INSTANT_MS))
                 .ease_out()
                 .focus_visible(apply_focus_ring)
                 .on_press(move |_: &()| focus_rule_hit(profiles, &controls, &hit))

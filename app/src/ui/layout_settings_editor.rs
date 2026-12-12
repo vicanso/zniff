@@ -403,7 +403,7 @@ fn layout_id_row(state: LayoutUiState) -> View {
                 },
             )
             .w(px(160.0))
-            .h(px(ControlSize::Xs.height()))
+            .h(move || scaled_px(ControlSize::Xs.height()))
             .px_2()
             .rounded(px(RADIUS_SM))
             .text_size(move || scaled_px(TEXT_XS)),

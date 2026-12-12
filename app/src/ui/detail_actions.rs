@@ -123,7 +123,7 @@ fn code_snippets_section(
         .content(group)
         .child(
             ui_menu_item_base()
-                .h(px(30.0))
+                .h(move || scaled_px(30.0))
                 .gap_1p5()
                 .justify_between()
                 .close_on_select(false)
@@ -466,7 +466,7 @@ pub(crate) fn detail_more_trigger(open: Signal<bool>) -> impl IntoElement {
         }
     };
     ui_control_trigger(move || open.get())
-        .h(px(CONTROL_H))
+        .h(move || scaled_px(CONTROL_H))
         .px_2()
         .gap_1()
         .flex_shrink_0()
@@ -481,7 +481,7 @@ fn detail_menu_item(
 ) -> nsh_base::MenuItemElement {
     let (e_dis, e_hov, e_act) = (enabled.clone(), enabled.clone(), enabled);
     ui_menu_item_base()
-        .h(px(30.0))
+        .h(move || scaled_px(30.0))
         .disabled(move || !e_dis())
         .disabled_style(|s| s.opacity(0.45))
         .close_on_select(close_on_select)
@@ -596,7 +596,7 @@ pub(crate) fn detail_button(
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
     ui_button(ButtonVariant::Outline, ControlSize::Sm)
-        .h(px(CONTROL_H))
+        .h(move || scaled_px(CONTROL_H))
         .px_2()
         .bg(bg_control())
         .on_press(move |_: &()| on_press())

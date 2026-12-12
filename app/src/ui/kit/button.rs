@@ -84,7 +84,7 @@ pub(crate) fn no_drag(child: impl IntoElement) -> View {
 /// Uses the desktop default arrow cursor (non-link actions never set `Cursor::Pointer`).
 pub(crate) fn ui_button(variant: ButtonVariant, size: ControlSize) -> nsh_base::ButtonElement {
     let base = nsh_base::button()
-        .h(px(size.height()))
+        .h(move || scaled_px(size.height()))
         .px(px(size.padding_x()))
         .gap(px(size.gap()))
         .rounded(px(size.radius()))
@@ -104,8 +104,8 @@ pub(crate) fn ui_button(variant: ButtonVariant, size: ControlSize) -> nsh_base::
 /// Square icon-only button whose dimensions lock to `size.height()`.
 pub(crate) fn ui_icon_button(variant: ButtonVariant, size: ControlSize) -> nsh_base::ButtonElement {
     let base = nsh_base::button()
-        .w(px(size.height()))
-        .h(px(size.height()))
+        .w(move || scaled_px(size.height()))
+        .h(move || scaled_px(size.height()))
         .rounded(px(size.radius()))
         .flex_row()
         .items_center()
@@ -127,7 +127,7 @@ pub(crate) fn ui_toggle_button(
 ) -> nsh_base::ButtonElement {
     nsh_base::button()
         .selected(active)
-        .h(px(size.height()))
+        .h(move || scaled_px(size.height()))
         .px(px(size.padding_x()))
         .gap(px(size.gap()))
         .rounded(px(size.radius()))
@@ -179,7 +179,7 @@ pub(crate) fn ui_radio_pill(
 ) -> impl IntoElement {
     radio()
         .checked(checked)
-        .h(px(ControlSize::Xs.height()))
+        .h(move || scaled_px(ControlSize::Xs.height()))
         .px_2()
         .rounded(px(RADIUS_SM))
         .flex_shrink_0()
@@ -280,7 +280,7 @@ pub(crate) fn ui_chip_button(
 ) -> impl IntoElement {
     button()
         .selected(active)
-        .h(px(size.height()))
+        .h(move || scaled_px(size.height()))
         .px(px(size.padding_x()))
         .gap(px(size.gap()))
         .rounded(px(size.radius()))

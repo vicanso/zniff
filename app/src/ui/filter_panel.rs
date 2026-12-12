@@ -63,7 +63,7 @@ pub(crate) fn saved_filter_menu(
     .margin(px(10.0))
     .trigger(
         ui_toolbar_trigger(is_tinted)
-            .h(px(CONTROL_H))
+            .h(move || scaled_chrome_px(CONTROL_H))
             .border_color(move || {
                 if is_paused() {
                     status_warn_fg()

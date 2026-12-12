@@ -16,12 +16,14 @@
 #[allow(unused_imports)]
 use super::super::*;
 
+use super::material::InsideModalSurface;
 use super::surface::{
-    bind_escape_while, bind_popover_dismiss, ui_popup_ending_style, ui_popup_starting_style,
-    ui_popup_style,
+    bind_escape_while, bind_popover_dismiss, ui_popup_ending_style_for,
+    ui_popup_starting_style_for, ui_popup_style_for,
 };
 use super::tokens::{
-    ControlSize, MOTION_INSTANT_MS, RADIUS_MD, RADIUS_SM, TEXT_XS, TRACKING_CAPTION, motion_ms,
+    ControlSize, MOTION_PRESS_MS, PRESS_SCALE, RADIUS_MD, RADIUS_SM, TEXT_XS, TRACKING_CAPTION,
+    motion_ms,
 };
 
 /// Controlled `nsh_base::popover()` with popup chrome, animations, Esc & outside-input dismiss.
@@ -41,11 +43,12 @@ pub(crate) fn ui_popover_with(
     on_toggle: impl Fn(bool) + 'static,
 ) -> nsh_base::PopoverElement {
     bind_popover_dismiss(open);
+    let nested = use_context::<InsideModalSurface>().is_some();
     popover()
         .open(move || Some(open.get()))
-        .popup_style(ui_popup_style)
-        .popup_starting_style(ui_popup_starting_style)
-        .popup_ending_style(ui_popup_ending_style)
+        .popup_style(move |s| ui_popup_style_for(s, placement, align, nested))
+        .popup_starting_style(move |s| ui_popup_starting_style_for(s, placement, align))
+        .popup_ending_style(move |s| ui_popup_ending_style_for(s, placement, align))
         .placement(placement)
         .align(align)
         .offset(px(6.0))
@@ -79,11 +82,12 @@ pub(crate) fn ui_menu_with(
         nsh_core::keymap::When::Always,
         move || open.set(false),
     );
+    let nested = use_context::<InsideModalSurface>().is_some();
     menu()
         .open(move || Some(open.get()))
-        .popup_style(ui_popup_style)
-        .popup_starting_style(ui_popup_starting_style)
-        .popup_ending_style(ui_popup_ending_style)
+        .popup_style(move |s| ui_popup_style_for(s, placement, align, nested))
+        .popup_starting_style(move |s| ui_popup_starting_style_for(s, placement, align))
+        .popup_ending_style(move |s| ui_popup_ending_style_for(s, placement, align))
         .placement(placement)
         .align(align)
         .offset(px(6.0))
@@ -114,16 +118,24 @@ pub(crate) fn ui_menu_scroll_body(width: f32, content: impl IntoElement) -> View
 /// Shared base styling for an interactive `nsh_base::menu_item()` row.
 pub(crate) fn ui_menu_item_base() -> nsh_base::MenuItemElement {
     menu_item()
-        .h(px(ControlSize::Md.height()))
+        .h(move || scaled_px(ControlSize::Md.height()))
         .px_2p5()
         .gap_2()
         .rounded(px(RADIUS_MD))
         .flex_row()
         .items_center()
         .hover(|style| style.bg(bg_control_hover()))
-        .active(|style| style.bg(bg_control_active()))
-        .transition_colors()
-        .duration(move || motion_ms(MOTION_INSTANT_MS))
+        .active(|style| {
+            style.bg(bg_control_active()).scale(move || {
+                if reduce_motion() {
+                    1.0_f32
+                } else {
+                    PRESS_SCALE
+                }
+            })
+        })
+        .transition()
+        .duration(move || motion_ms(MOTION_PRESS_MS))
         .ease_out()
         .focus_visible(apply_focus_ring)
 }
@@ -133,7 +145,7 @@ pub(crate) fn ui_menu_group_label(zh: &'static str, en: &'static str) -> View {
     view().px_2p5().pt_1().pb_0p5().child(
         text(tr(zh, en))
             .number_of_lines(1)
-            .text_size(px(TEXT_XS))
+            .text_size(move || scaled_px(TEXT_XS))
             .letter_spacing(px(TRACKING_CAPTION))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(fg_muted()),
@@ -177,7 +189,7 @@ pub(crate) fn ui_menu_action_meta(
                 .tabular_nums()
                 .flex_shrink_0()
                 .number_of_lines(1)
-                .text_size(px(TEXT_XS))
+                .text_size(move || scaled_px(TEXT_XS))
                 .text_color(fg_muted()),
         )
 }
@@ -190,7 +202,8 @@ pub(crate) fn ui_menu_action_enabled(
     enabled: impl Fn() -> bool + 'static + Clone,
     on_select: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let (e_off, e_run, e_h, e_a, e_i, e_t) = (
+    let (e_off, e_run, e_h, e_a, e_s, e_i, e_t) = (
+        enabled.clone(),
         enabled.clone(),
         enabled.clone(),
         enabled.clone(),
@@ -206,7 +219,7 @@ pub(crate) fn ui_menu_action_enabled(
                 on_select();
             }
         })
-        .h(px(ControlSize::Md.height()))
+        .h(move || scaled_px(ControlSize::Md.height()))
         .px_2p5()
         .gap_2()
         .rounded(px(RADIUS_MD))
@@ -224,6 +237,7 @@ pub(crate) fn ui_menu_action_enabled(
         })
         .active(move |s| {
             let ea = e_a.clone();
+            let es = e_s.clone();
             s.bg(move || {
                 if ea() {
                     bg_control_active()
@@ -231,9 +245,16 @@ pub(crate) fn ui_menu_action_enabled(
                     AdaptiveColor::TRANSPARENT
                 }
             })
+            .scale(move || {
+                if es() && !reduce_motion() {
+                    PRESS_SCALE
+                } else {
+                    1.0_f32
+                }
+            })
         })
-        .transition_colors()
-        .duration(move || motion_ms(MOTION_INSTANT_MS))
+        .transition()
+        .duration(move || motion_ms(MOTION_PRESS_MS))
         .ease_out()
         .focus_visible(apply_focus_ring)
         .child(glyph(
@@ -250,7 +271,7 @@ pub(crate) fn ui_menu_action_enabled(
                 .tabular_nums()
                 .flex_shrink_0()
                 .number_of_lines(1)
-                .text_size(px(TEXT_XS))
+                .text_size(move || scaled_px(TEXT_XS))
                 .text_color(fg_muted()),
         )
 }
@@ -258,7 +279,7 @@ pub(crate) fn ui_menu_action_enabled(
 /// Non-interactive menu row container holding a leading icon, label, and inline right-side pills.
 pub(crate) fn ui_menu_inline_row(icon: Glyph, label: impl IntoReactive<SharedString>) -> View {
     view()
-        .h(px(ControlSize::Md.height()))
+        .h(move || scaled_px(ControlSize::Md.height()))
         .px_2p5()
         .gap_2()
         .rounded(px(RADIUS_MD))
@@ -307,9 +328,17 @@ fn style_trigger_pill(
                 }
             })
         })
-        .active(|s| s.bg(bg_control_active()))
-        .transition_colors()
-        .duration(move || motion_ms(MOTION_INSTANT_MS))
+        .active(|s| {
+            s.bg(bg_control_active()).scale(move || {
+                if reduce_motion() {
+                    1.0_f32
+                } else {
+                    PRESS_SCALE
+                }
+            })
+        })
+        .transition()
+        .duration(move || motion_ms(MOTION_PRESS_MS))
         .ease_out()
         .focus_visible(apply_focus_ring)
 }
@@ -318,7 +347,7 @@ fn style_trigger_pill(
 pub(crate) fn ui_footer_trigger_pill(active: impl Fn() -> bool + Copy + 'static) -> View {
     style_trigger_pill(
         view()
-            .h(px(ControlSize::Xs.height()))
+            .h(move || scaled_chrome_px(ControlSize::Xs.height()))
             .px(px(ControlSize::Xs.padding_x()))
             .gap(px(ControlSize::Xs.gap()))
             .rounded(px(RADIUS_SM)),
@@ -333,7 +362,7 @@ pub(crate) fn ui_toolbar_trigger(active: impl Fn() -> bool + Copy + 'static) -> 
     style_trigger_pill(
         view()
             .window_drag(false)
-            .h(px(ControlSize::Sm.height()))
+            .h(move || scaled_chrome_px(ControlSize::Sm.height()))
             .px_2()
             .gap_1p5()
             .justify_center()
@@ -348,7 +377,7 @@ pub(crate) fn ui_toolbar_trigger(active: impl Fn() -> bool + Copy + 'static) -> 
 pub(crate) fn ui_control_trigger(active: impl Fn() -> bool + Copy + 'static) -> View {
     style_trigger_pill(
         view()
-            .h(px(ControlSize::Sm.height()))
+            .h(move || scaled_px(ControlSize::Sm.height()))
             .px_2p5()
             .gap_1p5()
             .rounded(px(RADIUS_MD)),
@@ -385,7 +414,7 @@ pub(crate) fn ui_sm_text(label: impl IntoReactive<SharedString>) -> Text {
         .min_w(px(0.0))
         .number_of_lines(1)
         .text_overflow(EllipsizeMode::Tail)
-        .text_size(px(TEXT_SM))
+        .text_size(move || scaled_px(TEXT_SM))
         .font_weight(FontWeight::MEDIUM)
 }
 

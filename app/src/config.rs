@@ -883,6 +883,8 @@ pub struct Config {
     pub theme_mode: ThemeMode,
     /// UI and monospace font zoom percentage (`80..=150`, default `100`).
     pub ui_zoom: u16,
+    /// Replaces translucent window and overlay materials with high-contrast solid surfaces.
+    pub reduce_transparency: bool,
     pub layout_mode: LayoutMode,
     pub active_layout: String,
     pub layout_pane_sizes: BTreeMap<String, BTreeMap<String, u32>>,
@@ -1135,6 +1137,8 @@ struct RawConfig {
         skip_serializing_if = "is_default_ui_zoom"
     )]
     ui_zoom: u16,
+    #[serde(default, skip_serializing_if = "is_false")]
+    reduce_transparency: bool,
     #[serde(default, skip_serializing_if = "LayoutMode::is_default")]
     layout_mode: LayoutMode,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1408,6 +1412,7 @@ impl From<RawConfig> for Config {
             mono_font,
             theme_mode: raw.theme_mode,
             ui_zoom: clamp_ui_zoom(raw.ui_zoom),
+            reduce_transparency: raw.reduce_transparency,
             layout_mode: raw.layout_mode,
             active_layout: sanitize_layout_id_pref(&raw.active_layout),
             layout_pane_sizes: sanitize_layout_pane_sizes(raw.layout_pane_sizes),
@@ -1541,6 +1546,7 @@ impl From<Config> for RawConfig {
             mono_font: sanitize_font_family(&config.mono_font),
             theme_mode: config.theme_mode,
             ui_zoom: clamp_ui_zoom(config.ui_zoom),
+            reduce_transparency: config.reduce_transparency,
             layout_mode: config.layout_mode,
             active_layout: sanitize_layout_id_pref(&config.active_layout),
             layout_pane_sizes: sanitize_layout_pane_sizes(config.layout_pane_sizes),
@@ -1630,6 +1636,7 @@ impl Default for Config {
             mono_font: String::new(),
             theme_mode: ThemeMode::System,
             ui_zoom: UI_ZOOM_DEFAULT,
+            reduce_transparency: false,
             layout_mode: LayoutMode::Split,
             active_layout: String::new(),
             layout_pane_sizes: BTreeMap::new(),
@@ -2888,6 +2895,31 @@ mod tests {
         assert!(!text.contains("ui_zoom"), "{text}");
         assert_eq!(clamp_ui_zoom(0), UI_ZOOM_DEFAULT);
         assert_eq!(clamp_ui_zoom(50), UI_ZOOM_MIN);
+    }
+
+    #[test]
+    fn reduce_transparency_defaults_false_persists_true_and_omits_default() {
+        let dir = Scratch::new();
+        let initial = load(dir.path());
+        assert!(!initial.reduce_transparency);
+        let text = fs::read_to_string(dir.path().join("config.toml")).unwrap_or_default();
+        assert!(!text.contains("reduce_transparency"), "{text}");
+
+        update(dir.path(), |config| {
+            config.reduce_transparency = true;
+        })
+        .unwrap();
+        let text = fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        assert!(text.contains("reduce_transparency = true"), "{text}");
+        assert!(load(dir.path()).reduce_transparency);
+
+        update(dir.path(), |config| {
+            config.reduce_transparency = false;
+        })
+        .unwrap();
+        let text = fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        assert!(!text.contains("reduce_transparency"), "{text}");
+        assert!(!load(dir.path()).reduce_transparency);
     }
 
     #[test]

@@ -150,7 +150,7 @@ fn rules_trigger_pill(
     let muted = move || capture_muted(rules_on, breaks_on);
     let tinted = move || open.get() || active_count.get() > 0;
     ui_toolbar_trigger(tinted)
-        .h(px(CONTROL_H))
+        .h(move || scaled_chrome_px(CONTROL_H))
         .border_color(move || {
             if muted() {
                 status_warn_fg()
@@ -777,7 +777,7 @@ fn preset_trigger_pill(
     langs: Signal<Option<Lang>>,
 ) -> impl IntoElement {
     ui_toolbar_trigger(is_active)
-        .h(px(CONTROL_H))
+        .h(move || scaled_chrome_px(CONTROL_H))
         .max_w(px(140.0))
         .min_w(px(0.0))
         .flex_shrink(1.0)

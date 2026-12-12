@@ -388,12 +388,19 @@ pub(crate) fn scripts_list_pane(
     controls: Arc<Controls>,
 ) -> impl IntoElement {
     ensure_scripts_loaded(state, &controls);
+    let is_desktop_macos =
+        use_context::<DesktopChildChrome>().is_some() && cfg!(target_os = "macos");
     let list_controls = controls.clone();
-    ui_col()
-        .w_full()
-        .h_full()
-        .bg(bg_chrome())
-        .child(scripts_dir_header(state, controls))
+    apply_macos_window_material(
+        ui_col().w_full().h_full(),
+        nsh_core::MacOsBackdropMaterial::Sidebar,
+        bg_chrome(),
+    )
+    .child(when(
+        move || is_desktop_macos,
+        || view().w_full().h(px(36.0)).flex_shrink_0().window_drag(true),
+    ))
+    .child(scripts_dir_header(state, controls))
         .child(legacy_hooks_banner(state))
         .child(
             view().flex_1().min_h(px(0.0)).w_full().child(
@@ -470,7 +477,7 @@ pub(crate) fn toolbar_scripts_button(
             ))
             .child(
                 ui_toggle_button(ControlSize::Sm, move || open.get())
-                    .h(px(CONTROL_H))
+                    .h(move || scaled_chrome_px(CONTROL_H))
                     .px_2()
                     .gap_1()
                     .accessibility_label(tr_opt("脚本", "Scripts"))

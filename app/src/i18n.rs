@@ -54,6 +54,7 @@ pub enum PrefName {
     Font,
     Theme,
     UiZoom,
+    ReduceTransparency,
     TransparentProxy,
     ReverseProxy,
     Timeouts,
@@ -466,6 +467,11 @@ impl StatusMsg {
                     PrefName::Font => t(lang, "字体设置没有记住：", "Font settings were not saved:"),
                     PrefName::Theme => t(lang, "主题模式没有记住:", "Theme mode was not saved:"),
                     PrefName::UiZoom => t(lang, "界面缩放没有记住:", "UI zoom was not saved:"),
+                    PrefName::ReduceTransparency => t(
+                        lang,
+                        "降低透明度设置没有记住:",
+                        "Reduce transparency setting was not saved:",
+                    ),
                     PrefName::TransparentProxy => t(
                         lang,
                         "透明代理设置没有记住:",

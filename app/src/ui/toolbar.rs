@@ -150,52 +150,13 @@ pub(crate) fn format_filter_pill_tooltip(
     lines.join("\n")
 }
 
-fn toolbar_brand_view(status: Signal<StatusMsg>, running: Signal<bool>) -> View {
-    let has_err = move || status.with(|s| status_has_error(s.clone()));
-    ui_row()
-        .gap_2()
-        .pr_1()
-        .child(
-            view()
-                .w(px(20.0))
-                .h(px(20.0))
-                .rounded(px(RADIUS_MD))
-                .bg(accent_blue())
-                .shadow_xs()
-                .items_center()
-                .justify_center()
-                .child(
-                    mono("Z")
-                        .text_size(px(TEXT_SM))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(fg_on_accent()),
-                ),
-        )
-        .child(
-            text("zniff")
-                .text_size(px(TEXT_MD))
-                .letter_spacing(px(TRACKING_HEADING))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(fg_primary()),
-        )
-        .child(
-            ui_status_dot(move || {
-                ui_pick(
-                    has_err(),
-                    status_warn_fg(),
-                    ui_pick(running.get(), status_ok_fg(), fg_muted()),
-                )
-            })
-            .ml_0p5()
-            .flex_shrink_0()
-            .style_with(move |s| {
-                if running.get() && !has_err() && !reduce_motion() {
-                    s.animation(ui_pulse_animation(MOTION_PULSE_MS))
-                } else {
-                    s
-                }
-            }),
-        )
+#[cfg(target_arch = "wasm32")]
+fn toolbar_brand_view() -> View {
+    ui_row().pr_1().child(
+        apply_type_role(text("zniff"), TypeRole::Heading)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(fg_primary()),
+    )
 }
 
 fn toolbar_filter_toggle_pill(
@@ -221,7 +182,7 @@ fn toolbar_filter_toggle_pill(
         }))
         .child(
             ui_toggle_button(ControlSize::Sm, active)
-                .h(px(CONTROL_H))
+                .h(move || scaled_chrome_px(CONTROL_H))
                 .max_w(px(240.0))
                 .min_w(px(0.0))
                 .px_2()
@@ -308,9 +269,14 @@ fn toolbar_center_strip(
     filter: Signal<String>,
     controls: &Arc<Controls>,
     draft: QuickRuleDraftSignals,
+    update_state: Signal<UpdateState>,
 ) -> View {
     let langs = ui_langs();
     let (preset_c, net_c) = (controls.clone(), controls.clone());
+    #[cfg(not(target_arch = "wasm32"))]
+    let update_c = controls.clone();
+    #[cfg(target_arch = "wasm32")]
+    let _ = update_state;
     let startup_error = move || {
         let s = status.get();
         status_has_error(s.clone()).then(|| s.text(ui_lang(langs)))
@@ -330,45 +296,53 @@ fn toolbar_center_strip(
     };
     let has_primary = move || !profiles.filter.get().trim().is_empty();
 
-    ui_row()
-        .flex_1()
-        .gap_1p5()
-        .px_1()
+    let island = ui_row()
         .min_w(px(0.0))
+        .max_w(px(620.0))
+        .flex_shrink(1.0)
+        .h(move || scaled_chrome_px(CONTROL_H + 4.0))
+        .px_1p5()
+        .gap_1p5()
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(border_subtle())
+        .bg(bg_control())
         .overflow_hidden()
-        .child(
-            ui_row()
-                .flex_1()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .gap_1p5()
-                .child(when(
-                    move || startup_error().is_none(),
-                    move || {
-                        view()
-                            .min_w(px(0.0))
-                            .flex_shrink(1.0)
-                            .child(preset_pill_popover(profiles, preset_c.clone(), draft))
-                    },
-                ))
-                .child(when(
-                    move || startup_error().is_none() && has_primary(),
-                    move || toolbar_filter_toggle_pill(profiles, filter, langs),
-                ))
-                .child(when(
-                    move || startup_error().is_some() || !has_primary(),
-                    move || toolbar_condition_summary(startup_error, condition_info),
-                )),
-        )
+        .child(when(
+            move || startup_error().is_none(),
+            move || {
+                view()
+                    .min_w(px(0.0))
+                    .flex_shrink(1.0)
+                    .child(preset_pill_popover(profiles, preset_c.clone(), draft))
+            },
+        ))
+        .child(when(
+            move || startup_error().is_none() && has_primary(),
+            move || toolbar_filter_toggle_pill(profiles, filter, langs),
+        ))
+        .child(when(
+            move || startup_error().is_some() || !has_primary(),
+            move || toolbar_condition_summary(startup_error, condition_info),
+        ))
         .child(when(
             move || startup_error().is_none(),
             move || {
                 view()
                     .min_w(px(0.0))
                     .flex_shrink(0.0)
-                    .child(toolbar_network_preset_popover(profiles, net_c.clone()))
+                    .child(toolbar_active_network_alert(profiles, net_c.clone()))
             },
-        ))
+        ));
+    let island = desktop_child!(island, toolbar_update_pill(update_state, update_c));
+
+    ui_row()
+        .flex_1()
+        .min_w(px(0.0))
+        .px_2()
+        .justify_center()
+        .overflow_hidden()
+        .child(island)
 }
 
 fn empty_quick_draft() -> QuickRuleDraftSignals {
@@ -396,19 +370,20 @@ fn toolbar_edge_insets() -> (f32, f32, f32) {
 }
 
 fn toolbar_frame() -> View {
-    view()
-        .window_drag(true)
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .pl(move || px(toolbar_edge_insets().0))
-        .pr(move || px(toolbar_edge_insets().1))
-        .h(move || px(toolbar_edge_insets().2))
-        .bg(bg_material_chrome())
-        .backdrop_blur(px(20.0))
-        .backdrop_saturate(1.8)
-        .border_b_1()
-        .border_b_color(border_material())
+    apply_macos_window_material(
+        view()
+            .window_drag(true)
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .pl(move || px(toolbar_edge_insets().0))
+            .pr(move || px(toolbar_edge_insets().1))
+            .h(move || scaled_chrome_px(toolbar_edge_insets().2))
+            .border_b_1()
+            .border_b_color(border_subtle()),
+        nsh_core::MacOsBackdropMaterial::Titlebar,
+        bg_chrome(),
+    )
 }
 
 fn toolbar_start_button(running: Signal<bool>, toggle: impl Fn() + 'static) -> impl IntoElement {
@@ -428,23 +403,32 @@ fn toolbar_start_button(running: Signal<bool>, toggle: impl Fn() + 'static) -> i
 
 fn toolbar_lead_bar(
     status: Signal<StatusMsg>,
-    running: Signal<bool>,
     profiles: ProfileSignals,
     filter: Signal<String>,
     controls: &Arc<Controls>,
     draft: QuickRuleDraftSignals,
+    update_state: Signal<UpdateState>,
 ) -> View {
-    toolbar_frame()
+    let left = toolbar_frame()
         .child(toolbar_sidebar_toggle(
             profiles.layout_mode,
             profiles.sidebar_collapsed,
             controls.clone(),
         ))
-        .child(toolbar_brand_view(status, running))
-        .child(toolbar_divider())
-        .child(toolbar_center_strip(
-            status, profiles, filter, controls, draft,
-        ))
+        .child(toolbar_layout_switcher(
+            profiles.layout_mode,
+            controls.clone(),
+        ));
+    #[cfg(target_arch = "wasm32")]
+    let left = left.child(toolbar_brand_view());
+    left.child(toolbar_divider()).child(toolbar_center_strip(
+        status,
+        profiles,
+        filter,
+        controls,
+        draft,
+        update_state,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -473,23 +457,9 @@ pub(crate) fn toolbar(
     selected: Signal<Option<u64>>,
     update_state: Signal<UpdateState>,
 ) -> impl IntoElement {
-    let _ = (install, remove, toggle_proxy, pretty);
+    let _ = (install, remove, toggle_proxy, pretty, flow_total);
     let (draft, ic, more_open) = (empty_quick_draft(), &import_controls, signal(false));
-    #[cfg(not(target_arch = "wasm32"))]
-    let update_c = ic.clone();
-    let bar = toolbar_lead_bar(status, running, profiles, filter, ic, draft);
-
-    desktop_child!(bar, toolbar_update_pill(update_state, update_c))
-        .child(toolbar_layout_switcher(profiles.layout_mode, ic.clone()))
-        .child(toolbar_summary_button(
-            rows,
-            flow_total,
-            filter,
-            selected,
-            shown_phase,
-            compose,
-            seq_builder,
-        ))
+    toolbar_lead_bar(status, profiles, filter, ic, draft, update_state)
         .child(saved_filter_menu(profiles, ic.clone(), draft))
         .child(rules_menu_popover(profiles, ic.clone(), draft))
         .child(toolbar_scripts_button(profiles, ic.clone()))
@@ -682,29 +652,6 @@ fn layout_switcher_menu(
     menu
 }
 
-fn active_layout_label(layout_ui: Option<LayoutUiState>) -> SharedString {
-    if let Some(ui) = layout_ui {
-        let id = ui.active_id.get();
-        if !id.is_empty() {
-            return ui
-                .custom_layouts
-                .with(|list| {
-                    list.iter()
-                        .find(|e| e.id == id)
-                        .map(|e| e.label.clone())
-                        .unwrap_or_else(|| {
-                            ui.active_spec.with(|spec| {
-                                let name = spec.name.trim();
-                                ui_pick(name.is_empty(), id.clone(), name.to_string())
-                            })
-                        })
-                })
-                .into();
-        }
-    }
-    tr("分栏", "Layout")().into()
-}
-
 pub(crate) fn toolbar_layout_switcher(
     layout_mode: Signal<config::LayoutMode>,
     controls: Arc<Controls>,
@@ -725,23 +672,15 @@ pub(crate) fn toolbar_layout_switcher(
     };
     let fg = move || color(ui_pick(open.get(), accent_blue_text(), fg_secondary()));
     let trigger = ui_toolbar_trigger(move || open.get())
-        .h(px(CONTROL_H))
+        .h(move || scaled_chrome_px(CONTROL_H))
+        .px_1p5()
         .label(tr("分栏布局", "Split layout"))
         .tooltip(label_tip_unless(
             open,
             "切换分栏布局",
             "Switch split layout",
         ))
-        .child(glyph_px(ControlSize::Sm.icon_size(), current_icon, fg))
-        .child(when(
-            move || window().width.0 >= 860.0,
-            move || {
-                control_text(move || active_layout_label(layout_ui))
-                    .max_w(px(110.0))
-                    .text_overflow(EllipsizeMode::Tail)
-                    .text_color(move || ui_pick(open.get(), accent_blue_text(), fg_primary()))
-            },
-        ));
+        .child(glyph_px(ControlSize::Sm.icon_size(), current_icon, fg));
 
     ui_popover_with(open, Placement::Bottom, Align::End, move |next| {
         if next && let Some(ui) = layout_ui {
@@ -758,55 +697,66 @@ pub(crate) fn toolbar_layout_switcher(
     ))
 }
 
-pub(crate) fn toolbar_summary_button(
-    rows: Signal<Vec<Arc<RowLine>>>,
-    flow_total: Signal<usize>,
-    filter: Signal<String>,
-    selected: Signal<Option<u64>>,
-    shown_phase: Signal<Phase>,
-    compose: Compose,
-    seq_builder: SeqBuilder,
-) -> impl IntoElement {
+/// Workspace context powering the Session Summary toggle pill inside `flow_list_toolbar`.
+#[derive(Clone, Copy)]
+pub(crate) struct FlowListSummaryProps {
+    pub(crate) rows: Signal<Vec<Arc<RowLine>>>,
+    pub(crate) flow_total: Signal<usize>,
+    pub(crate) filter: Signal<String>,
+    pub(crate) selected: Signal<Option<u64>>,
+    pub(crate) shown_phase: Signal<Phase>,
+    pub(crate) compose: Compose,
+    pub(crate) seq_builder: SeqBuilder,
+}
+
+/// Session Summary toggle + `matched / total` counter mounted inside the Flow List toolbar.
+pub(crate) fn flow_list_summary_button(props: FlowListSummaryProps) -> impl IntoElement {
     let is_active = move || {
-        selected.get().is_none()
-            && !compose.composing.get()
-            && !seq_builder.open.get()
-            && !seq_builder.redact_open.get()
-            && !rows.with(Vec::is_empty)
+        props.selected.get().is_none()
+            && !props.compose.composing.get()
+            && !props.seq_builder.open.get()
+            && !props.seq_builder.redact_open.get()
+            && !props.rows.with(Vec::is_empty)
     };
-    no_drag(
-        ui_toggle_button(ControlSize::Sm, is_active)
-            .on_press(move || {
-                reset_compose(compose);
-                seq_builder.resume_ids.set(Vec::new());
-                close_sequence_diagram(seq_builder);
-                selected.set(None);
-                shown_phase.set(Phase::Empty);
-            })
-            .child(
-                control_text(tr("统计", "Summary"))
-                    .text_color(move || ui_pick(is_active(), accent_blue_text(), fg_primary())),
-            )
-            .child(
-                ui_row()
-                    .h(px(16.0))
-                    .px_1p5()
-                    .rounded(px(RADIUS_SM))
-                    .justify_center()
-                    .bg(move || ui_pick(is_active(), accent_blue_soft_hover(), bg_control()))
-                    .child(
-                        ui_mono_xs(move || {
-                            SharedString::from(flow_count_now(rows, flow_total, filter))
-                        })
-                        .tabular_nums()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || {
-                            ui_pick(is_active(), accent_blue_text(), fg_secondary())
-                        }),
-                    ),
-            ),
-    )
-    .tooltip(ui_tooltip(tr("查看会话统计概览", "View session summary")))
+    view()
+        .flex_shrink_0()
+        .tooltip(ui_tooltip(tr("查看会话统计概览", "View session summary")))
+        .child(
+            ui_toggle_button(ControlSize::Xs, is_active)
+                .on_press(move || {
+                    reset_compose(props.compose);
+                    props.seq_builder.resume_ids.set(Vec::new());
+                    close_sequence_diagram(props.seq_builder);
+                    props.selected.set(None);
+                    props.shown_phase.set(Phase::Empty);
+                })
+                .child(
+                    compact_control_text(tr("统计", "Summary"), TEXT_XS)
+                        .text_color(move || ui_pick(is_active(), accent_blue_text(), fg_primary())),
+                )
+                .child(
+                    ui_row()
+                        .h(px(16.0))
+                        .px_1()
+                        .rounded(px(RADIUS_SM))
+                        .justify_center()
+                        .bg(move || ui_pick(is_active(), accent_blue_soft_hover(), bg_control()))
+                        .child(
+                            ui_mono_xs(move || {
+                                SharedString::from(flow_count_now(
+                                    props.rows,
+                                    props.flow_total,
+                                    props.filter,
+                                ))
+                            })
+                            .tabular_nums()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || {
+                                ui_pick(is_active(), accent_blue_text(), fg_secondary())
+                            }),
+                        ),
+                ),
+        )
 }
 
 pub(crate) fn more_trigger(
@@ -818,7 +768,7 @@ pub(crate) fn more_trigger(
     let _ = (ca_status, proxy_on);
     let is_tinted = move || open.get();
     ui_toolbar_trigger(is_tinted)
-        .h(px(CONTROL_H))
+        .h(move || scaled_chrome_px(CONTROL_H))
         .gap_1()
         .child(when(
             move || {

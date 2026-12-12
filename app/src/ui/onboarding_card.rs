@@ -64,10 +64,7 @@ fn onboarding_header(props: &OnboardingProps) -> impl IntoElement {
                 .justify_between()
                 .gap_2()
                 .child(
-                    text(tr("快速开始抓包", "Quick Start"))
-                        .text_size(px(TEXT_LG))
-                        .letter_spacing(px(TRACKING_TITLE))
-                        .font_weight(FontWeight::SEMIBOLD)
+                    apply_type_role(text(tr("快速开始抓包", "Quick Start")), TypeRole::Title)
                         .text_color(fg_primary()),
                 )
                 .child(when(
@@ -90,11 +87,13 @@ fn onboarding_header(props: &OnboardingProps) -> impl IntoElement {
                 )),
         )
         .child(
-            text(tr(
-                "选择免配入口即可捕获流量，无需修改全局代理设置。",
-                "Pick a zero-config entry to capture traffic without touching global proxy settings.",
-            ))
-            .text_size(px(TEXT_SM))
+            apply_type_role(
+                text(tr(
+                    "选择免配入口即可捕获流量，无需修改全局代理设置。",
+                    "Pick a zero-config entry to capture traffic without touching global proxy settings.",
+                )),
+                TypeRole::Body,
+            )
             .text_color(fg_muted()),
         )
 }
@@ -523,17 +522,22 @@ fn onboarding_card_labels(
         .min_w(px(0.0))
         .gap_0p5()
         .child(
-            text(title)
-                .number_of_lines(1)
-                .text_overflow(EllipsizeMode::Tail)
-                .text_size(px(TEXT_MD))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || ui_pick(active(), accent_blue_text(), fg_primary())),
+            apply_type_role(
+                text(title)
+                    .number_of_lines(1)
+                    .text_overflow(EllipsizeMode::Tail),
+                TypeRole::Label,
+            )
+            .text_color(move || ui_pick(active(), accent_blue_text(), fg_primary())),
         )
         .child(
-            ui_muted_xs(subtitle)
-                .number_of_lines(1)
-                .text_overflow(EllipsizeMode::Tail),
+            apply_type_role(
+                text(subtitle)
+                    .number_of_lines(1)
+                    .text_overflow(EllipsizeMode::Tail),
+                TypeRole::Caption,
+            )
+            .text_color(fg_muted()),
         )
 }
 

@@ -161,7 +161,7 @@ fn editor_top_bar(ctx: ScriptsEditorCtx) -> impl IntoElement {
         },
     )
     .w(px(164.0))
-    .h(px(ControlSize::Xs.height()))
+    .h(move || scaled_px(ControlSize::Xs.height()))
     .px_2()
     .rounded(px(RADIUS_SM))
     .text_size(move || scaled_px(TEXT_XS));
@@ -196,14 +196,18 @@ fn editor_top_bar(ctx: ScriptsEditorCtx) -> impl IntoElement {
             move || ui_badge(tr("未保存", "Unsaved"), BadgeTone::Warn),
         ));
 
-    ui_row_between()
+    let drag_chrome = use_context::<DesktopChildChrome>().is_some() && cfg!(target_os = "macos");
+    let mut bar = ui_row_between()
         .px_3()
         .py_2p5()
         .border_b_1()
         .border_b_color(border_subtle())
-        .flex_wrap()
-        .child(left)
-        .child(editor_action_buttons(ctx))
+        .flex_wrap();
+    if drag_chrome {
+        bar = bar.window_drag(true);
+    }
+    bar.child(no_drag(left))
+        .child(no_drag(editor_action_buttons(ctx)))
 }
 
 fn editor_capabilities_strip(state: ScriptsUiState) -> impl IntoElement {

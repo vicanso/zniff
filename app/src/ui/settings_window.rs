@@ -90,6 +90,7 @@ pub(crate) fn settings_window(props: SettingsWindowProps) -> impl IntoElement {
         .parent("main")
         .default_size(Size::new(px(768.0), px(540.0)))
         .restore_bounds(true)
+        .attributes(move || macos_child_window_attrs(40.0))
         .title(tr("设置 — zniff", "Settings — zniff"))
         .open(move || open.get())
         .on_open_change(move |ev| {
@@ -110,7 +111,13 @@ pub(crate) fn settings_window(props: SettingsWindowProps) -> impl IntoElement {
             view()
                 .w_full()
                 .h_full()
-                .bg(bg_canvas())
+                .bg(move || {
+                    if cfg!(target_os = "macos") && !reduce_transparency() {
+                        AdaptiveColor::TRANSPARENT
+                    } else {
+                        bg_canvas()
+                    }
+                })
                 .child(settings_shell(props.clone(), false))
         })
 }
@@ -152,12 +159,46 @@ pub(crate) fn settings_shell(props: SettingsWindowProps, is_modal: bool) -> impl
         content_scroll.scroll_to_offset(px(0.0), false);
     });
     let langs = ui_langs();
+    let sidebar_col = apply_macos_window_material(
+        view()
+            .w(px(196.0))
+            .h_full()
+            .flex_shrink_0()
+            .flex_col()
+            .border_r_1()
+            .border_r_color(border_subtle()),
+        nsh_core::MacOsBackdropMaterial::Sidebar,
+        bg_sidebar(),
+    )
+    .child(when(
+        move || !is_modal && cfg!(target_os = "macos"),
+        || {
+            view()
+                .w_full()
+                .h(px(36.0))
+                .flex_shrink_0()
+                .window_drag(true)
+        },
+    ))
+    .child(settings_sidebar(tab));
+    let mut header_bar = view()
+        .w_full()
+        .min_h(px(40.0))
+        .px_4()
+        .py_2p5()
+        .flex_row()
+        .items_center()
+        .border_b_1()
+        .border_b_color(border_subtle());
+    if !is_modal {
+        header_bar = header_bar.window_drag(true);
+    }
     view()
         .w_full()
         .h_full()
         .flex_row()
         .overflow_hidden()
-        .child(settings_sidebar(tab))
+        .child(sidebar_col)
         .child(
             view()
                 .flex_1()
@@ -166,22 +207,16 @@ pub(crate) fn settings_shell(props: SettingsWindowProps, is_modal: bool) -> impl
                 .flex_col()
                 .bg(bg_canvas())
                 .child(
-                    view()
-                        .w_full()
-                        .px_4()
-                        .py_3()
-                        .border_b_1()
-                        .border_b_color(border_subtle())
-                        .child(
+                    header_bar.child(
+                        apply_type_role(
                             text(move || -> SharedString {
                                 let (zh, en) = tab.get().label();
                                 t(ui_lang(langs), zh, en).into()
-                            })
-                            .text_size(px(TEXT_LG))
-                            .letter_spacing(px(TRACKING_TITLE))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg_primary()),
-                        ),
+                            }),
+                            TypeRole::Title,
+                        )
+                        .text_color(fg_primary()),
+                    ),
                 )
                 .child(
                     view().flex_1().min_h(px(0.0)).w_full().child(
@@ -225,64 +260,77 @@ pub(crate) fn settings_shell(props: SettingsWindowProps, is_modal: bool) -> impl
 }
 
 fn settings_sidebar(active_tab: Signal<SettingsTab>) -> impl IntoElement {
+    let tab_refs: Vec<(SettingsTab, ElementRef)> = SettingsTab::ALL
+        .into_iter()
+        .map(|item| (item, element_ref()))
+        .collect();
+    let lookup = tab_refs.clone();
+    let target_ref = move || {
+        let cur = active_tab.get();
+        lookup
+            .iter()
+            .find(|(item, _)| *item == cur)
+            .map(|(_, r)| *r)
+    };
     tabs()
         .orientation(Axis::Vertical)
         .accessibility_label(tr_opt("设置分组", "Settings sections"))
-        .w(px(196.0))
-        .h_full()
-        .flex_shrink_0()
+        .w_full()
+        .flex_1()
+        .min_h(px(0.0))
         .p_2p5()
-        .gap_1()
+        .gap_0p5()
         .flex_col()
-        .bg(bg_sidebar())
-        .border_r_1()
-        .border_r_color(border_subtle())
-        .children(SettingsTab::ALL.into_iter().map(move |item| {
+        .child(ui_sliding_indicator(target_ref, SegmentedTone::Nav))
+        .children(tab_refs.into_iter().map(move |(item, item_ref)| {
             let (zh, en) = item.label();
             let icon = item.glyph();
             let active = move || active_tab.get() == item;
-            let tone = move || {
-                if active() {
-                    (
-                        accent_blue_border(),
-                        accent_blue_soft(),
-                        accent_blue_soft_hover(),
-                        accent_blue_text(),
-                    )
-                } else {
-                    (
-                        AdaptiveColor::TRANSPARENT,
-                        AdaptiveColor::TRANSPARENT,
-                        bg_control_hover(),
-                        fg_secondary(),
-                    )
-                }
-            };
-            tab()
-                .selected(active)
-                .on_press(move |_: &()| active_tab.set(item))
-                .w_full()
-                .h(px(ControlSize::Md.height()))
-                .px_2p5()
-                .gap_2()
-                .rounded(px(RADIUS_MD))
-                .flex_row()
-                .items_center()
-                .border_1()
-                .border_color(move || tone().0)
-                .bg(move || tone().1)
-                .hover(move |s| s.bg(move || tone().2))
-                .active(|s| s.bg(bg_control_active()))
-                .transition_colors()
-                .duration(move || motion_ms(MOTION_INSTANT_MS))
-                .ease_out()
-                .focus_visible(apply_focus_ring)
-                .child(glyph_px(14.0, move || icon, move || color(tone().3)))
-                .child(
-                    control_text(tr(zh, en))
-                        .flex_1()
-                        .text_color(move || tone().3),
-                )
+            view().w_full().element_ref(&item_ref).child(
+                tab()
+                    .selected(active)
+                    .on_press(move |_: &()| active_tab.set(item))
+                    .w_full()
+                    .h(move || scaled_px(ControlSize::Md.height()))
+                    .px_2p5()
+                    .gap_2()
+                    .rounded(px(RADIUS_MD))
+                    .flex_row()
+                    .items_center()
+                    .bg(AdaptiveColor::TRANSPARENT)
+                    .hover(move |s| {
+                        s.bg(move || {
+                            if active() {
+                                AdaptiveColor::TRANSPARENT
+                            } else {
+                                bg_control_hover()
+                            }
+                        })
+                    })
+                    .active(|s| {
+                        s.bg(bg_control_active()).scale(move || {
+                            if reduce_motion() {
+                                1.0_f32
+                            } else {
+                                PRESS_SCALE
+                            }
+                        })
+                    })
+                    .transition()
+                    .duration(move || motion_ms(MOTION_PRESS_MS))
+                    .ease_out()
+                    .focus_visible(apply_focus_ring)
+                    .child(glyph_px(
+                        14.0,
+                        move || icon,
+                        move || color(ui_pick(active(), accent_blue_text(), fg_secondary())),
+                    ))
+                    .child(
+                        control_text(tr(zh, en)).flex_1().text_color(move || {
+                            ui_pick(active(), accent_blue_text(), fg_secondary())
+                        }),
+                    ),
+            )
         }))
 }
 
@@ -398,7 +446,8 @@ fn settings_general_tab(props: SettingsWindowProps) -> impl IntoElement {
                 .flex_col()
                 .child(menu_lang_row(controls.clone()))
                 .child(menu_theme_row(controls.clone()))
-                .child(menu_zoom_row(controls.clone())),
+                .child(menu_zoom_row(controls.clone()))
+                .child(settings_reduce_transparency_row(controls.clone())),
         ))
         .child(settings_card(
             "字体与字体集",
@@ -429,26 +478,39 @@ pub(crate) fn settings_layout_row(
     controls: Arc<Controls>,
 ) -> impl IntoElement {
     let layout_ui = use_context::<LayoutUiState>();
+    let (r_split, r_tb) = (element_ref(), element_ref());
+    let target_ref = move || {
+        if !layout_ui.is_none_or(|ui| ui.active_id.with(String::is_empty)) {
+            return None;
+        }
+        Some(match layout_mode.get() {
+            config::LayoutMode::Split => r_split,
+            config::LayoutMode::TopBottom => r_tb,
+        })
+    };
     let options = [
-        (config::LayoutMode::Split, "左右分栏", "Split"),
-        (config::LayoutMode::TopBottom, "上下分栏", "Top / Bottom"),
+        (config::LayoutMode::Split, "左右分栏", "Split", r_split),
+        (
+            config::LayoutMode::TopBottom,
+            "上下分栏",
+            "Top / Bottom",
+            r_tb,
+        ),
     ];
     ui_kv_row(
         tr("主界面布局", "Layout"),
-        radio_group()
-            .axis(Some(Axis::Horizontal))
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .accessibility_label(tr_opt("主界面布局", "Layout"))
-            .children(options.into_iter().map(move |(mode, zh, en)| {
+        ui_segmented_radio_track(tr_opt("主界面布局", "Layout"))
+            .child(ui_sliding_indicator(target_ref, SegmentedTone::Accent))
+            .children(options.into_iter().map(move |(mode, zh, en, item_ref)| {
                 let c = controls.clone();
-                ui_radio_pill(
-                    tr(zh, en),
-                    move || {
-                        layout_mode.get() == mode
-                            && layout_ui.is_none_or(|ui| ui.active_id.with(String::is_empty))
-                    },
+                let checked = move || {
+                    layout_mode.get() == mode
+                        && layout_ui.is_none_or(|ui| ui.active_id.with(String::is_empty))
+                };
+                ui_tracked_radio(
+                    item_ref,
+                    checked,
+                    tr_opt(zh, en),
                     move || {
                         if let Some(ui) = layout_ui {
                             select_builtin_layout(ui, layout_mode, mode, &c);
@@ -457,10 +519,12 @@ pub(crate) fn settings_layout_row(
                             save_config_or_notify(&c, PrefName::List, |cfg| cfg.layout_mode = mode);
                         }
                     },
+                    compact_control_text(tr(zh, en), TEXT_XS)
+                        .text_color(move || ui_pick(checked(), accent_blue_text(), fg_secondary())),
                 )
             })),
     )
-    .h(px(ControlSize::Md.height()))
+    .h(move || scaled_px(ControlSize::Md.height()))
     .px_2p5()
 }
 

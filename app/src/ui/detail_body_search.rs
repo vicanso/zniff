@@ -185,9 +185,11 @@ fn body_search_next_page_btn(
         .into()
     };
     view()
-        .tooltip(tooltip().child(ui_tooltip_surface(
-            ui_xs(tip).text_size(px(TEXT_SM)).text_color(fg_primary()),
-        )))
+        .tooltip(ui_tooltip_box(
+            ui_xs(tip)
+                .text_size(move || scaled_px(TEXT_SM))
+                .text_color(fg_primary()),
+        ))
         .child(
             ui_button(ButtonVariant::Outline, ControlSize::Xs)
                 .px_1p5()

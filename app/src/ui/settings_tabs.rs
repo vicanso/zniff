@@ -13,7 +13,7 @@ pub(crate) fn settings_card(
         .gap_1p5()
         .flex_col()
         .child(ui_group_label(tr(title_zh, title_en)))
-        .child(ui_card().p_2p5().gap_2().bg(bg_canvas()).child(body))
+        .child(ui_card().p_3().gap_2().child(body))
 }
 
 pub(crate) fn settings_toggle_row(

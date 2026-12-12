@@ -193,7 +193,12 @@ pub(crate) fn facet_sidebar(
                     .h_full()
                     .flex_shrink_0()
             };
-            let panel = root.flex_row().bg(bg_sidebar()).child(
+            let panel = apply_macos_window_material(
+                root.flex_row(),
+                nsh_core::MacOsBackdropMaterial::Sidebar,
+                bg_sidebar(),
+            )
+            .child(
                 view()
                     .flex_1()
                     .min_w(px(0.0))
@@ -226,16 +231,29 @@ pub(crate) fn facet_sidebar(
             if slot_managed {
                 panel
             } else {
+                let layout_ref = use_context::<SidebarLayoutRef>();
                 panel.child(
                     axis_splitter(
                         Axis::Horizontal,
                         tr_opt("调整侧栏宽度", "Resize sidebar width"),
-                        2.5,
+                        3.5,
                         sidebar_width,
+                        SIDEBAR_WIDTH_DEFAULT,
                         clamp_sidebar_px,
-                        |next| {
-                            let width_u32 = next.round() as u32;
-                            let _ = save_config(|cfg| cfg.sidebar_width = width_u32);
+                        move |raw, prev_width| {
+                            if raw < 120.0 {
+                                if let Some(lr) = layout_ref {
+                                    lr.animate();
+                                }
+                                sidebar_width.set(clamp_sidebar_px(prev_width));
+                                sidebar_collapsed.set(true);
+                                let _ = save_config(|cfg| cfg.sidebar_collapsed = true);
+                            } else {
+                                let clamped = clamp_sidebar_px(raw);
+                                sidebar_width.set(clamped);
+                                let width_u32 = clamped.round() as u32;
+                                let _ = save_config(|cfg| cfg.sidebar_width = width_u32);
+                            }
                         },
                     )
                     .edge(HandleEdge::Trailing),
@@ -435,7 +453,7 @@ fn sidebar_domain_group_header(
             move || side_query.get().trim().is_empty(),
             move || {
                 ui_icon_button(ButtonVariant::Ghost, ControlSize::Xs)
-                    .w(px(18.0))
+                    .w(move || scaled_px(18.0))
                     .accessibility_label(tr_opt("展开或收起子域", "Toggle subdomains"))
                     .on_press(move |_: &()| {
                         let root = group.with(|g| g.root.clone());

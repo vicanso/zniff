@@ -5280,7 +5280,7 @@ fn path_cell_rule_badge_centers_icons_with_gap_and_clears_path() {
     fn PathCellBadgeHarness() -> impl IntoElement {
         provide_context(signal(Some(crate::i18n::Lang::En)));
         super::provide_mono_font(false);
-        let _ = super::provide_appearance_prefs(crate::config::ThemeMode::System, 100);
+        let _ = super::provide_appearance_prefs(crate::config::ThemeMode::System, 100, false);
 
         let rows = signal(vec![Arc::new(super::RowLine {
             time: "10 ms".into(),

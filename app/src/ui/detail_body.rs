@@ -107,20 +107,18 @@ fn body_bytes_badge(s: BodySide) -> impl IntoElement {
                 }
             })
             .flex_shrink_0()
-            .tooltip(
-                tooltip().child(ui_tooltip_surface(
-                    mono(move || {
-                        if s.loading.get() {
-                            t(ui_lang(langs), "加载中…", "Loading…").into()
-                        } else {
-                            present::format_exact_bytes(s.body_bytes.get() as u64)
-                        }
-                    })
-                    .tabular_nums()
-                    .text_size(px(TEXT_SM))
-                    .text_color(fg_primary()),
-                )),
-            )
+            .tooltip(ui_tooltip_box(
+                mono(move || {
+                    if s.loading.get() {
+                        t(ui_lang(langs), "加载中…", "Loading…").into()
+                    } else {
+                        present::format_exact_bytes(s.body_bytes.get() as u64)
+                    }
+                })
+                .tabular_nums()
+                .text_size(px(TEXT_SM))
+                .text_color(fg_primary()),
+            ))
         },
     )
 }
@@ -811,17 +809,22 @@ pub(crate) fn pretty_switch(
     selected: Signal<Option<u64>>,
     baseline: Signal<Option<u64>>,
 ) -> impl IntoElement {
-    tabs()
-        .orientation(Axis::Horizontal)
-        .accessibility_label(tr_opt("正文视图", "Body view"))
-        .flex_row()
-        .flex_shrink_0()
-        .h(px(ControlSize::Xs.height()))
-        .rounded(px(RADIUS_MD))
-        .border_1()
-        .border_color(border_control())
-        .overflow_hidden()
+    let (r_pretty, r_tree, r_raw) = (element_ref(), element_ref(), element_ref());
+    let target_ref = move || {
+        if preview.get() {
+            None
+        } else if tree_flag.get() {
+            json.with(Option::is_some).then_some(r_tree)
+        } else if shown.pretty.get() {
+            Some(r_pretty)
+        } else {
+            Some(r_raw)
+        }
+    };
+    ui_segmented_tabs_track(tr_opt("正文视图", "Body view"))
+        .child(ui_sliding_indicator(target_ref, SegmentedTone::Card))
         .child(pretty_chip(
+            r_pretty,
             shown,
             preview,
             tree_flag,
@@ -834,38 +837,40 @@ pub(crate) fn pretty_switch(
         ))
         .child(when(
             move || json.with(Option::is_some),
-            move || tree_chip(preview, tree_flag),
+            move || tree_chip(r_tree, preview, tree_flag),
         ))
         .child(pretty_chip(
-            shown, preview, tree_flag, controls, selected, baseline, false, "原文", "Raw",
+            r_raw, shown, preview, tree_flag, controls, selected, baseline, false, "原文", "Raw",
         ))
 }
 
 fn body_mode_chip(
+    item_ref: ElementRef,
     zh: &'static str,
     en: &'static str,
-    has_right_border: bool,
     is_active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    style_active_chip!(
-        tab()
-            .selected(is_active)
-            .px_1p5()
-            .border_r(if has_right_border { px(1.0) } else { px(0.0) })
-            .border_r_color(border_control())
-            .on_press(move |_: &()| on_press()),
+    ui_tracked_tab(
+        item_ref,
         is_active,
-        zh,
-        en
+        on_press,
+        ui_xs(tr(zh, en))
+            .number_of_lines(1)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(move || ui_pick(is_active(), fg_primary(), fg_secondary())),
     )
 }
 
-fn tree_chip(preview: Signal<bool>, tree_flag: Signal<bool>) -> impl IntoElement {
+fn tree_chip(
+    item_ref: ElementRef,
+    preview: Signal<bool>,
+    tree_flag: Signal<bool>,
+) -> impl IntoElement {
     body_mode_chip(
+        item_ref,
         "树形",
         "Tree",
-        true,
         move || !preview.get() && tree_flag.get(),
         move || {
             preview.set(false);
@@ -876,6 +881,7 @@ fn tree_chip(preview: Signal<bool>, tree_flag: Signal<bool>) -> impl IntoElement
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pretty_chip(
+    item_ref: ElementRef,
     shown: Shown,
     preview: Signal<bool>,
     tree_flag: Signal<bool>,
@@ -888,7 +894,7 @@ pub(crate) fn pretty_chip(
 ) -> impl IntoElement {
     let langs = ui_langs();
     let is_active = move || !preview.get() && !tree_flag.get() && shown.pretty.get() == on;
-    body_mode_chip(zh, en, on, is_active, move || {
+    body_mode_chip(item_ref, zh, en, is_active, move || {
         let changed = shown.pretty.get() != on;
         preview.set(false);
         tree_flag.set(false);

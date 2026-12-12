@@ -536,7 +536,7 @@ fn reverse_routes_section(state: ReverseUiState, controls: Arc<Controls>) -> imp
                     clear_draft_feedback(state);
                 },
             )
-            .text_size(px(TEXT_XS))
+            .text_size(move || scaled_px(TEXT_XS))
             .border_color(move || ui_pick(routes_invalid(), status_err_fg(), border_control()))
             .focus(move |s| {
                 s.border_color(move || ui_pick(routes_invalid(), status_err_fg(), accent_blue()))

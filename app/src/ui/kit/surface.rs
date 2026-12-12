@@ -5,10 +5,13 @@ use super::super::*;
 
 use nsh_core::element::StyleRefinement;
 
+use super::material::{
+    InsideModalSurface, MaterialTier, apply_floating_surface, style_floating_material,
+};
 use super::tokens::{
     BadgeTone, ControlSize, MOTION_EXIT_MS, MOTION_FAST_MS, MOTION_INSTANT_MS, MOTION_PRESS_MS,
-    PRESS_SCALE_ICON, RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL, TEXT_MD, TEXT_SM, TEXT_XS,
-    TRACKING_HEADING, apple_spring_layout, apple_spring_smooth, apple_spring_snappy, motion_ms,
+    PRESS_SCALE_ICON, RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL, TEXT_SM, TEXT_XS, TypeRole,
+    apple_spring_layout, apple_spring_smooth, apple_spring_snappy, apply_type_role, motion_ms,
 };
 
 fn apple_ease_timing(duration_ms: f32) -> KeyframeTiming {
@@ -18,14 +21,55 @@ fn apple_ease_timing(duration_ms: f32) -> KeyframeTiming {
     timing
 }
 
-/// Modal backdrop scrim chrome paired inside `nsh_base::dialog()` that dismisses on press.
-/// Hidden from assistive technology and keyboard focus so it never exposes an unnamed
-/// `role="button"` backdrop node while keeping pointer click-to-dismiss active.
-pub(crate) fn ui_modal_backdrop(on_close: impl Fn() + 'static) -> View {
-    let fade = motion().entering(
-        MotionSpec::new(apple_ease_timing(MOTION_FAST_MS))
-            .values(MotionChannel::Opacity, [0.0, 1.0]),
-    );
+fn apple_exit_timing(duration_ms: f32) -> KeyframeTiming {
+    let mut timing = KeyframeTiming::default();
+    timing.duration_ms = duration_ms;
+    timing.easing = Easing::Bezier(0.32, 0.0, 0.67, 1.0);
+    timing
+}
+
+/// Motion handle provided by `ui_modal_shell` so `ui_modal_card` shares interruptible enter/exit state.
+#[derive(Clone, Copy)]
+pub(crate) struct ModalCardMotion(pub(crate) Motion);
+
+pub(super) fn modal_backdrop_enter_spec() -> MotionSpec {
+    MotionSpec::new(apple_ease_timing(MOTION_FAST_MS))
+        .spring(apple_spring_snappy())
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+}
+
+pub(super) fn modal_backdrop_exit_spec() -> MotionSpec {
+    MotionSpec::new(apple_exit_timing(MOTION_EXIT_MS))
+        .spring(Spring::new(420.0))
+        .values(MotionChannel::Opacity, [1.0, 0.0])
+}
+
+pub(super) fn modal_card_enter_spec() -> MotionSpec {
+    let spec = MotionSpec::new(apple_ease_timing(MOTION_FAST_MS))
+        .values(MotionChannel::Opacity, [0.0, 1.0]);
+    if reduce_motion() {
+        spec
+    } else {
+        spec.spring(apple_spring_smooth())
+            .values(MotionChannel::Scale, [0.97, 1.0])
+            .values(MotionChannel::TranslateY, [6.0, 0.0])
+    }
+}
+
+pub(super) fn modal_card_exit_spec() -> MotionSpec {
+    let spec = MotionSpec::new(apple_exit_timing(MOTION_EXIT_MS))
+        .values(MotionChannel::Opacity, [1.0, 0.0]);
+    if reduce_motion() {
+        spec
+    } else {
+        spec.spring(Spring::new(420.0))
+            .values(MotionChannel::Scale, [1.0, 0.97])
+            .values(MotionChannel::TranslateY, [0.0, 6.0])
+    }
+}
+
+/// Modal backdrop scrim driven by a caller-owned `Motion` handle (used by `ui_modal_shell`).
+pub(crate) fn ui_modal_backdrop_with(fade: Motion, on_close: impl Fn() + 'static) -> View {
     view()
         .absolute()
         .inset_0()
@@ -34,6 +78,15 @@ pub(crate) fn ui_modal_backdrop(on_close: impl Fn() + 'static) -> View {
         .accessibility_elements_hidden(true)
         .bind_motion(&fade)
         .on_press(on_close)
+}
+
+/// Modal backdrop scrim chrome paired inside `nsh_base::dialog()` that dismisses on press.
+/// Hidden from assistive technology and keyboard focus so it never exposes an unnamed
+/// `role="button"` backdrop node while keeping pointer click-to-dismiss active.
+#[cfg(test)]
+pub(crate) fn ui_modal_backdrop(on_close: impl Fn() + 'static) -> View {
+    let fade = motion().entering(modal_backdrop_enter_spec());
+    ui_modal_backdrop_with(fade, on_close)
 }
 
 /// Applies cross-platform accessible label and (on native targets) explicit `Textbox` role
@@ -52,27 +105,21 @@ pub(crate) fn ui_input_a11y(
 
 /// Modal card surface chrome hosted inside `nsh_base::dialog()`.
 pub(crate) fn ui_modal_card() -> View {
-    let spec = MotionSpec::new(apple_ease_timing(MOTION_FAST_MS))
-        .values(MotionChannel::Opacity, [0.0, 1.0]);
-    let spec = if reduce_motion() {
-        spec
-    } else {
-        spec.spring(apple_spring_smooth())
-            .values(MotionChannel::Scale, [0.97, 1.0])
-            .values(MotionChannel::TranslateY, [6.0, 0.0])
+    let reveal = match use_context::<ModalCardMotion>() {
+        Some(ModalCardMotion(m)) => m,
+        None => motion().entering(modal_card_enter_spec()),
     };
-    let reveal = motion().entering(spec);
-    view()
-        .flex_col()
-        .overflow_hidden()
-        .rounded(px(RADIUS_XL))
-        .border_1()
-        .border_color(border_material())
-        .bg(bg_material_modal())
-        .backdrop_blur(px(28.0))
-        .backdrop_saturate(1.6)
-        .shadow_2xl()
-        .bind_motion(&reveal)
+    apply_floating_surface(
+        view()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(px(RADIUS_XL))
+            .border_1()
+            .shadow_2xl()
+            .bind_motion(&reveal),
+        MaterialTier::Modal,
+        false,
+    )
 }
 
 /// Shared accessible icon close button for modal dialog headers.
@@ -145,7 +192,7 @@ pub(crate) fn ui_switch_row(
     style_compact_switch(
         switch()
             .w_full()
-            .min_h(px(ControlSize::Md.height()))
+            .min_h(move || scaled_px(ControlSize::Md.height()))
             .px_2p5()
             .py_1()
             .gap_2p5()
@@ -165,7 +212,7 @@ pub(crate) fn ui_switch_row(
         text(label)
             .flex_1()
             .min_w(px(0.0))
-            .text_size(px(TEXT_SM))
+            .text_size(move || scaled_px(TEXT_SM))
             .text_color(move || {
                 if checked_text() {
                     fg_primary()
@@ -176,37 +223,84 @@ pub(crate) fn ui_switch_row(
     )
 }
 
-/// Shared popup container treatment for every `Popover` and `Menu`.
-pub(crate) fn ui_popup_style(s: StyleRefinement) -> StyleRefinement {
-    s.rounded(px(RADIUS_LG))
-        .border_1()
-        .border_color(border_material())
-        .bg(bg_material_popover())
-        .backdrop_blur(px(24.0))
-        .backdrop_saturate(1.8)
-        .shadow_xl()
-        .overflow_hidden()
-        .transition()
-        .ease_spring(apple_spring_snappy())
-}
-
-/// Shared popup reveal starting state honoring reduced-motion preferences.
-pub(crate) fn ui_popup_starting_style(s: StyleRefinement) -> StyleRefinement {
-    if reduce_motion() {
-        s
-    } else {
-        s.opacity(0.0_f32).scale(0.97_f32)
+fn apply_popup_origin(s: StyleRefinement, placement: Placement, align: Align) -> StyleRefinement {
+    match (placement, align) {
+        (Placement::Bottom, Align::Start) => s.origin_top_left(),
+        (Placement::Bottom, Align::Center) => s.origin_top(),
+        (Placement::Bottom, Align::End) => s.origin_top_right(),
+        (Placement::Top, Align::Start) => s.origin_bottom_left(),
+        (Placement::Top, Align::Center) => s.origin_bottom(),
+        (Placement::Top, Align::End) => s.origin_bottom_right(),
+        (Placement::Left, Align::Start) => s.origin_top_right(),
+        (Placement::Left, Align::Center) => s.origin_right(),
+        (Placement::Left, Align::End) => s.origin_bottom_right(),
+        (Placement::Right, Align::Start) => s.origin_top_left(),
+        (Placement::Right, Align::Center) => s.origin_left(),
+        (Placement::Right, Align::End) => s.origin_bottom_left(),
     }
 }
 
-/// Shared popup dismissal ending state (faster than entrance, no-op under reduced motion).
-pub(crate) fn ui_popup_ending_style(s: StyleRefinement) -> StyleRefinement {
+fn popup_entry_offset(placement: Placement) -> (f32, f32) {
+    match placement {
+        Placement::Bottom => (0.0, -5.0),
+        Placement::Top => (0.0, 5.0),
+        Placement::Left => (5.0, 0.0),
+        Placement::Right => (-5.0, 0.0),
+    }
+}
+
+/// Anchored popup container treatment honoring `(placement, align)`, `MaterialTier::Popover`,
+/// and modal anti-stacking (`nested_in_modal`).
+pub(crate) fn ui_popup_style_for(
+    s: StyleRefinement,
+    placement: Placement,
+    align: Align,
+    nested_in_modal: bool,
+) -> StyleRefinement {
+    let s = style_floating_material(s, MaterialTier::Popover, nested_in_modal)
+        .rounded(px(RADIUS_LG))
+        .border_1()
+        .shadow_xl()
+        .overflow_hidden()
+        .transition()
+        .ease_spring(apple_spring_snappy());
+    apply_popup_origin(s, placement, align)
+}
+
+/// Edge-anchored starting style (`scale(0.96)` + `5pt` directional nudge toward trigger).
+pub(crate) fn ui_popup_starting_style_for(
+    s: StyleRefinement,
+    placement: Placement,
+    align: Align,
+) -> StyleRefinement {
     if reduce_motion() {
         s
     } else {
-        s.opacity(0.0_f32)
-            .scale(0.97_f32)
-            .duration(MOTION_EXIT_MS)
+        let (dx, dy) = popup_entry_offset(placement);
+        apply_popup_origin(s, placement, align)
+            .opacity(0.0_f32)
+            .scale(0.96_f32)
+            .translate_x(px(dx))
+            .translate_y(px(dy))
+    }
+}
+
+/// Edge-anchored fast symmetric exit style (`110ms` toward trigger).
+pub(crate) fn ui_popup_ending_style_for(
+    s: StyleRefinement,
+    placement: Placement,
+    align: Align,
+) -> StyleRefinement {
+    if reduce_motion() {
+        s
+    } else {
+        let (dx, dy) = popup_entry_offset(placement);
+        apply_popup_origin(s, placement, align)
+            .opacity(0.0_f32)
+            .scale(0.96_f32)
+            .translate_x(px(dx))
+            .translate_y(px(dy))
+            .duration(motion_ms(MOTION_EXIT_MS))
             .ease_bezier(0.32, 0.0, 0.67, 1.0)
     }
 }
@@ -250,27 +344,24 @@ pub(crate) fn ui_rotating_chevron(
 
 /// Shared surface for anchored tooltips.
 pub(crate) fn ui_tooltip_surface(content: impl IntoElement) -> View {
-    view()
-        .max_w(px(420.0))
-        .px_2p5()
-        .py_1p5()
-        .rounded(px(RADIUS_MD))
-        .bg(bg_material_popover())
-        .backdrop_blur(px(16.0))
-        .backdrop_saturate(1.6)
-        .border_1()
-        .border_color(border_material())
-        .shadow_lg()
-        .child(content)
+    let nested = use_context::<InsideModalSurface>().is_some();
+    apply_floating_surface(
+        view()
+            .max_w(px(420.0))
+            .px_2p5()
+            .py_1p5()
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .shadow_sm()
+            .child(content),
+        MaterialTier::Tooltip,
+        nested,
+    )
 }
 
 /// Semantic section heading inside panels and popovers.
 pub(crate) fn ui_section_header(title: impl IntoReactive<SharedString>) -> Text {
-    text(title)
-        .text_size(px(TEXT_MD))
-        .letter_spacing(px(TRACKING_HEADING))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(fg_primary())
+    apply_type_role(text(title), TypeRole::Heading).text_color(fg_primary())
 }
 
 /// Single 1px horizontal divider owned by the enclosing container.
@@ -301,7 +392,7 @@ pub(crate) fn ui_badge(label: impl IntoReactive<SharedString>, tone: BadgeTone) 
         .child(
             text(label)
                 .number_of_lines(1)
-                .text_size(px(TEXT_XS))
+                .text_size(move || scaled_px(TEXT_XS))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(fg),
         )
@@ -431,7 +522,7 @@ pub(crate) fn ui_col() -> View {
 }
 
 pub(crate) fn ui_xs(label: impl IntoReactive<SharedString>) -> Text {
-    text(label).text_size(px(TEXT_XS))
+    text(label).text_size(move || scaled_px(TEXT_XS))
 }
 
 pub(crate) fn ui_muted_xs(label: impl IntoReactive<SharedString>) -> Text {
@@ -439,13 +530,29 @@ pub(crate) fn ui_muted_xs(label: impl IntoReactive<SharedString>) -> Text {
 }
 
 pub(crate) fn ui_mono_xs(label: impl IntoReactive<SharedString>) -> Text {
-    mono(label).number_of_lines(1).text_size(px(TEXT_XS))
+    mono(label)
+        .number_of_lines(1)
+        .text_size(move || scaled_px(TEXT_XS))
+}
+
+/// Anchored tooltip shell tuned so macOS `PopupPanel` shadow + motion margins (`<= 18pt`
+/// for `.shadow_sm()`) stay strictly inside `margin(20pt)` and never clamp against the
+/// menu bar or Dock (which would shift `PopupHost` pointer coordinates and loop hover).
+pub(crate) fn ui_tooltip_box(content: impl IntoElement) -> nsh_base::TooltipElement {
+    tooltip()
+        .placement(Placement::Bottom)
+        .offset(px(6.0))
+        .margin(px(20.0))
+        .child(ui_tooltip_surface(content))
 }
 
 pub(crate) fn ui_tooltip(label: impl IntoReactive<SharedString>) -> nsh_base::TooltipElement {
-    tooltip().child(ui_tooltip_surface(
-        text(label).text_size(px(TEXT_SM)).text_color(fg_primary()),
-    ))
+    ui_tooltip_box(
+        text(label)
+            .text_size(move || scaled_px(TEXT_SM))
+            .line_height(move || scaled_px(18.0))
+            .text_color(fg_primary()),
+    )
 }
 
 pub(crate) fn ui_tooltip_disabled(

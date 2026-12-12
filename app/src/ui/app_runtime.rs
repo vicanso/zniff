@@ -131,7 +131,11 @@ pub(crate) fn init_app_runtime(initial_cfg: &config::Config) -> AppRuntime {
     hydrate_web_local_prefs();
     sync_eq(langs, load_lang_pref());
     let ui_cfg = saved_config();
-    provide_appearance_prefs(ui_cfg.theme_mode, ui_cfg.ui_zoom);
+    provide_appearance_prefs(
+        ui_cfg.theme_mode,
+        ui_cfg.ui_zoom,
+        ui_cfg.reduce_transparency,
+    );
     provide_font_prefs(
         ui_cfg.font_preset,
         ui_cfg.ui_font.clone(),
@@ -1218,7 +1222,7 @@ pub(crate) fn install_workspace_tick(
         );
         rt_tick.controls.hub.expire_clear_undo();
         let mut s = sync.borrow_mut();
-        super::app_shell::tick_toasts(&rt_tick.controls, ws, &mut s.toast_ids);
+        super::toast_overlay::tick_toasts(&rt_tick.controls, ws, &mut s.toast_ids);
         tick_controls_and_ca(&rt_tick, ws, &mut s, &pane_px);
         tick_rules_paused_and_lan(&rt_tick, ws, &mut s);
         tick_debounced_saves(&rt_tick, ws, &mut s);

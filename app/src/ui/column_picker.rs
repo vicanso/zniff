@@ -42,7 +42,7 @@ pub(crate) fn column_menu(
 pub(crate) fn column_picker_trigger(open: Signal<bool>) -> impl IntoElement {
     ui_toolbar_trigger(move || open.get())
         .w(px(CONTROL_H))
-        .h(px(CONTROL_H))
+        .h(move || scaled_chrome_px(CONTROL_H))
         .px_0()
         .gap_0()
         .label(tr("列", "Columns"))
@@ -119,7 +119,7 @@ fn column_toggle_item(
             })
         })
         .transition_colors()
-        .duration(MOTION_INSTANT_MS)
+        .duration(move || motion_ms(MOTION_INSTANT_MS))
         .ease_out()
         .focus_visible(apply_focus_ring)
         .on_change(move |_: &bool| on_toggle())
