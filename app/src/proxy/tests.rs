@@ -8326,3 +8326,216 @@ async fn https_mitm_legacy_tls12_cbc_only_origin_succeeds_instead_of_tunneling()
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn copy_with_messages_records_initial_frame_before_writing_to_client() {
+    let dir = std::env::temp_dir().join(format!("zniff-ws-init-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(Hub::new(ca).unwrap());
+    let id = hub.open(FlowDraft {
+        protocol: Protocol::WebSocket,
+        method: "GET".into(),
+        host: "api.vicanso.dev".into(),
+        path: "/ws".into(),
+        url: "ws://api.vicanso.dev/ws".into(),
+        request_headers: Vec::new(),
+    });
+
+    let (mut client_proxy, mut client_peer) = tokio::io::duplex(64);
+    let (mut origin_proxy, _origin_hold) = tokio::io::duplex(64);
+    let hub_bg = Arc::clone(&hub);
+    let copier = tokio::spawn(async move {
+        let initial = [0x81, 0x03, b'w', b's', b'!'];
+        let _ = super::wire::copy_with_messages(
+            &mut client_proxy,
+            &mut origin_proxy,
+            &hub_bg,
+            id,
+            &initial,
+        )
+        .await;
+    });
+
+    let mut frame = [0u8; 5];
+    timeout(Duration::from_secs(5), client_peer.read_exact(&mut frame))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&frame, &[0x81, 0x03, b'w', b's', b'!']);
+
+    // Assert immediately while origin is still open and copy_with_messages has not exited.
+    let flow = hub.with_session(|s| s.get(id).cloned()).expect("ws flow");
+    assert_eq!(flow.messages.len(), 1);
+    assert_eq!(flow.messages[0].text, "ws!");
+
+    drop(client_peer);
+    drop(_origin_hold);
+    let _ = copier.await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn websocket_coalesced_101_and_initial_frame_recorded_before_client_reads() {
+    let dir = std::env::temp_dir().join(format!("zniff-ws-coal-http-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(Hub::new(ca).unwrap());
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    let (hold_tx, hold_rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let (mut sock, _) = origin.accept().await.unwrap();
+        let mut buf = vec![0u8; 1024];
+        let _ = sock.read(&mut buf).await.unwrap();
+        let mut coalesced =
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+                .to_vec();
+        coalesced.extend_from_slice(&[0x81, 0x03, b'w', b's', b'!']);
+        sock.write_all(&coalesced).await.unwrap();
+        let _ = hold_rx.await;
+    });
+
+    let proxy = listen().await.unwrap();
+    let proxy_addr = proxy.local_addr().unwrap();
+    let hub_serve = Arc::clone(&hub);
+    tokio::spawn(async move {
+        let (socket, _) = proxy.accept().await.unwrap();
+        let _ = handle_conn(socket, hub_serve).await;
+    });
+
+    let mut client = TcpStream::connect(proxy_addr).await.unwrap();
+    let req = format!(
+        "GET http://{origin_addr}/chat HTTP/1.1\r\nHost: {origin_addr}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
+    );
+    client.write_all(req.as_bytes()).await.unwrap();
+    let mut header = Vec::new();
+    let mut byte = [0u8; 1];
+    while !header.ends_with(b"\r\n\r\n") {
+        let n = timeout(Duration::from_secs(5), client.read(&mut byte))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(n, 0);
+        header.push(byte[0]);
+    }
+    assert!(String::from_utf8_lossy(&header).contains("101"));
+    let mut frame = [0u8; 5];
+    timeout(Duration::from_secs(5), client.read_exact(&mut frame))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&frame, &[0x81, 0x03, b'w', b's', b'!']);
+
+    let flow = hub.with_session(|s| s.get(1).cloned()).expect("flow");
+    assert_eq!(flow.status, Some(101));
+    assert_eq!(flow.protocol, Protocol::WebSocket);
+    assert_eq!(flow.messages.len(), 1);
+    assert_eq!(flow.messages[0].text, "ws!");
+
+    let _ = hold_tx.send(());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn wss_coalesced_101_and_initial_frame_recorded_before_client_reads() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let dir = std::env::temp_dir().join(format!("zniff-ws-coal-wss-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let (origin_ca, origin_leaf, leaf_key) = test_origin_cert();
+    let mut hub = Hub::new(ca.clone()).unwrap();
+    hub.add_trust_anchor(origin_ca.der().clone());
+    let hub = Arc::new(hub);
+
+    let mut server_config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![origin_leaf.der().clone(), origin_ca.der().clone()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+                leaf_key.serialize_der(),
+            )),
+        )
+        .unwrap();
+    server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    let (hold_tx, hold_rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let (sock, _) = origin.accept().await.unwrap();
+        let mut tls = acceptor.accept(sock).await.unwrap();
+        let mut req_head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !req_head.ends_with(b"\r\n\r\n") {
+            let n = tls.read(&mut byte).await.unwrap();
+            assert_ne!(n, 0);
+            req_head.push(byte[0]);
+        }
+        let mut coalesced =
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+                .to_vec();
+        coalesced.extend_from_slice(&[0x81, 0x03, b'w', b's', b'!']);
+        tls.write_all(&coalesced).await.unwrap();
+        let _ = hold_rx.await;
+    });
+
+    let proxy = listen().await.unwrap();
+    let proxy_addr = proxy.local_addr().unwrap();
+    let hub_serve = Arc::clone(&hub);
+    tokio::spawn(async move {
+        let (socket, _) = proxy.accept().await.unwrap();
+        let _ = handle_conn(socket, hub_serve).await;
+    });
+
+    let mut tcp = TcpStream::connect(proxy_addr).await.unwrap();
+    let connect = format!("CONNECT {origin_addr} HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n");
+    tcp.write_all(connect.as_bytes()).await.unwrap();
+    read_http_head(&mut tcp).await;
+
+    let mut roots = RootCertStore::empty();
+    roots.add(ca.cert_der()).unwrap();
+    let mut client_config = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    client_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let mut tls = timeout(
+        Duration::from_secs(5),
+        TlsConnector::from(Arc::new(client_config))
+            .connect(ServerName::IpAddress(origin_addr.ip().into()), tcp),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let req = format!(
+        "GET /ws HTTP/1.1\r\nHost: {origin_addr}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
+    );
+    tls.write_all(req.as_bytes()).await.unwrap();
+    let mut header = Vec::new();
+    let mut byte = [0u8; 1];
+    while !header.ends_with(b"\r\n\r\n") {
+        let n = timeout(Duration::from_secs(5), tls.read(&mut byte))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(n, 0);
+        header.push(byte[0]);
+    }
+    assert!(String::from_utf8_lossy(&header).contains("101"));
+    let mut frame = [0u8; 5];
+    timeout(Duration::from_secs(5), tls.read_exact(&mut frame))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&frame, &[0x81, 0x03, b'w', b's', b'!']);
+
+    let flow = hub.with_session(|s| s.get(1).cloned()).expect("flow");
+    assert_eq!(flow.status, Some(101));
+    assert_eq!(flow.protocol, Protocol::WebSocket);
+    assert_eq!(flow.messages.len(), 1);
+    assert_eq!(flow.messages[0].text, "ws!");
+
+    let _ = hold_tx.send(());
+    let _ = std::fs::remove_dir_all(&dir);
+}

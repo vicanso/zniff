@@ -666,7 +666,7 @@ pub(super) async fn copy_with_messages<A, B>(
     origin: &mut B,
     hub: &Hub,
     id: u64,
-    already_to_client: &[u8],
+    initial_to_client: &[u8],
 ) -> Result<()>
 where
     A: AsyncRead + AsyncWrite + Unpin,
@@ -674,14 +674,15 @@ where
 {
     let mut to_origin = FrameFeed::default();
     let mut to_client = FrameFeed::default();
-    if !already_to_client.is_empty() {
+    if !initial_to_client.is_empty() {
         note_frames(
             &mut to_client,
-            already_to_client,
+            initial_to_client,
             hub,
             id,
             Direction::Response,
         );
+        client.write_all(initial_to_client).await?;
     }
     let mut client_buf = vec![0u8; 16 * 1024];
     let mut origin_buf = vec![0u8; 16 * 1024];

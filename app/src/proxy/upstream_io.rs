@@ -630,12 +630,9 @@ where
     }
     let mut resp_headers = resp.headers.clone();
     if status == 101 && websocket {
-        client.write_all(&resp_bytes).await?;
         hub.set_response(id, status, resp_headers, None);
         hub.mark_protocol(id, Protocol::WebSocket);
-        if !resp_rest.is_empty() {
-            client.write_all(&resp_rest).await?;
-        }
+        client.write_all(&resp_bytes).await?;
         let copied = copy_with_messages(client, &mut origin, hub, id, &resp_rest).await;
         hub.mark_finished(id);
         copied?;

@@ -927,15 +927,15 @@ pub(super) async fn plain_http_inner(
             rules::ensure_cors(&mut resp_headers);
         }
     }
+    hub.set_response(id, status, resp_headers.clone(), None);
+    let ws_upgrade = status == 101 && header_is_websocket(&headers);
+    if ws_upgrade {
+        hub.mark_protocol(id, Protocol::WebSocket);
+    }
     if websocket {
         client.write_all(&resp_bytes).await?;
     }
-    hub.set_response(id, status, resp_headers.clone(), None);
-    if status == 101 && header_is_websocket(&headers) {
-        hub.mark_protocol(id, Protocol::WebSocket);
-        if !resp_rest.is_empty() {
-            client.write_all(&resp_rest).await?;
-        }
+    if ws_upgrade {
         let copied = copy_with_messages(&mut client, &mut origin, &hub, id, &resp_rest).await;
         hub.mark_finished(id);
         copied?;
