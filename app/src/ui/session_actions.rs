@@ -7,7 +7,7 @@ pub(crate) fn clear_captured_session(controls: &Controls) -> bool {
         return false;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    crate::script_worker::clear_script_caches();
+    crate::script_worker::clear_script_caches_for_dir(controls.hub.ca.dir());
     let cleared = controls.hub.clear_session_with_undo();
     clear_pending_replay_diff(controls);
     lock_with(&controls.session_tabs, |tabs| {

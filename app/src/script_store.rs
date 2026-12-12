@@ -59,7 +59,7 @@ fn compiled_cache() -> &'static Mutex<ByteBoundedLru<String, Arc<CompiledScriptP
     })
 }
 
-pub(crate) fn clear_script_metadata_cache() {
+fn clear_metadata_and_compiled_caches() {
     metadata_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -68,7 +68,16 @@ pub(crate) fn clear_script_metadata_cache() {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
+}
+
+pub(crate) fn clear_script_metadata_cache() {
+    clear_metadata_and_compiled_caches();
     crate::script_inspect::clear_inspect_cache();
+}
+
+pub(crate) fn clear_script_metadata_cache_for_dir(data_dir: &Path) {
+    clear_metadata_and_compiled_caches();
+    crate::script_inspect::clear_inspect_cache_for_dir(data_dir);
 }
 
 /// Returns `<data_dir>/scripts`.
@@ -543,7 +552,7 @@ pub fn save_script_file(data_dir: &Path, file_name: &str, source: &str) -> Resul
     let path = scripts_dir(data_dir).join(&clean_file);
     fs::write(&path, source).map_err(|err| format!("failed to write `{clean_file}`: {err}"))?;
     reset_script_circuit(&script_circuit_key(&path));
-    clear_script_metadata_cache();
+    clear_script_metadata_cache_for_dir(data_dir);
     Ok(clean_file)
 }
 
@@ -555,7 +564,7 @@ pub fn delete_script_file(data_dir: &Path, file_name: &str) -> Result<(), String
         fs::remove_file(&path).map_err(|err| format!("failed to delete `{clean_file}`: {err}"))?;
     }
     reset_script_circuit(&script_circuit_key(&path));
-    clear_script_metadata_cache();
+    clear_script_metadata_cache_for_dir(data_dir);
     Ok(())
 }
 

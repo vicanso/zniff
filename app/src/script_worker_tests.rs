@@ -27,6 +27,7 @@ export default ({ width, target }: LayoutContext) => (
 
 #[test]
 fn byte_bounded_lru_enforces_byte_and_entry_limits_and_clears() {
+    let _guard = lock_lifecycle_tests();
     let mut cache = ByteBoundedLru::new(10, 3);
     assert!(!cache.insert("too-big".to_string(), vec![0_u8; 11], 11));
     assert!(cache.is_empty());

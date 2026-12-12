@@ -16,7 +16,7 @@ use crate::script_spec::{
     set_script_enabled, upsert_script_config,
 };
 use crate::script_store::{
-    clear_script_metadata_cache, delete_script_file, ensure_script_types,
+    clear_script_metadata_cache_for_dir, delete_script_file, ensure_script_types,
     inspect_script_init_status, list_script_entries, reset_script_circuit_for_file,
     save_script_file, scripts_dir, validate_script_source,
 };
@@ -355,7 +355,7 @@ fn handle_reset_circuit_op(ctx: &WebScriptsCtx, value: &Value) -> (u16, &'static
     if let Err(err) = reset_script_circuit_for_file(&ctx.dir, &clean_file) {
         return (400, "Bad Request", json!({ "error": err }));
     }
-    clear_script_metadata_cache();
+    clear_script_metadata_cache_for_dir(&ctx.dir);
     ctx.hub.bump_preview_rev();
     (
         200,

@@ -736,14 +736,14 @@ impl Hub {
 
     pub fn clear_session(&self) {
         self.with_session(|session| session.clear());
-        crate::script_inspect::clear_inspect_cache();
+        crate::script_inspect::clear_inspect_cache_for_dir(self.ca.dir());
         self.touch();
     }
 
     pub fn clear_session_with_undo(&self) -> usize {
         let cleared = self.with_session(|session| session.clear_with_undo());
         if cleared > 0 {
-            crate::script_inspect::clear_inspect_cache();
+            crate::script_inspect::clear_inspect_cache_for_dir(self.ca.dir());
             self.touch();
         }
         cleared

@@ -745,7 +745,7 @@ pub(crate) fn reset_script_circuit_action(
             state.action_error.set(Some(err));
             return;
         }
-        crate::script_store::clear_script_metadata_cache();
+        crate::script_store::clear_script_metadata_cache_for_dir(controls.hub.ca.dir());
         controls.hub.bump_preview_rev();
         refresh_scripts_state(state, &controls);
     }

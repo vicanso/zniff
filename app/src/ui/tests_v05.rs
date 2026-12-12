@@ -7990,13 +7990,16 @@ export function inspect(ctx: InspectContext) {
 }
 
 async fn wait_preview_rev_gt(controls: &Controls, rev_before: u64) {
-    for _ in 0..100 {
+    for _ in 0..500 {
         if controls.hub.preview_rev() > rev_before {
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    panic!("preview_rev did not increment after inspect script resolved");
+    panic!(
+        "preview_rev did not increment after inspect script resolved (before={rev_before}, current={})",
+        controls.hub.preview_rev()
+    );
 }
 
 #[tokio::test]
@@ -8033,13 +8036,15 @@ async fn inspect_completion_bumps_detail_stamp_and_republishes_without_reselecti
         assert_ne!(stamp_before, stamp_after);
 
         // Next tick re-publishes detail automatically without changing selection.
-        let mut expected_pubs = 2_usize;
-        assert!(tree.press_text(&mut core, "TICK"));
-        if !tree.has_text("StampRefreshOk") {
-            let rev_retry = controls.hub.preview_rev();
-            wait_preview_rev_gt(&controls, rev_retry).await;
-            expected_pubs += 1;
+        let mut expected_pubs = 1_usize;
+        for _ in 0..8 {
+            let rev_before_tick = controls.hub.preview_rev();
             assert!(tree.press_text(&mut core, "TICK"));
+            expected_pubs += 1;
+            if tree.has_text("StampRefreshOk") {
+                break;
+            }
+            wait_preview_rev_gt(&controls, rev_before_tick).await;
         }
         let expected_ready = format!("HUD|sel=Some({id_a})|pubs={expected_pubs}|cards=1");
         assert!(

@@ -704,7 +704,7 @@ impl Hub {
         self.update_cfg(|snap| {
             snap.scripts = sanitized;
         });
-        crate::script_inspect::clear_inspect_cache();
+        crate::script_inspect::clear_inspect_cache_for_dir(self.ca.dir());
         self.rules_rev.fetch_add(1, Ordering::Relaxed);
         self.preview_rev.fetch_add(1, Ordering::AcqRel);
     }

@@ -463,8 +463,18 @@ pub fn packet_cache_stats() -> (usize, usize) {
 
 /// Clears packet transform caches and, if the worker is alive, clears its transpiler cache.
 pub fn clear_script_caches() {
-    crate::script_store::clear_script_metadata_cache();
-    crate::script_inspect::clear_inspect_cache();
+    clear_script_caches_inner(None);
+}
+
+pub(crate) fn clear_script_caches_for_dir(dir: &std::path::Path) {
+    clear_script_caches_inner(Some(dir));
+}
+
+fn clear_script_caches_inner(dir: Option<&std::path::Path>) {
+    match dir {
+        Some(dir) => crate::script_store::clear_script_metadata_cache_for_dir(dir),
+        None => crate::script_store::clear_script_metadata_cache(),
+    }
     packet_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())

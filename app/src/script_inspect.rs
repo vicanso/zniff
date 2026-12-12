@@ -5,6 +5,7 @@
 //! - Zero VM/thread work when `<data_dir>/scripts/` has no matching enabled `Inspector` scripts.
 //! - Cache key tracks wire metadata + matched script fingerprints (not comments/pins) to prevent loops.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -22,6 +23,7 @@ const INSPECT_CACHE_MAX_ENTRIES: usize = 64;
 #[derive(Clone, PartialEq, Eq)]
 struct InspectCacheKey {
     data_dir: PathBuf,
+    dir_epoch: u64,
     flow_id: u64,
     wire_hash: u64,
     scripts_hash: u64,
@@ -33,17 +35,100 @@ enum InspectCacheEntry {
     Ready(ScriptInspectResult),
 }
 
-static INSPECT_CACHE: OnceLock<Mutex<ByteBoundedLru<InspectCacheKey, InspectCacheEntry>>> =
-    OnceLock::new();
-static INSPECT_CACHE_EPOCH: AtomicU64 = AtomicU64::new(1);
+struct InspectCacheStore {
+    global_epoch: AtomicU64,
+    dir_epochs: Mutex<HashMap<PathBuf, u64>>,
+    lru: Mutex<ByteBoundedLru<InspectCacheKey, InspectCacheEntry>>,
+}
 
-fn inspect_cache() -> &'static Mutex<ByteBoundedLru<InspectCacheKey, InspectCacheEntry>> {
-    INSPECT_CACHE.get_or_init(|| {
-        Mutex::new(ByteBoundedLru::new(
-            INSPECT_CACHE_MAX_BYTES,
-            INSPECT_CACHE_MAX_ENTRIES,
-        ))
-    })
+impl InspectCacheStore {
+    fn new() -> Self {
+        Self {
+            global_epoch: AtomicU64::new(1),
+            dir_epochs: Mutex::new(HashMap::new()),
+            lru: Mutex::new(ByteBoundedLru::new(
+                INSPECT_CACHE_MAX_BYTES,
+                INSPECT_CACHE_MAX_ENTRIES,
+            )),
+        }
+    }
+
+    fn epoch(&self) -> u64 {
+        self.global_epoch.load(Ordering::Acquire)
+    }
+
+    fn dir_epoch_for(&self, data_dir: &Path) -> u64 {
+        self.dir_epochs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(data_dir)
+            .copied()
+            .unwrap_or(1)
+    }
+
+    fn key_for(
+        &self,
+        data_dir: &Path,
+        target: &InspectFlowTarget<'_>,
+        scripts_hash: u64,
+    ) -> InspectCacheKey {
+        InspectCacheKey {
+            data_dir: data_dir.to_path_buf(),
+            dir_epoch: self.dir_epoch_for(data_dir),
+            flow_id: target.flow_id,
+            wire_hash: target.wire_hash,
+            scripts_hash,
+        }
+    }
+
+    fn clear_all(&self) {
+        self.global_epoch.fetch_add(1, Ordering::AcqRel);
+        self.lru.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    fn clear_for_dir(&self, data_dir: &Path) {
+        let mut epochs = self.dir_epochs.lock().unwrap_or_else(|e| e.into_inner());
+        let next = epochs.get(data_dir).copied().unwrap_or(1).saturating_add(1);
+        epochs.insert(data_dir.to_path_buf(), next);
+    }
+
+    fn get_or_mark_pending(&self, key: &InspectCacheKey) -> Option<ScriptInspectLookup> {
+        let mut cache = self.lru.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache.get(key) {
+            return Some(match entry {
+                InspectCacheEntry::Pending => ScriptInspectLookup::Pending,
+                InspectCacheEntry::Ready(res) => ScriptInspectLookup::Ready(res.clone()),
+            });
+        }
+        cache.insert(key.clone(), InspectCacheEntry::Pending, 128);
+        None
+    }
+
+    fn get_ready(&self, key: &InspectCacheKey) -> Option<ScriptInspectResult> {
+        let mut cache = self.lru.lock().unwrap_or_else(|e| e.into_inner());
+        match cache.get(key) {
+            Some(InspectCacheEntry::Ready(res)) => Some(res.clone()),
+            _ => None,
+        }
+    }
+
+    fn store_ready(&self, epoch_at_start: u64, key: InspectCacheKey, res: ScriptInspectResult) {
+        if self.epoch() != epoch_at_start || self.dir_epoch_for(&key.data_dir) != key.dir_epoch {
+            return;
+        }
+        let bytes = res.estimated_bytes().saturating_add(128);
+        self.lru.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            key,
+            InspectCacheEntry::Ready(res),
+            bytes,
+        );
+    }
+}
+
+static INSPECT_STORE: OnceLock<InspectCacheStore> = OnceLock::new();
+
+fn inspect_store() -> &'static InspectCacheStore {
+    INSPECT_STORE.get_or_init(InspectCacheStore::new)
 }
 
 fn inspect_runtime() -> Option<&'static tokio::runtime::Runtime> {
@@ -61,11 +146,12 @@ fn inspect_runtime() -> Option<&'static tokio::runtime::Runtime> {
 
 /// Clears cached whole-flow `inspect(ctx)` results and bumps epoch so in-flight runs won't poison cache.
 pub(crate) fn clear_inspect_cache() {
-    INSPECT_CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
-    inspect_cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
+    inspect_store().clear_all();
+}
+
+/// Invalidates cached and in-flight `inspect(ctx)` entries for `data_dir` without disturbing other directories.
+pub(crate) fn clear_inspect_cache_for_dir(data_dir: &Path) {
+    inspect_store().clear_for_dir(data_dir);
 }
 
 /// Flow identification and wire fingerprint inputs for `inspect(ctx)` caching.
@@ -74,17 +160,6 @@ pub(crate) struct InspectFlowTarget<'a> {
     pub wire_hash: u64,
     pub host: &'a str,
     pub path: &'a str,
-}
-
-fn store_ready_inspect(epoch_at_start: u64, key: InspectCacheKey, res: ScriptInspectResult) {
-    if INSPECT_CACHE_EPOCH.load(Ordering::Acquire) != epoch_at_start {
-        return;
-    }
-    let bytes = res.estimated_bytes().saturating_add(128);
-    inspect_cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(key, InspectCacheEntry::Ready(res), bytes);
 }
 
 /// Looks up cached whole-flow `inspect(ctx)` slots or spawns a background inspect pass for desktop UI.
@@ -109,40 +184,23 @@ pub(crate) fn inspect_flow_lookup(
         return None;
     }
 
-    let key = InspectCacheKey {
-        data_dir: data_dir.to_path_buf(),
-        flow_id: target.flow_id,
-        wire_hash: target.wire_hash,
-        scripts_hash: scripts_fingerprint(&matches),
-    };
-    {
-        let mut cache = inspect_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = cache.get(&key) {
-            return Some(match entry {
-                InspectCacheEntry::Pending => ScriptInspectLookup::Pending,
-                InspectCacheEntry::Ready(res) => ScriptInspectLookup::Ready(res.clone()),
-            });
-        }
-        cache.insert(key.clone(), InspectCacheEntry::Pending, 128);
+    let store = inspect_store();
+    let key = store.key_for(data_dir, &target, scripts_fingerprint(&matches));
+    if let Some(hit) = store.get_or_mark_pending(&key) {
+        return Some(hit);
     }
 
+    let epoch_at_start = store.epoch();
     let Some(rt) = inspect_runtime() else {
-        inspect_cache()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(
-                key,
-                InspectCacheEntry::Ready(ScriptInspectResult::default()),
-                128,
-            );
-        return Some(ScriptInspectLookup::Ready(ScriptInspectResult::default()));
+        let empty = ScriptInspectResult::default();
+        store.store_ready(epoch_at_start, key, empty.clone());
+        return Some(ScriptInspectLookup::Ready(empty));
     };
 
-    let epoch_at_start = INSPECT_CACHE_EPOCH.load(Ordering::Acquire);
     let input = build_input();
     rt.spawn(async move {
         let res = eval_resolved_inspectors_async(matches, host_session, input).await;
-        store_ready_inspect(epoch_at_start, key, res);
+        inspect_store().store_ready(epoch_at_start, key, res);
         on_done();
     });
     Some(ScriptInspectLookup::Pending)
@@ -168,22 +226,72 @@ pub(crate) async fn inspect_flow_async(
         return None;
     }
 
-    let key = InspectCacheKey {
-        data_dir: data_dir.to_path_buf(),
-        flow_id: target.flow_id,
-        wire_hash: target.wire_hash,
-        scripts_hash: scripts_fingerprint(&matches),
-    };
-    {
-        let mut cache = inspect_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(InspectCacheEntry::Ready(res)) = cache.get(&key) {
-            return Some(res.clone());
+    let store = inspect_store();
+    let key = store.key_for(data_dir, &target, scripts_fingerprint(&matches));
+    if let Some(hit) = store.get_ready(&key) {
+        return Some(hit);
+    }
+
+    let epoch_at_start = store.epoch();
+    let input = build_input();
+    let res = eval_resolved_inspectors_async(matches, host_session, input).await;
+    store.store_ready(epoch_at_start, key, res.clone());
+    Some(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::script_spec::{PreviewCardNode, PreviewTone};
+
+    fn sample_res(text: &str) -> ScriptInspectResult {
+        ScriptInspectResult {
+            overview: vec![PreviewCardNode::Badge {
+                text: text.to_string(),
+                tone: PreviewTone::Ok,
+                action: Default::default(),
+            }],
+            ..ScriptInspectResult::default()
         }
     }
 
-    let epoch_at_start = INSPECT_CACHE_EPOCH.load(Ordering::Acquire);
-    let input = build_input();
-    let res = eval_resolved_inspectors_async(matches, host_session, input).await;
-    store_ready_inspect(epoch_at_start, key, res.clone());
-    Some(res)
+    #[test]
+    fn clear_inspect_cache_for_dir_isolates_directories_and_in_flight_writes() {
+        let store = InspectCacheStore::new();
+        let dir_a = std::env::temp_dir().join("zniff-inspect-isolation-a");
+        let dir_b = std::env::temp_dir().join("zniff-inspect-isolation-b");
+        let target = InspectFlowTarget {
+            flow_id: 1,
+            wire_hash: 10,
+            host: "api.vicanso.dev",
+            path: "/v1/me",
+        };
+        let target_inflight = InspectFlowTarget {
+            flow_id: 2,
+            wire_hash: 11,
+            host: "api.vicanso.dev",
+            path: "/v1/me",
+        };
+        let epoch_global = store.epoch();
+        let key_a_v1 = store.key_for(&dir_a, &target, 20);
+        let key_a_inflight = store.key_for(&dir_a, &target_inflight, 20);
+        let key_b = store.key_for(&dir_b, &target, 20);
+
+        store.store_ready(epoch_global, key_a_v1, sample_res("a1"));
+        store.store_ready(epoch_global, key_b.clone(), sample_res("b1"));
+        store.clear_for_dir(&dir_a);
+
+        // Stale in-flight write for `dir_a` must not land after `clear_for_dir`.
+        store.store_ready(epoch_global, key_a_inflight.clone(), sample_res("stale-a2"));
+
+        let key_a_v2 = store.key_for(&dir_a, &target, 20);
+        assert!(store.get_ready(&key_a_v2).is_none());
+        assert!(store.get_ready(&key_a_inflight).is_none());
+        assert!(store.get_ready(&key_b).is_some());
+
+        // `clear_all()` invalidates all directories and rejects pre-clear writes.
+        store.clear_all();
+        store.store_ready(epoch_global, key_b.clone(), sample_res("stale-b1"));
+        assert!(store.get_ready(&key_b).is_none());
+    }
 }
