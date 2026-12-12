@@ -224,7 +224,47 @@ pub(super) async fn connect_origin_with_dial(
     Vec<u8>,
     crate::session::ConnInfo,
 )> {
-    let (config, presented_cert) = hub.client_config_for_host(sni_host, alpn)?;
+    let allow_legacy = legacy_tls::allows_legacy_cbc_alpn(alpn);
+    if allow_legacy && hub.is_legacy_tls_host(sni_host, dial_port) {
+        return connect_origin_once(sni_host, dial_host, dial_port, alpn, hub, true).await;
+    }
+    match connect_origin_once(sni_host, dial_host, dial_port, alpn, hub, false).await {
+        Ok(ok) => Ok(ok),
+        Err(err) if allow_legacy && legacy_tls::should_retry_with_legacy_cbc(&err) => {
+            log::debug!(
+                "源站拒绝 AEAD TLS 握手，尝试 TLS 1.2 CBC 回退 {sni_host}:{dial_port} ({err:#})"
+            );
+            match connect_origin_once(sni_host, dial_host, dial_port, alpn, hub, true).await {
+                Ok((tls, selected, info)) => {
+                    if legacy_tls::is_legacy_cbc_suite(tls.get_ref().1.negotiated_cipher_suite()) {
+                        hub.remember_legacy_tls_host(sni_host, dial_port);
+                    }
+                    Ok((tls, selected, info))
+                }
+                Err(retry_err) if !legacy_tls::should_retry_with_legacy_cbc(&retry_err) => {
+                    Err(retry_err)
+                }
+                Err(_) => Err(err),
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn connect_origin_once(
+    sni_host: &str,
+    dial_host: &str,
+    dial_port: u16,
+    alpn: &[Vec<u8>],
+    hub: &Hub,
+    legacy_cbc: bool,
+) -> Result<(
+    tokio_rustls::client::TlsStream<TcpStream>,
+    Vec<u8>,
+    crate::session::ConnInfo,
+)> {
+    let (config, presented_cert) =
+        hub.client_config_for_host_with_legacy(sni_host, alpn, legacy_cbc)?;
     let (tcp, mut info) = timeout(
         hub.connect_timeout(),
         dial_timed(dial_host, dial_port, hub, true),
@@ -998,6 +1038,9 @@ pub(super) fn flow_error_guess(err: &anyhow::Error, label: &str) -> Option<&'sta
     }
     if is_flow_canceled(label, &text, hyper) {
         return Some(canceled_guess(label));
+    }
+    if let Some(guess) = legacy_tls::tls_error_guess(err, label) {
+        return Some(guess);
     }
     bare_step_guess(label)
 }

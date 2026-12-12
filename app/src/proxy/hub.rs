@@ -89,6 +89,8 @@ pub struct Hub {
     pub ca: Arc<Ca>,
     pub(super) roots: RootCertStore,
     pub(super) default_client_config: ClientConfig,
+    pub(super) legacy_client_config: ClientConfig,
+    pub(super) legacy_tls_hosts: Mutex<std::collections::VecDeque<(String, u16)>>,
     pub(super) cfg_snap: arc_swap::ArcSwap<HubConfigSnap>,
     pub(super) cfg_write: Mutex<HubConfigSnap>,
     pub(super) rules_rev: AtomicU64,
@@ -226,9 +228,8 @@ impl Hub {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut roots = RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let default_client_config = ClientConfig::builder()
-            .with_root_certificates(roots.clone())
-            .with_no_client_auth();
+        let default_client_config = legacy_tls::build_client_config(&roots, false);
+        let legacy_client_config = legacy_tls::build_client_config(&roots, true);
         let (state_tx, _) = watch::channel(0_u64);
         let cfg_init = HubConfigSnap::default();
         Ok(Self {
@@ -240,6 +241,8 @@ impl Hub {
             ca,
             roots,
             default_client_config,
+            legacy_client_config,
+            legacy_tls_hosts: Mutex::new(std::collections::VecDeque::new()),
             cfg_snap: arc_swap::ArcSwap::from_pointee(cfg_init.clone()),
             cfg_write: Mutex::new(cfg_init),
             rules_rev: AtomicU64::new(0),
@@ -1073,10 +1076,42 @@ impl Hub {
         self.ca.has_client_cert_in_dir(host)
     }
 
+    pub(super) fn is_legacy_tls_host(&self, host: &str, port: u16) -> bool {
+        let key = (host.to_ascii_lowercase(), port);
+        self.legacy_tls_hosts
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .contains(&key)
+    }
+
+    pub(super) fn remember_legacy_tls_host(&self, host: &str, port: u16) {
+        let key = (host.to_ascii_lowercase(), port);
+        let mut cache = self
+            .legacy_tls_hosts
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if cache.contains(&key) {
+            return;
+        }
+        if cache.len() >= legacy_tls::LEGACY_TLS_HOST_CACHE_CAP {
+            cache.pop_front();
+        }
+        cache.push_back(key);
+    }
+
     pub(super) fn client_config_for_host(
         &self,
         host: &str,
         alpn: &[Vec<u8>],
+    ) -> Result<(ClientConfig, Option<String>)> {
+        self.client_config_for_host_with_legacy(host, alpn, false)
+    }
+
+    pub(super) fn client_config_for_host_with_legacy(
+        &self,
+        host: &str,
+        alpn: &[Vec<u8>],
+        legacy_cbc: bool,
     ) -> Result<(ClientConfig, Option<String>)> {
         let rule_cert = if self.apply_rules.load(Ordering::Relaxed) {
             rules::custom_client_cert(&self.cfg_snap.load().rules, host)
@@ -1091,28 +1126,40 @@ impl Hub {
             .client_identity_for_host(host, custom_ref)
             .with_context(|| format!("加载源站 mTLS 客户端证书 ({host})"))?;
         let mut presented_cert = None;
+        let base = if legacy_cbc {
+            &self.legacy_client_config
+        } else {
+            &self.default_client_config
+        };
         let mut config = match identity {
             Some(id) => {
                 let cert_display = id.cert_path.display().to_string();
                 let key_display = id.key_path.as_ref().map(|p| p.display().to_string());
-                let mut cfg = ClientConfig::builder()
-                    .with_root_certificates(self.roots.clone())
-                    .with_client_auth_cert(id.certs, id.key)
-                    .with_context(|| match &key_display {
-                        Some(kp) => format!(
-                            "配置源站 mTLS 客户端证书 ({host}, cert={cert_display}, key={kp})"
-                        ),
-                        None => {
-                            format!("配置源站 mTLS 客户端证书 ({host}, pem={cert_display})")
-                        }
-                    })?;
-                cfg.resumption = self.default_client_config.resumption.clone();
+                let mut cfg = legacy_tls::build_client_config_with_auth(
+                    &self.roots,
+                    id.certs,
+                    id.key,
+                    legacy_cbc,
+                )
+                .with_context(|| match &key_display {
+                    Some(kp) => {
+                        format!("配置源站 mTLS 客户端证书 ({host}, cert={cert_display}, key={kp})")
+                    }
+                    None => {
+                        format!("配置源站 mTLS 客户端证书 ({host}, pem={cert_display})")
+                    }
+                })?;
+                cfg.resumption = base.resumption.clone();
                 presented_cert = Some(cert_display);
                 cfg
             }
-            None => self.default_client_config.clone(),
+            None => base.clone(),
         };
-        config.alpn_protocols = alpn.to_vec();
+        config.alpn_protocols = if legacy_cbc {
+            legacy_tls::legacy_cbc_alpn(alpn)
+        } else {
+            alpn.to_vec()
+        };
         Ok((config, presented_cert))
     }
 

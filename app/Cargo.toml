@@ -56,6 +56,7 @@ rcgen = { version = "0.14.10", features = ["x509-parser"] }
 brotli-decompressor = "6.3.2"
 zstd = { version = "0.14.4", default-features = false }
 ring = "0.17.14"
+aes = "0.9.4"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"

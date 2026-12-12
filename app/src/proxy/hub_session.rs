@@ -387,9 +387,8 @@ impl Hub {
     #[cfg(test)]
     pub fn add_trust_anchor(&mut self, der: CertificateDer<'static>) {
         let _ = self.roots.add(der);
-        self.default_client_config = ClientConfig::builder()
-            .with_root_certificates(self.roots.clone())
-            .with_no_client_auth();
+        self.default_client_config = legacy_tls::build_client_config(&self.roots, false);
+        self.legacy_client_config = legacy_tls::build_client_config(&self.roots, true);
     }
 
     pub fn generation(&self) -> u64 {

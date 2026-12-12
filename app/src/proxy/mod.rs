@@ -92,6 +92,7 @@ mod hub;
 mod hub_session;
 mod hyper_forward;
 mod hyper_helpers;
+mod legacy_tls;
 mod local_routes;
 mod plain_http;
 mod replay;
