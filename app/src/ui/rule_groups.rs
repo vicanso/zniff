@@ -321,7 +321,7 @@ fn new_group_trigger_btn(
             .child(
                 ui_muted_xs(tr("+ 分组", "+ Group"))
                     .number_of_lines(1)
-                    .font_weight(FontWeight::MEDIUM),
+                    .font_weight(UI_WEIGHT_MEDIUM),
             ),
     )
 }
@@ -388,7 +388,7 @@ fn workspace_pill(
                 }
             })
             .number_of_lines(1)
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(UI_WEIGHT_MEDIUM)
             .text_color(move || {
                 ui_pick(
                     accent(),
@@ -529,7 +529,7 @@ fn group_select_btn(
             .max_w(px(150.0))
             .number_of_lines(1)
             .text_overflow(EllipsizeMode::Tail)
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(UI_WEIGHT_MEDIUM)
             .text_color(move || {
                 ui_pick(
                     is_selected(),
@@ -716,7 +716,7 @@ fn new_group_inline(
         .on_press(move || confirm_new_group(target, &click_c, draft_name, creating))
         .child(
             ui_xs(tr("创建", "Add"))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(accent_blue_text()),
         );
     inline_group_name_row(

@@ -490,7 +490,7 @@ fn mono_scaled(label: impl IntoReactive<SharedString>, size: f32) -> Text {
 fn key_label(key: SharedString, is_index: bool) -> Text {
     mono_scaled(key, TEXT_SM)
         .flex_shrink_0()
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(UI_WEIGHT_MEDIUM)
         .text_color(ui_pick(is_index, fg_muted(), fg_primary()))
 }
 
@@ -667,7 +667,7 @@ fn tree_header_bar(st: TreeState, on_copy: impl Fn(String) + Clone + 'static) ->
         .child(
             ui_xs(tr("复制值", "Copy value"))
                 .number_of_lines(1)
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(move || {
                     ui_pick(
                         st.selected_node.with(Option::is_some),

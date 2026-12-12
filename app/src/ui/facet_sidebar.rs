@@ -417,7 +417,7 @@ fn domain_group_filter_btn(
                     .number_of_lines(1)
                     .text_overflow(EllipsizeMode::Middle)
                     .text_size(px(TEXT_SM))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(UI_WEIGHT_MEDIUM)
                     .text_color(move || {
                         ui_pick(
                             root_active() || root_muted(),

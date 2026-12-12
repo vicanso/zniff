@@ -123,8 +123,8 @@ fn paint_glyph(painter: Painter, kind: Glyph) -> Painter {
             .stroke_svg("M4.6 5.2 L5.3 13.2 H10.7 L11.4 5.2")
             .stroke_svg("M7.1 7.4 V11")
             .stroke_svg("M8.9 7.4 V11"),
-        Glyph::Play => painter.fill_svg("M5.2 3.1 L12.4 8 L5.2 12.9 Z"),
-        Glyph::Stop => painter.fill_svg("M4.2 4.2 H11.8 V11.8 H4.2 Z"),
+        Glyph::Play => painter.fill_svg("M4.8 3.2 L12.2 8 L4.8 12.8 Z"),
+        Glyph::Stop => painter.fill_svg("M4.0 4.0 H12.0 V12.0 H4.0 Z"),
         Glyph::Chevron => painter.stroke_svg("M4 6.2 L8 10.2 L12 6.2"),
         Glyph::ChevronUp => painter.stroke_svg("M4 9.8 L8 5.8 L12 9.8"),
         Glyph::ChevronRight => painter.stroke_svg("M6.2 4 L10.2 8 L6.2 12"),

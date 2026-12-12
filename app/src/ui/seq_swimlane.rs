@@ -207,7 +207,7 @@ pub(super) fn seq_comment_chip(
             .number_of_lines(1)
             .text_overflow(EllipsizeMode::Tail)
             .text_size(px(TEXT_XS))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(UI_WEIGHT_MEDIUM)
             .text_color(accent_blue_text()),
     )
     .max_w(px(max_w))
@@ -722,7 +722,7 @@ fn swimlane_step_overlay(
                         })
                     })
                 })
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(move || step.with(|s| step_tone_color(s, fg_primary()))),
             )
             .min_w(px(0.0))

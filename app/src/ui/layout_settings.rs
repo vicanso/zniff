@@ -873,7 +873,7 @@ pub(crate) fn layout_error_banner(
                     .number_of_lines(1)
                     .text_overflow(EllipsizeMode::Tail)
                     .text_size(px(TEXT_XS))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(UI_WEIGHT_MEDIUM)
                     .text_color(status_err_fg()),
                 )
                 .child(layout_error_actions(state, profiles, controls_reset))

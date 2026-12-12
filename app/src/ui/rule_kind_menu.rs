@@ -189,7 +189,7 @@ pub(crate) fn quick_kind_dropdown(draft: QuickRuleDraftSignals) -> impl IntoElem
                 .child(
                     text(entry.title.clone())
                         .text_size(px(TEXT_SM))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(move || {
                             ui_pick(
                                 item_idx == Some(kind.get()),
@@ -230,7 +230,7 @@ pub(crate) fn quick_var_menu(target: Signal<String>) -> impl IntoElement {
         ))
         .child(
             ui_mono_xs("{{}}")
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(move || ui_pick(open.get(), accent_blue_text(), fg_muted())),
         )
         .child(glyph_px(10.0, || Glyph::Chevron, || color(fg_muted())));

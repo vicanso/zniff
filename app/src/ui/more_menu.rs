@@ -452,7 +452,7 @@ fn update_hover_card(
                 .child(
                     text(move || format_update_header(&update_state.get(), ui_lang(langs)))
                         .text_size(px(TEXT_SM))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(fg_primary()),
                 )
                 .child(when(

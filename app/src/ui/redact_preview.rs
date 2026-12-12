@@ -264,7 +264,7 @@ fn redact_fields_input(seq_builder: SeqBuilder, controls: Arc<Controls>) -> View
                 "Extra sensitive field or header names (comma or space separated)",
             ))
             .text_size(px(TEXT_SM))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(UI_WEIGHT_MEDIUM)
             .text_color(fg_secondary()),
         )
         .child(
@@ -340,7 +340,7 @@ fn redact_warn_badge(
                     })
                     .number_of_lines(1)
                     .text_size(px(TEXT_XS))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(UI_WEIGHT_MEDIUM)
                     .text_color(status_warn_fg()),
                 )
         },
@@ -476,7 +476,7 @@ pub(crate) fn redact_preview_panel(
                                 .flex_1()
                                 .min_w(px(0.0))
                                 .text_size(px(TEXT_SM))
-                                .font_weight(FontWeight::MEDIUM)
+                                .font_weight(UI_WEIGHT_MEDIUM)
                                 .text_color(status_warn_fg()),
                             ),
                     )

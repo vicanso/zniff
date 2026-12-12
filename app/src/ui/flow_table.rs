@@ -103,7 +103,7 @@ fn empty_action_button(
         .child(
             control_text(label)
                 .text_size(px(TEXT_SM))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(ui_pick(accent, accent_blue_text(), fg_secondary())),
         )
 }

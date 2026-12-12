@@ -420,7 +420,7 @@ pub(crate) fn scripts_list_pane(
                                     .child(
                                         text(tr("暂无脚本", "No scripts yet"))
                                             .text_size(px(TEXT_SM))
-                                            .font_weight(FontWeight::MEDIUM)
+                                            .font_weight(UI_WEIGHT_MEDIUM)
                                             .text_color(fg_secondary()),
                                     )
                                     .child(ui_muted_xs(tr(
@@ -478,7 +478,8 @@ pub(crate) fn toolbar_scripts_button(
             .child(
                 ui_toggle_button(ControlSize::Sm, move || open.get())
                     .h(move || scaled_chrome_px(CONTROL_H))
-                    .px_2()
+                    .pl(px(7.5))
+                    .pr(px(8.5))
                     .gap_1()
                     .accessibility_label(tr_opt("脚本", "Scripts"))
                     .on_press(move || {

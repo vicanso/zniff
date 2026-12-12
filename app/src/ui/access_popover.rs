@@ -244,7 +244,7 @@ pub(crate) fn proxy_auth_section(
                 t(ui_lang(langs), zh, en).into()
             })
             .text_size(px(11.0))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(UI_WEIGHT_MEDIUM)
             .text_color(move || if active() { status_ok_fg() } else { fg_muted() }),
         ))
         .child(
@@ -378,7 +378,7 @@ fn allow_hosts_status_header(
                     t(ui_lang(langs), zh, en).into()
                 })
                 .text_size(px(TEXT_XS))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(move || {
                     let parsed = rules();
                     if parsed.denies_all() {

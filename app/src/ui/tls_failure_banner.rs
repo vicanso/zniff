@@ -198,7 +198,7 @@ fn tls_failure_banner_view(signals: TlsFailureBannerSignals) -> View {
             .min_w(px(0.0))
             .number_of_lines(2)
             .text_overflow(EllipsizeMode::Tail)
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(UI_WEIGHT_MEDIUM)
             .text_color(status_warn_fg()),
         );
 
@@ -364,7 +364,7 @@ fn tls_banner_button(
         .child(
             ui_xs(label)
                 .number_of_lines(1)
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(move || banner_btn_colors(primary()).4),
         )
 }

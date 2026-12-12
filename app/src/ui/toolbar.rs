@@ -216,7 +216,7 @@ fn toolbar_filter_toggle_pill(
                     .number_of_lines(1)
                     .text_overflow(EllipsizeMode::Tail)
                     .text_size(px(TEXT_SM))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(UI_WEIGHT_MEDIUM)
                     .text_color(fg),
                 ),
         )
@@ -235,7 +235,7 @@ fn toolbar_condition_summary(
                 .number_of_lines(1)
                 .text_overflow(EllipsizeMode::Tail)
                 .text_size(px(TEXT_SM))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(move || {
                     if condition_info().2 {
                         fg_muted()
@@ -252,7 +252,7 @@ fn toolbar_condition_summary(
             .number_of_lines(1)
             .text_overflow(EllipsizeMode::Tail)
             .text_size(px(TEXT_SM))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(UI_WEIGHT_MEDIUM)
             .text_color(move || {
                 if startup_error().is_some() {
                     status_warn_fg()
@@ -769,6 +769,8 @@ pub(crate) fn more_trigger(
     let is_tinted = move || open.get();
     ui_toolbar_trigger(is_tinted)
         .h(move || scaled_chrome_px(CONTROL_H))
+        .pl(px(8.5))
+        .pr(px(7.0))
         .gap_1()
         .child(when(
             move || {

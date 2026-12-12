@@ -343,7 +343,7 @@ pub(crate) fn onboarding_more_connection_disclosure(props: &OnboardingProps) -> 
                 ))
                 .child(
                     ui_xs(tr("更多连接方式", "More connection options"))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(fg_muted()),
                 ),
         )
@@ -562,7 +562,7 @@ fn onboarding_utility_chip(
             text(label)
                 .number_of_lines(1)
                 .text_size(px(TEXT_SM))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(move || ui_pick(active(), accent_blue_text(), fg_secondary())),
         )
 }

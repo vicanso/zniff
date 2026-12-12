@@ -514,7 +514,7 @@ fn rule_line_summary_bar(
                         )
                     })
                     .number_of_lines(1)
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(UI_WEIGHT_MEDIUM)
                     .text_color(fg_secondary()),
                 )
                 .child(ui_rotating_chevron(9.0, show_chips, || color(fg_muted()))),
@@ -804,7 +804,7 @@ fn rule_focused_banner(ctx: &StripCtx) -> impl IntoElement {
                         .min_w(px(0.0))
                         .number_of_lines(1)
                         .text_overflow(EllipsizeMode::Tail)
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(status_warn_fg()),
                     )
                     .child(

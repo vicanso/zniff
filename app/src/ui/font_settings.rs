@@ -273,7 +273,7 @@ fn font_override_row(
         .gap_1()
         .child(
             ui_xs(tr(meta.title.0, meta.title.1))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(fg_muted()),
         )
         .child(
@@ -314,7 +314,7 @@ fn font_select_trigger(
             .min_w(px(0.0))
             .number_of_lines(1)
             .text_overflow(EllipsizeMode::Tail)
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(UI_WEIGHT_MEDIUM)
             .text_color(fg_primary()),
         )
         .child(glyph_px(10.0, || Glyph::Chevron, || color(fg_muted())))
@@ -389,7 +389,7 @@ fn font_choice_select(
             ui_row_between().child(
                 ui_sm_text(entry.title.clone())
                     .number_of_lines(1)
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(UI_WEIGHT_MEDIUM)
                     .text_color(move || ui_pick(active(), accent_blue_text(), fg_primary())),
             )
         })

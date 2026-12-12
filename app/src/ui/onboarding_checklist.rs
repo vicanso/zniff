@@ -413,7 +413,7 @@ pub(crate) fn onboarding_checklist(props: &OnboardingProps) -> impl IntoElement 
                 }
             })
             .tabular_nums()
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(UI_WEIGHT_MEDIUM)
             .text_color(fg_muted()),
         );
 
@@ -447,7 +447,7 @@ fn checklist_step_row(
         .child(
             text(move || -> SharedString { steps.with(|s| s[index].title.clone().into()) })
                 .text_size(px(TEXT_MD))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(fg_primary()),
         )
         .child(

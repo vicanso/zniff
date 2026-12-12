@@ -219,7 +219,7 @@ fn body_search_next_page_btn(
                 .child(
                     ui_xs(tr("当前页 · 下一处", "Page · Next"))
                         .number_of_lines(1)
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(status_warn_fg()),
                 ),
         )

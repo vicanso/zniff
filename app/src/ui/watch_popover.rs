@@ -132,7 +132,7 @@ fn watch_trigger(
             })
             .tabular_nums()
             .text_size(px(TEXT_XS))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(UI_WEIGHT_MEDIUM)
             .text_color(move || tone_color(fg_secondary())),
         )
 }
@@ -360,7 +360,7 @@ fn watch_row_jump_button(
                 .number_of_lines(1)
                 .text_overflow(EllipsizeMode::Tail)
                 .text_size(px(TEXT_SM))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(move || if enabled() { fg_primary() } else { fg_muted() }),
             )
             .child(when(

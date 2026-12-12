@@ -76,7 +76,7 @@ fn timing_tls_and_peer_pills(timing: Signal<present::TimingBreakdown>) -> impl I
                 timing_meta_pill(
                     bg_control(),
                     ui_mono_xs(move || timing.with(|tb| tb.tls_version.clone()))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(fg_secondary()),
                 )
             },
@@ -93,7 +93,7 @@ fn timing_tls_and_peer_pills(timing: Signal<present::TimingBreakdown>) -> impl I
                                 cert_display_name(&timing.with(|tb| tb.client_cert.clone()))
                             )
                         })
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(accent_blue_text()),
                     ),
                 )

@@ -983,3 +983,109 @@ fn tooltips_keep_safe_macos_panel_margin_and_never_overlap_trigger() {
         foot_tip_frame.bottom().0
     );
 }
+
+#[test]
+fn sliding_indicator_preserves_cross_axis_size_for_horizontal_and_nav_tracks() {
+    fn find_hidden_descendant(tree: &HeadlessTree, root: NodeId) -> Option<NodeId> {
+        let children = tree.children.get(&root)?;
+        for &child in children {
+            if tree.elements_hidden.get(&child) == Some(&true) {
+                return Some(child);
+            }
+            if let Some(found) = find_hidden_descendant(tree, child) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    #[component]
+    fn SlidingIndicatorHarness() -> impl IntoElement {
+        provide_base_contexts(Lang::En);
+        let h_idx = signal(0_u8);
+        let (h1, h2) = (element_ref(), element_ref());
+        let h_target = move || Some(if h_idx.get() == 0 { h1 } else { h2 });
+
+        let v_idx = signal(0_u8);
+        let (v1, v2) = (element_ref(), element_ref());
+        let v_target = move || Some(if v_idx.get() == 0 { v1 } else { v2 });
+
+        view()
+            .w(px(480.0))
+            .h(px(320.0))
+            .flex_col()
+            .gap_4()
+            .child(
+                ui_segmented_radio_track(tr_opt("横", "H_TRACK"))
+                    .child(ui_sliding_indicator(h_target, SegmentedTone::Accent))
+                    .child(ui_tracked_radio(
+                        h1,
+                        move || h_idx.get() == 0,
+                        tr_opt("选项一", "H1"),
+                        move || h_idx.set(0),
+                        text("System"),
+                    ))
+                    .child(ui_tracked_radio(
+                        h2,
+                        move || h_idx.get() == 1,
+                        tr_opt("选项二", "H2"),
+                        move || h_idx.set(1),
+                        text("Dark"),
+                    )),
+            )
+            .child(
+                tabs()
+                    .orientation(Axis::Vertical)
+                    .accessibility_label(tr_opt("竖", "V_NAV"))
+                    .w(px(196.0))
+                    .p_2p5()
+                    .gap_0p5()
+                    .flex_col()
+                    .child(ui_sliding_indicator(v_target, SegmentedTone::Nav))
+                    .child(
+                        view().w_full().element_ref(&v1).child(
+                            tab()
+                                .selected(move || v_idx.get() == 0)
+                                .on_press(move |_: &()| v_idx.set(0))
+                                .w_full()
+                                .h(px(32.0))
+                                .child(text("General")),
+                        ),
+                    )
+                    .child(
+                        view().w_full().element_ref(&v2).child(
+                            tab()
+                                .selected(move || v_idx.get() == 1)
+                                .on_press(move |_: &()| v_idx.set(1))
+                                .w_full()
+                                .h(px(32.0))
+                                .child(text("Certificate")),
+                        ),
+                    ),
+            )
+    }
+
+    let (mut core, mut tree) =
+        mount_reduced::<SlidingIndicatorHarness>(Size::new(px(480.0), px(320.0)));
+    tree.pump(&mut core);
+
+    let h_track_id = find_label_ids(&tree, "H_TRACK")[0];
+    let h_ind_id =
+        find_hidden_descendant(&tree, h_track_id).expect("horizontal sliding indicator mounted");
+    let h_frame = tree.abs_frame(h_ind_id);
+    assert!(
+        h_frame.size.height.0 >= 18.0 && h_frame.size.width.0 >= 30.0,
+        "Horizontal segmented indicator must span target height & width, got {:?}",
+        h_frame.size
+    );
+
+    let v_nav_id = find_label_ids(&tree, "V_NAV")[0];
+    let v_ind_id =
+        find_hidden_descendant(&tree, v_nav_id).expect("vertical nav sliding indicator mounted");
+    let v_frame = tree.abs_frame(v_ind_id);
+    assert!(
+        v_frame.size.width.0 >= 150.0 && v_frame.size.height.0 >= 24.0,
+        "Vertical nav indicator must span sidebar width & row height, got {:?}",
+        v_frame.size
+    );
+}

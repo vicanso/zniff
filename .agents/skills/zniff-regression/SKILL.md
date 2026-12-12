@@ -64,17 +64,34 @@ bash .agents/skills/zniff-regression/scripts/smoke-proxy.sh --with-external
 
 ---
 
-## Tier 3: Desktop UI Retina Screenshot Inspection (Run on Major UI / Layout Changes or Release Sign-off)
+## Tier 3: Desktop UI Interaction Regression & Retina Screenshot Inspection (Run on Major UI / Layout Changes or Release Sign-off)
 
-Run when layout, theme, sidebar, toolbar, or detail cards changed:
+Run the one-command isolated desktop GUI interaction suite (`nsh test --target macos` on macOS, driving real window clicks, hover tooltips, keyboard navigation, popovers, secondary windows, and viewport/theme switching with a temporary `ZNIFF_DATA_DIR`):
 
-1. Launch desktop `zniff` with an isolated temporary data dir (e.g., `ZNIFF_DATA_DIR=$(mktemp -d) cargo run --manifest-path app/Cargo.toml -- --port 18877`), without enabling system proxy.
-2. Send a few sample requests (`scripts/test-traffic.sh --proxy http://127.0.0.1:18877 json status slow`) so list rows, badges, and detail cards are populated.
-3. Capture Retina window screenshots (`screencapture -l <wid> -o`) and visually inspect:
-   - Default `Split` layout (left facet sidebar + flow table + right summary/detail)
-   - Collapsed sidebar (`<`/`>` toggle at footer left) falling back to top quick-search & drawer
-   - `TopBottom` layout and Dark/Light theme + Zh/En labels (ensure sidebar quick chips fit on one row)
-4. Clean up the temporary process and directory, and confirm `networksetup -getwebproxy Wi-Fi` (on macOS) still shows `Enabled: No`.
+```sh
+make test-ui
+```
+
+To also capture Retina window PNG screenshots into a scratch/temp directory (never inside the git repo) for visual inspection:
+
+```sh
+make test-ui ARGS="--screenshots /tmp/zniff-ui-shots"
+```
+
+What `app/e2e/desktop_ui.test.tsx` (via `scripts/test-ui-desktop.sh`) verifies and what to inspect in captured screenshots:
+- Three-zone top toolbar, hover tooltip stability (`Summary` & sidebar toggle anti-flicker), and `Load Sample Traffic`
+- Sidebar domain filtering, sidebar collapse/expand, and toolbar `Filter` popover (`Errors` / `Reset` / `Esc`)
+- Flow keyboard navigation (`Down` `A -> B`), sticky inspector bar, and `Summary` return
+- Network condition preset lifecycle (footer trigger -> `Slow 3G` -> toolbar alert trigger -> `No throttling`)
+- Command palette (`Cmd/Ctrl+Shift+P`), shortcuts modal (`Cmd/Ctrl+/`), layout switcher (`Split` <-> `Top / Bottom`), narrow viewport (`980x680`), and Light/Dark appearance switch
+- Secondary native windows (`Settings` tabs & live `Reduce transparency` toggle; `Scripts` window open/close)
+- Cleanliness & safety: `scutil --proxy` before/after guard confirms system proxy is untouched, and no temporary processes or files remain.
+
+For headless CI or quick check without native window focus:
+
+```sh
+scripts/test-ui-desktop.sh --target headless
+```
 
 ---
 

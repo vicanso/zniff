@@ -393,7 +393,7 @@ pub(crate) fn ui_badge(label: impl IntoReactive<SharedString>, tone: BadgeTone) 
             text(label)
                 .number_of_lines(1)
                 .text_size(move || scaled_px(TEXT_XS))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(fg),
         )
 }

@@ -158,7 +158,7 @@ pub(crate) fn filtered_summary_card(
                         text(tr("最慢请求", "Slowest"))
                             .flex_shrink_0()
                             .text_size(px(TEXT_XS))
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(UI_WEIGHT_MEDIUM)
                             .text_color(fg_muted()),
                     )
                     .child(

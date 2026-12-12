@@ -8,7 +8,7 @@ NSH_JSON := app/nsh.json
 CARGO_FLAGS := --manifest-path $(MANIFEST)
 VERSION := $(shell sed -n 's/^version = "\([^"]*\)"/\1/p' $(MANIFEST) | head -1)
 
-.PHONY: all help build dev dev-app dev-cargo debug run web web-ui fmt lint test test-app bench check check-wasm \
+.PHONY: all help build dev dev-app dev-cargo debug run web web-ui fmt lint test test-app test-ui bench check check-wasm \
 	build-app build-linux-ebpf package-macos package-macos-universal package-macos-signed release release-cli bundle bundle-signed \
 	clean bloat udeps version sync-version version-patch version-minor version-major tag nightly changelog
 
@@ -30,6 +30,7 @@ help:
 		'check-wasm             type-check the shared wasm32 UI library' \
 		'test                   run the library and binary tests' \
 		'test-app               run fmt/lint/test + nsh check && nsh test in app/' \
+		'test-ui                run real desktop UI interaction tests in an isolated temp data dir' \
 		'bench                  run large-session performance benchmarks (10k / 100k flows)' \
 		'build-app              build desktop nsh runtime artifacts' \
 		'build-linux-ebpf       build Linux aya eBPF helper binary (Linux + nightly + bpf-linker)' \
@@ -132,7 +133,19 @@ test-app: fmt lint test
 		*$(NSH_VERSION)*) ;; \
 		*) echo "nsh 必须是 $(NSH_VERSION)，当前是 $$($(NSH_BIN) --version 2>/dev/null || printf '<none>')"; exit 1 ;; \
 	esac
-	cd app && $(NSH_BIN) check && $(NSH_BIN) test
+	@tmp_dir="$$(mktemp -d "$${TMPDIR:-/tmp}/zniff-test-app.XXXXXX")"; \
+	trap 'rm -rf "$$tmp_dir"' EXIT INT TERM; \
+	mkdir -p "$$tmp_dir/data"; \
+	now="$$(date +%s)"; \
+	for f in config.toml config.dev.toml; do \
+		printf 'capturing = false\nuse_system_proxy = false\nlanguage = "en"\ntheme_mode = "system"\nreduce_transparency = false\nshow_tray = false\nminimize_to_tray = false\nwindow_width = 1280\nwindow_height = 800\n' > "$$tmp_dir/data/$$f"; \
+	done; \
+	printf 'checked_unix = %s\n' "$$now" > "$$tmp_dir/data/update-check.toml"; \
+	printf 'checked_unix = %s\n' "$$now" > "$$tmp_dir/data/update-check.dev.toml"; \
+	(cd app && ZNIFF_DATA_DIR="$$tmp_dir/data" $(NSH_BIN) check && ZNIFF_DATA_DIR="$$tmp_dir/data" $(NSH_BIN) test)
+
+test-ui:
+	scripts/test-ui-desktop.sh $(ARGS)
 
 bench:
 	$(CARGO) bench $(CARGO_FLAGS) --bench large_session $(ARGS)

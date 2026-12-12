@@ -611,7 +611,7 @@ fn hub_android_cert_guide(controls: Arc<Controls>) -> impl IntoElement {
                         ))
                         .number_of_lines(1)
                         .text_overflow(EllipsizeMode::Tail)
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(fg_secondary()),
                     ),
                 hub_android_cert_guide_body(controls),

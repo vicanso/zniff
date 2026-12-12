@@ -12,6 +12,18 @@ pub(crate) const RADIUS_MD: f32 = 8.0;
 pub(crate) const RADIUS_LG: f32 = 12.0;
 pub(crate) const RADIUS_XL: f32 = 14.0;
 
+/// Optical typography weight for medium UI labels (`Label` / `Caption` / controls).
+///
+/// On macOS, `.SFNS-Medium`'s native OpenType `wght` coordinate is `510`, while
+/// `FontWeight::MEDIUM` (`500`) triggers CoreText CJK fallback `.PingFangUITextSC-Medium`
+/// vertical metric collapse (`boxH` shrinks, shifting pure CJK text up by ~1px).
+#[cfg(target_os = "macos")]
+pub(crate) const UI_WEIGHT_MEDIUM: nsh_core::prelude::FontWeight =
+    nsh_core::prelude::FontWeight(510);
+#[cfg(not(target_os = "macos"))]
+pub(crate) const UI_WEIGHT_MEDIUM: nsh_core::prelude::FontWeight =
+    nsh_core::prelude::FontWeight::MEDIUM;
+
 /// Optical typography letter-spacing tokens (`apple-design`: tighten titles, open small captions).
 pub(crate) const TRACKING_TITLE: f32 = -0.35;
 pub(crate) const TRACKING_HEADING: f32 = -0.15;
@@ -60,7 +72,7 @@ impl TypeRole {
         match self {
             Self::Title | Self::Heading => nsh_core::prelude::FontWeight::SEMIBOLD,
             Self::Body | Self::Mono => nsh_core::prelude::FontWeight::NORMAL,
-            Self::Label | Self::Caption => nsh_core::prelude::FontWeight::MEDIUM,
+            Self::Label | Self::Caption => UI_WEIGHT_MEDIUM,
         }
     }
 }

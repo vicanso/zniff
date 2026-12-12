@@ -773,7 +773,7 @@ macro_rules! style_active_chip {
             .child(
                 ui_xs(tr($zh, $en))
                     .number_of_lines(1)
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(UI_WEIGHT_MEDIUM)
                     .text_color(move || if $active() { fg_on } else { fg_secondary() }),
             )
     }};
@@ -857,7 +857,7 @@ fn body_mode_chip(
         on_press,
         ui_xs(tr(zh, en))
             .number_of_lines(1)
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(UI_WEIGHT_MEDIUM)
             .text_color(move || ui_pick(is_active(), fg_primary(), fg_secondary())),
     )
 }

@@ -191,7 +191,7 @@ pub(crate) fn detail_filter_group(
             move || state.set(val),
             ui_xs(tr(zh, en))
                 .number_of_lines(1)
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(move || ui_pick(checked(), accent_blue_text(), fg_secondary())),
         ));
     }
@@ -214,7 +214,7 @@ pub(crate) fn kv_key_cell(pane_width: Signal<f32>, label: impl IntoReactive<Shar
         .number_of_lines(1)
         .text_overflow(EllipsizeMode::Tail)
         .text_size(move || scaled_px(TEXT_SM))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(UI_WEIGHT_MEDIUM)
         .text_color(fg_muted())
 }
 
@@ -664,7 +664,7 @@ fn messages_toolbar(shown: Shown, controls: Arc<Controls>) -> impl IntoElement {
                     move || msg_llm.set(true),
                     ui_xs(tr("AI 聚合", "AI Stream"))
                         .number_of_lines(1)
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(move || ui_pick(llm_on(), accent_blue_text(), fg_secondary())),
                 ))
                 .child(ui_tracked_radio(
@@ -674,7 +674,7 @@ fn messages_toolbar(shown: Shown, controls: Arc<Controls>) -> impl IntoElement {
                     move || msg_llm.set(false),
                     ui_xs(tr("原始帧", "Raw"))
                         .number_of_lines(1)
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(move || ui_pick(raw_on(), accent_blue_text(), fg_secondary())),
                 ))
         }))

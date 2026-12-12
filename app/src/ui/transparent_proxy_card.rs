@@ -410,7 +410,7 @@ fn tp_scope_row(controls: Arc<Controls>, state: TpCardState) -> impl IntoElement
         .child(
             text(tr("拦截范围", "Capture Scope"))
                 .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(fg_secondary()),
         )
         .child(

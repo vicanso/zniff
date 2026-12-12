@@ -798,7 +798,7 @@ fn preset_sync_action_button(ctx: SyncBarCtx) -> impl IntoElement {
                 state.with(|s| sync_button_label(s, ui_lang(langs))).into()
             })
             .text_size(px(TEXT_SM))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(UI_WEIGHT_MEDIUM)
             .text_color(move || sync_action_colors(is_dirty()).4),
         )
 }

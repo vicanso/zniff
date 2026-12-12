@@ -50,7 +50,7 @@ fn diff_ignore_ws_toggle(ignore_ws: Signal<bool>) -> impl IntoElement {
         .child(
             ui_xs(tr("忽略空白", "Ignore whitespace"))
                 .number_of_lines(1)
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(move || ui_pick(active(), fg_on, fg_secondary())),
         )
 }

@@ -196,7 +196,7 @@ fn marker_modal_footer(
                 .on_press(move || submit_marker(&controls, open, draft, ui_lang(langs)))
                 .child(
                     control_text(tr("插入标记", "Add marker"))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(fg_on_accent()),
                 ),
         )
@@ -320,7 +320,7 @@ fn marker_detail_actions(
                 .on_press(move || list_filter.set(marker_filter_token(&shown.url.get_untracked())))
                 .child(
                     control_text(tr("只看此标记段", "Filter this section"))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(accent_blue_text()),
                 ),
         )

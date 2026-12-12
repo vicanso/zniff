@@ -577,7 +577,7 @@ fn session_tab_button(
                         .number_of_lines(1)
                         .text_overflow(EllipsizeMode::Middle)
                         .text_size(px(TEXT_SM))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(move || {
                             ui_pick(active_tab.get() == tab_id, fg_primary(), fg_secondary())
                         }),
@@ -593,7 +593,7 @@ fn session_tab_button(
                     .bg(bg_control())
                     .child(
                         ui_xs(tr("只读", "RO"))
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(UI_WEIGHT_MEDIUM)
                             .text_color(fg_muted()),
                     )
             },

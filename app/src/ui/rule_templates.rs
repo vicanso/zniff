@@ -204,7 +204,7 @@ fn rule_templates_menu_trigger(open: Signal<bool>) -> impl IntoElement {
         .child(
             ui_xs(tr("+ 添加规则", "+ Add rule"))
                 .number_of_lines(1)
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(accent_blue_text()),
         )
         .child(glyph_px(
@@ -324,7 +324,7 @@ fn rule_preset_header_row(tpl: RuleTemplate, langs: Signal<Option<Lang>>) -> imp
                     text(move || SharedString::from(tpl.label(ui_lang(langs))))
                         .number_of_lines(1)
                         .text_size(px(TEXT_SM))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(fg_primary()),
                 )
                 .child(badge),

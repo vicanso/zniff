@@ -423,7 +423,7 @@ fn saved_profile_menu_row(
                 .child(when(is_active, || {
                     ui_xs(tr("点击取消", "Click to clear"))
                         .flex_shrink_0()
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(accent_blue_text())
                 })),
         )
@@ -470,7 +470,7 @@ fn profile_name_chip(name: impl Fn() -> String + 'static, max_w: f32) -> impl In
                 .min_w(px(0.0))
                 .number_of_lines(1)
                 .text_overflow(EllipsizeMode::Tail)
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(accent_blue_text()),
         )
 }
@@ -521,7 +521,7 @@ fn profile_history_trigger(ctx: ProfileDockMenuCtx) -> impl IntoElement {
         glyph_px(12.0, || Glyph::History, move || color(color_for())),
         text(tr("历史", "History"))
             .text_size(px(TEXT_SM))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(UI_WEIGHT_MEDIUM)
             .text_color(color_for),
         move || history.with(Vec::len),
     )

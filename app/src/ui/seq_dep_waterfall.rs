@@ -71,7 +71,7 @@ fn dep_summary_header(seq_builder: SeqBuilder, langs: Signal<Option<Lang>>) -> V
     })
     .tabular_nums()
     .flex_1()
-    .font_weight(FontWeight::MEDIUM)
+    .font_weight(UI_WEIGHT_MEDIUM)
     .text_color(fg_secondary());
     let legend = seq_row(8.0)
         .child(ui_badge(
@@ -150,7 +150,7 @@ pub(crate) fn seq_dep_badge(
                         })
                     })
                 })
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(move || dep_badge_colors(is_hard()).2),
             )
             .px_2()
@@ -293,7 +293,7 @@ fn dep_row_main_line(row: Memo<DepFlatRow>) -> impl IntoElement {
                 TEXT_SM,
             )
             .flex_1()
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(UI_WEIGHT_MEDIUM)
             .text_color(fg_primary()),
         )
         .child(when(
@@ -423,7 +423,7 @@ fn wf_header_bar(seq_builder: SeqBuilder, langs: Signal<Option<Lang>>) -> impl I
         "Critical-path waterfall (connectors show dependencies; vertical overlap shows concurrency)",
     ))
     .flex_1()
-    .font_weight(FontWeight::MEDIUM)
+    .font_weight(UI_WEIGHT_MEDIUM)
     .text_color(fg_secondary());
 
     let hover_info = seq_mono_ellip(

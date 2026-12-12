@@ -468,7 +468,7 @@ fn seq_preview_cap_banner(seq_builder: SeqBuilder) -> impl IntoElement {
                         .min_w(px(0.0))
                         .tabular_nums()
                         .text_size(px(TEXT_SM))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(status_warn_fg()),
                     ),
             )

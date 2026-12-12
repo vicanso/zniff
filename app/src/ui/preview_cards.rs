@@ -139,7 +139,7 @@ fn action_chip(
             ui_xs(label)
                 .number_of_lines(1)
                 .tabular_nums()
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(fg_secondary()),
         )
 }
@@ -384,7 +384,7 @@ fn seg_tab(
         .child(
             ui_xs(label)
                 .number_of_lines(1)
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(move || tab_colors(active()).3),
         )
 }
@@ -559,7 +559,7 @@ fn render_highlighted_code_node(
         .py_1p5()
         .border_b_1()
         .border_b_color(border_subtle())
-        .child(ui_muted_xs(display_label).font_weight(FontWeight::MEDIUM))
+        .child(ui_muted_xs(display_label).font_weight(UI_WEIGHT_MEDIUM))
         .child(right_row);
 
     let body: AnyElement = if let Some(jb) = json_body {
@@ -601,7 +601,7 @@ fn render_code_node(
     let mut box_view = bordered_box(bg_code(), border_subtle()).p_2p5().gap_1();
     if lang_clean.is_some() || !action.is_empty() {
         let header = lang_clean.map_or_else(view, |lang| {
-            view().child(ui_muted_xs(lang.to_string()).font_weight(FontWeight::MEDIUM))
+            view().child(ui_muted_xs(lang.to_string()).font_weight(UI_WEIGHT_MEDIUM))
         });
         box_view = box_view.child(attach_action_row(header, &action, ctx));
     }
@@ -767,7 +767,7 @@ fn render_layout_node(node: PreviewCardNode, ctx: &InspectActionCtx) -> AnyEleme
                 .child(
                     ui_xs(label)
                         .min_w(px(88.0))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(fg_secondary()),
                 )
                 .child(ui_selectable_text(

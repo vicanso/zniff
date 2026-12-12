@@ -459,7 +459,7 @@ pub(crate) fn error_summary_banner(
                         }
                     })
                     .text_size(px(TEXT_SM))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(UI_WEIGHT_MEDIUM)
                     .text_color(move || ui_pick(is_neutral(), fg_secondary(), status_err_fg())),
                 ))
                 .child(error_actions_row(
@@ -533,7 +533,7 @@ fn error_action_chip(
         .child(
             ui_xs(move || -> SharedString { action.label(ui_lang(langs), is_bypassed()).into() })
                 .number_of_lines(1)
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(move || ui_pick(is_bypassed(), status_ok_fg(), fg_primary())),
         )
 }

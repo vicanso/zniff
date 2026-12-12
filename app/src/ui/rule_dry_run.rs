@@ -195,7 +195,7 @@ pub(crate) fn rule_dry_run_strip_live(
                     .number_of_lines(1)
                     .text_overflow(EllipsizeMode::Tail)
                     .text_size(px(TEXT_XS))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(UI_WEIGHT_MEDIUM)
                     .text_color(move || {
                         if is_warn() || is_paused() {
                             status_warn_fg()

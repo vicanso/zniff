@@ -151,6 +151,8 @@ fn rules_trigger_pill(
     let tinted = move || open.get() || active_count.get() > 0;
     ui_toolbar_trigger(tinted)
         .h(move || scaled_chrome_px(CONTROL_H))
+        .pl(px(7.5))
+        .pr(px(8.5))
         .border_color(move || {
             if muted() {
                 status_warn_fg()
@@ -601,7 +603,7 @@ fn invalid_rules_badge(
             ui_xs(move || invalid_lines.with(|bad| format_invalid_rules_msg(bad, ui_lang(langs))))
                 .number_of_lines(1)
                 .text_overflow(EllipsizeMode::Tail)
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(status_warn_fg()),
         )
 }
@@ -698,7 +700,7 @@ fn proxy_tunnels_card(show_tunnels: Signal<bool>, controls: Arc<Controls>) -> im
                 .child(
                     text(tr("显示隧道失败", "Show tunnel failures"))
                         .text_size(px(TEXT_SM))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(fg_primary()),
                 )
                 .child(ui_muted_xs(tr(

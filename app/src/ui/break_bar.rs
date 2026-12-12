@@ -30,7 +30,7 @@ fn broken_config_msg(
         .number_of_lines(2)
         .text_overflow(EllipsizeMode::Tail)
         .text_size(px(TEXT_SM))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(UI_WEIGHT_MEDIUM)
         .text_color(status_warn_fg()),
     )
 }
@@ -519,7 +519,7 @@ fn break_queue_chip(
                     .tabular_nums()
                     .number_of_lines(1)
                     .text_overflow(EllipsizeMode::Tail)
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(UI_WEIGHT_MEDIUM)
                     .text_color(move || ui_pick(is_head(), accent_blue_text(), fg_secondary())),
                 ),
         )
@@ -569,7 +569,7 @@ pub(crate) fn break_bar(
                             .number_of_lines(1)
                             .text_overflow(EllipsizeMode::Tail)
                             .text_size(px(TEXT_SM))
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(UI_WEIGHT_MEDIUM)
                             .text_color(status_warn_fg()),
                         )
                         .child(break_view_button(paused, selected)),

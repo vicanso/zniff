@@ -92,7 +92,7 @@ fn denied_summary_header(
                 .child(
                     text(tr("清零", "Reset"))
                         .text_size(px(TEXT_XS))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(fg_secondary()),
                 ),
         )
@@ -184,7 +184,7 @@ fn denied_host_row(
                         text(tr("+ 允许", "+ Allow"))
                             .number_of_lines(1)
                             .text_size(px(TEXT_XS))
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(UI_WEIGHT_MEDIUM)
                             .text_color(accent_blue_text()),
                     )
             },

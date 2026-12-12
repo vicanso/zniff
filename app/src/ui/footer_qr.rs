@@ -713,5 +713,5 @@ pub(crate) fn compact_control_text(label: impl IntoReactive<SharedString>, size:
     text(label)
         .number_of_lines(1)
         .text_size(move || scaled_px(size))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(UI_WEIGHT_MEDIUM)
 }

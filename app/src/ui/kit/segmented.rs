@@ -25,6 +25,10 @@ pub(crate) enum SegmentedTone {
 /// Absolutely positioned highlight pill that tracks `target()` using strictly critically damped
 /// (`damping = 1.0`, zero overshoot) `apple_spring_snappy()` layout motion.
 ///
+/// Cross-axis insets match the enclosing container padding (`Card`/`Accent`: `2px` top/bottom for
+/// horizontal segmented tracks; `Nav`: `10px` left/right for `settings_sidebar` `.p_2p5()`), because
+/// `View::follow` only spans the parent's main axis.
+///
 /// Must be mounted as the **first** child of the enclosing track container so interactive items paint above it.
 pub(crate) fn ui_sliding_indicator(
     target: impl Fn() -> Option<ElementRef> + 'static,
@@ -42,17 +46,25 @@ pub(crate) fn ui_sliding_indicator(
         });
     match tone {
         SegmentedTone::Card => base
+            .top(px(2.0))
+            .bottom(px(2.0))
             .rounded(px(RADIUS_SM))
             .border_1()
             .border_color(border_control())
             .bg(bg_card())
             .shadow_2xs(),
         SegmentedTone::Accent => base
+            .top(px(2.0))
+            .bottom(px(2.0))
             .rounded(px(RADIUS_SM))
             .border_1()
             .border_color(accent_blue_border())
             .bg(accent_blue_soft()),
-        SegmentedTone::Nav => base.rounded(px(RADIUS_MD)).bg(accent_blue_soft()),
+        SegmentedTone::Nav => base
+            .left(px(10.0))
+            .right(px(10.0))
+            .rounded(px(RADIUS_MD))
+            .bg(accent_blue_soft()),
     }
 }
 

@@ -765,7 +765,7 @@ pub(crate) fn summary_left_badges(
                         ui_xs(move || format!("# {}", shown.comment.get()))
                             .number_of_lines(1)
                             .text_overflow(EllipsizeMode::Tail)
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(UI_WEIGHT_MEDIUM)
                             .text_color(accent_blue_text()),
                     )
             },

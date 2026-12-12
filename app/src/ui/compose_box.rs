@@ -481,7 +481,7 @@ fn compose_labeled_field(
                 };
                 t(ui_lang(langs), zh, en).into()
             })
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(UI_WEIGHT_MEDIUM)
             .text_color(fg_secondary()),
         )
         .child(field)
@@ -642,7 +642,7 @@ pub(crate) fn lan_toggle(on: Signal<bool>, controls: Arc<Controls>) -> impl Into
     .child(
         ui_xs(lan_label)
             .number_of_lines(1)
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(UI_WEIGHT_MEDIUM)
             .text_color(move || ui_pick(on.get(), fg_primary(), fg_muted())),
     )
 }

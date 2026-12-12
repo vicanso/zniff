@@ -364,7 +364,7 @@ pub(crate) fn ui_toolbar_trigger(active: impl Fn() -> bool + Copy + 'static) -> 
             .window_drag(false)
             .h(move || scaled_chrome_px(ControlSize::Sm.height()))
             .px_2()
-            .gap_1p5()
+            .gap_1()
             .justify_center()
             .rounded(px(RADIUS_MD)),
         active,
@@ -415,7 +415,7 @@ pub(crate) fn ui_sm_text(label: impl IntoReactive<SharedString>) -> Text {
         .number_of_lines(1)
         .text_overflow(EllipsizeMode::Tail)
         .text_size(move || scaled_px(TEXT_SM))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(UI_WEIGHT_MEDIUM)
 }
 
 /// Responsive scroll-bounded popup wrapper for menus and anchored docks.

@@ -164,7 +164,7 @@ pub(crate) fn mini_toggle_switch(
     .child(
         ui_xs(tr(zh, en))
             .number_of_lines(1)
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(UI_WEIGHT_MEDIUM)
             .text_color(move || ui_pick(on.get(), fg_primary(), fg_muted())),
     )
 }
@@ -248,7 +248,7 @@ pub(crate) fn quick_side_chip(
         .child(
             ui_xs(tr(zh, en))
                 .number_of_lines(1)
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(move || ui_pick(active(), accent_blue_text(), fg_secondary())),
         )
 }
@@ -501,7 +501,7 @@ fn quick_add_example_row(draft: QuickRuleDraftSignals) -> impl IntoElement {
                         .child(
                             ui_xs(tr("填入示例", "Use example"))
                                 .number_of_lines(1)
-                                .font_weight(FontWeight::MEDIUM)
+                                .font_weight(UI_WEIGHT_MEDIUM)
                                 .text_color(accent_blue_text()),
                         ),
                 ),
@@ -554,7 +554,7 @@ fn quick_add_row_one(ctx: &QuickCtx) -> impl IntoElement {
                             .on_press(move |_: &()| op_open.set(true))
                             .child(
                                 ui_mono_xs("GQL")
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .font_weight(UI_WEIGHT_MEDIUM)
                                     .text_color(fg_muted()),
                             ),
                     )
@@ -627,7 +627,7 @@ fn quick_file_picker_button(
         })
         .child(
             ui_xs(label)
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(fg_secondary()),
         )
 }
@@ -878,7 +878,7 @@ fn quick_add_submit_button(ctx: QuickCtx) -> impl IntoElement {
                 .child(
                     text(move || submit_btn_label(editing_line, ui_lang(langs)))
                         .text_size(px(TEXT_SM))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(move || {
                             ui_pick(quick_add_ready(draft), accent_blue_text(), fg_muted())
                         }),

@@ -208,7 +208,7 @@ pub(crate) fn ui_tone_badge(
             text(label)
                 .number_of_lines(1)
                 .text_size(move || scaled_px(TEXT_XS))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(UI_WEIGHT_MEDIUM)
                 .text_color(move || badge_tone_colors(tone()).1),
         )
 }

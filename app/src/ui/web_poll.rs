@@ -39,7 +39,7 @@ pub(crate) fn web_disconnected_banner(
                     .flex_1()
                     .min_w(px(0.0))
                     .text_size(px(TEXT_XS))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(UI_WEIGHT_MEDIUM)
                     .text_color(status_err_fg()),
                 )
         },

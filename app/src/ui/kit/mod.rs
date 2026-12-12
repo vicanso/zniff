@@ -87,4 +87,14 @@ mod tests {
         assert_eq!(both_theme.font_sans.as_deref(), Some("Inter"));
         assert_eq!(both_theme.font_mono.as_deref(), Some("Fira Code"));
     }
+
+    #[test]
+    fn ui_weight_medium_matches_platform_native_medium() {
+        #[cfg(target_os = "macos")]
+        assert_eq!(UI_WEIGHT_MEDIUM, nsh_core::prelude::FontWeight(510));
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(UI_WEIGHT_MEDIUM, nsh_core::prelude::FontWeight::MEDIUM);
+        assert_eq!(TypeRole::Label.weight(), UI_WEIGHT_MEDIUM);
+        assert_eq!(TypeRole::Caption.weight(), UI_WEIGHT_MEDIUM);
+    }
 }
