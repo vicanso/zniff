@@ -173,15 +173,15 @@ mkdir -p "$JNILIBS_DIR" "$RUNNER_DIR/src"
 # Build zniff-tun cdylib (libzniff_tun.so) directly into app/src/main/jniLibs/<abi>/.
 for abi in "${CLEAN_ABIS[@]}"; do
   echo "  -> zniff-tun ($abi)"
-  cargo ndk -t "$abi" -p 26 -o "$JNILIBS_DIR" \
-    build --manifest-path "$ROOT_DIR/crates/Cargo.toml" -p zniff-tun ${PROFILE_FLAG:+$PROFILE_FLAG}
+  (cd "$ROOT_DIR/crates" && cargo ndk -t "$abi" -p 26 -o "$JNILIBS_DIR" \
+    build -p zniff-tun ${PROFILE_FLAG:+$PROFILE_FLAG})
 done
 
 # Verify zniff-mobile compiles cleanly for every selected Android ABI.
 for abi in "${CLEAN_ABIS[@]}"; do
   echo "  -> zniff-mobile ($abi)"
-  cargo ndk -t "$abi" -p 26 \
-    build --manifest-path "$ROOT_DIR/crates/Cargo.toml" -p zniff-mobile ${PROFILE_FLAG:+$PROFILE_FLAG}
+  (cd "$ROOT_DIR/crates" && cargo ndk -t "$abi" -p 26 \
+    build -p zniff-mobile ${PROFILE_FLAG:+$PROFILE_FLAG})
 done
 
 # Generate ephemeral Android NSH cdylib runner under android/.build/rust-runner/
@@ -226,8 +226,8 @@ EOF
 
 for abi in "${CLEAN_ABIS[@]}"; do
   echo "  -> zniff-android-runner libnsh.so ($abi)"
-  cargo ndk -t "$abi" -p 26 -o "$JNILIBS_DIR" \
-    build --manifest-path "$RUNNER_DIR/Cargo.toml" ${PROFILE_FLAG:+$PROFILE_FLAG}
+  (cd "$RUNNER_DIR" && cargo ndk -t "$abi" -p 26 -o "$JNILIBS_DIR" \
+    build ${PROFILE_FLAG:+$PROFILE_FLAG})
 done
 
 if [[ "$RUST_ONLY" == true ]]; then

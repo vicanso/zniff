@@ -237,6 +237,8 @@ jobs:
             -configuration Debug \
             -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             build
@@ -273,9 +275,12 @@ jobs:
           set -euo pipefail
           export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
           test -n "$ANDROID_NDK_HOME"
-          cargo ndk -t arm64-v8a -p 26 clippy --manifest-path crates/Cargo.toml -p zniff-core -p zniff-tun -p zniff-ui -p zniff-mobile --lib -- --deny=warnings
-          cargo ndk -t arm64-v8a -t x86_64 -p 26 -o android/app/src/main/jniLibs build --manifest-path crates/Cargo.toml -p zniff-tun
-          cargo ndk -t arm64-v8a -t x86_64 -p 26 build --manifest-path crates/Cargo.toml -p zniff-mobile
+          (
+            cd crates
+            cargo ndk -t arm64-v8a -p 26 clippy -p zniff-core -p zniff-tun -p zniff-ui -p zniff-mobile --lib -- --deny=warnings
+            cargo ndk -t arm64-v8a -t x86_64 -p 26 -o ../android/app/src/main/jniLibs build -p zniff-tun
+            cargo ndk -t arm64-v8a -t x86_64 -p 26 build -p zniff-mobile
+          )
       - name: verify Android shell
         shell: bash
         run: ./scripts/verify-android-shell.sh

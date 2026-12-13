@@ -166,6 +166,7 @@ async fn write_nonblocking(
     }
 }
 
+#[cfg(unix)]
 pub(crate) fn strip_pi_if_needed(pkt: &[u8], has_pi_header: bool) -> &[u8] {
     if has_pi_header {
         if pkt.len() > 4 { &pkt[4..] } else { &[] }
@@ -174,6 +175,7 @@ pub(crate) fn strip_pi_if_needed(pkt: &[u8], has_pi_header: bool) -> &[u8] {
     }
 }
 
+#[cfg(unix)]
 pub(crate) fn prepend_pi_if_needed(pkt: &[u8], has_pi_header: bool) -> std::borrow::Cow<'_, [u8]> {
     if !has_pi_header || pkt.is_empty() {
         return std::borrow::Cow::Borrowed(pkt);

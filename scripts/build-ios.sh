@@ -147,6 +147,8 @@ if command -v xcodegen >/dev/null 2>&1; then
     xcodebuild -project "$IOS_DIR/Zniff.xcodeproj" \
       -scheme ZniffApp \
       -destination 'generic/platform=iOS Simulator' \
+      ARCHS=arm64 \
+      ONLY_ACTIVE_ARCH=NO \
       CODE_SIGNING_ALLOWED=NO \
       build
   fi
