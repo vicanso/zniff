@@ -1,0 +1,113 @@
+//! Cross-platform iOS / Android NSH UI shell reusing `zniff-ui` and `zniff-core`.
+
+pub mod ca_manager;
+pub mod capture_tab;
+pub mod detail_page;
+pub mod host_bridge;
+pub mod replay;
+pub mod rules_tab;
+pub mod session_store;
+pub mod settings_tab;
+pub mod shell;
+pub mod state;
+pub mod sync_client;
+pub mod sync_tab;
+pub mod ui_helpers;
+
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod tests_harness;
+#[cfg(test)]
+mod tests_sync_contract;
+#[cfg(test)]
+mod tests_ui;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use nsh_core::prelude::*;
+use zniff_core::ca::data_dir;
+use zniff_core::config::ThemeMode;
+use zniff_core::i18n::{Lang, lang_from_tag};
+use zniff_ui::appearance::{nsh_appearance, provide_appearance_prefs};
+use zniff_ui::code_highlight::ensure_highlighters_registered;
+use zniff_ui::filter_autocomplete::FilterSuggestionsCatalog;
+use zniff_ui::font::provide_mono_font;
+use zniff_ui::kit::{Density, provide_density};
+
+use crate::host_bridge::{HostBridge, NshHostBridge};
+use crate::shell::mobile_root_shell;
+use crate::state::MobileAppState;
+
+/// Root component configuration passed by iOS/Android hosts or headless test harnesses.
+#[derive(Clone)]
+pub struct MobileLaunchConfig {
+    pub ring_dir: PathBuf,
+    pub ca_dir: PathBuf,
+    pub lang: Option<Lang>,
+    pub theme_mode: ThemeMode,
+    pub host: Arc<dyn HostBridge>,
+}
+
+impl Default for MobileLaunchConfig {
+    fn default() -> Self {
+        let base = data_dir();
+        Self {
+            ring_dir: base.join("ring"),
+            ca_dir: base,
+            lang: None,
+            theme_mode: ThemeMode::System,
+            host: NshHostBridge::new(),
+        }
+    }
+}
+
+/// Registers every NSH component family required by `zniff-mobile` (`zniff-ui` + `nsh_base` + `TabBar`).
+pub fn register_components(registry: &mut Registry) {
+    registry.register::<MobileApp>();
+    registry.register::<nsh_core::mobile::TabBar>();
+    nsh_base::parts::core(registry);
+    nsh_base::parts::menu(registry);
+    nsh_base::parts::overlays(registry);
+    nsh_base::parts::select(registry);
+    nsh_base::parts::editor(registry);
+    nsh_base::parts::diff(registry);
+    nsh_base::parts::text_view(registry);
+    nsh_base::parts::tree(registry);
+    nsh_base::parts::toast(registry);
+    nsh_base::parts::dock(registry);
+}
+
+/// Builds the full mobile/tablet UI root tree with shared [`MobileLaunchConfig`] providers.
+pub fn mount_mobile_app_with(cfg: MobileLaunchConfig) -> impl IntoElement {
+    ensure_highlighters_registered();
+    provide_density(Some(Density::Touch));
+    let detected = lang_from_tag(locale().as_str());
+    let langs = signal(Some(cfg.lang.unwrap_or(detected)));
+    provide_context(langs);
+    provide_mono_font(false);
+    let appearance = provide_appearance_prefs(cfg.theme_mode, 100, false);
+    provide_context(signal(FilterSuggestionsCatalog::default()));
+
+    effect(move || {
+        set_color_scheme(nsh_appearance(appearance.theme_mode.get()));
+    });
+
+    let state = MobileAppState::new(cfg.ring_dir, cfg.ca_dir, cfg.host, langs, appearance);
+    provide_context(state.clone());
+
+    let event_state = state.clone();
+    NshHostBridge::subscribe_events(move |ev| {
+        event_state.apply_host_event(ev);
+    });
+
+    mobile_root_shell(state)
+}
+
+/// Top-level NSH component entry point for iOS and Android shells.
+#[component]
+pub fn MobileApp() -> impl IntoElement {
+    let cfg = use_context::<MobileLaunchConfig>().unwrap_or_default();
+    mount_mobile_app_with(cfg)
+}

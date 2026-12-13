@@ -2851,6 +2851,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "zniff-mobile"
+version = "0.7.2"
+dependencies = [
+ "nsh-base",
+ "nsh-core",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zniff-core",
+ "zniff-ui",
+]
+
+[[package]]
 name = "zniff-tun"
 version = "0.7.2"
 dependencies = [

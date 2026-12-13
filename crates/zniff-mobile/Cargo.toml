@@ -1,0 +1,20 @@
+[package]
+name = "zniff-mobile"
+version = "0.7.2"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+zniff-core = { path = "../zniff-core" }
+zniff-ui = { path = "../zniff-ui" }
+nsh-core = "0.9.0"
+nsh-base = { version = "0.9.0", default-features = false, features = ["editor"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+
+[dev-dependencies]
+zniff-core = { path = "../zniff-core", features = ["test-isolation"] }
