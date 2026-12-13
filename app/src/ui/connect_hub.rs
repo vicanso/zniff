@@ -50,8 +50,22 @@ pub(crate) fn trigger_mobile_qr(
 
 /// Persistent footer popover consolidating desktop zero-config launchers,
 /// Android ADB, iOS Simulator, system proxy, and mobile QR setup.
+#[allow(dead_code)]
 pub(crate) fn connect_hub_popover(props: ConnectHubProps) -> impl IntoElement {
+    connect_hub_popover_with_mode(props, signal(0))
+}
+
+/// Connect Hub popover synchronized with the footer QR popover's active mode (`0 = cert`, `1 = sync pair`).
+#[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+pub(crate) fn connect_hub_popover_with_mode(
+    props: ConnectHubProps,
+    qr_mode: Signal<u8>,
+) -> impl IntoElement {
     let open = signal(false);
+    #[cfg(not(target_arch = "wasm32"))]
+    let paired_devices = signal(props.controls.hub.mobile_sync().list_devices());
+    #[cfg(not(target_arch = "wasm32"))]
+    let refresh_controls = props.controls.clone();
     let (adb_count, tp_active, running, ca_status, use_system_proxy) = (
         props.adb_count,
         props.tp_active,
@@ -59,10 +73,11 @@ pub(crate) fn connect_hub_popover(props: ConnectHubProps) -> impl IntoElement {
         props.ca_ui.status,
         props.use_system_proxy,
     );
-    ui_popover_with(open, Placement::Top, Align::End, |next| {
+    ui_popover_with(open, Placement::Top, Align::End, move |next| {
         #[cfg(not(target_arch = "wasm32"))]
         if next {
             refresh_transparent_proxy_state_async();
+            paired_devices.set(refresh_controls.hub.mobile_sync().list_devices());
         }
         #[cfg(target_arch = "wasm32")]
         let _ = next;
@@ -75,7 +90,14 @@ pub(crate) fn connect_hub_popover(props: ConnectHubProps) -> impl IntoElement {
         ca_status,
         use_system_proxy,
     ))
-    .child(connect_hub_panel(props, open))
+    .child(connect_hub_panel(
+        props,
+        open,
+        #[cfg(not(target_arch = "wasm32"))]
+        qr_mode,
+        #[cfg(not(target_arch = "wasm32"))]
+        paired_devices,
+    ))
 }
 
 fn hub_tooltip_text(lang: Lang, sys_proxy: bool, running: bool, ca_warn: bool) -> SharedString {
@@ -163,7 +185,14 @@ fn connect_hub_trigger(
         )
 }
 
-fn connect_hub_panel(props: ConnectHubProps, open: Signal<bool>) -> impl IntoElement {
+fn connect_hub_panel(
+    props: ConnectHubProps,
+    open: Signal<bool>,
+    #[cfg(not(target_arch = "wasm32"))] qr_mode: Signal<u8>,
+    #[cfg(not(target_arch = "wasm32"))] paired_devices: Signal<
+        Vec<crate::mobile_sync::PairedDevicePublic>,
+    >,
+) -> impl IntoElement {
     let body = ui_col()
         .w_full()
         .p_3()
@@ -184,7 +213,7 @@ fn connect_hub_panel(props: ConnectHubProps, open: Signal<bool>) -> impl IntoEle
     let body = body
         .child(hub_desktop_section(&props, open))
         .child(ui_divider())
-        .child(hub_mobile_section(&props, open));
+        .child(hub_mobile_section(&props, open, qr_mode, paired_devices));
     #[cfg(target_arch = "wasm32")]
     let body = body.child(hub_web_section(&props, open));
 
@@ -470,8 +499,17 @@ fn hub_sys_proxy_row(sys_proxy_on: Signal<bool>, toggle_sys: Rc<dyn Fn()>) -> im
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn hub_mobile_section(props: &ConnectHubProps, open: Signal<bool>) -> impl IntoElement {
-    let (adb_controls, qr_controls) = (props.controls.clone(), props.controls.clone());
+fn hub_mobile_section(
+    props: &ConnectHubProps,
+    open: Signal<bool>,
+    qr_mode: Signal<u8>,
+    paired_devices: Signal<Vec<crate::mobile_sync::PairedDevicePublic>>,
+) -> impl IntoElement {
+    let (adb_controls, qr_controls, pair_controls) = (
+        props.controls.clone(),
+        props.controls.clone(),
+        props.controls.clone(),
+    );
     let (adb_count, running, qr_open, pending_qr, sys_proxy_on) = (
         props.adb_count,
         props.running,
@@ -522,15 +560,159 @@ fn hub_mobile_section(props: &ConnectHubProps, open: Signal<bool>) -> impl IntoE
         ))
     };
 
+    let cards_controls = props.controls.clone();
+    let pac_controls = props.controls.clone();
     sec.child(hub_close_action(
         open,
         Glyph::DeviceMobile,
         ("手机扫码安装页", "Phone QR Install"),
         ("局域网扫码下发证书与地址", "Scan QR for mobile CA & proxy"),
-        move || trigger_mobile_qr(&qr_controls, running, pending_qr, qr_open),
+        move || {
+            qr_mode.set(0);
+            trigger_mobile_qr(&qr_controls, running, pending_qr, qr_open);
+        },
     ))
-    .child(hub_pac_row(props.controls.clone(), open))
+    .child(hub_pair_sync_row(
+        pair_controls,
+        open,
+        running,
+        pending_qr,
+        qr_open,
+        qr_mode,
+        paired_devices,
+    ))
+    .child(when(
+        move || paired_devices.with(|d| !d.is_empty()),
+        move || hub_paired_devices_card(cards_controls.clone(), paired_devices),
+    ))
+    .child(hub_pac_row(pac_controls, open))
     .child(hub_sys_proxy_row(sys_proxy_on, toggle_sys))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn hub_pair_sync_row(
+    controls: Arc<Controls>,
+    open: Signal<bool>,
+    running: Signal<bool>,
+    pending_qr: Signal<bool>,
+    qr_open: Signal<bool>,
+    qr_mode: Signal<u8>,
+    paired_devices: Signal<Vec<crate::mobile_sync::PairedDevicePublic>>,
+) -> impl IntoElement {
+    let langs = ui_langs();
+    hub_action_row(
+        Glyph::QrCode,
+        move || -> SharedString {
+            let lang = ui_lang(langs);
+            let n = paired_devices.with(Vec::len);
+            if n > 0 {
+                format!("{} ({n})", t(lang, "手机协同配对", "Mobile Sync Pairing")).into()
+            } else {
+                t(lang, "手机协同配对", "Mobile Sync Pairing").into()
+            }
+        },
+        tr(
+            "扫码互推流量、同步规则与桥接抓包",
+            "Pair iOS/Android for live sync & bridge",
+        ),
+        move || paired_devices.with(|d| !d.is_empty()),
+        move || {
+            open.set(false);
+            qr_mode.set(1);
+            trigger_mobile_qr(&controls, running, pending_qr, qr_open);
+        },
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn paired_device_row(
+    controls: Arc<Controls>,
+    paired_devices: Signal<Vec<crate::mobile_sync::PairedDevicePublic>>,
+    dev_sig: ReadSignal<crate::mobile_sync::PairedDevicePublic>,
+    confirm_zh: &'static str,
+    confirm_en: &'static str,
+) -> impl IntoElement {
+    let langs = ui_langs();
+    ui_row_between()
+        .gap_1p5()
+        .child(
+            ui_row()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap_1p5()
+                .child(ui_status_dot(status_ok_fg).flex_shrink_0())
+                .child(
+                    ui_xs(move || -> SharedString {
+                        let d = dev_sig.get();
+                        let lang = ui_lang(langs);
+                        if d.platform.is_empty() {
+                            d.device_label.into()
+                        } else {
+                            let p = if d.platform.eq_ignore_ascii_case("ios") {
+                                "iOS"
+                            } else if d.platform.eq_ignore_ascii_case("android") {
+                                "Android"
+                            } else {
+                                t(lang, "移动端", "Mobile")
+                            };
+                            format!("{} · {p}", d.device_label).into()
+                        }
+                    })
+                    .number_of_lines(1)
+                    .text_overflow(EllipsizeMode::Tail)
+                    .text_color(fg_primary()),
+                ),
+        )
+        .child(ui_timed_confirm_danger_button(
+            ControlSize::Xs,
+            tr("撤销", "Revoke"),
+            tr(confirm_zh, confirm_en),
+            move || {
+                let id = dev_sig.with(|d| d.device_id.clone());
+                let sync = controls.hub.mobile_sync();
+                if sync.revoke_device(&id) {
+                    controls.hub.touch();
+                    paired_devices.set(sync.list_devices());
+                }
+            },
+        ))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn hub_paired_devices_card(
+    controls: Arc<Controls>,
+    paired_devices: Signal<Vec<crate::mobile_sync::PairedDevicePublic>>,
+) -> impl IntoElement {
+    ui_col()
+        .w_full()
+        .p_2()
+        .gap_1p5()
+        .rounded(px(RADIUS_MD))
+        .bg(bg_code())
+        .child(
+            ui_row_between()
+                .child(ui_muted_xs(tr("已配对设备", "Paired Devices")))
+                .child(
+                    ui_xs(move || -> SharedString {
+                        paired_devices.with(Vec::len).to_string().into()
+                    })
+                    .tabular_nums()
+                    .text_color(fg_secondary()),
+                ),
+        )
+        .child(each(
+            move || paired_devices.get(),
+            |dev| dev.device_id.clone(),
+            move |dev_sig, _| {
+                paired_device_row(
+                    controls.clone(),
+                    paired_devices,
+                    dev_sig,
+                    "确认？",
+                    "Confirm?",
+                )
+            },
+        ))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

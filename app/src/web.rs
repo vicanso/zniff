@@ -556,6 +556,27 @@ impl WebServer {
         Self::start_with(web_bind, hub, capture_ip, capture_port, None)
     }
 
+    #[cfg(test)]
+    pub(crate) fn start_with_web_auth(
+        web_bind: SocketAddr,
+        hub: Arc<Hub>,
+        capture_ip: IpAddr,
+        capture_port: u16,
+        web_auth: String,
+    ) -> Result<Self> {
+        Self::start_with_prefs(
+            web_bind,
+            hub,
+            capture_ip,
+            capture_port,
+            None,
+            WebPrefs {
+                web_auth,
+                ..WebPrefs::default()
+            },
+        )
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     fn start_with(
         web_bind: SocketAddr,
@@ -634,11 +655,13 @@ impl WebServer {
                             return;
                         }
                     };
+                    hub.set_mobile_presets(&prefs.saved_profiles);
                     let slot = Arc::new(Mutex::new(Slot {
                         hub,
                         capture: None,
                         capture_ip,
                         capture_port,
+                        web_port: addr.port(),
                         error: String::new(),
                         relay_push: None,
                         reverse: initial_reverse.unwrap_or_default(),
@@ -677,6 +700,7 @@ impl WebServer {
                     if let Some(handle) = lock(&slot).relay_push.take() {
                         handle.stop();
                     }
+                    lock(&slot).hub.stop_mobile_mdns();
                 });
             })?;
         Ok(Self {
@@ -745,6 +769,7 @@ struct Slot {
     capture: Option<Capture>,
     capture_ip: IpAddr,
     capture_port: u16,
+    web_port: u16,
     error: String,
     relay_push: Option<crate::relay::PushHandle>,
     reverse: crate::web_reverse_api::ReverseSlotState,
@@ -772,6 +797,8 @@ struct StateRuntime {
     allow_denied_hosts: Vec<(String, u64)>,
     lan_addrs: Vec<LanAddrBody>,
     routed_v4: Option<String>,
+    paired_devices_count: usize,
+    paired_devices: Vec<crate::mobile_sync::PairedDevicePublic>,
 }
 
 #[derive(Serialize)]
@@ -901,7 +928,9 @@ async fn serve_one(mut socket: TcpStream, slot: Arc<Mutex<Slot>>) -> Result<()> 
                     keep_alive,
                 )
             }
-            Ok(head) if !console_authorized(&slot, &head) => {
+            Ok(head)
+                if !is_mobile_sync_route(&slot, &head) && !console_authorized(&slot, &head) =>
+            {
                 tokio::time::sleep(AUTH_DENY_DELAY).await;
                 let _ = tokio::time::timeout(IO_TIMEOUT, socket.write_all(CONSOLE_CHALLENGE)).await;
                 return Ok(());
@@ -949,6 +978,23 @@ fn is_health_request(slot: &Mutex<Slot>, head: &Head) -> bool {
     }
     let web_prefix = lock(slot).prefs.web_prefix.clone();
     !web_prefix.is_empty() && path == format!("{web_prefix}/health")
+}
+
+fn is_mobile_sync_route(slot: &Mutex<Slot>, head: &Head) -> bool {
+    let prefix = lock(slot).prefs.web_prefix.clone();
+    crate::web_mobile_sync::is_mobile_sync_path(&prefix, &head.target)
+}
+
+fn web_pair_ctx(slot: &Slot) -> crate::web_mobile_sync::WebPairCtx {
+    crate::web_mobile_sync::WebPairCtx {
+        hub: Arc::clone(&slot.hub),
+        capture_ip: slot.capture_ip,
+        capture_port: slot.capture_port,
+        active_capture_port: slot.capture.as_ref().map(|c| c.addr.port()),
+        web_port: slot.web_port,
+        config_dir: slot.prefs.config_dir.clone(),
+        dev_mode: slot.prefs.dev_mode,
+    }
 }
 
 fn prefix_exact_match(slot: &Mutex<Slot>, target: &str) -> Option<String> {
@@ -1162,12 +1208,20 @@ async fn route(
             }
             if let Ok(id) = rest_flow.parse::<u64>() {
                 let hub = Arc::clone(&lock(slot).hub);
+                crate::web_mobile_sync::request_deferred_mobile_body_if_missing(&hub, id);
                 let reply = match flow_detail(&hub, id).await {
                     Some(value) => json_reply(200, "OK", &value),
                     None => json_reply(404, "Not Found", &json!({"error": "not found"})),
                 };
                 return (reply, clean_nobody);
             }
+        }
+        if let Some((status, reason, body)) = crate::web_mobile_sync::route_get(
+            &lock(slot).hub.clone(),
+            path,
+            header(head, "authorization"),
+        ) {
+            return (raw_json_reply(status, reason, body), clean_nobody);
         }
         if path == "/api/layouts" {
             return (web_layouts_get(slot), clean_nobody);
@@ -1190,7 +1244,25 @@ async fn route(
         return (text(404, "Not Found", "not found"), clean_nobody);
     }
     if method.eq_ignore_ascii_case("POST") {
-        let cap = if path == "/api/hub"
+        if crate::web_mobile_sync::requires_bearer_precheck(path) {
+            let sync = lock(slot).hub.mobile_sync();
+            if sync
+                .authenticate_bearer(header(head, "authorization"))
+                .is_none()
+            {
+                return (
+                    raw_json_reply(
+                        401,
+                        "Unauthorized",
+                        br#"{"ok":false,"error":"unauthorized device token"}"#.to_vec(),
+                    ),
+                    false,
+                );
+            }
+        }
+        let cap = if let Some(sync_cap) = crate::web_mobile_sync::post_body_cap(path) {
+            sync_cap
+        } else if path == "/api/hub"
             || path == "/api/layouts"
             || path == "/api/scripts"
             || path == "/api/reverse"
@@ -1298,9 +1370,55 @@ async fn route(
             };
             return (json_reply(status, reason, &reply_val), true);
         }
+        let ctx = web_pair_ctx(&lock(slot));
+        if let Some((status, reason, reply_bytes, _)) = crate::web_mobile_sync::route_post(
+            &ctx,
+            path,
+            header(head, "host"),
+            header(head, "authorization"),
+            &body,
+        ) {
+            return (raw_json_reply(status, reason, reply_bytes), true);
+        }
         return (text(404, "Not Found", "not found"), true);
     }
+    if method.eq_ignore_ascii_case("PUT") && path == "/sync/rules" {
+        return route_mobile_sync_put(socket, head, pending, slot).await;
+    }
     (text(405, "Method Not Allowed", "method not allowed"), false)
+}
+
+async fn route_mobile_sync_put(
+    socket: &mut TcpStream,
+    head: &Head,
+    pending: &mut Vec<u8>,
+    slot: &Mutex<Slot>,
+) -> (Reply, bool) {
+    let sync = lock(slot).hub.mobile_sync();
+    let auth = header(head, "authorization");
+    if sync.authenticate_bearer(auth).is_none() {
+        return (
+            raw_json_reply(
+                401,
+                "Unauthorized",
+                br#"{"ok":false,"error":"unauthorized device token"}"#.to_vec(),
+            ),
+            false,
+        );
+    }
+    let body = match read_body(socket, head, pending, HUB_BODY_CAP).await {
+        Ok(body) => body,
+        Err(reply) => return (*reply, false),
+    };
+    let ctx = web_pair_ctx(&lock(slot));
+    let (status, reason, reply_bytes, next_presets) =
+        crate::web_mobile_sync::apply_sync_rules_put(&ctx, auth, &body);
+    if let Some(presets) = next_presets {
+        let mut guard = lock(slot);
+        guard.prefs.saved_profiles = presets;
+        guard.prefs_rev = guard.prefs_rev.wrapping_add(1);
+    }
+    (raw_json_reply(status, reason, reply_bytes), true)
 }
 
 fn set_capture(
@@ -1344,7 +1462,13 @@ fn set_capture(
         let addr = SocketAddr::new(slot.capture_ip, slot.capture_port);
         match Capture::spawn(Arc::clone(&slot.hub), addr) {
             Ok(capture) => {
+                let ips: Vec<Ipv4Addr> = crate::lan_addrs::lan_addrs()
+                    .into_iter()
+                    .map(|item| item.ip)
+                    .collect();
+                let listen_str = capture.addr.to_string();
                 slot.capture = Some(capture);
+                slot.hub.ensure_mobile_mdns(&listen_str, &ips);
                 slot.error.clear();
                 slot.hub.touch();
                 (200, state_of(slot))
@@ -1359,6 +1483,7 @@ fn set_capture(
         if let Some(capture) = slot.capture.take() {
             capture.stop();
         }
+        slot.hub.stop_mobile_mdns();
         if let Some(handle) = slot.relay_push.take() {
             handle.stop();
         }
@@ -1385,6 +1510,7 @@ fn state_runtime(slot: &Slot) -> StateRuntime {
         .with_session(|session| (session.len(), session.rev()));
     let queue = slot.hub.paused_queue();
     let denied = slot.hub.allow_denied_summary();
+    let paired_devices = slot.hub.mobile_sync().list_devices();
     StateRuntime {
         capturing: slot.capture.is_some(),
         listen,
@@ -1417,6 +1543,8 @@ fn state_runtime(slot: &Slot) -> StateRuntime {
             })
             .collect(),
         routed_v4: crate::lan_addrs::routed_v4().map(|ip| ip.to_string()),
+        paired_devices_count: paired_devices.len(),
+        paired_devices,
     }
 }
 
@@ -2232,6 +2360,14 @@ fn redirect(location: String) -> Reply {
 }
 
 fn json_reply(status: u16, reason: &'static str, value: &Value) -> Reply {
+    raw_json_reply(
+        status,
+        reason,
+        serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec()),
+    )
+}
+
+fn raw_json_reply(status: u16, reason: &'static str, body: Vec<u8>) -> Reply {
     Reply {
         status,
         reason,
@@ -2241,7 +2377,7 @@ fn json_reply(status: u16, reason: &'static str, value: &Value) -> Reply {
         encoding: None,
         vary_encoding: false,
         cache_control: "no-store",
-        body: serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec()),
+        body,
     }
 }
 
@@ -2747,6 +2883,7 @@ fn save_inline_mock_op(
 fn sync_hub_op(slot: &mut Slot, op: &str, value: &Value) -> Reply {
     let mut save_error = None;
     let mut mock_meta: Option<(String, String)> = None;
+    let mut pair_meta: Option<crate::mobile_sync::PairingPayload> = None;
     match op {
         "set_bypass" => {
             let text = json_text(value);
@@ -2878,6 +3015,7 @@ fn sync_hub_op(slot: &mut Slot, op: &str, value: &Value) -> Reply {
                 slot.prefs.active_profile.clear();
             }
             let saved_next = slot.prefs.saved_profiles.clone();
+            slot.hub.set_mobile_presets(&saved_next);
             let active_next = slot.prefs.active_profile.clone();
             save_error = persist_slot_config(slot, |cfg| {
                 cfg.saved_profiles = saved_next;
@@ -2903,6 +3041,7 @@ fn sync_hub_op(slot: &mut Slot, op: &str, value: &Value) -> Reply {
                 slot.prefs.active_profile = active.trim().to_string();
             }
             let saved_next = slot.prefs.saved_profiles.clone();
+            slot.hub.set_mobile_presets(&saved_next);
             let hist_next = slot.prefs.profile_history.clone();
             let active_next = slot.prefs.active_profile.clone();
             save_error = persist_slot_config(slot, |cfg| {
@@ -3080,6 +3219,29 @@ fn sync_hub_op(slot: &mut Slot, op: &str, value: &Value) -> Reply {
             Ok(meta) => mock_meta = Some(meta),
             Err(reply) => return *reply,
         },
+        "begin_mobile_pairing" => {
+            let ttl_secs = value
+                .get("ttl_secs")
+                .or_else(|| value.get("value").and_then(|v| v.get("ttl_secs")))
+                .and_then(Value::as_u64);
+            let ctx = web_pair_ctx(slot);
+            pair_meta = Some(crate::web_mobile_sync::begin_pairing_payload(
+                &ctx, None, ttl_secs,
+            ));
+        }
+        "revoke_mobile_device" => {
+            let id = value
+                .get("device_id")
+                .or_else(|| value.get("value").and_then(|v| v.get("device_id")))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| json_text(value));
+            let trimmed = id.trim();
+            if trimmed.is_empty() {
+                return json_reply(400, "Bad Request", &json!({"error": "need device_id"}));
+            }
+            let _ = slot.hub.mobile_sync().revoke_device(trimmed);
+        }
         _ => return json_reply(400, "Bad Request", &json!({"error": "unknown op"})),
     }
     if matches!(
@@ -3096,6 +3258,8 @@ fn sync_hub_op(slot: &mut Slot, op: &str, value: &Value) -> Reply {
             | "sync_profiles"
             | "set_redact"
             | "save_inline_mock"
+            | "begin_mobile_pairing"
+            | "revoke_mobile_device"
     ) {
         slot.hub.touch();
     }
@@ -3131,6 +3295,13 @@ fn sync_hub_op(slot: &mut Slot, op: &str, value: &Value) -> Reply {
     {
         obj.insert("mock_path".to_string(), json!(mock_path));
         obj.insert("rules".to_string(), json!(rules));
+    }
+    if let Some(payload) = pair_meta
+        && let Some(obj) = body.as_object_mut()
+    {
+        let uri = payload.to_uri();
+        obj.insert("pairing".to_string(), json!(payload));
+        obj.insert("pair_uri".to_string(), json!(uri));
     }
     if let Some(err) = save_error
         && let Some(obj) = body.as_object_mut()

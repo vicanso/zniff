@@ -78,6 +78,22 @@ mod mcp_resources;
 #[cfg(not(target_arch = "wasm32"))]
 mod mcp_tools;
 #[cfg(not(target_arch = "wasm32"))]
+mod mobile_mdns;
+#[cfg(not(target_arch = "wasm32"))]
+mod mobile_mdns_wire;
+#[cfg(not(target_arch = "wasm32"))]
+mod mobile_sync;
+#[cfg(not(target_arch = "wasm32"))]
+mod mobile_sync_bridge;
+#[cfg(not(target_arch = "wasm32"))]
+mod mobile_sync_flows;
+#[cfg(not(target_arch = "wasm32"))]
+mod mobile_sync_rules;
+#[cfg(not(target_arch = "wasm32"))]
+mod mobile_sync_store;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod mobile_sync_tests;
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod mock_gen;
 mod openapi;
@@ -134,6 +150,8 @@ mod updater;
 mod watch;
 #[cfg(not(target_arch = "wasm32"))]
 mod web;
+#[cfg(not(target_arch = "wasm32"))]
+mod web_mobile_sync;
 #[cfg(not(target_arch = "wasm32"))]
 mod web_reverse_api;
 #[cfg(not(target_arch = "wasm32"))]

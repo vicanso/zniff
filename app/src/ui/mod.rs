@@ -136,6 +136,8 @@ mod list_columns;
 mod llm_view;
 mod machine_settings;
 mod marker_modal;
+#[cfg(not(target_arch = "wasm32"))]
+mod mobile_pair_qr;
 mod mono_font;
 mod more_menu;
 mod more_menu_rows;
@@ -243,6 +245,8 @@ pub(crate) use self::list_columns::*;
 pub(crate) use self::llm_view::*;
 pub(crate) use self::machine_settings::*;
 pub(crate) use self::marker_modal::*;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use self::mobile_pair_qr::*;
 pub(crate) use self::mono_font::*;
 pub(crate) use self::more_menu::*;
 pub(crate) use self::more_menu_rows::*;

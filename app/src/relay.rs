@@ -458,6 +458,30 @@ impl Relay {
         view_auth: &str,
         prefix: &str,
     ) -> std::io::Result<Self> {
+        Self::start_inner(bind, token, view_auth, prefix, None)
+    }
+
+    /// Starts the relay listener with an attached mobile sync target (`/sync/*` authenticated
+    /// exclusively by paired `device_token`, isolated from `relay_token` and `view_auth`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn start_with_mobile_sync(
+        bind: SocketAddr,
+        token: &str,
+        view_auth: &str,
+        prefix: &str,
+        hub: Arc<Hub>,
+        sync: Arc<crate::mobile_sync::MobileSyncManager>,
+    ) -> std::io::Result<Self> {
+        Self::start_inner(bind, token, view_auth, prefix, Some((hub, sync)))
+    }
+
+    fn start_inner(
+        bind: SocketAddr,
+        token: &str,
+        view_auth: &str,
+        prefix: &str,
+        sync_target: Option<(Arc<Hub>, Arc<crate::mobile_sync::MobileSyncManager>)>,
+    ) -> std::io::Result<Self> {
         let prefix = normalize_relay_prefix(prefix, "--relay-prefix")
             .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))?;
         let view_auth = view_auth.to_string();
@@ -493,6 +517,7 @@ impl Relay {
                         view_auth,
                         prefix,
                         slots: HashMap::new(),
+                        sync_target,
                     }));
                     loop {
                         if flag.load(Ordering::Relaxed) {
@@ -747,6 +772,7 @@ struct State {
     view_auth: String,
     prefix: String,
     slots: HashMap<String, Slot>,
+    sync_target: Option<(Arc<Hub>, Arc<crate::mobile_sync::MobileSyncManager>)>,
 }
 
 struct Slot {
@@ -821,6 +847,22 @@ async fn dispatch(socket: &mut TcpStream, head: &Head, rest: &[u8], state: &Mute
     } else {
         return plain(404, "Not Found", "not found");
     };
+    let effective_path = effective_target.split('?').next().unwrap_or("/");
+    if matches!(effective_path, "/sync/flows" | "/sync/body" | "/sync/rules") {
+        return dispatch_mobile_sync(socket, head, rest, state, effective_path).await;
+    }
+    if let Some(id) = parse_ndjson_share_id(effective_path)
+        && (head.method.eq_ignore_ascii_case("PUT") || head.method.eq_ignore_ascii_case("POST"))
+    {
+        let body = match read_upload(socket, head, rest).await {
+            Ok(body) => body,
+            Err(reply) => return reply,
+        };
+        if !authorized(state, head) {
+            return plain(401, "Unauthorized", "unauthorized");
+        }
+        return put_flows_ndjson(state, id, &body);
+    }
     let Some((id, kind)) = crate::share::parse_share_path(&effective_target) else {
         return plain(404, "Not Found", "not found");
     };
@@ -867,6 +909,200 @@ async fn dispatch(socket: &mut TcpStream, head: &Head, rest: &[u8], state: &Mute
         };
     }
     plain(405, "Method Not Allowed", "method not allowed")
+}
+
+fn parse_ndjson_share_id(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/s/")?;
+    let id = rest.strip_suffix("/flows.ndjson")?;
+    crate::share::valid_id(id).then(|| id.to_string())
+}
+
+fn json_sync_reply(status: u16, reason: &'static str, body: Vec<u8>) -> Reply {
+    Reply {
+        status,
+        reason,
+        content_type: "application/json; charset=utf-8",
+        encoding: None,
+        challenge: false,
+        body,
+    }
+}
+
+async fn dispatch_mobile_sync(
+    socket: &mut TcpStream,
+    head: &Head,
+    rest: &[u8],
+    state: &Mutex<State>,
+    path: &str,
+) -> Reply {
+    let Some((hub, sync)) = lock(state).sync_target.clone() else {
+        return plain(404, "Not Found", "sync not enabled");
+    };
+    let auth = header(head, "authorization").map(ToOwned::to_owned);
+    let method = head.method.as_str();
+    match (path, method.to_ascii_uppercase().as_str()) {
+        ("/sync/body", "GET" | "HEAD") => {
+            let (s, r, b) =
+                crate::mobile_sync_bridge::handle_sync_body_get_http(&sync, auth.as_deref());
+            json_sync_reply(s, r, b)
+        }
+        ("/sync/rules", "GET" | "HEAD") => {
+            let (s, r, b) =
+                crate::mobile_sync_bridge::handle_sync_rules_get_http(&hub, &sync, auth.as_deref());
+            json_sync_reply(s, r, b)
+        }
+        ("/sync/flows", "POST" | "PUT") => {
+            if sync.authenticate_bearer(auth.as_deref()).is_none() {
+                return json_sync_reply(
+                    401,
+                    "Unauthorized",
+                    br#"{"ok":false,"error":"unauthorized device token"}"#.to_vec(),
+                );
+            }
+            let body = match read_upload(socket, head, rest).await {
+                Ok(b) => b,
+                Err(reply) => return reply,
+            };
+            let (s, r, b) = crate::mobile_sync_bridge::handle_sync_flows_http(
+                &hub,
+                &sync,
+                auth.as_deref(),
+                &body,
+            );
+            json_sync_reply(s, r, b)
+        }
+        ("/sync/body", "POST" | "PUT") => {
+            if sync.authenticate_bearer(auth.as_deref()).is_none() {
+                return json_sync_reply(
+                    401,
+                    "Unauthorized",
+                    br#"{"ok":false,"error":"unauthorized device token"}"#.to_vec(),
+                );
+            }
+            let body = match read_upload(socket, head, rest).await {
+                Ok(b) => b,
+                Err(reply) => return reply,
+            };
+            let (s, r, b) = crate::mobile_sync_bridge::handle_sync_body_post_http(
+                &hub,
+                &sync,
+                auth.as_deref(),
+                &body,
+            );
+            json_sync_reply(s, r, b)
+        }
+        ("/sync/rules", "PUT") => {
+            if sync.authenticate_bearer(auth.as_deref()).is_none() {
+                return json_sync_reply(
+                    401,
+                    "Unauthorized",
+                    br#"{"ok":false,"error":"unauthorized device token"}"#.to_vec(),
+                );
+            }
+            let body = match read_upload(socket, head, rest).await {
+                Ok(b) => b,
+                Err(reply) => return reply,
+            };
+            let (s, r, b) = crate::mobile_sync_bridge::handle_sync_rules_put_http(
+                &hub,
+                &sync,
+                auth.as_deref(),
+                &body,
+            );
+            json_sync_reply(s, r, b)
+        }
+        _ => json_sync_reply(
+            405,
+            "Method Not Allowed",
+            br#"{"ok":false,"error":"method not allowed"}"#.to_vec(),
+        ),
+    }
+}
+
+fn put_flows_ndjson(state: &Mutex<State>, id: String, body: &[u8]) -> Reply {
+    let batch = match crate::mobile_sync::parse_sync_flow_batch(body) {
+        Ok(b) => b,
+        Err(err) => return plain(err.status, err.reason, &err.message),
+    };
+    let now = SystemTime::now();
+    let expires = now + Duration::from_secs(3600);
+    let exp_secs = expires
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut state = lock(state);
+    gc(&mut state.slots, now);
+    if !state.slots.contains_key(&id) && state.slots.len() >= SLOT_CAP {
+        return plain(429, "Too Many Requests", "too many shares");
+    }
+    let mut doc: serde_json::Value = state
+        .slots
+        .get(&id)
+        .and_then(|s| serde_json::from_slice(&s.flows).ok())
+        .unwrap_or_else(|| {
+            serde_json::json!({
+                "expires": exp_secs,
+                "filter": "",
+                "omitted": 0,
+                "rev": 0,
+                "incremental": true,
+                "ids": [],
+                "flows": []
+            })
+        });
+    let next_rev = doc.get("rev").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
+    let mut existing: Vec<serde_json::Value> = doc
+        .get("flows")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if batch.reset {
+        existing.clear();
+    }
+    for delta in batch.flows {
+        let entry = serde_json::to_value(&delta).unwrap_or(serde_json::Value::Null);
+        if let Some(slot) = existing
+            .iter_mut()
+            .find(|item| item.get("id").and_then(|v| v.as_u64()) == Some(delta.id))
+        {
+            *slot = entry;
+        } else {
+            existing.push(entry);
+        }
+    }
+    if existing.len() > crate::share::FLOW_CAP {
+        let drop_n = existing.len() - crate::share::FLOW_CAP;
+        existing.drain(..drop_n);
+    }
+    let ids: Vec<u64> = existing
+        .iter()
+        .filter_map(|item| item.get("id").and_then(|v| v.as_u64()))
+        .collect();
+    if let Some(obj) = doc.as_object_mut() {
+        obj.insert("expires".into(), serde_json::Value::from(exp_secs));
+        obj.insert("rev".into(), serde_json::Value::from(next_rev));
+        obj.insert("incremental".into(), serde_json::Value::Bool(true));
+        obj.insert("ids".into(), serde_json::Value::from(ids));
+        obj.insert("flows".into(), serde_json::Value::Array(existing));
+    }
+    let bytes = serde_json::to_vec(&doc).unwrap_or_default();
+    match state.slots.get_mut(&id) {
+        Some(slot) => {
+            slot.flows = bytes;
+            slot.expires = expires;
+        }
+        None => {
+            state.slots.insert(
+                id,
+                Slot {
+                    flows: bytes,
+                    bodies: HashMap::new(),
+                    expires,
+                },
+            );
+        }
+    }
+    plain(204, "No Content", "")
 }
 
 async fn read_upload(socket: &mut TcpStream, head: &Head, rest: &[u8]) -> Result<Vec<u8>, Reply> {
@@ -1426,16 +1662,42 @@ impl AsyncWrite for Io {
     }
 }
 
-async fn exchange(mut socket: Io, message: &[u8]) -> Result<u16, PushError> {
+async fn exchange(socket: Io, message: &[u8]) -> Result<u16, PushError> {
+    let (status, _) = exchange_with_body(socket, message).await?;
+    Ok(status)
+}
+
+async fn exchange_with_body(mut socket: Io, message: &[u8]) -> Result<(u16, Vec<u8>), PushError> {
     tokio::time::timeout(io_timeout(), socket.write_all(message))
         .await
         .map_err(|_| network_error("timed out"))?
         .map_err(|err| network_error(&err.to_string()))?;
     let mut buf = Vec::new();
-    let mut tmp = [0_u8; 2048];
+    let mut tmp = [0_u8; 4096];
+    let mut expected_end: Option<usize> = None;
     loop {
-        if header_end(&buf).is_some() {
+        if let Some(end) = expected_end
+            && buf.len() >= end
+        {
             break;
+        }
+        if expected_end.is_none()
+            && let Some(hend) = header_end(&buf)
+        {
+            let head_text = String::from_utf8_lossy(&buf[..hend]);
+            let cl = head_text
+                .lines()
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            expected_end = Some(hend + cl);
+            if buf.len() >= hend + cl {
+                break;
+            }
         }
         let count = tokio::time::timeout(io_timeout(), socket.read(&mut tmp))
             .await
@@ -1445,18 +1707,131 @@ async fn exchange(mut socket: Io, message: &[u8]) -> Result<u16, PushError> {
             break;
         }
         buf.extend_from_slice(&tmp[..count]);
-        if buf.len() > 64 * 1024 {
+        if buf.len() > MAX_BODY {
             break;
         }
     }
-    let text = String::from_utf8_lossy(&buf);
+    let split = header_end(&buf).unwrap_or(buf.len());
+    let text = String::from_utf8_lossy(&buf[..split]);
     let start = text.lines().next().unwrap_or("");
     let status = start
         .split_whitespace()
         .nth(1)
         .and_then(|part| part.parse().ok())
         .ok_or_else(|| network_error("bad response"))?;
-    Ok(status)
+    let body = buf[split..].to_vec();
+    Ok((status, body))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub async fn push_sync_flows_ndjson(
+    base: &RelayBase,
+    device_token: &str,
+    items: &[crate::mobile_sync::SyncFlowDelta],
+) -> Result<crate::mobile_sync::SyncFlowAck, String> {
+    let payload = crate::mobile_sync::encode_sync_flows_ndjson(items).map_err(|e| e.message)?;
+    let (status, body) = sync_http_call(
+        base,
+        "POST",
+        &format!("{}/sync/flows", base.prefix),
+        device_token,
+        &payload,
+        "application/x-ndjson",
+    )
+    .await?;
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP {status}: {}", String::from_utf8_lossy(&body)));
+    }
+    serde_json::from_slice(&body).map_err(|err| err.to_string())
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub async fn push_sync_body(
+    base: &RelayBase,
+    device_token: &str,
+    upload: &crate::mobile_sync::SyncBodyUpload,
+) -> Result<u64, String> {
+    let payload = serde_json::to_vec(upload).map_err(|err| err.to_string())?;
+    let (status, body) = sync_http_call(
+        base,
+        "POST",
+        &format!("{}/sync/body", base.prefix),
+        device_token,
+        &payload,
+        "application/json",
+    )
+    .await?;
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP {status}: {}", String::from_utf8_lossy(&body)));
+    }
+    let val: serde_json::Value = serde_json::from_slice(&body).map_err(|err| err.to_string())?;
+    val.get("local_id")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| "missing local_id".to_string())
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub async fn pull_sync_rules(
+    base: &RelayBase,
+    device_token: &str,
+) -> Result<crate::mobile_sync::SyncRulesExport, String> {
+    let (status, body) = sync_http_call(
+        base,
+        "GET",
+        &format!("{}/sync/rules", base.prefix),
+        device_token,
+        &[],
+        "application/json",
+    )
+    .await?;
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP {status}: {}", String::from_utf8_lossy(&body)));
+    }
+    serde_json::from_slice(&body).map_err(|err| err.to_string())
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub async fn push_sync_rules(
+    base: &RelayBase,
+    device_token: &str,
+    update: &crate::mobile_sync::SyncRulesUpdate,
+) -> Result<crate::mobile_sync::SyncRulesApplyResult, String> {
+    let payload = serde_json::to_vec(update).map_err(|err| err.to_string())?;
+    let (status, body) = sync_http_call(
+        base,
+        "PUT",
+        &format!("{}/sync/rules", base.prefix),
+        device_token,
+        &payload,
+        "application/json",
+    )
+    .await?;
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP {status}: {}", String::from_utf8_lossy(&body)));
+    }
+    serde_json::from_slice(&body).map_err(|err| err.to_string())
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+async fn sync_http_call(
+    base: &RelayBase,
+    method: &str,
+    path: &str,
+    token: &str,
+    body: &[u8],
+    content_type: &str,
+) -> Result<(u16, Vec<u8>), String> {
+    let host = host_header(&base.host, base.port);
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nContent-Type: {content_type}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+        len = body.len(),
+    );
+    let mut message = head.into_bytes();
+    message.extend_from_slice(body);
+    let stream = connect(base).await.map_err(|err| err.to_string())?;
+    exchange_with_body(stream, &message)
+        .await
+        .map_err(|err| err.to_string())
 }
 
 fn accepts_gzip(header: Option<&str>) -> bool {

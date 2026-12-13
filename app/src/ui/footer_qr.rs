@@ -206,6 +206,7 @@ pub(crate) fn footer(
         controls,
     );
     let qr_open = connect_hub.qr_open;
+    let qr_mode = signal(0_u8);
     let profiles_ctx = use_context::<ProfileSignals>();
     ui_row()
         .h(move || scaled_chrome_px(32.0))
@@ -224,16 +225,17 @@ pub(crate) fn footer(
         .child(when(
             move || running.get(),
             move || {
-                cert_qr(
+                cert_qr(QrPopoverProps {
                     listen,
                     lan_url,
                     lan_choice,
                     lan_addrs,
                     qr_path,
                     listen_all,
-                    qr_open,
-                    qr_controls.clone(),
-                )
+                    open: qr_open,
+                    qr_mode,
+                    controls: qr_controls.clone(),
+                })
             },
         ))
         .child(when(
@@ -255,27 +257,55 @@ pub(crate) fn footer(
             },
         ))
         .child(watch_popover(watch))
-        .child(connect_hub_popover(connect_hub))
+        .child(connect_hub_popover_with_mode(connect_hub, qr_mode))
         .child(access_control_popover(access))
         .child(footer_mem_stats(memory, dropped))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn cert_qr(
-    listen: Signal<String>,
-    lan_url: Signal<String>,
-    lan_choice: Signal<String>,
-    lan_addrs: Signal<Vec<LanAddr>>,
-    qr_path: Signal<String>,
-    listen_all: Signal<bool>,
-    open: Signal<bool>,
-    controls: Arc<Controls>,
-) -> impl IntoElement {
-    ui_popover(open, Placement::Top, Align::End)
-        .trigger(qr_trigger(listen, lan_url, lan_choice, open))
-        .child(qr_panel(
-            listen, lan_url, lan_choice, lan_addrs, qr_path, listen_all, controls,
-        ))
+#[derive(Clone)]
+pub(crate) struct QrPopoverProps {
+    pub(crate) listen: Signal<String>,
+    pub(crate) lan_url: Signal<String>,
+    pub(crate) lan_choice: Signal<String>,
+    pub(crate) lan_addrs: Signal<Vec<LanAddr>>,
+    pub(crate) qr_path: Signal<String>,
+    pub(crate) listen_all: Signal<bool>,
+    pub(crate) open: Signal<bool>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) qr_mode: Signal<u8>,
+    pub(crate) controls: Arc<Controls>,
+}
+
+pub(crate) fn cert_qr(qr: QrPopoverProps) -> impl IntoElement {
+    #[cfg(not(target_arch = "wasm32"))]
+    let pair_ui = MobilePairUi {
+        payload: signal(None),
+        qr_path: signal(String::new()),
+        devices: signal(qr.controls.hub.mobile_sync().list_devices()),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let open_qr = qr.clone();
+    #[cfg(not(target_arch = "wasm32"))]
+    let open_pair_ui = pair_ui;
+    ui_popover_with(qr.open, Placement::Top, Align::End, move |next| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if next {
+            open_pair_ui
+                .devices
+                .set(open_qr.controls.hub.mobile_sync().list_devices());
+            if open_qr.qr_mode.get_untracked() == 1 {
+                ensure_mobile_pairing(&open_qr, open_pair_ui, false);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = next;
+    })
+    .trigger(qr_trigger(qr.listen, qr.lan_url, qr.lan_choice, qr.open))
+    .child(qr_panel(
+        qr,
+        #[cfg(not(target_arch = "wasm32"))]
+        pair_ui,
+    ))
 }
 
 pub(crate) fn qr_trigger(
@@ -345,20 +375,25 @@ fn qr_panel_lan_body(
 }
 
 pub(crate) fn qr_panel(
-    listen: Signal<String>,
-    lan_url: Signal<String>,
-    lan_choice: Signal<String>,
-    lan_addrs: Signal<Vec<LanAddr>>,
-    qr_path: Signal<String>,
-    listen_all: Signal<bool>,
-    controls: Arc<Controls>,
+    qr: QrPopoverProps,
+    #[cfg(not(target_arch = "wasm32"))] pair_ui: MobilePairUi,
 ) -> impl IntoElement {
+    let listen = qr.listen;
+    #[cfg(not(target_arch = "wasm32"))]
+    let mode = qr.qr_mode;
+
+    #[cfg(target_arch = "wasm32")]
+    let body = qr_panel_web_body(qr);
+    #[cfg(not(target_arch = "wasm32"))]
+    let body = qr_panel_desktop_body(qr, pair_ui);
+
     view()
         .w(move || {
-            px((window().width.0 - 20.0).clamp(
-                280.0,
-                ui_pick(is_listening_lan(&listen.get()), 612.0, 380.0),
-            ))
+            #[cfg(not(target_arch = "wasm32"))]
+            let wide = is_listening_lan(&listen.get()) || mode.get() == 1;
+            #[cfg(target_arch = "wasm32")]
+            let wide = is_listening_lan(&listen.get());
+            px((window().width.0 - 20.0).clamp(280.0, ui_pick(wide, 612.0, 380.0)))
         })
         .max_h(move || px((window().height.0 - 50.0).max(200.0)))
         .overflow_hidden()
@@ -366,28 +401,95 @@ pub(crate) fn qr_panel(
             scroll()
                 .w_full()
                 .max_h(move || px((window().height.0 - 52.0).max(198.0)))
+                .child(body),
+        )
+}
+
+#[cfg(target_arch = "wasm32")]
+fn qr_panel_web_body(qr: QrPopoverProps) -> impl IntoElement {
+    view()
+        .w_full()
+        .p_3()
+        .gap_2()
+        .items_center()
+        .child(
+            text(tr("手机安装页", "Phone install page"))
+                .text_size(px(TEXT_SM))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(fg_secondary()),
+        )
+        .child(
+            when(
+                move || !is_listening_lan(&qr.listen.get()),
+                move || qr_local_only_notice(qr.listen, qr.listen_all, qr.controls.clone()),
+            )
+            .otherwise(move || {
+                qr_panel_lan_body(
+                    qr.listen,
+                    qr.lan_url,
+                    qr.lan_choice,
+                    qr.lan_addrs,
+                    qr.qr_path,
+                )
+            }),
+        )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn qr_panel_desktop_body(qr: QrPopoverProps, pair_ui: MobilePairUi) -> impl IntoElement {
+    let mode = qr.qr_mode;
+    let cert_qr_props = qr.clone();
+    let pair_qr_props = qr.clone();
+    view()
+        .w_full()
+        .p_3()
+        .gap_2()
+        .items_center()
+        .child(
+            ui_row_between()
+                .w_full()
+                .gap_2()
                 .child(
-                    view()
-                        .w_full()
-                        .p_3()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            text(tr("手机安装页", "Phone install page"))
-                                .text_size(px(TEXT_SM))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(fg_secondary()),
+                    text(move || {
+                        if mode.get() == 1 {
+                            tr("手机协同配对", "Mobile Sync Pairing")()
+                        } else {
+                            tr("手机安装页", "Phone install page")()
+                        }
+                    })
+                    .text_size(px(TEXT_SM))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(fg_secondary()),
+                )
+                .child(qr_mode_switcher(qr, pair_ui)),
+        )
+        .child(
+            when(
+                move || mode.get() == 1,
+                move || qr_pair_body(pair_qr_props.clone(), pair_ui),
+            )
+            .otherwise(move || {
+                let notice_controls = cert_qr_props.controls.clone();
+                when(
+                    move || !is_listening_lan(&cert_qr_props.listen.get()),
+                    move || {
+                        qr_local_only_notice(
+                            cert_qr_props.listen,
+                            cert_qr_props.listen_all,
+                            notice_controls.clone(),
                         )
-                        .child(
-                            when(
-                                move || !is_listening_lan(&listen.get()),
-                                move || qr_local_only_notice(listen, listen_all, controls.clone()),
-                            )
-                            .otherwise(move || {
-                                qr_panel_lan_body(listen, lan_url, lan_choice, lan_addrs, qr_path)
-                            }),
-                        ),
-                ),
+                    },
+                )
+                .otherwise(move || {
+                    qr_panel_lan_body(
+                        cert_qr_props.listen,
+                        cert_qr_props.lan_url,
+                        cert_qr_props.lan_choice,
+                        cert_qr_props.lan_addrs,
+                        cert_qr_props.qr_path,
+                    )
+                })
+            }),
         )
 }
 

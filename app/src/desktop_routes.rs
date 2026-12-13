@@ -15,6 +15,12 @@ use zniff_core::proxy::{
 use zniff_core::session::{Direction, FlowDraft, Message, Protocol, RelayDraft};
 
 use crate::desktop_hub::DesktopProxyHooks;
+use crate::mobile_sync::{MAX_SYNC_BATCH_BYTES, MAX_SYNC_BODY_BYTES};
+use crate::mobile_sync_bridge::{
+    bridge_request_kind, handle_pair_exchange_http, handle_sync_body_get_http,
+    handle_sync_body_post_http, handle_sync_flows_http, handle_sync_rules_get_http,
+    handle_sync_rules_put_http, serve_bridge,
+};
 use crate::share::SharePath;
 
 pub(crate) enum DesktopLocalRoute {
@@ -22,6 +28,13 @@ pub(crate) enum DesktopLocalRoute {
     Share(String, SharePath),
     Relay(String, SharePath, RelayVerb),
     Mcp,
+    PairExchange,
+    SyncFlows,
+    SyncBodyGet,
+    SyncBodyPut,
+    SyncRulesGet,
+    SyncRulesPut,
+    SyncMethodNotAllowed,
 }
 
 pub(crate) enum RelayVerb {
@@ -54,6 +67,44 @@ pub(crate) fn desktop_local_route_for(
     if direct && (path == "/mcp" || path == "/mcp/") {
         return Some(DesktopLocalRoute::Mcp);
     }
+    if direct && path == "/api/pair/exchange" {
+        return Some(if method.eq_ignore_ascii_case("POST") {
+            DesktopLocalRoute::PairExchange
+        } else {
+            DesktopLocalRoute::SyncMethodNotAllowed
+        });
+    }
+    if direct && path == "/sync/flows" {
+        return Some(
+            if method.eq_ignore_ascii_case("POST") || method.eq_ignore_ascii_case("PUT") {
+                DesktopLocalRoute::SyncFlows
+            } else {
+                DesktopLocalRoute::SyncMethodNotAllowed
+            },
+        );
+    }
+    if direct && path == "/sync/body" {
+        return Some(
+            if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD") {
+                DesktopLocalRoute::SyncBodyGet
+            } else if method.eq_ignore_ascii_case("POST") || method.eq_ignore_ascii_case("PUT") {
+                DesktopLocalRoute::SyncBodyPut
+            } else {
+                DesktopLocalRoute::SyncMethodNotAllowed
+            },
+        );
+    }
+    if direct && path == "/sync/rules" {
+        return Some(
+            if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD") {
+                DesktopLocalRoute::SyncRulesGet
+            } else if method.eq_ignore_ascii_case("PUT") {
+                DesktopLocalRoute::SyncRulesPut
+            } else {
+                DesktopLocalRoute::SyncMethodNotAllowed
+            },
+        );
+    }
     if direct
         && (method.eq_ignore_ascii_case("PUT") || method.eq_ignore_ascii_case("DELETE"))
         && let Some((id, kind)) = crate::share::parse_share_path(path_and_query)
@@ -84,11 +135,25 @@ pub(crate) async fn handle_desktop_local_route(
     rest: Vec<u8>,
     ctx: LocalRouteContext<'_>,
 ) -> LocalRouteDispatch {
+    if let Some(bridge_kind) = bridge_request_kind(ctx.method, ctx.target, ctx.headers) {
+        let sync = hooks.mobile_sync();
+        let res = serve_bridge(&mut socket, rest, hub, &sync, &ctx, bridge_kind).await;
+        return LocalRouteDispatch::Handled(res);
+    }
     let Some(route) = desktop_local_route_for(ctx.method, ctx.target, ctx.self_target) else {
         return LocalRouteDispatch::Pass(socket, rest);
     };
     let res = match route {
         DesktopLocalRoute::Mcp => serve_mcp(&mut socket, rest, Arc::clone(hub), &ctx).await,
+        DesktopLocalRoute::PairExchange
+        | DesktopLocalRoute::SyncFlows
+        | DesktopLocalRoute::SyncBodyGet
+        | DesktopLocalRoute::SyncBodyPut
+        | DesktopLocalRoute::SyncRulesGet
+        | DesktopLocalRoute::SyncRulesPut
+        | DesktopLocalRoute::SyncMethodNotAllowed => {
+            serve_mobile_sync_route(&mut socket, rest, hooks, hub, &ctx, route).await
+        }
         DesktopLocalRoute::Relay(id, kind, verb) => {
             serve_relay(
                 &mut socket,
@@ -110,6 +175,117 @@ pub(crate) async fn handle_desktop_local_route(
         DesktopLocalRoute::Install => serve_install_page(&mut socket, hub, &ctx).await,
     };
     LocalRouteDispatch::Handled(res)
+}
+
+async fn serve_mobile_sync_route(
+    socket: &mut TcpStream,
+    rest: Vec<u8>,
+    hooks: &DesktopProxyHooks,
+    hub: &Hub,
+    ctx: &LocalRouteContext<'_>,
+    route: DesktopLocalRoute,
+) -> Result<()> {
+    let sync = hooks.mobile_sync();
+    let auth = header_value(ctx.headers, "authorization");
+    let is_head = ctx.method.eq_ignore_ascii_case("HEAD");
+    let proxy_port = ctx.local_addr.map(|a| a.port()).unwrap_or(0);
+    let (status, reason, body) = match route {
+        DesktopLocalRoute::SyncMethodNotAllowed => (
+            405,
+            "Method Not Allowed",
+            br#"{"ok":false,"error":"method not allowed"}"#.to_vec(),
+        ),
+        DesktopLocalRoute::SyncBodyGet => handle_sync_body_get_http(&sync, auth.as_deref()),
+        DesktopLocalRoute::SyncRulesGet => handle_sync_rules_get_http(hub, &sync, auth.as_deref()),
+        DesktopLocalRoute::PairExchange => {
+            match read_sync_http_body(socket, rest, ctx.headers, 64 * 1024).await {
+                Ok(bytes) => handle_pair_exchange_http(hub, &sync, &bytes, proxy_port, proxy_port),
+                Err(reply) => reply,
+            }
+        }
+        DesktopLocalRoute::SyncFlows
+        | DesktopLocalRoute::SyncBodyPut
+        | DesktopLocalRoute::SyncRulesPut => {
+            if sync.authenticate_bearer(auth.as_deref()).is_none() {
+                (
+                    401,
+                    "Unauthorized",
+                    br#"{"ok":false,"error":"unauthorized device token"}"#.to_vec(),
+                )
+            } else {
+                let cap = match route {
+                    DesktopLocalRoute::SyncFlows => MAX_SYNC_BATCH_BYTES,
+                    DesktopLocalRoute::SyncBodyPut => MAX_SYNC_BODY_BYTES,
+                    _ => 1024 * 1024,
+                };
+                match read_sync_http_body(socket, rest, ctx.headers, cap).await {
+                    Ok(bytes) => match route {
+                        DesktopLocalRoute::SyncFlows => {
+                            handle_sync_flows_http(hub, &sync, auth.as_deref(), &bytes)
+                        }
+                        DesktopLocalRoute::SyncBodyPut => {
+                            handle_sync_body_post_http(hub, &sync, auth.as_deref(), &bytes)
+                        }
+                        _ => handle_sync_rules_put_http(hub, &sync, auth.as_deref(), &bytes),
+                    },
+                    Err(reply) => reply,
+                }
+            }
+        }
+        _ => (
+            404,
+            "Not Found",
+            br#"{"ok":false,"error":"not found"}"#.to_vec(),
+        ),
+    };
+    write_untracked_encoded_for_method(
+        socket,
+        status,
+        reason,
+        "application/json; charset=utf-8",
+        None,
+        &body,
+        is_head,
+    )
+    .await
+}
+
+async fn read_sync_http_body(
+    socket: &mut TcpStream,
+    rest: Vec<u8>,
+    headers: &[(String, String)],
+    cap: usize,
+) -> std::result::Result<Vec<u8>, (u16, &'static str, Vec<u8>)> {
+    if !is_chunked(headers) && header_value(headers, "content-length").is_none() {
+        return Err((
+            411,
+            "Length Required",
+            br#"{"ok":false,"error":"content-length required"}"#.to_vec(),
+        ));
+    }
+    let mut reader = Prefixed {
+        prefix: rest,
+        pos: 0,
+        inner: socket,
+    };
+    match timeout(
+        IO_TIMEOUT,
+        read_capped_body(&mut reader, headers, cap, false),
+    )
+    .await
+    {
+        Ok(Ok(Some(bytes))) => Ok(bytes),
+        Ok(Ok(None)) => Err((
+            413,
+            "Content Too Large",
+            br#"{"ok":false,"error":"body exceeds limit"}"#.to_vec(),
+        )),
+        _ => Err((
+            400,
+            "Bad Request",
+            br#"{"ok":false,"error":"failed to read request body"}"#.to_vec(),
+        )),
+    }
 }
 
 async fn serve_mcp(

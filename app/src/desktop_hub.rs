@@ -87,10 +87,12 @@ pub(crate) struct DesktopProxyHooks {
     relay_accept: AtomicBool,
     relay_token: Mutex<String>,
     relay_in: Mutex<HashMap<String, InboundShare>>,
+    mobile_sync: Arc<crate::mobile_sync::MobileSyncManager>,
 }
 
 impl DesktopProxyHooks {
     fn new(ca_dir: PathBuf) -> Self {
+        let mobile_sync = Arc::new(crate::mobile_sync::MobileSyncManager::new(ca_dir.clone()));
         Self {
             ca_dir,
             scripts: Mutex::new(Arc::from([])),
@@ -98,7 +100,12 @@ impl DesktopProxyHooks {
             relay_accept: AtomicBool::new(false),
             relay_token: Mutex::new(String::new()),
             relay_in: Mutex::new(HashMap::new()),
+            mobile_sync,
         }
+    }
+
+    pub(crate) fn mobile_sync(&self) -> Arc<crate::mobile_sync::MobileSyncManager> {
+        Arc::clone(&self.mobile_sync)
     }
 
     pub(crate) fn scripts_snap(&self) -> Arc<[ScriptConfig]> {
@@ -473,6 +480,13 @@ pub(crate) trait HubDesktopExt {
     ) -> SharePoll;
     #[allow(dead_code)]
     fn share_export(&self, id: &str) -> Option<ShareExport>;
+    fn mobile_sync(&self) -> Arc<crate::mobile_sync::MobileSyncManager>;
+    fn set_mobile_presets(&self, presets: &[crate::config::SavedProfile]);
+    #[allow(dead_code)]
+    fn request_mobile_body(&self, local_id: u64) -> Option<(String, u64)>;
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    fn ensure_mobile_mdns(&self, listen: &str, ips: &[std::net::Ipv4Addr]);
+    fn stop_mobile_mdns(&self);
 }
 
 fn flow_inspect_wire_hash(flow: &Flow) -> u64 {
@@ -759,5 +773,29 @@ impl HubDesktopExt for Hub {
             SharePoll::Ready(export) => Some(export),
             SharePoll::Ended | SharePoll::Unchanged => None,
         }
+    }
+
+    fn mobile_sync(&self) -> Arc<crate::mobile_sync::MobileSyncManager> {
+        with_hooks(self, |desktop| desktop.mobile_sync())
+    }
+
+    fn set_mobile_presets(&self, presets: &[crate::config::SavedProfile]) {
+        with_hooks(self, |desktop| desktop.mobile_sync.set_presets(presets));
+    }
+
+    fn request_mobile_body(&self, local_id: u64) -> Option<(String, u64)> {
+        with_hooks(self, |desktop| {
+            desktop.mobile_sync.request_body_for_local_flow(local_id)
+        })
+    }
+
+    fn ensure_mobile_mdns(&self, listen: &str, ips: &[std::net::Ipv4Addr]) {
+        with_hooks(self, |desktop| {
+            desktop.mobile_sync.ensure_mdns_for_listen(listen, ips);
+        });
+    }
+
+    fn stop_mobile_mdns(&self) {
+        with_hooks(self, |desktop| desktop.mobile_sync.stop_mdns());
     }
 }
