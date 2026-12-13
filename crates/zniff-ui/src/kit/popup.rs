@@ -14,7 +14,8 @@
 //! ```
 
 #[allow(unused_imports)]
-use super::super::*;
+use crate::prelude::*;
+use crate::primitives::control_text;
 
 use super::material::InsideModalSurface;
 use super::surface::{
@@ -27,7 +28,7 @@ use super::tokens::{
 };
 
 /// Controlled `nsh_base::popover()` with popup chrome, animations, Esc & outside-input dismiss.
-pub(crate) fn ui_popover(
+pub fn ui_popover(
     open: Signal<bool>,
     placement: Placement,
     align: Align,
@@ -36,7 +37,7 @@ pub(crate) fn ui_popover(
 }
 
 /// Controlled `nsh_base::popover()` with an extra callback on `OpenChange(next, _)`.
-pub(crate) fn ui_popover_with(
+pub fn ui_popover_with(
     open: Signal<bool>,
     placement: Placement,
     align: Align,
@@ -62,16 +63,12 @@ pub(crate) fn ui_popover_with(
 }
 
 /// Controlled `nsh_base::menu()` with popup chrome, animations, and `When::Always` Escape handling.
-pub(crate) fn ui_menu(
-    open: Signal<bool>,
-    placement: Placement,
-    align: Align,
-) -> nsh_base::MenuElement {
+pub fn ui_menu(open: Signal<bool>, placement: Placement, align: Align) -> nsh_base::MenuElement {
     ui_menu_with(open, placement, align, |_| {})
 }
 
 /// Controlled `nsh_base::menu()` with an extra callback on `OpenChange(next, _)`.
-pub(crate) fn ui_menu_with(
+pub fn ui_menu_with(
     open: Signal<bool>,
     placement: Placement,
     align: Align,
@@ -101,7 +98,7 @@ pub(crate) fn ui_menu_with(
 }
 
 /// Bounded auto-height scroll frame for `menu()` / `popover()` item lists.
-pub(crate) fn ui_menu_scroll_body(width: f32, content: impl IntoElement) -> View {
+pub fn ui_menu_scroll_body(width: f32, content: impl IntoElement) -> View {
     view()
         .w(px(width))
         .max_w(move || px((window().width.0 - 16.0).max(160.0)))
@@ -116,7 +113,7 @@ pub(crate) fn ui_menu_scroll_body(width: f32, content: impl IntoElement) -> View
 }
 
 /// Shared base styling for an interactive `nsh_base::menu_item()` row.
-pub(crate) fn ui_menu_item_base() -> nsh_base::MenuItemElement {
+pub fn ui_menu_item_base() -> nsh_base::MenuItemElement {
     menu_item()
         .h(move || control_height_px(ControlSize::Md))
         .px_2p5()
@@ -141,7 +138,7 @@ pub(crate) fn ui_menu_item_base() -> nsh_base::MenuItemElement {
 }
 
 /// Uppercase/muted section label inside dropdown menus (`More`, `Detail`, `Profile`).
-pub(crate) fn ui_menu_group_label(zh: &'static str, en: &'static str) -> View {
+pub fn ui_menu_group_label(zh: &'static str, en: &'static str) -> View {
     view().px_2p5().pt_1().pb_0p5().child(
         text(tr(zh, en))
             .number_of_lines(1)
@@ -153,7 +150,7 @@ pub(crate) fn ui_menu_group_label(zh: &'static str, en: &'static str) -> View {
 }
 
 /// 1px horizontal separator inside a menu list.
-pub(crate) fn ui_menu_divider() -> nsh_base::MenuSeparatorElement {
+pub fn ui_menu_divider() -> nsh_base::MenuSeparatorElement {
     menu_separator()
         .w_full()
         .h(px(1.0))
@@ -162,7 +159,7 @@ pub(crate) fn ui_menu_divider() -> nsh_base::MenuSeparatorElement {
 }
 
 /// Standard menu action row with leading icon and label.
-pub(crate) fn ui_menu_action(
+pub fn ui_menu_action(
     icon: Glyph,
     label: impl IntoReactive<SharedString>,
     on_select: impl Fn() + 'static,
@@ -174,7 +171,7 @@ pub(crate) fn ui_menu_action(
 }
 
 /// Menu action row with leading icon, expanding label, and right-aligned tabular monospace metadata.
-pub(crate) fn ui_menu_action_meta(
+pub fn ui_menu_action_meta(
     icon: Glyph,
     label: impl IntoReactive<SharedString>,
     meta: impl Fn() -> SharedString + 'static,
@@ -195,7 +192,7 @@ pub(crate) fn ui_menu_action_meta(
 }
 
 /// Menu action row with dynamic `enabled` state, dimmed colors, and right-aligned metadata.
-pub(crate) fn ui_menu_action_enabled(
+pub fn ui_menu_action_enabled(
     icon: Glyph,
     label: impl IntoReactive<SharedString>,
     meta: impl Fn() -> SharedString + 'static,
@@ -277,7 +274,7 @@ pub(crate) fn ui_menu_action_enabled(
 }
 
 /// Non-interactive menu row container holding a leading icon, label, and inline right-side pills.
-pub(crate) fn ui_menu_inline_row(icon: Glyph, label: impl IntoReactive<SharedString>) -> View {
+pub fn ui_menu_inline_row(icon: Glyph, label: impl IntoReactive<SharedString>) -> View {
     view()
         .h(move || control_height_px(ControlSize::Md))
         .px_2p5()
@@ -290,7 +287,7 @@ pub(crate) fn ui_menu_inline_row(icon: Glyph, label: impl IntoReactive<SharedStr
 }
 
 /// Small 6px circular status indicator dot used inside trigger pills and badges.
-pub(crate) fn ui_status_dot(color_fn: impl Fn() -> AdaptiveColor + 'static) -> View {
+pub fn ui_status_dot(color_fn: impl Fn() -> AdaptiveColor + 'static) -> View {
     view().w(px(6.0)).h(px(6.0)).rounded_full().bg(color_fn)
 }
 
@@ -344,7 +341,7 @@ fn style_trigger_pill(
 }
 
 /// Compact footer trigger `View` for `popover().trigger(...)` / `menu().trigger(...)` hosts.
-pub(crate) fn ui_footer_trigger_pill(active: impl Fn() -> bool + Copy + 'static) -> View {
+pub fn ui_footer_trigger_pill(active: impl Fn() -> bool + Copy + 'static) -> View {
     style_trigger_pill(
         view()
             .h(move || control_height_chrome_px(ControlSize::Xs))
@@ -359,7 +356,7 @@ pub(crate) fn ui_footer_trigger_pill(active: impl Fn() -> bool + Copy + 'static)
 }
 
 /// Desktop title-bar trigger `View` opting out of `window_drag` for `popover().trigger(...)`.
-pub(crate) fn ui_toolbar_trigger(active: impl Fn() -> bool + Copy + 'static) -> View {
+pub fn ui_toolbar_trigger(active: impl Fn() -> bool + Copy + 'static) -> View {
     style_trigger_pill(
         view()
             .window_drag(false)
@@ -376,7 +373,7 @@ pub(crate) fn ui_toolbar_trigger(active: impl Fn() -> bool + Copy + 'static) -> 
 }
 
 /// Framed bordered control-height trigger `View` for dropdown menus inside popovers and docks.
-pub(crate) fn ui_control_trigger(active: impl Fn() -> bool + Copy + 'static) -> View {
+pub fn ui_control_trigger(active: impl Fn() -> bool + Copy + 'static) -> View {
     style_trigger_pill(
         view()
             .h(move || control_height_px(ControlSize::Sm))
@@ -391,7 +388,7 @@ pub(crate) fn ui_control_trigger(active: impl Fn() -> bool + Copy + 'static) -> 
 }
 
 /// Compact pill button for inline menu rows that closes `open` before running `on_press`.
-pub(crate) fn ui_action_pill(
+pub fn ui_action_pill(
     open: Signal<bool>,
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
@@ -407,11 +404,11 @@ pub(crate) fn ui_action_pill(
     )
 }
 
-pub(crate) fn ui_pick<T>(on: bool, yes: T, no: T) -> T {
+pub fn ui_pick<T>(on: bool, yes: T, no: T) -> T {
     if on { yes } else { no }
 }
 
-pub(crate) fn ui_sm_text(label: impl IntoReactive<SharedString>) -> Text {
+pub fn ui_sm_text(label: impl IntoReactive<SharedString>) -> Text {
     text(label)
         .flex_1()
         .min_w(px(0.0))
@@ -422,7 +419,7 @@ pub(crate) fn ui_sm_text(label: impl IntoReactive<SharedString>) -> Text {
 }
 
 /// Responsive scroll-bounded popup wrapper for menus and anchored docks.
-pub(crate) fn ui_scroll_popup(
+pub fn ui_scroll_popup(
     width: f32,
     max_h: Option<f32>,
     h_inset: f32,

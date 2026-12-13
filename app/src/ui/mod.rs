@@ -40,11 +40,7 @@ pub(crate) use nsh_core::platform::Lifecycle;
 #[allow(unused_imports)]
 pub(crate) use nsh_core::prelude::*;
 
-/// Writes `text` to the system clipboard, discarding `Answer<ClipboardWrite>`
-/// (the write still runs per `nsh-core` 0.8).
-pub(crate) fn set_clipboard(text: impl Into<String>) {
-    drop(nsh_core::prelude::set_clipboard_text(text));
-}
+pub(crate) use zniff_ui::context::set_clipboard;
 
 #[allow(unused_imports)]
 pub(crate) use crate::ca::Ca;

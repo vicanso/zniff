@@ -649,19 +649,7 @@ pub(crate) fn row_target_display(row: &RowLine, display: EffectivePathDisplay) -
     }
 }
 
-pub(crate) fn label_tip(zh: &'static str, en: &'static str) -> impl IntoTooltip {
-    ui_tooltip(tr(zh, en))
-}
-
-/// Hover tooltip disabled while `open` is true so an open popup's trigger hint
-/// neither overlaps the popup nor consumes its first `Escape` key press.
-pub(crate) fn label_tip_unless(
-    open: Signal<bool>,
-    zh: &'static str,
-    en: &'static str,
-) -> impl IntoTooltip {
-    ui_tooltip_disabled(move || open.get(), tr(zh, en))
-}
+pub(crate) use zniff_ui::primitives::{label_tip, label_tip_unless};
 
 /// The list's one hover bubble. It lives beside the table, not inside a
 /// cell: DataTable disposes a cell when the row in that slot changes.
@@ -697,21 +685,4 @@ pub(crate) fn uncull_nested_scroll(el: View) -> View {
     el.translate_x(px(0.0))
 }
 
-/// Ensures class-driven `pointer_events` (`PointerEvents::None` / `BoxNone`) on internal
-/// child overlays of `editor()` and `diff_view()` are emitted as `MountItem::ViewProps`
-/// even when `pace_hold` (`PACE_AFTER = 64`) defers view creation inside a `scroll()`.
-///
-/// Starting the wrapper at `PointerEvents::None` keeps descendant `Layer::Paint` nodes at
-/// `class_pointer == PointerEvents::Auto` (`blocked = true` in `update_pointer_events`)
-/// during initial creation; flipping to `PointerEvents::Auto` on first layout (once
-/// `sync_culled` / `sync_paced` has created the native views) transitions `Layer::Paint`
-/// to `PointerEvents::None` while `created == true`, guaranteeing `MountItem::ViewProps`.
-pub(crate) fn guard_culled_pointer_events(el: View) -> View {
-    let ready = signal(false);
-    el.pointer_events(move || ui_pick(ready.get(), PointerEvents::Auto, PointerEvents::None))
-        .on_layout(move |_: &Bounds<Points>| {
-            if !ready.get_untracked() {
-                ready.set(true);
-            }
-        })
-}
+pub(crate) use zniff_ui::primitives::guard_culled_pointer_events;

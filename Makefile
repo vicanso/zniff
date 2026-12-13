@@ -126,6 +126,7 @@ check-wasm:
 	@if [ -d "$$(rustc --print target-libdir --target wasm32-unknown-unknown 2>/dev/null)" ]; then \
 		RUSTFLAGS="-D warnings" $(CARGO) check $(CARGO_FLAGS) --lib --no-default-features --target wasm32-unknown-unknown $(ARGS); \
 		RUSTFLAGS="-D warnings" $(CARGO) check --manifest-path crates/Cargo.toml -p zniff-core --lib --target wasm32-unknown-unknown $(ARGS); \
+		RUSTFLAGS="-D warnings" $(CARGO) check --manifest-path crates/Cargo.toml -p zniff-ui --lib --target wasm32-unknown-unknown $(ARGS); \
 	fi
 
 test:

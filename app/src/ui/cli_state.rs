@@ -415,41 +415,13 @@ impl SeqBuilder {
 }
 
 /// Header and rows keep a 2pt selection bar plus `px_3` (12pt). The filter uses the same inset.
-pub(crate) const LIST_INSET: f32 = 14.0;
-/// Most checked flows the sequence-diagram previews draw. Copy keeps them all.
 pub(crate) const SEQ_PREVIEW_CAP: usize = 200;
 pub(crate) const LIST_PAD_END: f32 = 12.0;
 /// A set bit collapses that detail card. All content cards persist in config; only diff stays window-only.
-pub(crate) const FOLD_QUERY: u8 = 1;
-pub(crate) const FOLD_DIFF: u8 = 1 << 1;
-pub(crate) const FOLD_MESSAGES: u8 = 1 << 2;
-pub(crate) const FOLD_RES_BODY: u8 = 1 << 3;
-pub(crate) const FOLD_RES_HEADERS: u8 = 1 << 4;
-pub(crate) const FOLD_REQ_HEADERS: u8 = 1 << 5;
-pub(crate) const FOLD_REQ_BODY: u8 = 1 << 6;
-/// Toolbar controls share one compact desktop size tier (`ControlSize::Sm`).
-pub(crate) const CONTROL_H: f32 = ControlSize::Sm.height();
-pub(crate) const CONTROL_TEXT: f32 = TEXT_SM;
-
-pub(crate) fn ui_langs() -> Signal<Option<Lang>> {
-    use_context().expect("language signal")
-}
-
-pub(crate) fn ui_lang(langs: Signal<Option<Lang>>) -> Lang {
-    langs
-        .get()
-        .unwrap_or_else(|| lang_from_tag(locale().as_str()))
-}
-
-pub(crate) fn tr(zh: &'static str, en: &'static str) -> impl Fn() -> String + 'static {
-    let langs = ui_langs();
-    move || t(ui_lang(langs), zh, en).to_string()
-}
-
-pub(crate) fn tr_opt(
-    zh: &'static str,
-    en: &'static str,
-) -> impl Fn() -> Option<SharedString> + Copy + 'static {
-    let langs = ui_langs();
-    move || Some(SharedString::from(t(ui_lang(langs), zh, en)))
-}
+#[allow(unused_imports)]
+pub(crate) use zniff_ui::context::{tr, tr_opt, ui_lang, ui_langs};
+#[allow(unused_imports)]
+pub(crate) use zniff_ui::primitives::{
+    CONTROL_H, CONTROL_TEXT, FOLD_DIFF, FOLD_MESSAGES, FOLD_QUERY, FOLD_REQ_BODY, FOLD_REQ_HEADERS,
+    FOLD_RES_BODY, FOLD_RES_HEADERS, LIST_INSET,
+};

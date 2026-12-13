@@ -19,7 +19,8 @@
 //! ```
 
 #[allow(unused_imports)]
-use super::super::*;
+use crate::prelude::*;
+use crate::primitives::control_text;
 
 use std::rc::Rc;
 
@@ -38,15 +39,15 @@ type SlotBuilder = Rc<dyn Fn() -> AnyElement>;
 
 /// Responsive width/height sizing specification for modal dialog cards.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ModalBounds {
-    pub(crate) min_w: f32,
-    pub(crate) max_w: f32,
-    pub(crate) margin_x: f32,
-    pub(crate) min_h: f32,
-    pub(crate) max_h: Option<f32>,
-    pub(crate) margin_y: f32,
-    pub(crate) ratio_w: Option<f32>,
-    pub(crate) ratio_h: Option<f32>,
+pub struct ModalBounds {
+    pub min_w: f32,
+    pub max_w: f32,
+    pub margin_x: f32,
+    pub min_h: f32,
+    pub max_h: Option<f32>,
+    pub margin_y: f32,
+    pub ratio_w: Option<f32>,
+    pub ratio_h: Option<f32>,
 }
 
 impl Default for ModalBounds {
@@ -57,7 +58,7 @@ impl Default for ModalBounds {
 
 impl ModalBounds {
     /// Standard width-clamped modal leaving 32px horizontal and 56px vertical viewport margins.
-    pub(crate) const fn clamped(min_w: f32, max_w: f32) -> Self {
+    pub const fn clamped(min_w: f32, max_w: f32) -> Self {
         Self {
             min_w,
             max_w,
@@ -72,7 +73,7 @@ impl ModalBounds {
 
     /// Percentage-based responsive sizing clamped between min/max bounds (used for `wasm32` workspaces).
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub(crate) const fn viewport_ratio(
+    pub const fn viewport_ratio(
         ratio_w: f32,
         ratio_h: f32,
         min_w: f32,
@@ -126,7 +127,7 @@ fn play_modal_enter_motion(backdrop_motion: Motion, card_motion: Motion) {
 
 /// Renders the core `dialog()` + `overlay()` + `ui_modal_backdrop` shell with Escape,
 /// popover dismissal, `InsideModalSurface` anti-stacking, and interruptible symmetric exit.
-pub(crate) fn ui_modal_shell(
+pub fn ui_modal_shell(
     open: impl Fn() -> bool + Copy + 'static,
     escape_when: nsh_core::keymap::When,
     a11y_label: impl IntoReactive<Option<SharedString>> + Clone + 'static,
@@ -243,7 +244,7 @@ pub(crate) fn ui_modal_shell(
 }
 
 /// Fluent builder returned by [`ui_modal`].
-pub(crate) struct UiModal<O, L, C> {
+pub struct UiModal<O, L, C> {
     open: O,
     label: L,
     on_close: C,
@@ -255,7 +256,7 @@ pub(crate) struct UiModal<O, L, C> {
 }
 
 /// Starts a responsive modal dialog backed by `ui_modal_shell` and `ui_modal_card`.
-pub(crate) fn ui_modal<O, L, C>(open: O, label: L, on_close: C) -> UiModal<O, L, C>
+pub fn ui_modal<O, L, C>(open: O, label: L, on_close: C) -> UiModal<O, L, C>
 where
     O: Fn() -> bool + Copy + 'static,
     L: IntoReactive<Option<SharedString>> + Clone + 'static,
@@ -280,7 +281,7 @@ where
     C: Fn() + Clone + 'static,
 {
     /// Sets clamped width bounds while inheriting responsive viewport margins.
-    pub(crate) fn width(mut self, min_w: f32, max_w: f32) -> Self {
+    pub fn width(mut self, min_w: f32, max_w: f32) -> Self {
         self.bounds.min_w = min_w;
         self.bounds.max_w = max_w;
         self
@@ -288,14 +289,14 @@ where
 
     /// Sets full custom [`ModalBounds`].
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub(crate) fn bounds(mut self, bounds: ModalBounds) -> Self {
+    pub fn bounds(mut self, bounds: ModalBounds) -> Self {
         self.bounds = bounds;
         self
     }
 
     /// Uses percentage-based viewport sizing clamped between min/max bounds.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub(crate) fn viewport_ratio(
+    pub fn viewport_ratio(
         mut self,
         ratio_w: f32,
         ratio_h: f32,
@@ -310,32 +311,32 @@ where
 
     /// Overrides the `bind_escape_while` focus condition (`When::Auto` for input-heavy modals).
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub(crate) fn escape_when(mut self, when: nsh_core::keymap::When) -> Self {
+    pub fn escape_when(mut self, when: nsh_core::keymap::When) -> Self {
         self.escape_when = when;
         self
     }
 
     /// Mounts body inside a non-scrolling `flex_1().min_h(0)` host (for split/resizable panes).
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub(crate) fn fixed_body(mut self) -> Self {
+    pub fn fixed_body(mut self) -> Self {
         self.fixed_body = true;
         self
     }
 
     /// Sets an optional header bar above the body.
-    pub(crate) fn header(mut self, build: impl Fn() -> AnyElement + 'static) -> Self {
+    pub fn header(mut self, build: impl Fn() -> AnyElement + 'static) -> Self {
         self.header = Some(Rc::new(build));
         self
     }
 
     /// Sets an optional footer bar below the body.
-    pub(crate) fn footer(mut self, build: impl Fn() -> AnyElement + 'static) -> Self {
+    pub fn footer(mut self, build: impl Fn() -> AnyElement + 'static) -> Self {
         self.footer = Some(Rc::new(build));
         self
     }
 
     /// Renders the configured modal overlay tree.
-    pub(crate) fn render(self, build_body: impl Fn() -> AnyElement + 'static) -> impl IntoElement {
+    pub fn render(self, build_body: impl Fn() -> AnyElement + 'static) -> impl IntoElement {
         let bounds = self.bounds;
         let fixed_body = self.fixed_body;
         let header = self.header;
@@ -390,7 +391,7 @@ fn build_modal_card(
 }
 
 /// Standard modal header bar with title, optional badge/extra slot, and close icon button.
-pub(crate) fn ui_modal_header(
+pub fn ui_modal_header(
     title: impl IntoReactive<SharedString>,
     extra: Option<AnyElement>,
     on_close: impl Fn() + 'static,
@@ -418,7 +419,7 @@ pub(crate) fn ui_modal_header(
 }
 
 /// Compact modal header bar with leading accent icon, title, optional right action, and close button.
-pub(crate) fn ui_modal_icon_header(
+pub fn ui_modal_icon_header(
     icon: Glyph,
     title: impl IntoReactive<SharedString>,
     trailing: Option<AnyElement>,
@@ -446,7 +447,7 @@ pub(crate) fn ui_modal_icon_header(
 }
 
 /// Standard modal footer bar with optional leading hint and trailing actions.
-pub(crate) fn ui_modal_footer(leading: Option<AnyElement>, trailing: impl IntoElement) -> View {
+pub fn ui_modal_footer(leading: Option<AnyElement>, trailing: impl IntoElement) -> View {
     let row = view()
         .w_full()
         .px_4()
@@ -463,7 +464,7 @@ pub(crate) fn ui_modal_footer(leading: Option<AnyElement>, trailing: impl IntoEl
 }
 
 /// Standard accented dismiss/close button shared across modal footers.
-pub(crate) fn ui_modal_close_action(
+pub fn ui_modal_close_action(
     close_zh: &'static str,
     close_en: &'static str,
     on_close: impl Fn() + 'static,
@@ -479,7 +480,7 @@ pub(crate) fn ui_modal_close_action(
 }
 
 /// Standard modal close/done footer pairing an optional muted hint with an accented dismiss button.
-pub(crate) fn ui_modal_close_footer(
+pub fn ui_modal_close_footer(
     hint: Option<(&'static str, &'static str)>,
     close_zh: &'static str,
     close_en: &'static str,

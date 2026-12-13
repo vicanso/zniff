@@ -603,25 +603,7 @@ pub(crate) fn header_lines(headers: &[(String, String)], pretty: bool) -> Vec<He
     lines
 }
 
-/// One page of a UTF-8 body in the detail pane. The record can be up to 1 MB.
-pub(crate) const BODY_DISPLAY_CAP: usize = 256 * 1024;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct TextWindow {
-    pub(crate) offset: usize,
-    pub(crate) end: usize,
-    pub(crate) total: usize,
-}
-
-impl TextWindow {
-    pub(crate) fn has_prev(self) -> bool {
-        self.offset > 0
-    }
-
-    pub(crate) fn has_more(self) -> bool {
-        self.end < self.total
-    }
-}
+pub(crate) use zniff_ui::primitives::{BODY_DISPLAY_CAP, TextWindow};
 
 pub(crate) struct BodyText {
     pub(crate) text: String,

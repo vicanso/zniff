@@ -231,65 +231,11 @@ pub(crate) fn bytes_for_copy(body: &[u8], side: Side) -> (String, StatusMsg) {
     }
 }
 
-/// `0001  ` plus `per_row` bytes. A 32-byte row leaves one extra space after
-/// the 16th byte. Copy uses `hex_dump`, which has no row numbers.
-pub(crate) fn hex_display_rows(body: &[u8], per_row: usize) -> String {
-    let per_row = per_row.max(1);
-    let mut out = String::with_capacity(body.len() * 4);
-    for (index, byte) in body.iter().enumerate() {
-        if index % per_row == 0 {
-            if index > 0 {
-                out.push('\n');
-            }
-            let row = index / per_row + 1;
-            out.push_str(&format!("{row:04}  "));
-        } else if per_row > 16 && index % 16 == 0 {
-            out.push(' ');
-        }
-        out.push_str(&format!("{byte:02x} "));
-    }
-    out
-}
-
-/// 12px Menlo and JetBrains Mono are both about 7.2px wide (7.25 leaves slack). A row is `0001  ` plus `xx ` per byte,
-/// and a 32-byte row adds one space between the two halves.
-pub(crate) fn hex_line_width(bytes: usize) -> f32 {
-    const CHAR: f32 = 7.25;
-    let gaps = if bytes > 16 {
-        (bytes / 16 - 1) as f32
-    } else {
-        0.0
-    };
-    (6.0 + 3.0 * bytes as f32 + gaps) * CHAR
-}
-
-/// Use 32 only when that line fits; otherwise stay at 16.
-pub(crate) fn hex_row_bytes(width: f32) -> usize {
-    if width + 0.01 >= hex_line_width(32) {
-        32
-    } else {
-        16
-    }
-}
-
-/// `ready_detail` padding (`pl_3p5` + `pr_5`) and the card border, between the pane and the hex area.
-pub(crate) const HEX_AREA_CHROME: f32 = 14.0 + 20.0 + 2.0;
-/// Horizontal padding of the hex text (`pl_3p5` + `pr_5`).
-pub(crate) const HEX_TEXT_PAD: f32 = 14.0 + 20.0;
-
-/// Width the hex area can use inside a detail pane of `pane` points.
-pub(crate) fn hex_area_width(pane: f32) -> f32 {
-    (pane - HEX_AREA_CHROME).max(0.0)
-}
-
-/// Columns once the pane has been shown. Zero stays at 16.
-pub(crate) fn hex_cols_for_pane(pane: f32) -> usize {
-    if pane <= 0.0 {
-        16
-    } else {
-        hex_row_bytes(hex_area_width(pane) - HEX_TEXT_PAD)
-    }
-}
+#[allow(unused_imports)]
+pub(crate) use zniff_ui::primitives::{
+    HEX_AREA_CHROME, HEX_TEXT_PAD, hex_area_width, hex_cols_for_pane, hex_display_rows,
+    hex_line_width, hex_row_bytes,
+};
 
 /// Keeps raw hex bytes when switching an image response to "Raw" (`pretty == false`),
 /// so the hex view can reflow between 16 and 32 bytes per row based on pane width.

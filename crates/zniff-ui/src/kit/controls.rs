@@ -12,7 +12,7 @@
 //! ```
 
 #[allow(unused_imports)]
-use super::super::*;
+use crate::prelude::*;
 
 use nsh_core::element::IntoProp;
 
@@ -26,7 +26,7 @@ use super::tokens::{
 type EditorChangeCb = Box<dyn Fn(&SharedString)>;
 
 /// Standard single-line styled `nsh_base::Input` (`28px` on `Compact`, `>= 44px` on `Touch`).
-pub(crate) fn ui_text_input(
+pub fn ui_text_input(
     value: impl IntoReactive<String> + 'static,
     a11y_label: impl IntoReactive<SharedString> + 'static,
     placeholder: impl IntoReactive<String> + 'static,
@@ -54,7 +54,7 @@ pub(crate) fn ui_text_input(
 }
 
 /// Height-customizable styled `Input` supporting single-line or multiline modes.
-pub(crate) fn ui_text_input_sized(
+pub fn ui_text_input_sized(
     value: impl IntoReactive<String> + 'static,
     a11y_label: impl IntoReactive<SharedString> + 'static,
     placeholder: impl IntoReactive<String> + 'static,
@@ -76,7 +76,7 @@ pub(crate) fn ui_text_input_sized(
 }
 
 /// Validated `Input` supporting dynamic invalid borders and optional password masking.
-pub(crate) fn ui_validated_input(
+pub fn ui_validated_input(
     value: impl IntoReactive<String> + 'static,
     a11y_label: impl IntoReactive<SharedString> + 'static,
     placeholder: impl IntoReactive<String> + 'static,
@@ -97,13 +97,13 @@ pub(crate) fn ui_validated_input(
 
 /// Layout and behavior options for [`ui_code_editor`] and [`ui_readonly_code_editor`].
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct CodeEditorOpts {
-    pub(crate) read_only: bool,
-    pub(crate) line_numbers: bool,
-    pub(crate) folding: bool,
-    pub(crate) soft_wrap: bool,
-    pub(crate) font_size: f32,
-    pub(crate) line_height: f32,
+pub struct CodeEditorOpts {
+    pub read_only: bool,
+    pub line_numbers: bool,
+    pub folding: bool,
+    pub soft_wrap: bool,
+    pub font_size: f32,
+    pub line_height: f32,
 }
 
 impl Default for CodeEditorOpts {
@@ -121,7 +121,7 @@ impl Default for CodeEditorOpts {
 
 impl CodeEditorOpts {
     /// Compact editor preset suitable for inline key/value blocks (`11px`, no gutter).
-    pub(crate) const fn compact() -> Self {
+    pub const fn compact() -> Self {
         Self {
             read_only: false,
             line_numbers: false,
@@ -133,7 +133,7 @@ impl CodeEditorOpts {
     }
 
     /// Read-only code preview preset (`soft_wrap: true`, no line numbers).
-    pub(crate) const fn readonly_preview() -> Self {
+    pub const fn readonly_preview() -> Self {
         Self {
             read_only: true,
             line_numbers: false,
@@ -176,7 +176,7 @@ where
 }
 
 /// Editable syntax-highlighted `nsh_base::editor()` wrapped in `guard_culled_pointer_events(view())`.
-pub(crate) fn ui_code_editor<V, Mv, L, Ml>(
+pub fn ui_code_editor<V, Mv, L, Ml>(
     value: V,
     language: L,
     opts: CodeEditorOpts,
@@ -190,11 +190,7 @@ where
 }
 
 /// Read-only syntax-highlighted `nsh_base::editor()` wrapped in `guard_culled_pointer_events(view())`.
-pub(crate) fn ui_readonly_code_editor<V, Mv, L, Ml>(
-    value: V,
-    language: L,
-    opts: CodeEditorOpts,
-) -> View
+pub fn ui_readonly_code_editor<V, Mv, L, Ml>(value: V, language: L, opts: CodeEditorOpts) -> View
 where
     V: IntoProp<Option<SharedString>, Mv>,
     L: IntoProp<Option<SharedString>, Ml>,
@@ -203,7 +199,7 @@ where
 }
 
 /// Reactive semantic badge whose background & text colors track `tone()`.
-pub(crate) fn ui_tone_badge(
+pub fn ui_tone_badge(
     label: impl IntoReactive<SharedString>,
     tone: impl Fn() -> BadgeTone + Copy + 'static,
 ) -> View {
@@ -223,7 +219,7 @@ pub(crate) fn ui_tone_badge(
 }
 
 /// Compact muted group heading (`TEXT_XS`, `SEMIBOLD`).
-pub(crate) fn ui_group_label(title: impl IntoReactive<SharedString>) -> Text {
+pub fn ui_group_label(title: impl IntoReactive<SharedString>) -> Text {
     text(title)
         .text_size(move || scaled_px(TEXT_XS))
         .letter_spacing(px(TRACKING_CAPTION))
@@ -232,10 +228,7 @@ pub(crate) fn ui_group_label(title: impl IntoReactive<SharedString>) -> Text {
 }
 
 /// Horizontal key-value row with label and right-aligned value element.
-pub(crate) fn ui_kv_row(
-    label: impl IntoReactive<SharedString>,
-    trailing: impl IntoElement,
-) -> View {
+pub fn ui_kv_row(label: impl IntoReactive<SharedString>, trailing: impl IntoElement) -> View {
     view()
         .w_full()
         .flex_row()
@@ -253,7 +246,7 @@ pub(crate) fn ui_kv_row(
 }
 
 /// Rounded bordered card surface (`bg_card()`, `RADIUS_LG`).
-pub(crate) fn ui_card() -> View {
+pub fn ui_card() -> View {
     view()
         .w_full()
         .p_3()
@@ -277,12 +270,12 @@ fn banner_colors(tone: BadgeTone) -> (AdaptiveColor, AdaptiveColor, AdaptiveColo
 }
 
 /// Inline status banner container styled by static [`BadgeTone`].
-pub(crate) fn ui_banner(tone: BadgeTone, content: impl IntoElement) -> View {
+pub fn ui_banner(tone: BadgeTone, content: impl IntoElement) -> View {
     ui_reactive_banner(move || tone, content)
 }
 
 /// Inline banner container whose colors react to `tone()`.
-pub(crate) fn ui_reactive_banner(
+pub fn ui_reactive_banner(
     tone: impl Fn() -> BadgeTone + Copy + 'static,
     content: impl IntoElement,
 ) -> View {
@@ -300,7 +293,7 @@ pub(crate) fn ui_reactive_banner(
 }
 
 /// Standard 11px body text colored for a [`BadgeTone`] banner.
-pub(crate) fn ui_banner_text(tone: BadgeTone, label: impl IntoReactive<SharedString>) -> Text {
+pub fn ui_banner_text(tone: BadgeTone, label: impl IntoReactive<SharedString>) -> Text {
     text(label)
         .text_size(move || scaled_px(TEXT_XS))
         .line_height(move || scaled_px(16.0))
@@ -308,7 +301,7 @@ pub(crate) fn ui_banner_text(tone: BadgeTone, label: impl IntoReactive<SharedStr
 }
 
 /// Animated `nsh_base::collapsible().reveal(true)` section with rotating chevron header.
-pub(crate) fn ui_collapsible_section(
+pub fn ui_collapsible_section(
     open: impl Fn() -> bool + Copy + 'static,
     on_toggle: impl Fn() + 'static,
     a11y_label: impl Fn() -> Option<SharedString> + Copy + 'static,
@@ -357,7 +350,7 @@ pub(crate) fn ui_collapsible_section(
 }
 
 /// Compact `28x16` toggle switch (`nsh_base::switch()`) sharing track/thumb tokens with [`ui_switch_row`].
-pub(crate) fn ui_compact_switch(
+pub fn ui_compact_switch(
     checked: impl Fn() -> bool + 'static,
     a11y_label: impl Fn() -> Option<SharedString> + Copy + 'static,
     on_toggle: impl Fn(bool) + 'static,
@@ -407,7 +400,7 @@ fn build_checkbox_indicator(
 }
 
 /// Standalone `16x16` checkbox built on `nsh_base::checkbox()` with themed check glyph.
-pub(crate) fn ui_checkbox(
+pub fn ui_checkbox(
     checked: impl Fn() -> bool + Copy + 'static,
     a11y_label: impl Fn() -> Option<SharedString> + Copy + 'static,
     on_toggle: impl Fn(bool) + 'static,

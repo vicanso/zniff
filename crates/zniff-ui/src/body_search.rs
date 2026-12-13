@@ -1,0 +1,200 @@
+use crate::json_tree::{JsonBody, json_tree_search_hits};
+use crate::prelude::*;
+
+#[derive(Clone, Copy)]
+pub struct BodySearchSignals {
+    pub search: Signal<String>,
+    pub body: Signal<String>,
+    pub hex: Signal<Vec<u8>>,
+    pub form: Signal<Vec<HeaderLine>>,
+    pub json: Signal<Option<JsonBody>>,
+    pub tree_flag: Signal<bool>,
+    pub pane_width: Signal<f32>,
+}
+
+pub fn filtered_plain_body(body: &str, hex: &[u8], pane_width: f32, query: &str) -> String {
+    let source = if hex.is_empty() {
+        body.to_string()
+    } else {
+        hex_display_rows(hex, hex_cols_for_pane(pane_width))
+    };
+    if query.trim().is_empty() {
+        source
+    } else {
+        present::filter_body_lines(&source, query).1
+    }
+}
+
+pub fn filtered_form_lines(lines: &[HeaderLine], query: &str) -> Vec<HeaderLine> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return lines.to_vec();
+    }
+    lines
+        .iter()
+        .filter(|l| {
+            l.name.to_ascii_lowercase().contains(&q)
+                || l.value.to_ascii_lowercase().contains(&q)
+                || l.hint
+                    .as_ref()
+                    .is_some_and(|h| h.to_ascii_lowercase().contains(&q))
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn body_search_hit_count(signals: BodySearchSignals, query: &str) -> usize {
+    let q = query.trim();
+    if q.is_empty() {
+        return 0;
+    }
+    if signals.tree_flag.get()
+        && let Some(jb) = signals.json.get()
+    {
+        return json_tree_search_hits(&jb, q);
+    }
+    if !signals.form.with(Vec::is_empty) {
+        return filtered_form_lines(&signals.form.get(), q).len();
+    }
+    let bytes = signals.hex.with(|b| b.clone());
+    let src = if bytes.is_empty() {
+        signals.body.get()
+    } else {
+        hex_display_rows(&bytes, hex_cols_for_pane(signals.pane_width.get()))
+    };
+    present::filter_body_lines(&src, q).0
+}
+
+pub fn next_paged_match_offset(full_text: &str, window: TextWindow, query: &str) -> Option<usize> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() || full_text.is_empty() {
+        return None;
+    }
+    let lower = full_text.to_ascii_lowercase();
+    let end = window.end.min(lower.len());
+    let start = window.offset.min(lower.len());
+    let hit = lower[end..]
+        .find(&q)
+        .map(|rel| end + rel)
+        .or_else(|| lower[..start].find(&q))?;
+    let mut page = (hit / BODY_DISPLAY_CAP) * BODY_DISPLAY_CAP;
+    if page != 0 && !full_text.is_char_boundary(page) {
+        page = full_text.floor_char_boundary(page);
+    }
+    Some(page)
+}
+
+pub fn body_search_width(pane_width: f32) -> f32 {
+    if pane_width > 0.0 && pane_width <= 460.0 {
+        76.0
+    } else if pane_width > 0.0 && pane_width < 520.0 {
+        104.0
+    } else {
+        120.0
+    }
+}
+
+fn body_search_next_page_btn(
+    has_other_page: Memo<bool>,
+    on_jump_next: impl Fn() + 'static,
+) -> impl IntoElement {
+    let langs = ui_langs();
+    let tip = move || -> SharedString {
+        let lang = ui_lang(langs);
+        if has_other_page.get() {
+            t(
+                lang,
+                "仅在当前 256 KB 分页内匹配；点击跳转到其它分页中的命中",
+                "Matches current 256 KB page; click to jump to match in other pages",
+            )
+        } else {
+            t(
+                lang,
+                "仅在当前 256 KB 分页内匹配（其它分页中暂无更多命中）",
+                "Matches current 256 KB page (no matches in other pages)",
+            )
+        }
+        .into()
+    };
+    view()
+        .tooltip(ui_tooltip_box(
+            ui_xs(tip)
+                .text_size(move || scaled_px(TEXT_SM))
+                .text_color(fg_primary()),
+        ))
+        .child(
+            ui_button(ButtonVariant::Outline, ControlSize::Xs)
+                .px_1p5()
+                .bg(status_warn_bg())
+                .hover(|s| {
+                    s.bg(move || {
+                        if has_other_page.get() {
+                            status_warn_bg_hover()
+                        } else {
+                            status_warn_bg()
+                        }
+                    })
+                })
+                .active(|s| s.bg(bg_control_active()))
+                .disabled(move || !has_other_page.get())
+                .border_color(status_warn_fg())
+                .on_press(on_jump_next)
+                .child(
+                    ui_xs(tr("当前页 · 下一处", "Page · Next"))
+                        .number_of_lines(1)
+                        .font_weight(UI_WEIGHT_MEDIUM)
+                        .text_color(status_warn_fg()),
+                ),
+        )
+}
+
+pub fn body_search_view(
+    signals: BodySearchSignals,
+    is_paged: impl Fn() -> bool + Copy + 'static,
+    has_other_page: Memo<bool>,
+    on_jump_next: impl Fn() + Clone + 'static,
+) -> impl IntoElement {
+    let search = signals.search;
+    let pane_width = signals.pane_width;
+    ui_row()
+        .gap_1()
+        .child(
+            detail_search_input(search, tr("搜索正文", "Search body"))
+                .w(move || px(body_search_width(pane_width.get())))
+                .px_1p5(),
+        )
+        .child(when(
+            move || !search.get().trim().is_empty(),
+            move || {
+                let jump_cb = on_jump_next.clone();
+                ui_row()
+                    .gap_1()
+                    .child(when(is_paged, move || {
+                        body_search_next_page_btn(has_other_page, jump_cb.clone())
+                    }))
+                    .child(detail_search_clear_chip(
+                        move || search.set(String::new()),
+                        move || body_search_hit_count(signals, &search.get()),
+                    ))
+            },
+        ))
+}
+
+pub fn body_search_empty_state(search: Signal<String>) -> impl IntoElement {
+    ui_row_between()
+        .px_3p5()
+        .py_3()
+        .bg(bg_code())
+        .border_t_1()
+        .border_t_color(border_subtle())
+        .child(muted_line(tr(
+            "当前正文无匹配内容",
+            "No matching lines in body",
+        )))
+        .child(
+            ui_button(ButtonVariant::Outline, ControlSize::Xs)
+                .accessibility_label(tr_opt("清空搜索", "Clear search"))
+                .on_press(move || search.set(String::new()))
+                .child(control_text(tr("清空搜索", "Clear search")).text_color(fg_secondary())),
+        )
+}

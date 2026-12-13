@@ -6,18 +6,7 @@ use super::*;
 const PRESETS_ZH: &[&str] = &["开始测试", "登录流程", "下单支付", "复现问题"];
 const PRESETS_EN: &[&str] = &["Start test", "Login", "Checkout", "Repro"];
 
-/// Builds a valid whitespace-free `mark:<token>` filter term for a marker label.
-pub(crate) fn marker_filter_token(label: &str) -> String {
-    let trimmed = label.trim();
-    if trimmed.is_empty() {
-        return "mark:".to_string();
-    }
-    let token = trimmed
-        .split_whitespace()
-        .max_by_key(|part| part.chars().count())
-        .unwrap_or(trimmed);
-    format!("mark:{token}")
-}
+pub(crate) use zniff_ui::primitives::marker_filter_token;
 
 fn submit_marker(controls: &Arc<Controls>, open: Signal<bool>, draft: Signal<String>, lang: Lang) {
     if guard_read_only_tab(controls) {

@@ -1,7 +1,8 @@
 //! Styled interactive button primitives built on `nsh_base::button`.
 
 #[allow(unused_imports)]
-use super::super::*;
+use crate::prelude::*;
+use crate::primitives::compact_control_text;
 
 use super::tokens::{
     ButtonVariant, ControlSize, MOTION_INSTANT_MS, MOTION_PRESS_MS, PRESS_SCALE, PRESS_SCALE_ICON,
@@ -77,13 +78,13 @@ fn style_variant_button(
 }
 
 /// Wraps a title-bar interactive control so presses do not trigger window dragging.
-pub(crate) fn no_drag(child: impl IntoElement) -> View {
+pub fn no_drag(child: impl IntoElement) -> View {
     view().window_drag(false).flex_shrink_0().child(child)
 }
 
 /// Standard semantic button styled strictly from theme tokens and `ControlSize`.
 /// Uses the desktop default arrow cursor (non-link actions never set `Cursor::Pointer`).
-pub(crate) fn ui_button(variant: ButtonVariant, size: ControlSize) -> nsh_base::ButtonElement {
+pub fn ui_button(variant: ButtonVariant, size: ControlSize) -> nsh_base::ButtonElement {
     let base = nsh_base::button()
         .h(move || control_height_px(size))
         .px(px(size.padding_x()))
@@ -104,7 +105,7 @@ pub(crate) fn ui_button(variant: ButtonVariant, size: ControlSize) -> nsh_base::
 }
 
 /// Square icon-only button whose dimensions lock to `size.height()` (and `>= 44pt` on touch).
-pub(crate) fn ui_icon_button(variant: ButtonVariant, size: ControlSize) -> nsh_base::ButtonElement {
+pub fn ui_icon_button(variant: ButtonVariant, size: ControlSize) -> nsh_base::ButtonElement {
     let base = nsh_base::button()
         .w(move || control_height_px(size))
         .h(move || control_height_px(size))
@@ -124,7 +125,7 @@ pub(crate) fn ui_icon_button(variant: ButtonVariant, size: ControlSize) -> nsh_b
 }
 
 /// Ghost button at rest that switches to accent tint when active or owning an open popup.
-pub(crate) fn ui_toggle_button(
+pub fn ui_toggle_button(
     size: ControlSize,
     active: impl Fn() -> bool + Copy + 'static,
 ) -> nsh_base::ButtonElement {
@@ -176,7 +177,7 @@ pub(crate) fn ui_toggle_button(
 }
 
 /// Compact pill-shaped `nsh_base::radio()` option for exclusive single-choice `radio_group()` rows.
-pub(crate) fn ui_radio_pill(
+pub fn ui_radio_pill(
     label: impl IntoReactive<SharedString>,
     checked: impl Fn() -> bool + 'static + Copy,
     on_select: impl Fn() + 'static,
@@ -272,7 +273,7 @@ fn danger_palette(armed: bool) -> (AdaptiveColor, AdaptiveColor, AdaptiveColor) 
 }
 
 /// Compact `ControlSize::Xs` pill button with active accent tint and keyboard focus ring.
-pub(crate) fn ui_pill_button(
+pub fn ui_pill_button(
     label: impl IntoReactive<SharedString>,
     active: impl Fn() -> bool + 'static + Copy,
     on_press: impl Fn() + 'static,
@@ -281,7 +282,7 @@ pub(crate) fn ui_pill_button(
 }
 
 /// Toggleable chip/pill button parameterized by [`ControlSize`].
-pub(crate) fn ui_chip_button(
+pub fn ui_chip_button(
     size: ControlSize,
     active: impl Fn() -> bool + 'static + Copy,
     label: impl IntoReactive<SharedString>,
@@ -320,7 +321,7 @@ pub(crate) fn ui_chip_button(
 }
 
 /// Full-width selectable row button for lists, settings navigation, and popovers.
-pub(crate) fn ui_row_button(
+pub fn ui_row_button(
     selected: impl Fn() -> bool + 'static + Copy,
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
@@ -354,7 +355,7 @@ pub(crate) fn ui_row_button(
 }
 
 /// Copy action button bound to an external `done` signal (`✓ 已复制` / `✓ Copied`).
-pub(crate) fn ui_copy_button(
+pub fn ui_copy_button(
     size: ControlSize,
     variant: ButtonVariant,
     done: Signal<bool>,
@@ -390,7 +391,7 @@ pub(crate) fn ui_copy_button(
 }
 
 /// Self-managed copy button calling `set_clipboard(get_text())` with 1.8s `✓` feedback.
-pub(crate) fn ui_timed_copy_button(
+pub fn ui_timed_copy_button(
     size: ControlSize,
     variant: ButtonVariant,
     label_zh: &'static str,
@@ -410,7 +411,7 @@ pub(crate) fn ui_timed_copy_button(
 }
 
 /// Destructive 2-step confirmation button driven by an external `armed` predicate.
-pub(crate) fn ui_confirm_danger_button(
+pub fn ui_confirm_danger_button(
     size: ControlSize,
     armed: impl Fn() -> bool + Copy + 'static,
     idle_label: impl IntoReactive<SharedString>,
@@ -440,7 +441,7 @@ pub(crate) fn ui_confirm_danger_button(
 }
 
 /// Self-managed 2-step timed destructive button (3.5s confirmation window, `wasm32`-safe).
-pub(crate) fn ui_timed_confirm_danger_button(
+pub fn ui_timed_confirm_danger_button(
     size: ControlSize,
     idle_label: impl IntoReactive<SharedString>,
     confirm_label: impl IntoReactive<SharedString>,

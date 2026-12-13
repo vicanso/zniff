@@ -1,20 +1,7 @@
 #[allow(unused_imports)]
 use super::*;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Phase {
-    Empty,
-    Gone,
-    Ready,
-}
-
-#[derive(Clone, PartialEq)]
-pub(crate) struct HeaderLine {
-    pub(crate) key: u32,
-    pub(crate) name: String,
-    pub(crate) value: String,
-    pub(crate) hint: Option<String>,
-}
+pub(crate) use zniff_ui::primitives::{HeaderLine, Phase};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Shown {

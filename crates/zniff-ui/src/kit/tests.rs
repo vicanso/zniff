@@ -2,14 +2,14 @@ use nsh_base::button;
 use nsh_core::NodeId;
 use nsh_core::prelude::*;
 
-use super::*;
-use crate::i18n::Lang;
-use crate::ui::scaled_px;
-use crate::ui::tests_v05::{HeadlessTree, desktop_env, mount_env, provide_base_contexts};
-use crate::ui::theme::{
+use crate::appearance::scaled_px;
+use crate::prelude::*;
+use crate::test_harness::{HeadlessTree, desktop_env, mount_env, provide_base_contexts};
+use crate::theme::{
     accent_blue, bg_canvas, bg_card, build_nsh_theme, build_nsh_theme_with_fonts, danger_button_bg,
     fg_on_accent, fg_primary, focus_ring,
 };
+use zniff_core::i18n::Lang;
 
 fn node_id_by_label(tree: &HeadlessTree, label: &str) -> NodeId {
     tree.live_node_ids()

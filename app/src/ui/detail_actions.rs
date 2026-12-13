@@ -591,32 +591,6 @@ pub(crate) fn marked_action_inner_opts(
         )
 }
 
-pub(crate) fn detail_button(
-    label: impl IntoReactive<SharedString>,
-    on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    ui_button(ButtonVariant::Outline, ControlSize::Sm)
-        .h(move || scaled_px(CONTROL_H))
-        .px_2()
-        .bg(bg_control())
-        .on_press(move |_: &()| on_press())
-        .child(control_text(label).text_color(fg_secondary()))
-}
-
-pub(crate) fn section_title(label: impl IntoReactive<SharedString>) -> Text {
-    text(label)
-        .text_size(px(TEXT_SM))
-        .letter_spacing(px(TRACKING_HEADING))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(fg_secondary())
-}
-
-pub(crate) fn muted_line(label: impl IntoReactive<SharedString>) -> Text {
-    text(label).text_size(px(TEXT_SM)).text_color(fg_muted())
-}
-
-pub(crate) fn cert_display_name(path: &str) -> &str {
-    path.rsplit(['/', '\\'])
-        .find(|seg| !seg.is_empty())
-        .unwrap_or(path)
-}
+pub(crate) use zniff_ui::primitives::{
+    cert_display_name, detail_button, muted_line, section_title,
+};

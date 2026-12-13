@@ -616,45 +616,11 @@ pub(crate) fn reset_body_offsets(shown: Shown) {
     }
 }
 
-pub(crate) const BODY_LINE_H: f32 = 18.0;
-pub(crate) const BODY_LINES: usize = 15;
-pub(crate) const BODY_CHROME: f32 = 16.0;
-
-pub(crate) fn body_line_count(text: &str) -> usize {
-    text.lines().count().max(1)
-}
-
-pub(crate) fn body_box_height(lines: usize) -> f32 {
-    (lines.clamp(1, BODY_LINES) as f32) * BODY_LINE_H + BODY_CHROME
-}
-
-const EDITOR_CHAR_W: f32 = 7.2;
-const EDITOR_GUTTER_W: f32 = 84.0;
-const EDITOR_FALLBACK_COLS: usize = 80;
-
-pub(crate) fn editor_wrap_cols(width: f32) -> usize {
-    if width <= EDITOR_GUTTER_W {
-        EDITOR_FALLBACK_COLS
-    } else {
-        (((width - EDITOR_GUTTER_W) / EDITOR_CHAR_W).floor() as usize).max(20)
-    }
-}
-
-pub(crate) fn wrapped_line_count(text: &str, cols: usize) -> usize {
-    let cols = cols.max(1);
-    let mut rows = 0usize;
-    for line in text.lines() {
-        rows += line.chars().count().div_ceil(cols).max(1);
-        if rows > BODY_LINES {
-            break;
-        }
-    }
-    rows.max(1)
-}
-
-pub(crate) fn editor_box_height(text: &str, width: f32) -> f32 {
-    body_box_height(wrapped_line_count(text, editor_wrap_cols(width)))
-}
+#[allow(unused_imports)]
+pub(crate) use zniff_ui::primitives::{
+    BODY_CHROME, BODY_LINE_H, BODY_LINES, body_box_height, body_line_count, editor_box_height,
+    editor_wrap_cols, wrapped_line_count,
+};
 
 pub(crate) fn code_body(
     body: Signal<String>,

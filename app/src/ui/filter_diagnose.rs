@@ -2,7 +2,7 @@
 //! all flows in the current session so the empty state can guide the user.
 
 use crate::i18n::Lang;
-use crate::session::{self, FilterPlan, Session};
+use crate::session::{FilterPlan, Session};
 
 const MAX_DIAGNOSED_TOKENS: usize = 16;
 const MAX_DISPLAY_TOKENS: usize = 3;
@@ -61,60 +61,7 @@ impl FilterDiagnosisPlan {
     }
 }
 
-/// Splits a filter expression into atomic AND tokens using the same pipe/comma OR
-/// joining rules as `session::FlowStage::parse`.
-pub(crate) fn split_filter_tokens(filter: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in filter
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
-        let normalized = session::normalize_filter_pipes(line);
-        for token in join_comma_or_tokens(&normalized) {
-            if !token.is_empty() {
-                out.push(token);
-            }
-        }
-    }
-    out
-}
-
-fn join_comma_or_tokens(normalized: &str) -> Vec<String> {
-    let mut tokens: Vec<String> = Vec::new();
-    let mut join_next = false;
-    for raw in session::split_filter_words(normalized) {
-        if raw == "," {
-            join_next = true;
-            continue;
-        }
-        if let Some(rest) = raw.strip_prefix(',') {
-            if let Some(last) = tokens.last_mut() {
-                last.push(',');
-                last.push_str(rest);
-            } else if !rest.is_empty() {
-                tokens.push(rest.to_string());
-            }
-            join_next = raw.ends_with(',');
-            continue;
-        }
-        if join_next {
-            if let Some(last) = tokens.last_mut() {
-                if !last.ends_with(',') {
-                    last.push(',');
-                }
-                last.push_str(&raw);
-            } else {
-                tokens.push(raw);
-            }
-            join_next = tokens.last().is_some_and(|t| t.ends_with(','));
-            continue;
-        }
-        join_next = raw.ends_with(',');
-        tokens.push(raw);
-    }
-    tokens
-}
+pub(crate) use zniff_ui::primitives::split_filter_tokens;
 
 /// Builds a [`FilterDiagnosisPlan`] under the session lock.
 pub(crate) fn plan_empty_filter_diagnosis(

@@ -2,7 +2,7 @@
 //! built on `nsh_base::{tabs, radio_group}` and `ElementRef::follow`.
 
 #[allow(unused_imports)]
-use super::super::*;
+use crate::prelude::*;
 
 use nsh_core::LayoutTransition;
 use nsh_core::element::IntoProp;
@@ -14,7 +14,7 @@ use super::tokens::{
 
 /// Visual tone for a [`ui_sliding_indicator`] selection highlight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SegmentedTone {
+pub enum SegmentedTone {
     /// Elevated card surface (`bg_card()` + hairline border + subtle shadow) for neutral segmented bars.
     Card,
     /// Soft accent tint (`accent_blue_soft()` + accent border) for filter/mode segmented tracks.
@@ -31,7 +31,7 @@ pub(crate) enum SegmentedTone {
 /// `View::follow` only spans the parent's main axis.
 ///
 /// Must be mounted as the **first** child of the enclosing track container so interactive items paint above it.
-pub(crate) fn ui_sliding_indicator(
+pub fn ui_sliding_indicator(
     target: impl Fn() -> Option<ElementRef> + 'static,
     tone: SegmentedTone,
 ) -> View {
@@ -70,7 +70,7 @@ pub(crate) fn ui_sliding_indicator(
 }
 
 /// Recessed segmented horizontal container built on `nsh_base::tabs()`.
-pub(crate) fn ui_segmented_tabs_track<A, Ma>(a11y_label: A) -> nsh_base::TabsElement
+pub fn ui_segmented_tabs_track<A, Ma>(a11y_label: A) -> nsh_base::TabsElement
 where
     A: IntoProp<Option<SharedString>, Ma>,
 {
@@ -91,7 +91,7 @@ where
 }
 
 /// Recessed segmented horizontal container built on `nsh_base::radio_group()`.
-pub(crate) fn ui_segmented_radio_track<A, Ma>(a11y_label: A) -> nsh_base::RadioGroupElement
+pub fn ui_segmented_radio_track<A, Ma>(a11y_label: A) -> nsh_base::RadioGroupElement
 where
     A: IntoProp<Option<SharedString>, Ma>,
 {
@@ -112,7 +112,7 @@ where
 }
 
 /// Transparent foreground tab styled to float cleanly over [`ui_sliding_indicator`].
-pub(crate) fn ui_tracked_tab(
+pub fn ui_tracked_tab(
     item_ref: ElementRef,
     selected: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
@@ -165,7 +165,7 @@ pub(crate) fn ui_tracked_tab(
 }
 
 /// Transparent foreground radio option styled to float cleanly over [`ui_sliding_indicator`].
-pub(crate) fn ui_tracked_radio<A, Ma>(
+pub fn ui_tracked_radio<A, Ma>(
     item_ref: ElementRef,
     checked: impl Fn() -> bool + Copy + 'static,
     a11y_label: A,

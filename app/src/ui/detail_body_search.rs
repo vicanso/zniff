@@ -1,89 +1,11 @@
 #[allow(unused_imports)]
 use super::*;
 
-pub(crate) fn filtered_plain_body(body: &str, hex: &[u8], pane_width: f32, query: &str) -> String {
-    let source = if hex.is_empty() {
-        body.to_string()
-    } else {
-        hex_display_rows(hex, hex_cols_for_pane(pane_width))
-    };
-    if query.trim().is_empty() {
-        source
-    } else {
-        present::filter_body_lines(&source, query).1
-    }
-}
-
-pub(crate) fn filtered_form_lines(lines: &[HeaderLine], query: &str) -> Vec<HeaderLine> {
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() {
-        return lines.to_vec();
-    }
-    lines
-        .iter()
-        .filter(|l| {
-            l.name.to_ascii_lowercase().contains(&q)
-                || l.value.to_ascii_lowercase().contains(&q)
-                || l.hint
-                    .as_ref()
-                    .is_some_and(|h| h.to_ascii_lowercase().contains(&q))
-        })
-        .cloned()
-        .collect()
-}
-
-pub(crate) fn body_search_hit_count(
-    body: Signal<String>,
-    hex: Signal<Vec<u8>>,
-    form: Signal<Vec<HeaderLine>>,
-    json: Signal<Option<JsonBody>>,
-    tree_flag: Signal<bool>,
-    pane_width: Signal<f32>,
-    query: &str,
-) -> usize {
-    let q = query.trim();
-    if q.is_empty() {
-        return 0;
-    }
-    if tree_flag.get()
-        && let Some(jb) = json.get()
-    {
-        return json_tree_search_hits(&jb, q);
-    }
-    if !form.with(Vec::is_empty) {
-        return filtered_form_lines(&form.get(), q).len();
-    }
-    let bytes = hex.with(|b| b.clone());
-    let src = if bytes.is_empty() {
-        body.get()
-    } else {
-        hex_display_rows(&bytes, hex_cols_for_pane(pane_width.get()))
-    };
-    present::filter_body_lines(&src, q).0
-}
-
-pub(crate) fn next_paged_match_offset(
-    full_text: &str,
-    window: TextWindow,
-    query: &str,
-) -> Option<usize> {
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() || full_text.is_empty() {
-        return None;
-    }
-    let lower = full_text.to_ascii_lowercase();
-    let end = window.end.min(lower.len());
-    let start = window.offset.min(lower.len());
-    let hit = lower[end..]
-        .find(&q)
-        .map(|rel| end + rel)
-        .or_else(|| lower[..start].find(&q))?;
-    let mut page = (hit / BODY_DISPLAY_CAP) * BODY_DISPLAY_CAP;
-    if page != 0 && !full_text.is_char_boundary(page) {
-        page = full_text.floor_char_boundary(page);
-    }
-    Some(page)
-}
+#[allow(unused_imports)]
+pub(crate) use zniff_ui::body_search::{
+    BodySearchSignals, body_search_empty_state, body_search_hit_count, body_search_width,
+    filtered_form_lines, filtered_plain_body, next_paged_match_offset,
+};
 
 fn find_next_body_match_page(
     shown: Shown,
@@ -147,84 +69,6 @@ fn jump_next_body_match(
     }
 }
 
-pub(crate) fn body_search_width(pane_width: f32) -> f32 {
-    if pane_width > 0.0 && pane_width <= 460.0 {
-        76.0
-    } else if pane_width > 0.0 && pane_width < 520.0 {
-        104.0
-    } else {
-        120.0
-    }
-}
-
-fn body_search_next_page_btn(
-    shown: Shown,
-    controls: Arc<Controls>,
-    selected: Signal<Option<u64>>,
-    baseline: Signal<Option<u64>>,
-    search: Signal<String>,
-    response: bool,
-    has_other_page: Memo<bool>,
-) -> impl IntoElement {
-    let langs = ui_langs();
-    let tip = move || -> SharedString {
-        let lang = ui_lang(langs);
-        if has_other_page.get() {
-            t(
-                lang,
-                "仅在当前 256 KB 分页内匹配；点击跳转到其它分页中的命中",
-                "Matches current 256 KB page; click to jump to match in other pages",
-            )
-        } else {
-            t(
-                lang,
-                "仅在当前 256 KB 分页内匹配（其它分页中暂无更多命中）",
-                "Matches current 256 KB page (no matches in other pages)",
-            )
-        }
-        .into()
-    };
-    view()
-        .tooltip(ui_tooltip_box(
-            ui_xs(tip)
-                .text_size(move || scaled_px(TEXT_SM))
-                .text_color(fg_primary()),
-        ))
-        .child(
-            ui_button(ButtonVariant::Outline, ControlSize::Xs)
-                .px_1p5()
-                .bg(status_warn_bg())
-                .hover(|s| {
-                    s.bg(move || {
-                        if has_other_page.get() {
-                            status_warn_bg_hover()
-                        } else {
-                            status_warn_bg()
-                        }
-                    })
-                })
-                .active(|s| s.bg(bg_control_active()))
-                .disabled(move || !has_other_page.get())
-                .border_color(status_warn_fg())
-                .on_press(move || {
-                    jump_next_body_match(
-                        shown,
-                        &controls,
-                        selected,
-                        baseline,
-                        response,
-                        &search.get(),
-                    );
-                })
-                .child(
-                    ui_xs(tr("当前页 · 下一处", "Page · Next"))
-                        .number_of_lines(1)
-                        .font_weight(UI_WEIGHT_MEDIUM)
-                        .text_color(status_warn_fg()),
-                ),
-        )
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn body_search_box(
     search: Signal<String>,
@@ -240,70 +84,33 @@ pub(crate) fn body_search_box(
     baseline: Signal<Option<u64>>,
     is_paged: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
-    let pane_width = shown.pane_width;
     let check_controls = controls.clone();
     let has_other_page = computed(move || {
         is_paged()
             && find_next_body_match_page(shown, &check_controls, selected, response, &search.get())
                 .is_some()
     });
-    ui_row()
-        .gap_1()
-        .child(
-            detail_search_input(search, tr("搜索正文", "Search body"))
-                .w(move || px(body_search_width(pane_width.get())))
-                .px_1p5(),
-        )
-        .child(when(
-            move || !search.get().trim().is_empty(),
-            move || {
-                let c = controls.clone();
-                ui_row()
-                    .gap_1()
-                    .child(when(is_paged, move || {
-                        body_search_next_page_btn(
-                            shown,
-                            c.clone(),
-                            selected,
-                            baseline,
-                            search,
-                            response,
-                            has_other_page,
-                        )
-                    }))
-                    .child(detail_search_clear_chip(
-                        move || search.set(String::new()),
-                        move || {
-                            body_search_hit_count(
-                                body,
-                                hex,
-                                form,
-                                json,
-                                tree_flag,
-                                pane_width,
-                                &search.get(),
-                            )
-                        },
-                    ))
-            },
-        ))
-}
-
-pub(crate) fn body_search_empty_state(search: Signal<String>) -> impl IntoElement {
-    ui_row_between()
-        .px_3p5()
-        .py_3()
-        .bg(bg_code())
-        .border_t_1()
-        .border_t_color(border_subtle())
-        .child(muted_line(tr(
-            "当前正文无匹配内容",
-            "No matching lines in body",
-        )))
-        .child(
-            ui_button(ButtonVariant::Outline, ControlSize::Xs)
-                .accessibility_label(tr_opt("清空搜索", "Clear search"))
-                .on_press(move || search.set(String::new()))
-                .child(control_text(tr("清空搜索", "Clear search")).text_color(fg_secondary())),
-        )
+    zniff_ui::body_search::body_search_view(
+        BodySearchSignals {
+            search,
+            body,
+            hex,
+            form,
+            json,
+            tree_flag,
+            pane_width: shown.pane_width,
+        },
+        is_paged,
+        has_other_page,
+        move || {
+            jump_next_body_match(
+                shown,
+                &controls,
+                selected,
+                baseline,
+                response,
+                &search.get(),
+            );
+        },
+    )
 }

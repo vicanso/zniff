@@ -9,6 +9,7 @@ publish = false
 [features]
 default = ["desktop"]
 desktop = [
+    "dep:zniff-ui",
     "dep:nsh-core",
     "dep:nsh-base",
     "dep:qrcode",
@@ -32,12 +33,14 @@ anyhow = "1.0.105"
 
 # WebAssembly builds always include the shared UI runtime and editor.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+zniff-ui = { path = "../crates/zniff-ui" }
 nsh-core = "0.9.0"
 nsh-base = { version = "0.9.0", default-features = false, features = ["editor"] }
 qrcode = { version = "0.15.0", default-features = false }
 
 # The browser build is the same view. It does not link the proxy, TLS, or CA stack.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+zniff-ui = { path = "../crates/zniff-ui", optional = true }
 rquickjs = { package = "quickjs-jit", version = "=0.14.2", default-features = false, features = ["std"] }
 arc-swap = "1.9.5"
 nsh-core = { version = "0.9.0", optional = true }

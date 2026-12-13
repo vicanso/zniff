@@ -1,10 +1,6 @@
 #[allow(unused_imports)]
 use super::*;
 
-pub(crate) fn mono(content: impl IntoReactive<SharedString>) -> Text {
-    text(content).font_family(move || theme().font_mono.clone().unwrap_or_else(|| "Menlo".into()))
-}
-
 pub(crate) fn list_status(status: Option<u16>, failed: bool) -> String {
     match status {
         Some(code) => code.to_string(),
