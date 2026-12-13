@@ -224,20 +224,26 @@ async fn memory_pressure_degrades_new_flows_while_protecting_existing_streams() 
         assert_eq!(&first[..n], b"HOLD_BEFORE");
         let _ = hold_rx.await;
         sock.write_all(b"HOLD_AFTER_SURVIVED").await.unwrap();
+        sock.shutdown().await.unwrap();
     });
 
     // Post-pressure TLS flow must bypass MITM (origin receives raw 0x16 ClientHello).
+    let hello = build_sni_client_hello("pressure.vicanso.dev");
+    let expected_hello_len = hello.len();
     let tls_passthrough_origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let passthrough_port = tls_passthrough_origin.local_addr().unwrap().port();
     tokio::spawn(async move {
         let (mut sock, _) = tls_passthrough_origin.accept().await.unwrap();
-        let mut head = [0u8; 64];
-        let n = sock.read(&mut head).await.unwrap();
+        let mut head = vec![0u8; expected_hello_len];
+        sock.read_exact(&mut head).await.unwrap();
         assert!(
-            n > 0 && head[0] == 0x16,
+            head[0] == 0x16,
             "expected raw ClientHello on pressure passthrough"
         );
         sock.write_all(b"PRESSURE_PASSTHROUGH_OK").await.unwrap();
+        sock.shutdown().await.unwrap();
+        let mut drain = [0u8; 16];
+        let _ = tokio::time::timeout(Duration::from_millis(200), sock.read(&mut drain)).await;
     });
 
     let ring_dir = dir.join("ring");
@@ -278,7 +284,6 @@ async fn memory_pressure_degrades_new_flows_while_protecting_existing_streams() 
     let p_ip = client2
         .dns_query_a(&engine, "pressure.vicanso.dev", dns_dst)
         .await;
-    let hello = build_sni_client_hello("pressure.vicanso.dev");
     let reply = client2
         .tcp_exchange(&engine, SocketAddr::new(IpAddr::V4(p_ip), 443), &hello)
         .await;

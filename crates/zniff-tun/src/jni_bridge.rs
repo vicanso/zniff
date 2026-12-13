@@ -183,9 +183,9 @@ mod android_exports {
         packet: JByteArray<'caller>,
     ) {
         env.with_env(|env| -> jni::errors::Result<()> {
-            let len = env.get_array_length(&packet)? as usize;
+            let len = packet.len(env)?;
             let mut raw = vec![0i8; len];
-            env.get_byte_array_region(&packet, 0, &mut raw)?;
+            packet.get_region(env, 0, &mut raw)?;
             // SAFETY: Reinterpreting &[i8] to &[u8] of identical size and alignment.
             let bytes = unsafe { std::slice::from_raw_parts(raw.as_ptr().cast::<u8>(), len) };
             to_jni_err(JniHandleRegistry::global().push_packet(handle, bytes))
