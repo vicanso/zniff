@@ -11,6 +11,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+#[path = "ca_mobile.rs"]
+mod ca_mobile;
+#[allow(unused_imports)]
+pub use ca_mobile::*;
+
 pub use crate::external_ca::ExternalCaSummary;
 use anyhow::{Context, Result};
 use rcgen::{
@@ -70,6 +75,50 @@ pub struct Ca {
 }
 
 static DATA_DIR_OVERRIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
+#[cfg(not(test))]
+static MOBILE_DATA_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+#[cfg(test)]
+thread_local! {
+    static TEST_MOBILE_DATA_DIR: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlatformKind {
+    Macos,
+    Windows,
+    Ios,
+    Android,
+    Linux,
+}
+
+#[allow(dead_code)]
+pub(crate) const fn current_platform_kind() -> PlatformKind {
+    #[cfg(target_os = "macos")]
+    {
+        PlatformKind::Macos
+    }
+    #[cfg(target_os = "windows")]
+    {
+        PlatformKind::Windows
+    }
+    #[cfg(target_os = "ios")]
+    {
+        PlatformKind::Ios
+    }
+    #[cfg(target_os = "android")]
+    {
+        PlatformKind::Android
+    }
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    ))]
+    {
+        PlatformKind::Linux
+    }
+}
 
 /// Overrides [`data_dir`] for the current process (used by `--data-dir`).
 pub fn set_data_dir_override(dir: impl Into<PathBuf>) {
@@ -81,8 +130,59 @@ pub fn set_data_dir_override(dir: impl Into<PathBuf>) {
     }
 }
 
+fn set_mobile_data_dir_inner(path: PathBuf) {
+    if path.as_os_str().is_empty() {
+        return;
+    }
+    #[cfg(not(test))]
+    {
+        *MOBILE_DATA_DIR
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = Some(path);
+    }
+    #[cfg(test)]
+    {
+        TEST_MOBILE_DATA_DIR.with(|slot| {
+            *slot.borrow_mut() = Some(path);
+        });
+    }
+}
+
+fn get_mobile_data_dir() -> Option<PathBuf> {
+    #[cfg(not(test))]
+    {
+        MOBILE_DATA_DIR
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+    }
+    #[cfg(test)]
+    {
+        TEST_MOBILE_DATA_DIR.with(|slot| slot.borrow().clone())
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn clear_mobile_data_dir_for_test() {
+    TEST_MOBILE_DATA_DIR.with(|slot| {
+        *slot.borrow_mut() = None;
+    });
+}
+
+#[cfg(test)]
 fn resolve_custom_data_dir(override_dir: Option<&Path>, env_dir: Option<&str>) -> Option<PathBuf> {
+    resolve_data_dir_with(override_dir, None, env_dir)
+}
+
+fn resolve_data_dir_with(
+    override_dir: Option<&Path>,
+    mobile_dir: Option<&Path>,
+    env_dir: Option<&str>,
+) -> Option<PathBuf> {
     if let Some(dir) = override_dir.filter(|p| !p.as_os_str().is_empty()) {
+        return Some(dir.to_path_buf());
+    }
+    if let Some(dir) = mobile_dir.filter(|p| !p.as_os_str().is_empty()) {
         return Some(dir.to_path_buf());
     }
     let trimmed = env_dir?.trim();
@@ -93,26 +193,59 @@ fn resolve_custom_data_dir(override_dir: Option<&Path>, env_dir: Option<&str>) -
     }
 }
 
+pub(crate) fn default_platform_data_dir_for(
+    kind: PlatformKind,
+    home: Option<&str>,
+    xdg_data_home: Option<&str>,
+    appdata: Option<&str>,
+) -> PathBuf {
+    match kind {
+        PlatformKind::Macos | PlatformKind::Ios => {
+            let base = home.filter(|s| !s.is_empty()).unwrap_or(".");
+            PathBuf::from(base).join("Library/Application Support/zniff")
+        }
+        PlatformKind::Windows => {
+            let base = appdata.filter(|s| !s.is_empty()).unwrap_or(".");
+            PathBuf::from(base).join("zniff")
+        }
+        PlatformKind::Android => {
+            let base = home.filter(|s| !s.trim().is_empty()).unwrap_or(".");
+            PathBuf::from(base).join("zniff")
+        }
+        PlatformKind::Linux => {
+            if let Some(xdg) = xdg_data_home.filter(|s| !s.is_empty()) {
+                return PathBuf::from(xdg).join("zniff");
+            }
+            let base = home.filter(|s| !s.is_empty()).unwrap_or(".");
+            PathBuf::from(base).join(".local/share/zniff")
+        }
+    }
+}
+
 fn default_platform_data_dir() -> PathBuf {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-        PathBuf::from(home).join("Library/Application Support/zniff")
+        let home = std::env::var("HOME").ok();
+        default_platform_data_dir_for(current_platform_kind(), home.as_deref(), None, None)
     }
     #[cfg(target_os = "windows")]
     {
-        let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
-        PathBuf::from(base).join("zniff")
+        let appdata = std::env::var("APPDATA").ok();
+        default_platform_data_dir_for(PlatformKind::Windows, None, None, appdata.as_deref())
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(target_os = "android")]
     {
-        if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
-            && !xdg.is_empty()
-        {
-            return PathBuf::from(xdg).join("zniff");
-        }
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-        PathBuf::from(home).join(".local/share/zniff")
+        let home = std::env::var("HOME").ok();
+        default_platform_data_dir_for(PlatformKind::Android, home.as_deref(), None, None)
+    }
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    ))]
+    {
+        let xdg = std::env::var("XDG_DATA_HOME").ok();
+        let home = std::env::var("HOME").ok();
+        default_platform_data_dir_for(PlatformKind::Linux, home.as_deref(), xdg.as_deref(), None)
     }
 }
 
@@ -136,9 +269,14 @@ pub fn data_dir() -> PathBuf {
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .clone();
+    let mobile_dir = get_mobile_data_dir();
     let env_dir = std::env::var("ZNIFF_DATA_DIR").ok();
-    resolve_custom_data_dir(override_dir.as_deref(), env_dir.as_deref())
-        .unwrap_or_else(default_data_dir)
+    resolve_data_dir_with(
+        override_dir.as_deref(),
+        mobile_dir.as_deref(),
+        env_dir.as_deref(),
+    )
+    .unwrap_or_else(default_data_dir)
 }
 
 pub struct ClientIdentity {
@@ -149,12 +287,24 @@ pub struct ClientIdentity {
 }
 
 impl Ca {
+    /// Injects the mobile sandbox data directory (iOS App Group or Android `filesDir`).
+    #[allow(dead_code)]
+    pub fn set_mobile_data_dir(dir: impl Into<PathBuf>) {
+        set_mobile_data_dir_inner(dir.into());
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
     pub fn open_default() -> Result<Self> {
         Self::open(&data_dir())
+    }
+
+    /// Opens or initializes a CA inside an explicit directory (e.g. mobile sandbox path).
+    #[allow(dead_code)]
+    pub fn open_in_dir(dir: impl AsRef<Path>) -> Result<Self> {
+        Self::open(dir.as_ref())
     }
 
     pub fn open(dir: &Path) -> Result<Self> {
@@ -296,7 +446,20 @@ impl Ca {
         hashes
     }
 
-    #[cfg(test)]
+    pub(crate) fn from_pem_pair(dir: PathBuf, cert_pem: String, key_pem: String) -> Result<Self> {
+        Self::from_pem(dir, cert_pem, key_pem)
+    }
+
+    pub(crate) fn export_materials(&self) -> (String, CertificateDer<'static>, Vec<u8>) {
+        let active = self.active.read().unwrap_or_else(|err| err.into_inner());
+        (
+            active.ca_name.clone(),
+            active.ca_der.clone(),
+            active.issuer.key().serialize_der(),
+        )
+    }
+
+    #[allow(dead_code)]
     pub fn cert_der(&self) -> CertificateDer<'static> {
         self.active
             .read()
@@ -670,7 +833,14 @@ fn format_ca_common_name(host: Option<&str>) -> String {
     format!("{CA_NAME} ({short})")
 }
 
+pub(crate) fn should_probe_hostname(kind: PlatformKind) -> bool {
+    !matches!(kind, PlatformKind::Ios | PlatformKind::Android)
+}
+
 fn detect_short_hostname() -> Option<String> {
+    if !should_probe_hostname(current_platform_kind()) {
+        return None;
+    }
     #[cfg(target_os = "linux")]
     if let Ok(name) = fs::read_to_string("/proc/sys/kernel/hostname") {
         let trimmed = name.trim();
@@ -685,7 +855,7 @@ fn detect_short_hostname() -> Option<String> {
             return Some(trimmed.to_string());
         }
     }
-    #[cfg(unix)]
+    #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
     if let Ok(output) = std::process::Command::new("hostname").arg("-s").output()
         && output.status.success()
     {
@@ -694,10 +864,17 @@ fn detect_short_hostname() -> Option<String> {
             return Some(name);
         }
     }
-    std::env::var("HOSTNAME")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        std::env::var("HOSTNAME")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        None
+    }
 }
 
 pub(crate) fn read_der_tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
@@ -945,6 +1122,38 @@ fn write_secret(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test)),
+    allow(dead_code)
+)]
+pub(crate) fn mobile_install_guidance(kind: PlatformKind) -> Option<&'static str> {
+    match kind {
+        PlatformKind::Ios => Some(
+            "iOS 沙箱不允许应用直接写入系统根证书存储；请通过本地 .mobileconfig 描述文件安装 zniff CA，并在「设置 → 通用 → 关于本机 → 证书信任设置」开启完全信任",
+        ),
+        PlatformKind::Android => Some(
+            "Android 沙箱不允许应用直接写入系统 CA 存储；请通过 Android KeyChain 或「设置 → 安全 → 加密与凭据」安装用户根证书",
+        ),
+        PlatformKind::Macos | PlatformKind::Windows | PlatformKind::Linux => None,
+    }
+}
+
+#[cfg_attr(
+    not(any(target_os = "ios", target_os = "android", test)),
+    allow(dead_code)
+)]
+pub(crate) fn mobile_remove_guidance(kind: PlatformKind) -> Option<&'static str> {
+    match kind {
+        PlatformKind::Ios => Some(
+            "iOS 不支持从应用内移除根证书；请前往「设置 → 通用 → VPN 与设备管理」移除 zniff CA 描述文件",
+        ),
+        PlatformKind::Android => Some(
+            "Android 不支持从应用内移除系统/用户 CA；请前往「设置 → 安全 → 加密与凭据 → 受信任的凭据」手动移除",
+        ),
+        PlatformKind::Macos | PlatformKind::Windows | PlatformKind::Linux => None,
+    }
+}
+
 /// Installs the root into the current user's trust store.
 pub fn install(ca: &Ca) -> Result<String> {
     #[cfg(target_os = "macos")]
@@ -955,7 +1164,26 @@ pub fn install(ca: &Ca) -> Result<String> {
     {
         install_windows(ca)
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(target_os = "ios")]
+    {
+        let _ = ca;
+        anyhow::bail!(
+            "{}",
+            mobile_install_guidance(PlatformKind::Ios).unwrap_or_default()
+        )
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = ca;
+        anyhow::bail!(
+            "{}",
+            mobile_install_guidance(PlatformKind::Android).unwrap_or_default()
+        )
+    }
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    ))]
     {
         install_linux(ca)
     }
@@ -986,7 +1214,26 @@ pub fn remove(ca: &Ca) -> Result<String> {
     {
         remove_windows(&name)
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(target_os = "ios")]
+    {
+        let _ = name;
+        anyhow::bail!(
+            "{}",
+            mobile_remove_guidance(PlatformKind::Ios).unwrap_or_default()
+        )
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = name;
+        anyhow::bail!(
+            "{}",
+            mobile_remove_guidance(PlatformKind::Android).unwrap_or_default()
+        )
+    }
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    ))]
     {
         remove_linux(&name)
     }
@@ -1036,7 +1283,15 @@ pub(crate) fn is_cert_file_trusted(cert_path: &Path, name: &str) -> bool {
         let _ = cert_path;
         windows_has_cert(name) || windows_has_system_cert(name)
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        let _ = (cert_path, name);
+        false
+    }
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    ))]
     {
         if is_installed_named(name) {
             return true;
@@ -1100,7 +1355,15 @@ fn is_installed_anywhere_named(name: &str) -> bool {
     {
         windows_has_cert(name) || windows_has_system_cert(name)
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        let _ = name;
+        false
+    }
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    ))]
     {
         is_installed_named(name)
     }
@@ -1119,7 +1382,15 @@ fn is_installed_named(name: &str) -> bool {
     {
         windows_has_cert(name)
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        let _ = name;
+        false
+    }
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    ))]
     {
         let home = std::env::var("HOME").unwrap_or_default();
         let db = linux_nss_db(&home);
@@ -1230,17 +1501,44 @@ fn windows_certutil_del_args(name: &str) -> [&str; 4] {
     ["-user", "-delstore", "Root", name]
 }
 
-#[cfg_attr(not(any(all(unix, not(target_os = "macos")), test)), allow(dead_code))]
+#[cfg_attr(
+    not(any(
+        all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        ),
+        test
+    )),
+    allow(dead_code)
+)]
 fn linux_nss_db(home: &str) -> String {
     format!("sql:{home}/.pki/nssdb")
 }
 
-#[cfg_attr(not(any(all(unix, not(target_os = "macos")), test)), allow(dead_code))]
+#[cfg_attr(
+    not(any(
+        all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        ),
+        test
+    )),
+    allow(dead_code)
+)]
 fn linux_certutil_list_args<'a>(db: &'a str, name: &'a str) -> [&'a str; 5] {
     ["-d", db, "-L", "-n", name]
 }
 
-#[cfg_attr(not(any(all(unix, not(target_os = "macos")), test)), allow(dead_code))]
+#[cfg_attr(
+    not(any(
+        all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        ),
+        test
+    )),
+    allow(dead_code)
+)]
 fn linux_certutil_del_args<'a>(db: &'a str, name: &'a str) -> [&'a str; 5] {
     ["-d", db, "-D", "-n", name]
 }
@@ -1322,7 +1620,10 @@ fn delete_windows_cert(name: &str) -> Result<bool> {
     Ok(output.status.success())
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
 fn install_linux(ca: &Ca) -> Result<String> {
     let home = std::env::var("HOME").unwrap_or_default();
     let db = linux_nss_db(&home);
@@ -1352,7 +1653,10 @@ fn install_linux(ca: &Ca) -> Result<String> {
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
 fn remove_linux(name: &str) -> Result<String> {
     let home = std::env::var("HOME").unwrap_or_default();
     let db = linux_nss_db(&home);
@@ -1370,7 +1674,10 @@ fn remove_linux(name: &str) -> Result<String> {
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
 fn delete_linux_cert(db: &str, name: &str) -> Result<bool> {
     let output = std::process::Command::new("certutil")
         .args(linux_certutil_del_args(db, name))
@@ -1434,6 +1741,7 @@ fn simctl_defaults_delete(udid: &str, key: &str) -> Vec<String> {
 
 static IOS_SIM_PROXY_UDIDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+#[cfg_attr(any(target_os = "ios", target_os = "android"), allow(dead_code))]
 fn remember_ios_sim_proxies(udids: &[String]) {
     let mut kept = IOS_SIM_PROXY_UDIDS
         .lock()
@@ -1454,11 +1762,14 @@ pub fn clear_ios_simulator_proxies() {
             .unwrap_or_else(|err| err.into_inner());
         std::mem::take(&mut *kept)
     };
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     for udid in udids {
         for args in simctl_clear_proxy_args(&udid) {
             let _ = std::process::Command::new("xcrun").args(&args).output();
         }
     }
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    let _ = udids;
 }
 
 pub fn parse_booted_simulators(output: &str) -> Vec<(String, String)> {
@@ -1491,52 +1802,62 @@ pub fn parse_booted_simulators(output: &str) -> Vec<(String, String)> {
 }
 
 pub fn install_ios_simulators(ca: &Ca, port: u16) -> Result<IosSimOutcome> {
-    let cert_path = ca.cert_path();
-    let cert_str = cert_path.to_str().context("证书路径不是 UTF-8")?;
-    let output = std::process::Command::new("xcrun")
-        .args(["simctl", "list", "devices", "booted"])
-        .output()
-        .context("运行 xcrun simctl list devices booted")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = stderr.trim();
-        if detail.is_empty() {
-            anyhow::bail!("xcrun simctl list 退出码 {}", output.status);
-        } else {
-            anyhow::bail!("{detail}");
-        }
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        let _ = (ca, port);
+        anyhow::bail!("仅桌面 macOS 支持配置 Xcode iOS 模拟器");
     }
-    let booted = parse_booted_simulators(&String::from_utf8_lossy(&output.stdout));
-    if booted.is_empty() {
-        return Ok(IosSimOutcome::NoneBooted);
-    }
-    let mut proxied = Vec::new();
-    for (name, udid) in &booted {
-        if let Err(err) = run_xcrun(
-            simctl_add_root_cert_args(udid, cert_str),
-            &format!("向模拟器 {name} ({udid}) 安装证书"),
-        ) {
-            remember_ios_sim_proxies(&proxied);
-            return Err(err);
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        let cert_path = ca.cert_path();
+        let cert_str = cert_path.to_str().context("证书路径不是 UTF-8")?;
+        let output = std::process::Command::new("xcrun")
+            .args(["simctl", "list", "devices", "booted"])
+            .output()
+            .context("运行 xcrun simctl list devices booted")?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let detail = stderr.trim();
+            if detail.is_empty() {
+                anyhow::bail!("xcrun simctl list 退出码 {}", output.status);
+            } else {
+                anyhow::bail!("{detail}");
+            }
         }
-        if port > 0 {
-            proxied.push(udid.clone());
-            for args in simctl_set_proxy_args(udid, port) {
-                if let Err(err) = run_xcrun(&args, &format!("向模拟器 {name} 设置 HTTP/HTTPS 代理"))
-                {
-                    remember_ios_sim_proxies(&proxied);
-                    return Err(err);
+        let booted = parse_booted_simulators(&String::from_utf8_lossy(&output.stdout));
+        if booted.is_empty() {
+            return Ok(IosSimOutcome::NoneBooted);
+        }
+        let mut proxied = Vec::new();
+        for (name, udid) in &booted {
+            if let Err(err) = run_xcrun(
+                simctl_add_root_cert_args(udid, cert_str),
+                &format!("向模拟器 {name} ({udid}) 安装证书"),
+            ) {
+                remember_ios_sim_proxies(&proxied);
+                return Err(err);
+            }
+            if port > 0 {
+                proxied.push(udid.clone());
+                for args in simctl_set_proxy_args(udid, port) {
+                    if let Err(err) =
+                        run_xcrun(&args, &format!("向模拟器 {name} 设置 HTTP/HTTPS 代理"))
+                    {
+                        remember_ios_sim_proxies(&proxied);
+                        return Err(err);
+                    }
                 }
             }
         }
+        remember_ios_sim_proxies(&proxied);
+        Ok(IosSimOutcome::Installed {
+            count: booted.len(),
+            port,
+        })
     }
-    remember_ios_sim_proxies(&proxied);
-    Ok(IosSimOutcome::Installed {
-        count: booted.len(),
-        port,
-    })
 }
 
+#[cfg_attr(any(target_os = "ios", target_os = "android"), allow(dead_code))]
 fn run_xcrun<I, S>(args: I, context: &str) -> Result<()>
 where
     I: IntoIterator<Item = S>,
