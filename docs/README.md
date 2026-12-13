@@ -31,6 +31,8 @@ Desktop 与 `zniff --web` 共用同一份 Rust 界面（`nsh 0.7`）与抓包代
 | :--- | :--- | :--- |
 | **[领域术语表 (`CONTEXT.md`)](../CONTEXT.md)** | 统一语言 | 定义流量扩展核心术语（`Script`、`Interceptor`、`Inspector`、`Action`、`Webhook`）及禁用别名。 |
 | **[ADR-0001：脚本职责与声明式匹配](./adr/0001-script-roles-and-declarative-matching.md)** | 架构决策 | 规则（`webhook`）与 TSX 脚本（`<data_dir>/scripts/`、`[[scripts]]`、独立「脚本」窗口、`export const meta` 与导出角色推断）解耦方案。 |
+| **[ADR-0002：Apple 设计体系与三区导航 UI 架构](./adr/0002-apple-design-ui-architecture.md)** | 架构决策 | macOS 三窗原生材质分层、防叠加规则 `InsideModalSurface`、`reduce_transparency` 与三区标题栏交互布局基线。 |
+| **[ADR-0003：iOS 与 Android 移动客户端架构](./adr/0003-mobile-ios-android-clients.md)** | 架构决策 | 移动双模式定位、多 crate workspace 边界、TUN + 共享环形日志、桌面协同协议，以及 NSH 原生优先 + `zniff-ui` 四端共用 UI 复用模型。 |
 | **[产品与功能详细规格说明](./product-spec.md)** | 实时规格基线 | 界面布局、列表列与过滤语法、详情检查器、脚本角色与工作区、代理内核/规则、分享/中继、`--web` 与自动更新明细。 |
 | **[UI 设计规范 (`Design System`)](./design-system.md)** | 界面规范 | NSH 设计基线、字体/圆角/尺寸刻度、自适应色彩语义、焦点/无障碍与动效词表。 |
 | **[已知限制与行为边界](./known-issues.md)** | 实时维护的权威基线 | 明确不做的边界（Non-Goals）、平台差异（macOS / Windows / Linux / Wasm）、代理与协议细节、界面/内存上限及已落地能力索引。修改代码前应以此与 `app/` 源码为准。 |
