@@ -793,17 +793,23 @@ async fn memory_pressure_passthrough_skips_mitm_and_preserves_ring_notice() {
     rss_bytes.store(2048, Ordering::Relaxed);
     assert!(hub.is_memory_pressure_active());
 
+    let hello = build_sni_client_hello("api.vicanso.dev");
+    let expected_hello_len = hello.len();
     let raw_origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let raw_port = raw_origin.local_addr().unwrap().port();
     tokio::spawn(async move {
         let (mut sock, _) = raw_origin.accept().await.unwrap();
-        let mut head = [0u8; 64];
-        let n = sock.read(&mut head).await.unwrap();
+        let mut head = vec![0u8; expected_hello_len];
+        sock.read_exact(&mut head).await.unwrap();
         assert!(
-            n > 0 && head[0] == 0x16,
+            head[0] == 0x16,
             "origin must receive raw ClientHello on passthrough"
         );
         sock.write_all(b"RAW_ORIGIN_PASSTHROUGH").await.unwrap();
+        sock.shutdown().await.unwrap();
+        // Drain client EOF before dropping `sock` so Winsock sends FIN instead of RST.
+        let mut drain = [0u8; 16];
+        let _ = sock.read(&mut drain).await;
     });
 
     let proxy = listen().await.unwrap();
@@ -818,9 +824,8 @@ async fn memory_pressure_passthrough_skips_mitm_and_preserves_ring_notice() {
     let n = conn.read(&mut connect_resp).await.unwrap();
     assert!(String::from_utf8_lossy(&connect_resp[..n]).contains("200 Connection Established"));
 
-    conn.write_all(&build_sni_client_hello("api.vicanso.dev"))
-        .await
-        .unwrap();
+    conn.write_all(&hello).await.unwrap();
+    conn.shutdown().await.unwrap();
     let mut passthrough_reply = Vec::new();
     tokio::time::timeout(
         Duration::from_secs(3),

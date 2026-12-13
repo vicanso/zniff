@@ -316,8 +316,11 @@ fn p12_openssl_cli_interop_if_available() {
         );
 
         // OpenSSL 3+/4+ (unlike LibreSSL 3.3.x) supports UTF-8 non-BMP passwords in PKCS#12.
+        // Pass via file to avoid Windows ANSI argv codepage mangling of non-ASCII passwords.
         if ver.starts_with("OpenSSL") {
             let unicode_pw = "zniff-密码-🔑99";
+            let uni_pw_path = dir.path().join("unicode.pass");
+            fs::write(&uni_pw_path, unicode_pw.as_bytes()).expect("write unicode pass");
             let uni_p12 = export_p12(&ca, unicode_pw).expect("export unicode p12");
             let uni_path = dir.path().join("unicode.p12");
             fs::write(&uni_path, &uni_p12).expect("write unicode p12");
@@ -328,7 +331,7 @@ fn p12_openssl_cli_interop_if_available() {
                     "-in",
                     uni_path.to_str().unwrap(),
                     "-passin",
-                    &format!("pass:{unicode_pw}"),
+                    &format!("file:{}", uni_pw_path.to_str().unwrap()),
                     "-noout",
                 ])
                 .output()

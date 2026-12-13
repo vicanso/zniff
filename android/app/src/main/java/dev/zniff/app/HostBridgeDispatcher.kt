@@ -264,7 +264,7 @@ class HostBridgeDispatcher(
     private fun handleVpnSetMode(payload: Map<String, Any?>, reply: NshHostReply) {
         val mode = payload.string("mode", TunJsonPayloads.MODE_LOCAL_MITM)
         latestMode = mode
-        val bridgeObj = (payload["bridge"] as? Map<*, *>)?.let(::JSONObject)
+        val bridgeObj = (payload["bridge"] as? Map<*, *>)?.let { JSONObject(it) }
         val deviceLabel = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
         val modeJson = TunJsonPayloads.buildCaptureModeJson(mode, bridgeObj, deviceLabel).toString()
 
@@ -280,7 +280,7 @@ class HostBridgeDispatcher(
     private fun handleVpnReloadRules(payload: Map<String, Any?>, reply: NshHostReply) {
         val rulesText = payload.string("rules_text")
         val groupsList = payload["groups"] as? List<*>
-        val groupsJson = groupsList?.let(::JSONArray)
+        val groupsJson = groupsList?.let { JSONArray(it as Collection<*>) }
         val reloadJson = TunJsonPayloads.buildRulesReloadJson(rulesText, groupsJson).toString()
 
         val intent = Intent(activity, ZniffVpnService::class.java).apply {

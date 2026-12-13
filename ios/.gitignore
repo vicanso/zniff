@@ -1,0 +1,6 @@
+Frameworks/
+Zniff.xcodeproj/
+build/
+*.xcarchive
+*.ipa
+.DS_Store

@@ -61,33 +61,59 @@ plutil -lint \
   "$IOS_DIR/PacketTunnel/Info.plist" \
   "$IOS_DIR/PacketTunnel/PacketTunnel.entitlements"
 
-echo "==> Typechecking ios/App/*.swift (Swift 5 & Swift 6 strict concurrency)"
-xcrun swiftc -typecheck "$IOS_DIR"/App/*.swift \
+SWIFT_TMP_DIR=$(mktemp -d)
+trap 'rm -rf "$SWIFT_TMP_DIR"' EXIT
+NATIVE_SHELL_SIM_DIR="$IOS_DIR/Frameworks/NativeShell.xcframework/ios-arm64-simulator"
+APP_FRAMEWORK_FLAGS=()
+if [ -d "$NATIVE_SHELL_SIM_DIR" ]; then
+  APP_FRAMEWORK_FLAGS=(-F "$NATIVE_SHELL_SIM_DIR")
+fi
+
+echo "==> Compiling ios/App/*.swift (Swift 5 & Swift 6 strict concurrency)"
+xcrun swiftc -c "$IOS_DIR"/App/*.swift \
+  -module-name zniff \
+  -whole-module-optimization \
+  ${APP_FRAMEWORK_FLAGS[@]+"${APP_FRAMEWORK_FLAGS[@]}"} \
   -sdk "$SDK_SIM" \
   -target arm64-apple-ios16.0-simulator \
-  -warnings-as-errors
+  -warnings-as-errors \
+  -emit-module-path "$SWIFT_TMP_DIR/zniff-swift5.swiftmodule" \
+  -o "$SWIFT_TMP_DIR/zniff-swift5.o"
 
-xcrun swiftc -typecheck "$IOS_DIR"/App/*.swift \
+xcrun swiftc -c "$IOS_DIR"/App/*.swift \
+  -module-name zniff \
+  -whole-module-optimization \
+  ${APP_FRAMEWORK_FLAGS[@]+"${APP_FRAMEWORK_FLAGS[@]}"} \
   -sdk "$SDK_SIM" \
   -target arm64-apple-ios16.0-simulator \
   -swift-version 6 \
-  -warnings-as-errors
+  -warnings-as-errors \
+  -emit-module-path "$SWIFT_TMP_DIR/zniff-swift6.swiftmodule" \
+  -o "$SWIFT_TMP_DIR/zniff-swift6.o"
 
-echo "==> Typechecking ios/PacketTunnel/*.swift against zniff_tun.h"
-xcrun swiftc -typecheck "$IOS_DIR"/PacketTunnel/*.swift \
+echo "==> Compiling ios/PacketTunnel/*.swift against zniff_tun.h"
+xcrun swiftc -c "$IOS_DIR"/PacketTunnel/*.swift \
+  -module-name ZniffPacketTunnel \
+  -whole-module-optimization \
   -import-objc-header "$IOS_DIR/PacketTunnel/ZniffTun-Bridging-Header.h" \
   -sdk "$SDK_SIM" \
   -target arm64-apple-ios16.0-simulator \
   -application-extension \
-  -warnings-as-errors
+  -warnings-as-errors \
+  -emit-module-path "$SWIFT_TMP_DIR/tunnel-swift5.swiftmodule" \
+  -o "$SWIFT_TMP_DIR/tunnel-swift5.o"
 
-xcrun swiftc -typecheck "$IOS_DIR"/PacketTunnel/*.swift \
+xcrun swiftc -c "$IOS_DIR"/PacketTunnel/*.swift \
+  -module-name ZniffPacketTunnel \
+  -whole-module-optimization \
   -import-objc-header "$IOS_DIR/PacketTunnel/ZniffTun-Bridging-Header.h" \
   -sdk "$SDK_SIM" \
   -target arm64-apple-ios16.0-simulator \
   -application-extension \
   -swift-version 6 \
-  -warnings-as-errors
+  -warnings-as-errors \
+  -emit-module-path "$SWIFT_TMP_DIR/tunnel-swift6.swiftmodule" \
+  -o "$SWIFT_TMP_DIR/tunnel-swift6.o"
 
 if [ "$MODE" = "check" ]; then
   echo "==> Static iOS shell check passed (run --simulator / --device to compile Rust staticlibs)"
@@ -106,6 +132,7 @@ build_rust_for_target() {
   local target=$1
   local platform_dir=$2
   ensure_rust_target "$target"
+  export IPHONEOS_DEPLOYMENT_TARGET=16.0
 
   echo "==> Building zniff-tun (staticlib) for $target"
   cargo build --manifest-path "$CRATES_MANIFEST" --release --target "$target" -p zniff-tun

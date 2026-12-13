@@ -87,7 +87,7 @@ object VpnNotificationHelper {
             .setOnlyAlertOnce(true)
             .addAction(
                 Notification.Action.Builder(
-                    null,
+                    null as android.graphics.drawable.Icon?,
                     context.getString(R.string.vpn_action_stop),
                     stopIntent,
                 ).build(),

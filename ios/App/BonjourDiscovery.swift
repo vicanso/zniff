@@ -25,7 +25,7 @@ final class BonjourDiscovery {
                 if self?.activeSession === session {
                     self?.activeSession = nil
                 }
-                onComplete(peers)
+                onComplete(peers.map { $0.toDictionary() })
             }
         }
     }
@@ -36,6 +36,22 @@ final class BonjourDiscovery {
     }
 }
 
+private struct DiscoveredPeer: Sendable {
+    let id: String
+    let name: String
+    let host: String
+    let port: UInt16
+
+    func toDictionary() -> [String: Any] {
+        [
+            "id": id,
+            "name": name,
+            "host": host,
+            "port": port,
+        ]
+    }
+}
+
 private final class DiscoverySession: @unchecked Sendable {
     private let queue = DispatchQueue(label: "dev.zniff.app.bonjour")
     private let logger: Logger
@@ -43,16 +59,16 @@ private final class DiscoverySession: @unchecked Sendable {
 
     private var browser: NWBrowser?
     private var resolvers: [NWConnection] = []
-    private var discoveredByKey: [String: [String: Any]] = [:]
+    private var discoveredByKey: [String: DiscoveredPeer] = [:]
     private var finished = false
-    private var completion: (@Sendable ([[String: Any]]) -> Void)?
+    private var completion: (@Sendable ([DiscoveredPeer]) -> Void)?
     private var timeoutWorkItem: DispatchWorkItem?
 
     init(logger: Logger) {
         self.logger = logger
     }
 
-    func run(timeoutMs: UInt64, completion: @escaping @Sendable ([[String: Any]]) -> Void) {
+    func run(timeoutMs: UInt64, completion: @escaping @Sendable ([DiscoveredPeer]) -> Void) {
         lock.lock()
         self.completion = completion
         lock.unlock()
@@ -180,12 +196,7 @@ private final class DiscoverySession: @unchecked Sendable {
 
     private func recordPeer(id: String, name: String, host: String, port: UInt16) {
         let key = "\(id)|\(host)|\(port)"
-        let entry: [String: Any] = [
-            "id": id,
-            "name": name,
-            "host": host,
-            "port": port,
-        ]
+        let entry = DiscoveredPeer(id: id, name: name, host: host, port: port)
         lock.lock()
         discoveredByKey[key] = entry
         lock.unlock()
@@ -204,9 +215,7 @@ private final class DiscoverySession: @unchecked Sendable {
         resolvers.removeAll()
         let timeoutItem = timeoutWorkItem
         timeoutWorkItem = nil
-        let peers = discoveredByKey.values.sorted {
-            (($0["name"] as? String) ?? "") < (($1["name"] as? String) ?? "")
-        }
+        let peers = discoveredByKey.values.sorted { $0.name < $1.name }
         let handler = completion
         completion = nil
         lock.unlock()

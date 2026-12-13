@@ -150,6 +150,9 @@ if [[ -z "${ANDROID_NDK_HOME:-}" && -z "${ANDROID_HOME:-}" && -z "${ANDROID_SDK_
   echo "ANDROID_NDK_HOME or ANDROID_HOME must be set to cross-compile Android JNI libraries" >&2
   exit 1
 fi
+if [[ -n "${ANDROID_NDK_HOME:-}" ]]; then
+  export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+fi
 
 INSTALLED_TARGETS="$(rustup target list --installed)"
 for abi in "${CLEAN_ABIS[@]}"; do
@@ -173,14 +176,14 @@ mkdir -p "$JNILIBS_DIR" "$RUNNER_DIR/src"
 # Build zniff-tun cdylib (libzniff_tun.so) directly into app/src/main/jniLibs/<abi>/.
 for abi in "${CLEAN_ABIS[@]}"; do
   echo "  -> zniff-tun ($abi)"
-  (cd "$ROOT_DIR/crates" && cargo ndk -t "$abi" -p 26 -o "$JNILIBS_DIR" \
+  (cd "$ROOT_DIR/crates" && cargo ndk -t "$abi" --platform 26 -o "$JNILIBS_DIR" -- \
     build -p zniff-tun ${PROFILE_FLAG:+$PROFILE_FLAG})
 done
 
 # Verify zniff-mobile compiles cleanly for every selected Android ABI.
 for abi in "${CLEAN_ABIS[@]}"; do
   echo "  -> zniff-mobile ($abi)"
-  (cd "$ROOT_DIR/crates" && cargo ndk -t "$abi" -p 26 \
+  (cd "$ROOT_DIR/crates" && cargo ndk -t "$abi" --platform 26 -- \
     build -p zniff-mobile ${PROFILE_FLAG:+$PROFILE_FLAG})
 done
 
@@ -226,7 +229,7 @@ EOF
 
 for abi in "${CLEAN_ABIS[@]}"; do
   echo "  -> zniff-android-runner libnsh.so ($abi)"
-  (cd "$RUNNER_DIR" && cargo ndk -t "$abi" -p 26 -o "$JNILIBS_DIR" \
+  (cd "$RUNNER_DIR" && cargo ndk -t "$abi" --platform 26 -o "$JNILIBS_DIR" -- \
     build ${PROFILE_FLAG:+$PROFILE_FLAG})
 done
 

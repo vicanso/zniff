@@ -27,6 +27,88 @@ private final class DarwinNotificationBox: @unchecked Sendable {
     }
 }
 
+private struct UncheckedSendableBox<T>: @unchecked Sendable {
+    let value: T
+}
+
+private final class SendableTimer: @unchecked Sendable {
+    let timer: Timer
+
+    init(_ timer: Timer) {
+        self.timer = timer
+    }
+
+    func invalidate() {
+        timer.invalidate()
+    }
+}
+
+private final class TunnelCleanupBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var statusObserver: NSObjectProtocol?
+    private var pollTimer: SendableTimer?
+    private var darwinBox: DarwinNotificationBox?
+
+    func setStatusObserver(_ observer: NSObjectProtocol) {
+        lock.lock()
+        let previous = statusObserver
+        statusObserver = observer
+        lock.unlock()
+        if let previous {
+            NotificationCenter.default.removeObserver(previous)
+        }
+    }
+
+    func replacePollTimer(_ next: Timer?) {
+        lock.lock()
+        let previous = pollTimer
+        pollTimer = next.map(SendableTimer.init)
+        lock.unlock()
+        previous?.invalidate()
+    }
+
+    func setDarwinBox(_ box: DarwinNotificationBox) {
+        lock.lock()
+        darwinBox = box
+        lock.unlock()
+    }
+
+    func cleanup() {
+        lock.lock()
+        let observer = statusObserver
+        let timer = pollTimer
+        let box = darwinBox
+        statusObserver = nil
+        pollTimer = nil
+        darwinBox = nil
+        lock.unlock()
+
+        if let observer {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let timer {
+            if Thread.isMainThread {
+                timer.invalidate()
+            } else {
+                DispatchQueue.main.async {
+                    timer.invalidate()
+                }
+            }
+        }
+        if let box {
+            box.invalidate()
+            let center = CFNotificationCenterGetDarwinNotifyCenter()
+            let token = Unmanaged.passUnretained(box).toOpaque()
+            CFNotificationCenterRemoveObserver(
+                center,
+                token,
+                CFNotificationName("dev.zniff.app.ringUpdated" as CFString),
+                nil
+            )
+        }
+    }
+}
+
 /// Manages the iOS `NETunnelProviderManager` (`dev.zniff.app.tunnel`) lifecycle and control IPC.
 @MainActor
 final class TunnelManager {
@@ -36,9 +118,7 @@ final class TunnelManager {
     private let emitEvent: EventEmitter
 
     private var cachedManager: NETunnelProviderManager?
-    private var statusObserver: NSObjectProtocol?
-    private var pollTimer: Timer?
-    private var darwinBox: DarwinNotificationBox?
+    private let cleanupBox = TunnelCleanupBox()
     private var lastMode: String = "local_mitm"
     private var lastRingEpoch: UInt64 = 0
     private var lastRingRev: UInt64 = 0
@@ -51,21 +131,7 @@ final class TunnelManager {
     }
 
     deinit {
-        if let statusObserver {
-            NotificationCenter.default.removeObserver(statusObserver)
-        }
-        pollTimer?.invalidate()
-        if let darwinBox {
-            darwinBox.invalidate()
-            let center = CFNotificationCenterGetDarwinNotifyCenter()
-            let token = Unmanaged.passUnretained(darwinBox).toOpaque()
-            CFNotificationCenterRemoveObserver(
-                center,
-                token,
-                CFNotificationName("dev.zniff.app.ringUpdated" as CFString),
-                nil
-            )
-        }
+        cleanupBox.cleanup()
     }
 
     func startTunnel(
@@ -386,12 +452,13 @@ final class TunnelManager {
             return
         }
         NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, error in
+            let boxedManagers = UncheckedSendableBox(value: managers)
             Task { @MainActor [weak self] in
                 if let error {
                     completion(.failure(error))
                     return
                 }
-                let matched = managers?.first { manager in
+                let matched = boxedManagers.value?.first { manager in
                     (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
                         == AppGroupPaths.tunnelBundleID
                 }
@@ -431,7 +498,7 @@ final class TunnelManager {
     }
 
     private func observeVpnStatus() {
-        statusObserver = NotificationCenter.default.addObserver(
+        let observer = NotificationCenter.default.addObserver(
             forName: .NEVPNStatusDidChange,
             object: nil,
             queue: .main
@@ -441,6 +508,7 @@ final class TunnelManager {
                 self?.handleStatusDidChange(connection)
             }
         }
+        cleanupBox.setStatusObserver(observer)
     }
 
     private func handleStatusDidChange(_ connection: NEVPNConnection?) {
@@ -482,16 +550,16 @@ final class TunnelManager {
 
     private func startRingPollingTimer() {
         stopRingPollingTimer()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.pollExtensionStatsForEvents()
             }
         }
+        cleanupBox.replacePollTimer(timer)
     }
 
     private func stopRingPollingTimer() {
-        pollTimer?.invalidate()
-        pollTimer = nil
+        cleanupBox.replacePollTimer(nil)
     }
 
     private func pollExtensionStatsForEvents(forceEmitOnFallback: Bool = false) {
@@ -523,7 +591,7 @@ final class TunnelManager {
         let box = DarwinNotificationBox { [weak self] in
             self?.pollExtensionStatsForEvents(forceEmitOnFallback: true)
         }
-        self.darwinBox = box
+        cleanupBox.setDarwinBox(box)
 
         let center = CFNotificationCenterGetDarwinNotifyCenter()
         let observerPtr = Unmanaged.passUnretained(box).toOpaque()
