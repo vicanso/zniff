@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">zniff</string>
+    <string name="vpn_channel_name">Packet Capture VPN / 抓包通道</string>
+    <string name="vpn_channel_description">Persistent status notification while zniff local VPN capture is active / 本地 VPN 抓包运行状态通知</string>
+    <string name="vpn_notification_title_local">zniff · Local Capture Active / 本地抓包运行中</string>
+    <string name="vpn_notification_title_bridge">zniff · Desktop Bridge Active / 桌面桥接抓包中</string>
+    <string name="vpn_notification_stats">%1$d flows · ↑%2$s ↓%3$s</string>
+    <string name="vpn_notification_stats_pressure">%1$d flows · ↑%2$s ↓%3$s (Memory Guard / 内存保护)</string>
+    <string name="vpn_action_stop">Stop / 停止</string>
+    <string name="vpn_permission_denied">VPN permission denied by user / 用户拒绝了 VPN 授权</string>
+    <string name="camera_permission_denied">Camera permission is required to scan pairing QR codes / 需要相机权限以扫描配对二维码</string>
+    <string name="qr_scan_prompt">Align the zniff Desktop pairing QR code inside the frame / 请将桌面端配对二维码置于框内</string>
+    <string name="ca_install_title">zniff CA</string>
+    <string name="share_har_chooser">Share HAR Capture / 分享 HAR 抓包文件</string>
+    <string name="share_p12_chooser">Export zniff CA (.p12) / 导出 zniff CA (.p12)</string>
+</resources>

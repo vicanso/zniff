@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">zniff</string>
+    <string name="vpn_channel_name">抓包 VPN 通道</string>
+    <string name="vpn_channel_description">zniff 本地 VPN 抓包运行时的常驻状态通知</string>
+    <string name="vpn_notification_title_local">zniff · 本地抓包运行中</string>
+    <string name="vpn_notification_title_bridge">zniff · 桌面桥接抓包中</string>
+    <string name="vpn_notification_stats">%1$d 条请求 · ↑%2$s ↓%3$s</string>
+    <string name="vpn_notification_stats_pressure">%1$d 条请求 · ↑%2$s ↓%3$s（内存保护降级中）</string>
+    <string name="vpn_action_stop">停止</string>
+    <string name="vpn_permission_denied">未授予 VPN 权限，无法启动抓包</string>
+    <string name="camera_permission_denied">需要相机权限才能扫描桌面配对二维码</string>
+    <string name="qr_scan_prompt">请将桌面端「接入中心」配对二维码置于取景框内</string>
+    <string name="ca_install_title">zniff CA</string>
+    <string name="share_har_chooser">分享 HAR 抓包文件</string>
+    <string name="share_p12_chooser">导出 zniff CA（.p12）</string>
+</resources>

@@ -1,0 +1,295 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+ANDROID_DIR="$ROOT_DIR/android"
+JNILIBS_DIR="$ANDROID_DIR/app/src/main/jniLibs"
+LIBS_DIR="$ANDROID_DIR/app/libs"
+RUNNER_DIR="$ANDROID_DIR/.build/rust-runner"
+
+FLAVOR="github"
+FORMAT="apk"
+BUILD_TYPE="release"
+ABIS_RAW=""
+SPLIT_APK=false
+RUST_ONLY=false
+NSH_AAR_PATH="${NSH_AAR:-}"
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/build-android.sh [options]
+
+Options:
+  --flavor play|github       Product flavor to build (default: github)
+  --abi <list>               Comma-separated ABIs: arm64-v8a,armeabi-v7a,x86_64 or 'all'
+                             (default: arm64-v8a,armeabi-v7a,x86_64; repeatable)
+  --format apk|aab           Android output package format (default: apk)
+  --debug                    Build debug variant instead of release
+  --release                  Build release variant (default)
+  --split-apk                Enable per-ABI split APKs (only valid with --format apk)
+  --nsh-aar <path>           Path to nsh.aar (defaults to $NSH_AAR or auto-discovery)
+  --rust-only                Build Rust zniff-tun and zniff-mobile libs only (skip Gradle)
+  -h, --help                 Show this help message
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --flavor)
+      FLAVOR="${2:-}"
+      shift 2
+      ;;
+    --abi)
+      if [[ -n "$ABIS_RAW" ]]; then
+        ABIS_RAW="$ABIS_RAW,${2:-}"
+      else
+        ABIS_RAW="${2:-}"
+      fi
+      shift 2
+      ;;
+    --format)
+      FORMAT="${2:-}"
+      shift 2
+      ;;
+    --debug)
+      BUILD_TYPE="debug"
+      shift
+      ;;
+    --release)
+      BUILD_TYPE="release"
+      shift
+      ;;
+    --split-apk)
+      SPLIT_APK=true
+      shift
+      ;;
+    --nsh-aar)
+      NSH_AAR_PATH="${2:-}"
+      shift 2
+      ;;
+    --rust-only)
+      RUST_ONLY=true
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "$FLAVOR" in
+  play|github) ;;
+  *)
+    echo "Invalid --flavor '$FLAVOR' (expected: play or github)" >&2
+    exit 2
+    ;;
+esac
+
+case "$FORMAT" in
+  apk|aab) ;;
+  *)
+    echo "Invalid --format '$FORMAT' (expected: apk or aab)" >&2
+    exit 2
+    ;;
+esac
+
+if [[ "$SPLIT_APK" == true && "$FORMAT" == "aab" ]]; then
+  echo "--split-apk cannot be combined with --format aab" >&2
+  exit 2
+fi
+
+if [[ -z "$ABIS_RAW" || "$ABIS_RAW" == "all" ]]; then
+  ABIS_RAW="arm64-v8a,armeabi-v7a,x86_64"
+fi
+
+IFS=',' read -r -a REQUESTED_ABIS <<< "$ABIS_RAW"
+CLEAN_ABIS=()
+for abi in "${REQUESTED_ABIS[@]}"; do
+  abi="$(printf '%s' "$abi" | tr -d '[:space:]')"
+  [[ -z "$abi" ]] && continue
+  case "$abi" in
+    arm64-v8a|armeabi-v7a|x86_64) CLEAN_ABIS+=("$abi") ;;
+    *)
+      echo "Unsupported Android ABI: '$abi' (allowed: arm64-v8a, armeabi-v7a, x86_64)" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ ${#CLEAN_ABIS[@]} -eq 0 ]]; then
+  echo "At least one ABI must be specified" >&2
+  exit 2
+fi
+
+abi_to_rust_target() {
+  case "$1" in
+    arm64-v8a) printf 'aarch64-linux-android' ;;
+    armeabi-v7a) printf 'armv7-linux-androideabi' ;;
+    x86_64) printf 'x86_64-linux-android' ;;
+  esac
+}
+
+require_cmd() {
+  if ! command -v "$1" >/dev/null 2>&1; then
+    echo "Missing required tool '$1': $2" >&2
+    exit 1
+  fi
+}
+
+require_cmd cargo "Install Rust via https://rustup.rs"
+require_cmd rustup "Install rustup via https://rustup.rs"
+require_cmd cargo-ndk "Install via: cargo install cargo-ndk"
+
+if [[ -z "${ANDROID_NDK_HOME:-}" && -z "${ANDROID_HOME:-}" && -z "${ANDROID_SDK_ROOT:-}" ]]; then
+  echo "ANDROID_NDK_HOME or ANDROID_HOME must be set to cross-compile Android JNI libraries" >&2
+  exit 1
+fi
+
+INSTALLED_TARGETS="$(rustup target list --installed)"
+for abi in "${CLEAN_ABIS[@]}"; do
+  triple="$(abi_to_rust_target "$abi")"
+  if ! printf '%s\n' "$INSTALLED_TARGETS" | grep -qx "$triple"; then
+    echo "Missing Rust target '$triple' for ABI '$abi'. Run: rustup target add $triple" >&2
+    exit 1
+  fi
+done
+
+PROFILE_FLAG=""
+PROFILE_DIR="debug"
+if [[ "$BUILD_TYPE" == "release" ]]; then
+  PROFILE_FLAG="--release"
+  PROFILE_DIR="release"
+fi
+
+echo "==> Building Rust zniff-tun & zniff-mobile for ABIs: ${CLEAN_ABIS[*]} ($BUILD_TYPE)"
+mkdir -p "$JNILIBS_DIR" "$RUNNER_DIR/src"
+
+# Build zniff-tun cdylib (libzniff_tun.so) directly into app/src/main/jniLibs/<abi>/.
+for abi in "${CLEAN_ABIS[@]}"; do
+  echo "  -> zniff-tun ($abi)"
+  cargo ndk -t "$abi" -p 26 -o "$JNILIBS_DIR" \
+    build --manifest-path "$ROOT_DIR/crates/Cargo.toml" -p zniff-tun ${PROFILE_FLAG:+$PROFILE_FLAG}
+done
+
+# Verify zniff-mobile compiles cleanly for every selected Android ABI.
+for abi in "${CLEAN_ABIS[@]}"; do
+  echo "  -> zniff-mobile ($abi)"
+  cargo ndk -t "$abi" -p 26 \
+    build --manifest-path "$ROOT_DIR/crates/Cargo.toml" -p zniff-mobile ${PROFILE_FLAG:+$PROFILE_FLAG}
+done
+
+# Generate ephemeral Android NSH cdylib runner under android/.build/rust-runner/
+# linking zniff-mobile + nsh-platform-android into libnsh.so without mutating crates/.
+cat > "$RUNNER_DIR/Cargo.toml" <<EOF
+[package]
+name = "zniff-android-runner"
+version = "0.7.2"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+name = "nsh"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+zniff-mobile = { path = "$ROOT_DIR/crates/zniff-mobile" }
+nsh-platform-android = { version = "0.9.0", default-features = false, features = ["editor", "highlight", "svg", "websocket"] }
+
+[profile.release]
+opt-level = "s"
+codegen-units = 1
+lto = true
+strip = true
+panic = "abort"
+EOF
+
+cat > "$RUNNER_DIR/src/lib.rs" <<'EOF'
+use nsh_platform_android::{Registry, Root, main, ui_sets};
+
+ui_sets!(vec![{
+    let mut registry = Registry::new();
+    zniff_mobile::register_components(&mut registry);
+    registry
+}]);
+
+main!(Root::of::<zniff_mobile::MobileApp>());
+EOF
+
+for abi in "${CLEAN_ABIS[@]}"; do
+  echo "  -> zniff-android-runner libnsh.so ($abi)"
+  cargo ndk -t "$abi" -p 26 -o "$JNILIBS_DIR" \
+    build --manifest-path "$RUNNER_DIR/Cargo.toml" ${PROFILE_FLAG:+$PROFILE_FLAG}
+done
+
+if [[ "$RUST_ONLY" == true ]]; then
+  echo "==> --rust-only complete; native libraries staged under $JNILIBS_DIR"
+  exit 0
+fi
+
+# Stage nsh.aar into android/app/libs/nsh.aar.
+mkdir -p "$LIBS_DIR"
+if [[ -n "$NSH_AAR_PATH" ]]; then
+  if [[ ! -f "$NSH_AAR_PATH" ]]; then
+    echo "Specified --nsh-aar file does not exist: $NSH_AAR_PATH" >&2
+    exit 1
+  fi
+  cp "$NSH_AAR_PATH" "$LIBS_DIR/nsh.aar"
+elif [[ ! -f "$LIBS_DIR/nsh.aar" ]]; then
+  CANDIDATE_AAR="$(find "$HOME/.nsh" -name 'nsh.aar' 2>/dev/null | head -n 1 || true)"
+  if [[ -n "$CANDIDATE_AAR" && -f "$CANDIDATE_AAR" ]]; then
+    cp "$CANDIDATE_AAR" "$LIBS_DIR/nsh.aar"
+  fi
+fi
+
+if [[ ! -f "$LIBS_DIR/nsh.aar" ]]; then
+  echo "Missing $LIBS_DIR/nsh.aar (pass --nsh-aar /path/to/nsh.aar or set NSH_AAR)" >&2
+  exit 1
+fi
+
+if [[ -z "${ANDROID_HOME:-}" && -z "${ANDROID_SDK_ROOT:-}" ]]; then
+  echo "ANDROID_HOME or ANDROID_SDK_ROOT must be set to package APK/AAB with Gradle" >&2
+  exit 1
+fi
+
+GRADLE_CMD=""
+if [[ -x "$ANDROID_DIR/gradlew" ]]; then
+  GRADLE_CMD="$ANDROID_DIR/gradlew"
+elif command -v gradle >/dev/null 2>&1; then
+  GRADLE_CMD="gradle"
+else
+  echo "Neither android/gradlew nor 'gradle' found in PATH. Install Gradle 8.9+ or run Android Studio." >&2
+  exit 1
+fi
+
+FLAVOR_CAP="$(printf '%s' "$FLAVOR" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')"
+TYPE_CAP="$(printf '%s' "$BUILD_TYPE" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')"
+if [[ "$FORMAT" == "aab" ]]; then
+  TASK="bundle${FLAVOR_CAP}${TYPE_CAP}"
+else
+  TASK="assemble${FLAVOR_CAP}${TYPE_CAP}"
+fi
+
+ABIS_CSV="$(IFS=','; echo "${CLEAN_ABIS[*]}")"
+GRADLE_ARGS=("-p" "$ANDROID_DIR" "$TASK" "-Pzniff.abis=$ABIS_CSV")
+if [[ "$SPLIT_APK" == true ]]; then
+  GRADLE_ARGS+=("-Pzniff.splitAbi=true")
+fi
+
+echo "==> Running Gradle task: $TASK (ABIs=$ABIS_CSV, profile=$PROFILE_DIR)"
+"$GRADLE_CMD" "${GRADLE_ARGS[@]}"
+
+if [[ "$FORMAT" == "aab" ]]; then
+  OUT_DIR="$ANDROID_DIR/app/build/outputs/bundle/${FLAVOR}${TYPE_CAP}"
+else
+  OUT_DIR="$ANDROID_DIR/app/build/outputs/apk/${FLAVOR}/${BUILD_TYPE}"
+fi
+echo "==> Build succeeded. Outputs under: $OUT_DIR"

@@ -1,0 +1,3 @@
+-keep class dev.zniff.tun.ZniffTunBridge { *; }
+-keep class com.longbridge.nsh.** { *; }
+-dontwarn com.longbridge.nsh.**
