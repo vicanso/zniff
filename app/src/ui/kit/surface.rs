@@ -10,8 +10,9 @@ use super::material::{
 };
 use super::tokens::{
     BadgeTone, ControlSize, MOTION_EXIT_MS, MOTION_FAST_MS, MOTION_INSTANT_MS, MOTION_PRESS_MS,
-    PRESS_SCALE_ICON, RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL, TEXT_SM, TEXT_XS, TypeRole,
-    apple_spring_layout, apple_spring_smooth, apple_spring_snappy, apply_type_role, motion_ms,
+    PRESS_SCALE_ICON, RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL, TEXT_SM, TEXT_XS,
+    TOUCH_TARGET_MIN_PT, TypeRole, apple_spring_layout, apple_spring_smooth, apple_spring_snappy,
+    apply_type_role, control_height_px, control_text_px, current_density, motion_ms,
 };
 
 fn apple_ease_timing(duration_ms: f32) -> KeyframeTiming {
@@ -122,11 +123,18 @@ pub(crate) fn ui_modal_card() -> View {
     )
 }
 
-/// Shared accessible icon close button for modal dialog headers.
+/// Shared accessible icon close button for modal dialog headers (`24pt` compact, `>= 44pt` touch).
 pub(crate) fn ui_modal_close_button(on_close: impl Fn() + 'static) -> impl IntoElement {
+    let close_size = || {
+        if current_density().is_touch() {
+            px(TOUCH_TARGET_MIN_PT)
+        } else {
+            px(24.0)
+        }
+    };
     button()
-        .w(px(24.0))
-        .h(px(24.0))
+        .w(close_size)
+        .h(close_size)
         .rounded(px(RADIUS_MD))
         .flex_shrink_0()
         .flex_row()
@@ -192,7 +200,7 @@ pub(crate) fn ui_switch_row(
     style_compact_switch(
         switch()
             .w_full()
-            .min_h(move || scaled_px(ControlSize::Md.height()))
+            .min_h(move || control_height_px(ControlSize::Md))
             .px_2p5()
             .py_1()
             .gap_2p5()
@@ -212,7 +220,13 @@ pub(crate) fn ui_switch_row(
         text(label)
             .flex_1()
             .min_w(px(0.0))
-            .text_size(move || scaled_px(TEXT_SM))
+            .text_size(move || {
+                if current_density().is_touch() {
+                    control_text_px(ControlSize::Md)
+                } else {
+                    scaled_px(TEXT_SM)
+                }
+            })
             .text_color(move || {
                 if checked_text() {
                     fg_primary()

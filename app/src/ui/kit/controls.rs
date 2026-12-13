@@ -19,12 +19,13 @@ use nsh_core::element::IntoProp;
 use super::surface::{badge_tone_colors, style_compact_switch, ui_input_a11y, ui_rotating_chevron};
 use super::tokens::{
     BadgeTone, ControlSize, MOTION_INSTANT_MS, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_SM, TEXT_XS,
-    TRACKING_CAPTION, motion_ms,
+    TOUCH_TARGET_MIN_PT, TRACKING_CAPTION, apply_touch_input_chrome, apply_touch_row_chrome,
+    control_height_px, control_text_px, current_density, motion_ms,
 };
 
 type EditorChangeCb = Box<dyn Fn(&SharedString)>;
 
-/// Standard single-line styled `nsh_base::Input` at `ControlSize::Sm` (`28px`).
+/// Standard single-line styled `nsh_base::Input` (`28px` on `Compact`, `>= 44px` on `Touch`).
 pub(crate) fn ui_text_input(
     value: impl IntoReactive<String> + 'static,
     a11y_label: impl IntoReactive<SharedString> + 'static,
@@ -36,9 +37,10 @@ pub(crate) fn ui_text_input(
         .placeholder(placeholder)
         .placeholder_color(move || color(fg_muted()))
         .w_full()
-        .h(move || scaled_px(ControlSize::Sm.height()))
+        .h(move || control_height_px(ControlSize::Sm))
         .px_2p5()
         .rounded(px(RADIUS_MD))
+        .style_with(move |s| apply_touch_input_chrome(s, ControlSize::Sm))
         .bg(bg_code())
         .border_1()
         .border_color(border_control())
@@ -46,7 +48,7 @@ pub(crate) fn ui_text_input(
         .transition_colors()
         .duration(move || motion_ms(MOTION_INSTANT_MS))
         .ease_out()
-        .text_size(move || scaled_px(TEXT_SM))
+        .text_size(move || control_text_px(ControlSize::Sm))
         .text_color(fg_primary())
         .on_change(on_change)
 }
@@ -61,7 +63,14 @@ pub(crate) fn ui_text_input_sized(
     on_change: impl Fn(&str) + 'static,
 ) -> Input {
     let field = ui_text_input(value, a11y_label, placeholder, on_change)
-        .h(move || scaled_px(height))
+        .h(move || {
+            let base = scaled_px(height);
+            if !multiline && current_density().is_touch() {
+                px(base.0.max(TOUCH_TARGET_MIN_PT))
+            } else {
+                base
+            }
+        })
         .multiline(multiline);
     if multiline { field.py_2() } else { field }
 }
@@ -320,6 +329,7 @@ pub(crate) fn ui_collapsible_section(
                 .w_full()
                 .px_3()
                 .py_2()
+                .style_with(apply_touch_row_chrome)
                 .flex_row()
                 .items_center()
                 .justify_between()
@@ -405,5 +415,12 @@ pub(crate) fn ui_checkbox(
     build_checkbox_indicator(16.0, RADIUS_SM, 10.0, checked, bg_control(), on_toggle)
         .w(px(16.0))
         .h(px(16.0))
+        .hit_slop(move || {
+            if current_density().is_touch() {
+                EdgeInsets::all(px(14.0))
+            } else {
+                EdgeInsets::default()
+            }
+        })
         .accessibility_label(a11y_label)
 }

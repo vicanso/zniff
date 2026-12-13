@@ -23,7 +23,7 @@ use super::surface::{
 };
 use super::tokens::{
     ControlSize, MOTION_PRESS_MS, PRESS_SCALE, RADIUS_MD, RADIUS_SM, TEXT_XS, TRACKING_CAPTION,
-    motion_ms,
+    apply_touch_control_chrome, control_height_chrome_px, control_height_px, motion_ms,
 };
 
 /// Controlled `nsh_base::popover()` with popup chrome, animations, Esc & outside-input dismiss.
@@ -118,7 +118,7 @@ pub(crate) fn ui_menu_scroll_body(width: f32, content: impl IntoElement) -> View
 /// Shared base styling for an interactive `nsh_base::menu_item()` row.
 pub(crate) fn ui_menu_item_base() -> nsh_base::MenuItemElement {
     menu_item()
-        .h(move || scaled_px(ControlSize::Md.height()))
+        .h(move || control_height_px(ControlSize::Md))
         .px_2p5()
         .gap_2()
         .rounded(px(RADIUS_MD))
@@ -219,7 +219,7 @@ pub(crate) fn ui_menu_action_enabled(
                 on_select();
             }
         })
-        .h(move || scaled_px(ControlSize::Md.height()))
+        .h(move || control_height_px(ControlSize::Md))
         .px_2p5()
         .gap_2()
         .rounded(px(RADIUS_MD))
@@ -279,7 +279,7 @@ pub(crate) fn ui_menu_action_enabled(
 /// Non-interactive menu row container holding a leading icon, label, and inline right-side pills.
 pub(crate) fn ui_menu_inline_row(icon: Glyph, label: impl IntoReactive<SharedString>) -> View {
     view()
-        .h(move || scaled_px(ControlSize::Md.height()))
+        .h(move || control_height_px(ControlSize::Md))
         .px_2p5()
         .gap_2()
         .rounded(px(RADIUS_MD))
@@ -347,10 +347,11 @@ fn style_trigger_pill(
 pub(crate) fn ui_footer_trigger_pill(active: impl Fn() -> bool + Copy + 'static) -> View {
     style_trigger_pill(
         view()
-            .h(move || scaled_chrome_px(ControlSize::Xs.height()))
+            .h(move || control_height_chrome_px(ControlSize::Xs))
             .px(px(ControlSize::Xs.padding_x()))
             .gap(px(ControlSize::Xs.gap()))
-            .rounded(px(RADIUS_SM)),
+            .rounded(px(RADIUS_SM))
+            .style_with(move |s| apply_touch_control_chrome(s, ControlSize::Xs, true)),
         active,
         AdaptiveColor::TRANSPARENT,
         AdaptiveColor::TRANSPARENT,
@@ -362,11 +363,12 @@ pub(crate) fn ui_toolbar_trigger(active: impl Fn() -> bool + Copy + 'static) -> 
     style_trigger_pill(
         view()
             .window_drag(false)
-            .h(move || scaled_chrome_px(ControlSize::Sm.height()))
+            .h(move || control_height_chrome_px(ControlSize::Sm))
             .px_2()
             .gap_1()
             .justify_center()
-            .rounded(px(RADIUS_MD)),
+            .rounded(px(RADIUS_MD))
+            .style_with(move |s| apply_touch_control_chrome(s, ControlSize::Sm, true)),
         active,
         AdaptiveColor::TRANSPARENT,
         AdaptiveColor::TRANSPARENT,
@@ -377,10 +379,11 @@ pub(crate) fn ui_toolbar_trigger(active: impl Fn() -> bool + Copy + 'static) -> 
 pub(crate) fn ui_control_trigger(active: impl Fn() -> bool + Copy + 'static) -> View {
     style_trigger_pill(
         view()
-            .h(move || scaled_px(ControlSize::Sm.height()))
+            .h(move || control_height_px(ControlSize::Sm))
             .px_2p5()
             .gap_1p5()
-            .rounded(px(RADIUS_MD)),
+            .rounded(px(RADIUS_MD))
+            .style_with(move |s| apply_touch_control_chrome(s, ControlSize::Sm, true)),
         active,
         border_control(),
         bg_control(),

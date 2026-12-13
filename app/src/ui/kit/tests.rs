@@ -1,0 +1,489 @@
+use nsh_base::button;
+use nsh_core::NodeId;
+use nsh_core::prelude::*;
+
+use super::*;
+use crate::i18n::Lang;
+use crate::ui::scaled_px;
+use crate::ui::tests_v05::{HeadlessTree, desktop_env, mount_env, provide_base_contexts};
+use crate::ui::theme::{
+    accent_blue, bg_canvas, bg_card, build_nsh_theme, build_nsh_theme_with_fonts, danger_button_bg,
+    fg_on_accent, fg_primary, focus_ring,
+};
+
+fn node_id_by_label(tree: &HeadlessTree, label: &str) -> NodeId {
+    tree.live_node_ids()
+        .into_iter()
+        .find(|id| tree.labels.get(id).and_then(|l| l.as_deref()) == Some(label))
+        .unwrap_or_else(|| panic!("missing node with label {label:?}"))
+}
+
+fn node_id_by_text_parent(tree: &HeadlessTree, exact: &str) -> NodeId {
+    let tid = tree
+        .live_node_ids()
+        .into_iter()
+        .find(|id| tree.texts.get(id).is_some_and(|s| s == exact))
+        .unwrap_or_else(|| panic!("missing text {exact:?}"));
+    tree.parent[&tid]
+}
+
+fn density_harness_buttons(count: Signal<u32>, toggle_on: Signal<bool>) -> View {
+    view()
+        .flex_col()
+        .items_start()
+        .gap_1()
+        .child(
+            ui_button(ButtonVariant::Primary, ControlSize::Xs)
+                .accessibility_label(Some(SharedString::from("btn_xs")))
+                .on_press(move || count.update(|n| *n += 1))
+                .child(text("×")),
+        )
+        .child(
+            ui_button(ButtonVariant::Outline, ControlSize::Sm)
+                .accessibility_label(Some(SharedString::from("btn_sm")))
+                .on_press(move || {})
+                .child(text("Save")),
+        )
+        .child(
+            ui_button(ButtonVariant::Secondary, ControlSize::Md)
+                .accessibility_label(Some(SharedString::from("btn_md")))
+                .on_press(move || {})
+                .child(text("Apply")),
+        )
+        .child(
+            ui_button(ButtonVariant::Outline, ControlSize::Sm)
+                .px(px(6.0))
+                .accessibility_label(Some(SharedString::from("btn_static_px")))
+                .on_press(move || {})
+                .child(text("Save")),
+        )
+        .child(
+            ui_button(ButtonVariant::Outline, ControlSize::Sm)
+                .h(move || scaled_px(24.0))
+                .accessibility_label(Some(SharedString::from("btn_override_h")))
+                .on_press(move || {})
+                .child(text("CustomH")),
+        )
+        .child(
+            ui_icon_button(ButtonVariant::Ghost, ControlSize::Xs)
+                .accessibility_label(Some(SharedString::from("icon_xs")))
+                .on_press(move || {})
+                .child(text("i")),
+        )
+        .child(
+            ui_toggle_button(ControlSize::Sm, move || toggle_on.get())
+                .accessibility_label(Some(SharedString::from("toggle_sm")))
+                .on_press(move || toggle_on.update(|v| *v = !*v))
+                .child(text("Toggle")),
+        )
+}
+
+fn density_harness_inputs(input_val: Signal<String>, trigger_open: Signal<bool>) -> View {
+    view()
+        .flex_col()
+        .items_start()
+        .gap_1()
+        .child(ui_text_input(input_val, "input_sm", "Type", move |v| {
+            input_val.set(v.to_string())
+        }))
+        .child(
+            ui_control_trigger(move || trigger_open.get())
+                .label("trigger_sm")
+                .on_press(move || trigger_open.update(|v| *v = !*v))
+                .child(text("Pick")),
+        )
+        .child(ui_chip_button(
+            ControlSize::Xs,
+            || false,
+            "Chip",
+            move || {},
+        ))
+        .child(ui_radio_pill("Opt", || true, move || {}))
+        .child(
+            ui_row_button(|| false, move || {})
+                .accessibility_label(Some(SharedString::from("row_btn")))
+                .child(text("Row")),
+        )
+        .child(ui_text_input_sized(
+            input_val,
+            "input_sized",
+            "Sized",
+            24.0,
+            false,
+            move |_| {},
+        ))
+        .child(ui_modal_close_button(move || {}))
+        .child(ui_switch_row("Notifications", || true, move |_| {}))
+}
+
+#[component]
+fn DensityHarness() -> impl IntoElement {
+    provide_base_contexts(Lang::En);
+    let density_sig = provide_density(None);
+    let count = signal(0_u32);
+    let toggle_on = signal(false);
+    let input_val = signal(String::new());
+    let trigger_open = signal(false);
+    view()
+        .w(px(640.0))
+        .h(px(640.0))
+        .flex_col()
+        .items_start()
+        .gap_2()
+        .child(density_harness_buttons(count, toggle_on))
+        .child(density_harness_inputs(input_val, trigger_open))
+        .child(
+            button()
+                .on_press(move |_: &()| {
+                    density_sig.set(Some(match current_density() {
+                        Density::Compact => Density::Touch,
+                        Density::Touch => Density::Compact,
+                    }));
+                })
+                .child(text("FLIP_DENSITY")),
+        )
+        .child(text(move || {
+            format!("DENSITY|{:?}|{}", current_density(), count.get())
+        }))
+}
+
+fn assert_compact_metrics(tree: &HeadlessTree) {
+    assert_eq!(
+        tree.abs_frame(node_id_by_label(tree, "btn_xs"))
+            .size
+            .height
+            .0,
+        22.0
+    );
+    assert_eq!(
+        tree.abs_frame(node_id_by_label(tree, "btn_sm"))
+            .size
+            .height
+            .0,
+        28.0
+    );
+    let w_default_px = tree
+        .abs_frame(node_id_by_label(tree, "btn_sm"))
+        .size
+        .width
+        .0;
+    let w_static_px = tree
+        .abs_frame(node_id_by_label(tree, "btn_static_px"))
+        .size
+        .width
+        .0;
+    assert!(
+        (w_default_px - w_static_px - 8.0).abs() < 0.5,
+        "Compact static .px(6.0) override must not be shadowed (default={w_default_px}, custom={w_static_px})"
+    );
+    assert_eq!(
+        tree.abs_frame(node_id_by_label(tree, "btn_md"))
+            .size
+            .height
+            .0,
+        32.0
+    );
+    assert_eq!(
+        tree.abs_frame(node_id_by_label(tree, "btn_override_h"))
+            .size
+            .height
+            .0,
+        24.0
+    );
+    let icon_compact = tree.abs_frame(node_id_by_label(tree, "icon_xs")).size;
+    assert_eq!((icon_compact.width.0, icon_compact.height.0), (22.0, 22.0));
+    assert_eq!(
+        tree.abs_frame(node_id_by_label(tree, "toggle_sm"))
+            .size
+            .height
+            .0,
+        28.0
+    );
+    assert_eq!(
+        tree.abs_frame(node_id_by_label(tree, "input_sm"))
+            .size
+            .height
+            .0,
+        28.0
+    );
+    assert_eq!(
+        tree.abs_frame(node_id_by_label(tree, "trigger_sm"))
+            .size
+            .height
+            .0,
+        28.0
+    );
+}
+
+fn assert_touch_targets(tree: &HeadlessTree) {
+    for label in [
+        "btn_xs",
+        "btn_sm",
+        "btn_md",
+        "icon_xs",
+        "toggle_sm",
+        "trigger_sm",
+        "Close",
+    ] {
+        let f = tree.abs_frame(node_id_by_label(tree, label)).size;
+        assert!(
+            f.height.0 >= TOUCH_TARGET_MIN_PT && f.width.0 >= TOUCH_TARGET_MIN_PT,
+            "touch target {label} must be >= 44x44pt, got {f:?}"
+        );
+    }
+    for label in ["input_sm", "row_btn", "input_sized"] {
+        assert!(tree.abs_frame(node_id_by_label(tree, label)).size.height.0 >= TOUCH_TARGET_MIN_PT);
+    }
+    assert!(
+        tree.abs_frame(node_id_by_text_parent(tree, "Chip"))
+            .size
+            .height
+            .0
+            >= TOUCH_TARGET_MIN_PT
+    );
+    assert!(
+        tree.abs_frame(node_id_by_text_parent(tree, "Opt"))
+            .size
+            .height
+            .0
+            >= TOUCH_TARGET_MIN_PT
+    );
+    assert_eq!(
+        tree.abs_frame(node_id_by_label(tree, "btn_xs"))
+            .size
+            .height
+            .0,
+        44.0
+    );
+    assert_eq!(
+        tree.abs_frame(node_id_by_label(tree, "btn_sm"))
+            .size
+            .height
+            .0,
+        48.0
+    );
+    assert_eq!(
+        tree.abs_frame(node_id_by_label(tree, "btn_md"))
+            .size
+            .height
+            .0,
+        52.0
+    );
+}
+
+#[test]
+fn scale_tokens_are_strictly_ordered() {
+    const {
+        assert!(TEXT_XS < TEXT_SM);
+        assert!(TEXT_SM < TEXT_MD);
+        assert!(TEXT_MD < TEXT_LG);
+        assert!(RADIUS_SM < RADIUS_MD);
+        assert!(RADIUS_MD < RADIUS_LG);
+        assert!(RADIUS_LG < RADIUS_XL);
+        assert!(TRACKING_TITLE < TRACKING_HEADING && TRACKING_HEADING < 0.0);
+        assert!(TRACKING_CAPTION > 0.0);
+        assert!(MOTION_PRESS_MS < MOTION_EXIT_MS);
+        assert!(MOTION_EXIT_MS < MOTION_INSTANT_MS);
+        assert!(MOTION_INSTANT_MS < MOTION_FAST_MS);
+        assert!(MOTION_FAST_MS < MOTION_BASE_MS);
+        assert!(MOTION_BASE_MS < MOTION_PULSE_MS);
+        assert!(PRESS_SCALE_ICON > 0.85 && PRESS_SCALE_ICON < PRESS_SCALE);
+        assert!(PRESS_SCALE < 1.0);
+    }
+
+    let sizes = [ControlSize::Xs, ControlSize::Sm, ControlSize::Md];
+    for density in [Density::Compact, Density::Touch] {
+        for pair in sizes.windows(2) {
+            let [smaller, larger] = [pair[0], pair[1]];
+            assert!(smaller.height_for(density) < larger.height_for(density));
+            assert!(smaller.icon_size_for(density) < larger.icon_size_for(density));
+            assert!(smaller.padding_x_for(density) < larger.padding_x_for(density));
+            assert!(smaller.text_size_for(density) <= larger.text_size_for(density));
+            assert!(smaller.radius_for(density) <= larger.radius_for(density));
+            assert!(smaller.gap_for(density) <= larger.gap_for(density));
+        }
+    }
+}
+
+#[test]
+fn density_tokens_preserve_compact_and_enforce_touch_minimums() {
+    assert_eq!(Density::default(), Density::Compact);
+    assert!(Density::Compact.is_compact());
+    assert!(!Density::Compact.is_touch());
+    assert!(Density::Touch.is_touch());
+    assert_eq!(Density::Compact.min_target_pt(), 0.0);
+    assert_eq!(Density::Touch.min_target_pt(), TOUCH_TARGET_MIN_PT);
+
+    assert_eq!(ControlSize::Xs.height(), 22.0);
+    assert_eq!(ControlSize::Sm.height(), 28.0);
+    assert_eq!(ControlSize::Md.height(), 32.0);
+    assert_eq!(ControlSize::Xs.padding_x(), 8.0);
+    assert_eq!(ControlSize::Sm.padding_x(), 10.0);
+    assert_eq!(ControlSize::Md.padding_x(), 12.0);
+    assert_eq!(ControlSize::Xs.text_size(), TEXT_XS);
+    assert_eq!(ControlSize::Sm.text_size(), TEXT_SM);
+    assert_eq!(ControlSize::Md.text_size(), TEXT_SM);
+    assert_eq!(ControlSize::Xs.icon_size(), 12.0);
+    assert_eq!(ControlSize::Sm.icon_size(), 14.0);
+    assert_eq!(ControlSize::Md.icon_size(), 16.0);
+    assert_eq!(ControlSize::Xs.radius(), RADIUS_SM);
+    assert_eq!(ControlSize::Sm.radius(), RADIUS_MD);
+    assert_eq!(ControlSize::Md.radius(), RADIUS_MD);
+    assert_eq!(ControlSize::Xs.gap(), 4.0);
+    assert_eq!(ControlSize::Sm.gap(), 4.0);
+    assert_eq!(ControlSize::Md.gap(), 6.0);
+
+    for size in [ControlSize::Xs, ControlSize::Sm, ControlSize::Md] {
+        assert!(size.height_for(Density::Touch) >= TOUCH_TARGET_MIN_PT);
+        assert!(size.padding_x_for(Density::Touch) > size.padding_x());
+        assert!(size.icon_size_for(Density::Touch) > size.icon_size());
+        assert!(size.text_size_for(Density::Touch) > size.text_size());
+        assert!(control_height_for(size, Density::Touch).0 >= TOUCH_TARGET_MIN_PT);
+    }
+}
+
+#[test]
+fn scoped_density_overrides_restore_on_exit_and_panic() {
+    set_density_override(None);
+    assert_eq!(current_density(), Density::Compact);
+
+    with_density(Density::Touch, || {
+        assert_eq!(current_density(), Density::Touch);
+        with_density(Density::Compact, || {
+            assert_eq!(current_density(), Density::Compact);
+        });
+        assert_eq!(current_density(), Density::Touch);
+    });
+    assert_eq!(current_density(), Density::Compact);
+
+    let panicked = std::panic::catch_unwind(|| {
+        with_density(Density::Touch, || {
+            assert_eq!(current_density(), Density::Touch);
+            panic!("simulated panic inside scoped density");
+        });
+    });
+    assert!(panicked.is_err());
+    assert_eq!(current_density(), Density::Compact);
+}
+
+#[test]
+fn headless_density_adapts_compact_vs_touch_and_preserves_bound_style() {
+    let size = Size::new(px(640.0), px(640.0));
+    let mut env = desktop_env(size);
+    let (mut core, mut tree) = mount_env::<DensityHarness>(size, Some(env));
+    assert!(tree.has_text("DENSITY|Compact|0"));
+    assert_compact_metrics(&tree);
+
+    // Switching platform environment to mobile (iOS Phone) transitions reactively to Touch >= 44pt.
+    env.os = nsh_core::platform::Os::Ios;
+    env.idiom = nsh_core::platform::Idiom::Phone;
+    core.set_environment(env);
+    tree.pump(&mut core);
+    assert!(tree.has_text("DENSITY|Touch|0"));
+    assert_touch_targets(&tree);
+    assert!(tree.press_label(&mut core, "btn_xs"));
+    assert!(tree.has_text("DENSITY|Touch|1"));
+
+    // font_scale < 1.0 keeps >= 44pt minimum; font_scale > 1.0 scales up comfortably.
+    env.font_scale = 0.8;
+    core.set_environment(env);
+    tree.pump(&mut core);
+    assert!(
+        tree.abs_frame(node_id_by_label(&tree, "icon_xs"))
+            .size
+            .height
+            .0
+            >= TOUCH_TARGET_MIN_PT
+    );
+    env.font_scale = 1.4;
+    core.set_environment(env);
+    tree.pump(&mut core);
+    assert!(
+        tree.abs_frame(node_id_by_label(&tree, "btn_sm"))
+            .size
+            .height
+            .0
+            > 48.0
+    );
+
+    // Context signal override (`provide_density`) flips Touch <-> Compact reactively.
+    env.font_scale = 1.0;
+    core.set_environment(env);
+    tree.pump(&mut core);
+    assert!(tree.press_text(&mut core, "FLIP_DENSITY"));
+    assert!(tree.has_text("DENSITY|Compact|1"));
+    assert_eq!(
+        tree.abs_frame(node_id_by_label(&tree, "btn_sm"))
+            .size
+            .height
+            .0,
+        28.0
+    );
+    assert!(tree.press_text(&mut core, "FLIP_DENSITY"));
+    assert!(tree.has_text("DENSITY|Touch|1"));
+    assert_eq!(
+        tree.abs_frame(node_id_by_label(&tree, "btn_sm"))
+            .size
+            .height
+            .0,
+        48.0
+    );
+}
+
+#[test]
+fn headless_density_maps_android_and_web_idioms() {
+    let size = Size::new(px(640.0), px(640.0));
+    let mut env = desktop_env(size);
+    let (mut core, mut tree) = mount_env::<DensityHarness>(size, Some(env));
+    assert!(tree.has_text("DENSITY|Compact|0"));
+
+    env.os = nsh_core::platform::Os::Android;
+    env.idiom = nsh_core::platform::Idiom::Phone;
+    core.set_environment(env);
+    tree.pump(&mut core);
+    assert!(tree.has_text("DENSITY|Touch|0"));
+
+    env.os = nsh_core::platform::Os::Web;
+    env.idiom = nsh_core::platform::Idiom::Desktop;
+    core.set_environment(env);
+    tree.pump(&mut core);
+    assert!(tree.has_text("DENSITY|Compact|0"));
+
+    env.idiom = nsh_core::platform::Idiom::Phone;
+    core.set_environment(env);
+    tree.pump(&mut core);
+    assert!(tree.has_text("DENSITY|Touch|0"));
+}
+
+#[test]
+fn build_nsh_theme_syncs_semantic_tokens_and_mono_font() {
+    let base_theme = build_nsh_theme(None);
+    assert_eq!(base_theme.background, bg_canvas());
+    assert_eq!(base_theme.foreground, fg_primary());
+    assert_eq!(base_theme.card, bg_card());
+    assert_eq!(base_theme.primary, accent_blue());
+    assert_eq!(base_theme.primary_foreground, fg_on_accent());
+    assert_eq!(base_theme.destructive, danger_button_bg());
+    assert_eq!(base_theme.ring, focus_ring());
+    assert_eq!(base_theme.radius, px(RADIUS_MD));
+    assert_eq!(base_theme.font_mono, None);
+
+    let mono_theme = build_nsh_theme(Some("Menlo"));
+    assert_eq!(mono_theme.font_sans, None);
+    assert_eq!(mono_theme.font_mono.as_deref(), Some("Menlo"));
+    assert_eq!(mono_theme.radius, px(RADIUS_MD));
+
+    let both_theme = build_nsh_theme_with_fonts(Some("Inter"), Some("Fira Code"));
+    assert_eq!(both_theme.font_sans.as_deref(), Some("Inter"));
+    assert_eq!(both_theme.font_mono.as_deref(), Some("Fira Code"));
+}
+
+#[test]
+fn ui_weight_medium_matches_platform_native_medium() {
+    #[cfg(target_os = "macos")]
+    assert_eq!(UI_WEIGHT_MEDIUM, nsh_core::prelude::FontWeight(510));
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(UI_WEIGHT_MEDIUM, nsh_core::prelude::FontWeight::MEDIUM);
+    assert_eq!(TypeRole::Label.weight(), UI_WEIGHT_MEDIUM);
+    assert_eq!(TypeRole::Caption.weight(), UI_WEIGHT_MEDIUM);
+}

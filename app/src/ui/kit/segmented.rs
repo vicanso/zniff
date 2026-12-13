@@ -8,7 +8,8 @@ use nsh_core::LayoutTransition;
 use nsh_core::element::IntoProp;
 
 use super::tokens::{
-    ControlSize, MOTION_PRESS_MS, PRESS_SCALE, RADIUS_MD, RADIUS_SM, apple_spring_snappy, motion_ms,
+    ControlSize, MOTION_PRESS_MS, PRESS_SCALE, RADIUS_MD, RADIUS_SM, apple_spring_snappy,
+    control_height_px, current_density, motion_ms,
 };
 
 /// Visual tone for a [`ui_sliding_indicator`] selection highlight.
@@ -79,7 +80,7 @@ where
         .flex_row()
         .items_center()
         .flex_shrink_0()
-        .h(move || scaled_px(ControlSize::Xs.height() + 4.0))
+        .h(move || px(control_height_px(ControlSize::Xs).0 + 4.0))
         .p(px(2.0))
         .gap(px(1.0))
         .rounded(px(RADIUS_MD))
@@ -100,7 +101,7 @@ where
         .flex_row()
         .items_center()
         .flex_shrink_0()
-        .h(move || scaled_px(ControlSize::Xs.height() + 4.0))
+        .h(move || px(control_height_px(ControlSize::Xs).0 + 4.0))
         .p(px(2.0))
         .gap(px(1.0))
         .rounded(px(RADIUS_MD))
@@ -148,7 +149,13 @@ pub(crate) fn ui_tracked_tab(
         .child(
             view()
                 .element_ref(&item_ref)
-                .h(move || scaled_px(ControlSize::Xs.height() - 2.0))
+                .h(move || {
+                    if current_density().is_touch() {
+                        control_height_px(ControlSize::Xs)
+                    } else {
+                        scaled_px(ControlSize::Xs.height() - 2.0)
+                    }
+                })
                 .px_1p5()
                 .flex_row()
                 .items_center()
@@ -204,7 +211,13 @@ where
         .child(
             view()
                 .element_ref(&item_ref)
-                .h(move || scaled_px(ControlSize::Xs.height() - 2.0))
+                .h(move || {
+                    if current_density().is_touch() {
+                        control_height_px(ControlSize::Xs)
+                    } else {
+                        scaled_px(ControlSize::Xs.height() - 2.0)
+                    }
+                })
                 .px_1p5()
                 .flex_row()
                 .items_center()

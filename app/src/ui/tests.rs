@@ -3925,7 +3925,7 @@ fn mount_headless_component<C: nsh_core::prelude::Component + 'static>(
     nsh_core::Core<nsh_core::ApproxTextEngine>,
     HeadlessMountTree,
 ) {
-    super::tests_v05::mount::<C>(size)
+    super::tests_v05::mount_desktop::<C>(size)
 }
 
 #[test]

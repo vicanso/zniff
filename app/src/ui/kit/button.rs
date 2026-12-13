@@ -5,7 +5,8 @@ use super::super::*;
 
 use super::tokens::{
     ButtonVariant, ControlSize, MOTION_INSTANT_MS, MOTION_PRESS_MS, PRESS_SCALE, PRESS_SCALE_ICON,
-    RADIUS_SM, TEXT_XS, motion_ms,
+    RADIUS_SM, apply_touch_control_chrome, apply_touch_icon_chrome, apply_touch_row_chrome,
+    control_height_px, control_text_px, motion_ms,
 };
 
 fn active_press_scale(scale: f32) -> f32 {
@@ -84,10 +85,11 @@ pub(crate) fn no_drag(child: impl IntoElement) -> View {
 /// Uses the desktop default arrow cursor (non-link actions never set `Cursor::Pointer`).
 pub(crate) fn ui_button(variant: ButtonVariant, size: ControlSize) -> nsh_base::ButtonElement {
     let base = nsh_base::button()
-        .h(move || scaled_px(size.height()))
+        .h(move || control_height_px(size))
         .px(px(size.padding_x()))
         .gap(px(size.gap()))
         .rounded(px(size.radius()))
+        .style_with(move |s| apply_touch_control_chrome(s, size, true))
         .flex_row()
         .items_center()
         .justify_center()
@@ -101,12 +103,13 @@ pub(crate) fn ui_button(variant: ButtonVariant, size: ControlSize) -> nsh_base::
     style_variant_button(base, variant, PRESS_SCALE)
 }
 
-/// Square icon-only button whose dimensions lock to `size.height()`.
+/// Square icon-only button whose dimensions lock to `size.height()` (and `>= 44pt` on touch).
 pub(crate) fn ui_icon_button(variant: ButtonVariant, size: ControlSize) -> nsh_base::ButtonElement {
     let base = nsh_base::button()
-        .w(move || scaled_px(size.height()))
-        .h(move || scaled_px(size.height()))
+        .w(move || control_height_px(size))
+        .h(move || control_height_px(size))
         .rounded(px(size.radius()))
+        .style_with(move |s| apply_touch_icon_chrome(s, size))
         .flex_row()
         .items_center()
         .justify_center()
@@ -127,10 +130,11 @@ pub(crate) fn ui_toggle_button(
 ) -> nsh_base::ButtonElement {
     nsh_base::button()
         .selected(active)
-        .h(move || scaled_px(size.height()))
+        .h(move || control_height_px(size))
         .px(px(size.padding_x()))
         .gap(px(size.gap()))
         .rounded(px(size.radius()))
+        .style_with(move |s| apply_touch_control_chrome(s, size, true))
         .flex_row()
         .items_center()
         .justify_center()
@@ -179,9 +183,10 @@ pub(crate) fn ui_radio_pill(
 ) -> impl IntoElement {
     radio()
         .checked(checked)
-        .h(move || scaled_px(ControlSize::Xs.height()))
+        .h(move || control_height_px(ControlSize::Xs))
         .px_2()
         .rounded(px(RADIUS_SM))
+        .style_with(move |s| apply_touch_control_chrome(s, ControlSize::Xs, true))
         .flex_shrink_0()
         .flex_row()
         .items_center()
@@ -225,13 +230,17 @@ pub(crate) fn ui_radio_pill(
                 on_select();
             }
         })
-        .child(compact_control_text(label, TEXT_XS).text_color(move || {
-            if checked() {
-                accent_blue_text()
-            } else {
-                fg_secondary()
-            }
-        }))
+        .child(
+            compact_control_text(label, ControlSize::Xs.text_size())
+                .text_size(move || control_text_px(ControlSize::Xs))
+                .text_color(move || {
+                    if checked() {
+                        accent_blue_text()
+                    } else {
+                        fg_secondary()
+                    }
+                }),
+        )
 }
 
 const COPY_FEEDBACK_MS: u64 = 1800;
@@ -280,10 +289,11 @@ pub(crate) fn ui_chip_button(
 ) -> impl IntoElement {
     button()
         .selected(active)
-        .h(move || scaled_px(size.height()))
+        .h(move || control_height_px(size))
         .px(px(size.padding_x()))
         .gap(px(size.gap()))
         .rounded(px(size.radius()))
+        .style_with(move |s| apply_touch_control_chrome(s, size, true))
         .flex_shrink_0()
         .flex_row()
         .items_center()
@@ -304,6 +314,7 @@ pub(crate) fn ui_chip_button(
         .on_press(move |_: &()| on_press())
         .child(
             compact_control_text(label, size.text_size())
+                .text_size(move || control_text_px(size))
                 .text_color(move || toggle_palette(active(), border_control(), bg_control()).3),
         )
 }
@@ -322,6 +333,7 @@ pub(crate) fn ui_row_button(
         .py_1p5()
         .gap_2()
         .rounded(px(RADIUS_MD))
+        .style_with(apply_touch_row_chrome)
         .flex_row()
         .items_center()
         .justify_between()
@@ -366,6 +378,7 @@ pub(crate) fn ui_copy_button(
                 },
                 size.text_size(),
             )
+            .text_size(move || control_text_px(size))
             .text_color(move || {
                 if done.get() {
                     status_ok_fg()
@@ -421,6 +434,7 @@ pub(crate) fn ui_confirm_danger_button(
                 },
                 size.text_size(),
             )
+            .text_size(move || control_text_px(size))
             .text_color(move || danger_palette(armed()).2),
         )
 }

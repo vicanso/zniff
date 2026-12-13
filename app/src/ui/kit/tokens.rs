@@ -1,6 +1,9 @@
 //! Shared numeric scales and semantic control variants for the zniff UI layer.
 
-use nsh_core::element::Styled;
+use std::cell::Cell;
+
+use nsh_core::element::{StyleRefinement, Styled};
+use nsh_core::prelude::{Points, px};
 
 pub(crate) const TEXT_XS: f32 = 11.0;
 pub(crate) const TEXT_SM: f32 = 12.0;
@@ -133,6 +136,120 @@ pub(crate) fn motion_ms(ms: f32) -> f32 {
     }
 }
 
+/// Minimum interactive hit target dimension in points for touch interfaces (Apple HIG 44pt floor).
+pub(crate) const TOUCH_TARGET_MIN_PT: f32 = 44.0;
+
+/// Cross-platform UI interaction density tier adapting hit targets, spacing, and typography.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Density {
+    /// Dense desktop/web pointer UI preserving compact control dimensions (`22 / 28 / 32 pt`).
+    #[default]
+    Compact,
+    /// Touch-friendly mobile/tablet UI enforcing `>= 44.0 pt` minimum interactive targets.
+    Touch,
+}
+
+impl Density {
+    /// Returns `true` when operating in touch target density.
+    pub(crate) const fn is_touch(self) -> bool {
+        matches!(self, Self::Touch)
+    }
+
+    /// Returns `true` when operating in compact desktop density.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) const fn is_compact(self) -> bool {
+        matches!(self, Self::Compact)
+    }
+
+    /// Minimum interactive hit target dimension in points (`0.0` for `Compact`, `44.0` for `Touch`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) const fn min_target_pt(self) -> f32 {
+        match self {
+            Self::Compact => 0.0,
+            Self::Touch => TOUCH_TARGET_MIN_PT,
+        }
+    }
+}
+
+/// Context-scoped reactive [`Density`] override signal for subtrees and headless tests.
+#[derive(Clone, Copy)]
+pub(crate) struct DensityContext(pub(crate) nsh_core::prelude::Signal<Option<Density>>);
+
+/// Provides a reactive [`Density`] override signal to descendant UI components.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn provide_density(
+    initial: Option<Density>,
+) -> nsh_core::prelude::Signal<Option<Density>> {
+    let sig = nsh_core::prelude::signal(initial);
+    nsh_core::prelude::provide_context(DensityContext(sig));
+    sig
+}
+
+thread_local! {
+    static DENSITY_OVERRIDE: Cell<Option<Density>> = const { Cell::new(None) };
+}
+
+/// Sets or clears the thread-local [`Density`] override (deterministic test hook).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn set_density_override(density: Option<Density>) {
+    DENSITY_OVERRIDE.with(|cell| cell.set(density));
+}
+
+/// Returns the active thread-local [`Density`] override, if any.
+pub(crate) fn density_override() -> Option<Density> {
+    DENSITY_OVERRIDE.with(Cell::get)
+}
+
+/// Runs `f` with a scoped thread-local [`Density`] override, restoring the prior value on exit.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn with_density<R>(density: Density, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Density>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            set_density_override(self.0);
+        }
+    }
+    let prev = DENSITY_OVERRIDE.with(|cell| cell.replace(Some(density)));
+    let _guard = Restore(prev);
+    f()
+}
+
+/// Returns the platform default [`Density`] derived from NSH's environment (`is_desktop()`).
+///
+/// Inside an active NSH runtime, subscribes to `idiom()` and evaluates `is_desktop()` so
+/// desktop/web-desktop resolve to [`Density::Compact`] and mobile/touch resolve to
+/// [`Density::Touch`]. Outside an NSH runtime, falls back cleanly by compile-time target OS.
+pub(crate) fn platform_density() -> Density {
+    if nsh_core::prelude::try_os().is_some() {
+        let _ = nsh_core::prelude::idiom();
+        if nsh_core::prelude::is_desktop() {
+            Density::Compact
+        } else {
+            Density::Touch
+        }
+    } else {
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        {
+            Density::Touch
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        {
+            Density::Compact
+        }
+    }
+}
+
+/// Returns the effective [`Density`] for the current context, override scope, or platform.
+pub(crate) fn current_density() -> Density {
+    if nsh_core::prelude::try_os().is_some()
+        && let Some(DensityContext(sig)) = nsh_core::prelude::use_context::<DensityContext>()
+        && let Some(override_density) = sig.get()
+    {
+        return override_density;
+    }
+    density_override().unwrap_or_else(platform_density)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ControlSize {
     Xs,
@@ -141,50 +258,184 @@ pub(crate) enum ControlSize {
 }
 
 impl ControlSize {
-    pub(crate) const fn height(self) -> f32 {
-        match self {
-            Self::Xs => 22.0,
-            Self::Sm => 28.0,
-            Self::Md => 32.0,
+    pub(crate) const fn height_for(self, density: Density) -> f32 {
+        match (density, self) {
+            (Density::Compact, Self::Xs) => 22.0,
+            (Density::Compact, Self::Sm) => 28.0,
+            (Density::Compact, Self::Md) => 32.0,
+            (Density::Touch, Self::Xs) => TOUCH_TARGET_MIN_PT,
+            (Density::Touch, Self::Sm) => 48.0,
+            (Density::Touch, Self::Md) => 52.0,
         }
+    }
+
+    pub(crate) const fn padding_x_for(self, density: Density) -> f32 {
+        match (density, self) {
+            (Density::Compact, Self::Xs) => 8.0,
+            (Density::Compact, Self::Sm) => 10.0,
+            (Density::Compact, Self::Md) => 12.0,
+            (Density::Touch, Self::Xs) => 12.0,
+            (Density::Touch, Self::Sm) => 16.0,
+            (Density::Touch, Self::Md) => 20.0,
+        }
+    }
+
+    pub(crate) const fn text_size_for(self, density: Density) -> f32 {
+        match (density, self) {
+            (Density::Compact, Self::Xs) => TEXT_XS,
+            (Density::Compact, Self::Sm | Self::Md) => TEXT_SM,
+            (Density::Touch, Self::Xs) => TEXT_MD,
+            (Density::Touch, Self::Sm) => 14.0,
+            (Density::Touch, Self::Md) => TEXT_LG,
+        }
+    }
+
+    pub(crate) const fn icon_size_for(self, density: Density) -> f32 {
+        match (density, self) {
+            (Density::Compact, Self::Xs) => 12.0,
+            (Density::Compact, Self::Sm) => 14.0,
+            (Density::Compact, Self::Md) => 16.0,
+            (Density::Touch, Self::Xs) => 16.0,
+            (Density::Touch, Self::Sm) => 18.0,
+            (Density::Touch, Self::Md) => 20.0,
+        }
+    }
+
+    pub(crate) const fn radius_for(self, density: Density) -> f32 {
+        match (density, self) {
+            (Density::Compact, Self::Xs) => RADIUS_SM,
+            (Density::Compact, Self::Sm | Self::Md) => RADIUS_MD,
+            (Density::Touch, Self::Xs) => RADIUS_MD,
+            (Density::Touch, Self::Sm | Self::Md) => RADIUS_LG,
+        }
+    }
+
+    pub(crate) const fn gap_for(self, density: Density) -> f32 {
+        match (density, self) {
+            (Density::Compact, Self::Xs | Self::Sm) => 4.0,
+            (Density::Compact, Self::Md) => 6.0,
+            (Density::Touch, Self::Xs) => 6.0,
+            (Density::Touch, Self::Sm | Self::Md) => 8.0,
+        }
+    }
+
+    pub(crate) const fn height(self) -> f32 {
+        self.height_for(Density::Compact)
     }
 
     pub(crate) const fn padding_x(self) -> f32 {
-        match self {
-            Self::Xs => 8.0,
-            Self::Sm => 10.0,
-            Self::Md => 12.0,
-        }
+        self.padding_x_for(Density::Compact)
     }
 
     pub(crate) const fn text_size(self) -> f32 {
-        match self {
-            Self::Xs => TEXT_XS,
-            Self::Sm | Self::Md => TEXT_SM,
-        }
+        self.text_size_for(Density::Compact)
     }
 
     pub(crate) const fn icon_size(self) -> f32 {
-        match self {
-            Self::Xs => 12.0,
-            Self::Sm => 14.0,
-            Self::Md => 16.0,
-        }
+        self.icon_size_for(Density::Compact)
     }
 
     pub(crate) const fn radius(self) -> f32 {
-        match self {
-            Self::Xs => RADIUS_SM,
-            Self::Sm | Self::Md => RADIUS_MD,
-        }
+        self.radius_for(Density::Compact)
     }
 
     pub(crate) const fn gap(self) -> f32 {
-        match self {
-            Self::Xs | Self::Sm => 4.0,
-            Self::Md => 6.0,
-        }
+        self.gap_for(Density::Compact)
     }
+}
+
+fn safe_scaled_px(base: f32) -> Points {
+    if nsh_core::prelude::try_os().is_some() {
+        crate::ui::scaled_px(base)
+    } else {
+        px(base)
+    }
+}
+
+fn safe_scaled_chrome_px(base: f32) -> Points {
+    if nsh_core::prelude::try_os().is_some() {
+        crate::ui::scaled_chrome_px(base)
+    } else {
+        px(base)
+    }
+}
+
+/// Computes scaled control height for `size` under `density`, enforcing `>= 44.0 pt` on touch.
+pub(crate) fn control_height_for(size: ControlSize, density: Density) -> Points {
+    let scaled = safe_scaled_px(size.height_for(density));
+    if density.is_touch() {
+        px(scaled.0.max(TOUCH_TARGET_MIN_PT))
+    } else {
+        scaled
+    }
+}
+
+/// Reactive control height reading [`current_density()`] and `ui_zoom` / `font_scale()`.
+pub(crate) fn control_height_px(size: ControlSize) -> Points {
+    control_height_for(size, current_density())
+}
+
+/// Reactive chrome-capped control height on desktop, or touch-minimum height on touch platforms.
+pub(crate) fn control_height_chrome_px(size: ControlSize) -> Points {
+    let density = current_density();
+    if density.is_touch() {
+        control_height_for(size, density)
+    } else {
+        safe_scaled_chrome_px(size.height_for(Density::Compact))
+    }
+}
+
+/// Reactive control label size reading [`current_density()`] and `ui_zoom` / `font_scale()`.
+pub(crate) fn control_text_px(size: ControlSize) -> Points {
+    safe_scaled_px(size.text_size_for(current_density()))
+}
+
+/// Applies `Touch` padding, gap, radius, and optional `>= 44pt` min width; leaves `Compact` untouched.
+pub(crate) fn apply_touch_control_chrome(
+    s: StyleRefinement,
+    size: ControlSize,
+    enforce_min_w: bool,
+) -> StyleRefinement {
+    let density = current_density();
+    if !density.is_touch() {
+        return s;
+    }
+    let s = s
+        .px(px(size.padding_x_for(density)))
+        .gap(px(size.gap_for(density)))
+        .rounded(px(size.radius_for(density)));
+    if enforce_min_w {
+        s.min_w(px(TOUCH_TARGET_MIN_PT))
+    } else {
+        s
+    }
+}
+
+/// Applies `Touch` corner radius for square icon buttons; leaves `Compact` untouched.
+pub(crate) fn apply_touch_icon_chrome(s: StyleRefinement, size: ControlSize) -> StyleRefinement {
+    let density = current_density();
+    if !density.is_touch() {
+        return s;
+    }
+    s.rounded(px(size.radius_for(density)))
+}
+
+/// Applies `Touch` minimum hit height and comfortable padding for rows/headers; leaves `Compact` untouched.
+pub(crate) fn apply_touch_row_chrome(s: StyleRefinement) -> StyleRefinement {
+    if !current_density().is_touch() {
+        return s;
+    }
+    s.min_h(px(TOUCH_TARGET_MIN_PT)).px_3().py_2()
+}
+
+/// Applies `Touch` padding and corner radius for text inputs; leaves `Compact` untouched.
+pub(crate) fn apply_touch_input_chrome(s: StyleRefinement, size: ControlSize) -> StyleRefinement {
+    let density = current_density();
+    if !density.is_touch() {
+        return s;
+    }
+    s.px(px(size.padding_x_for(density)))
+        .rounded(px(size.radius_for(density)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
