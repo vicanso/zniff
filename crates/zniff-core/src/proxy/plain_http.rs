@@ -35,7 +35,19 @@ pub(super) async fn plain_http<S>(client: &mut S, head: &Head, hub: Arc<Hub>) ->
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
-    let (method, host, port, path) = request_target(head)?;
+    plain_http_with_default_port(client, head, 80, hub).await
+}
+
+pub(super) async fn plain_http_with_default_port<S>(
+    client: &mut S,
+    head: &Head,
+    default_port: u16,
+    hub: Arc<Hub>,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    let (method, host, port, path) = request_target_with_default_port(head, default_port)?;
     if !hub.host_allowed(&host) {
         hub.record_allow_denied(&host);
         return write_host_not_allowed(client, &host, method.eq_ignore_ascii_case("HEAD")).await;

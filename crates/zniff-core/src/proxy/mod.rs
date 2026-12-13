@@ -26,9 +26,7 @@ use hyper::upgrade::Upgraded;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls::RootCertStore;
 use rustls::client::ClientConfig;
-#[cfg(test)]
-use rustls::pki_types::CertificateDer;
-use rustls::pki_types::ServerName;
+use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -209,7 +207,8 @@ use self::hyper_helpers::*;
 use self::local_routes::*;
 pub use self::local_routes::{
     INSTALL_PAGE_STYLE, accepts_gzip, gzip_bytes, head_method, install_page_for, is_loopback_host,
-    parse_http_url, targets_self, write_untracked, write_untracked_encoded_for_method,
+    is_tls_probe_host, parse_http_url, targets_self, write_untracked,
+    write_untracked_encoded_for_method,
 };
 use self::plain_http::*;
 pub use self::replay::replay_batch;
@@ -251,6 +250,29 @@ fn store_cached_local_app(port: u16, app: String) {
     }
     let mut guard = local_app_cache().lock().unwrap_or_else(|e| e.into_inner());
     guard.insert(port, (app, Instant::now()));
+}
+
+/// Handles an already-accepted bidirectional transport stream (e.g. from `zniff-tun`)
+/// directly through zniff's TLS/HTTP MITM, bypass, allow-hosts, and tunnel pipeline
+/// without an HTTP proxy `CONNECT` prelude.
+pub async fn mitm_stream<S>(
+    client: S,
+    host: &str,
+    port: u16,
+    client_label: Option<&str>,
+    hub: Arc<Hub>,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let ctx = Arc::new(ClientConnCtx {
+        label: Mutex::new(client_label.unwrap_or_default().to_string()),
+        opened_ids: Mutex::new(Vec::new()),
+        locked: AtomicBool::new(true),
+    });
+    CLIENT_CTX
+        .scope(ctx, tls_mitm::mitm_connect(client, host, port, hub))
+        .await
 }
 
 pub async fn serve(listener: TcpListener, hub: Arc<Hub>, mut shutdown: watch::Receiver<bool>) {

@@ -31,6 +31,10 @@ where
                 record_tunnel(&hub, host, port, "读取 ClientHello 超时".into());
                 return Err(anyhow!("读取 ClientHello 超时"));
             }
+            if !is_tls_probe_host(host) && !hub.host_allowed(host) {
+                hub.record_allow_denied(host);
+                return Ok(());
+            }
             return tunnel::run_observed_dialed_tunnel(
                 client,
                 Vec::new(),
@@ -70,7 +74,11 @@ where
                     pos: 0,
                     inner: prefixed.inner,
                 };
-                return plain_http(&mut rest_reader, &head, hub).await;
+                return plain_http_with_default_port(&mut rest_reader, &head, port, hub).await;
+            }
+            if !is_tls_probe_host(host) && !hub.host_allowed(host) {
+                hub.record_allow_denied(host);
+                return Ok(());
             }
             return tunnel::run_observed_dialed_tunnel(
                 client,

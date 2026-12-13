@@ -381,6 +381,13 @@ pub fn header_value(headers: &[(String, String)], name: &str) -> Option<String> 
 }
 
 pub fn request_target(head: &Head) -> Result<(String, String, u16, String)> {
+    request_target_with_default_port(head, 80)
+}
+
+pub fn request_target_with_default_port(
+    head: &Head,
+    default_http_port: u16,
+) -> Result<(String, String, u16, String)> {
     let mut parts = head.start.split_whitespace();
     let method = parts.next().unwrap_or("GET").to_string();
     let target = parts.next().unwrap_or("/").to_string();
@@ -395,14 +402,14 @@ pub fn request_target(head: &Head) -> Result<(String, String, u16, String)> {
         let default_port = if target.starts_with("https://") {
             443
         } else {
-            80
+            default_http_port
         };
         let (host, port) = split_host_port(authority, default_port)?;
         let path = if path.is_empty() { "/".into() } else { path };
         return Ok((method, host, port, path));
     }
     let host_header = header_value(&head.headers, "host").unwrap_or_default();
-    let (host, port) = split_host_port(&host_header, 80)?;
+    let (host, port) = split_host_port(&host_header, default_http_port)?;
     Ok((method, host, port, target))
 }
 

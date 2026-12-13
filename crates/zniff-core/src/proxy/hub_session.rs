@@ -390,11 +390,16 @@ impl Hub {
         self.pool.lock().await.len()
     }
 
-    #[cfg(test)]
+    /// Registers an additional root CA certificate for verifying upstream TLS origins.
     pub fn add_trust_anchor(&mut self, der: CertificateDer<'static>) {
         let _ = self.roots.add(der);
         self.default_client_config = legacy_tls::build_client_config(&self.roots, false);
         self.legacy_client_config = legacy_tls::build_client_config(&self.roots, true);
+    }
+
+    /// Registers an additional DER-encoded root CA certificate for verifying upstream TLS origins.
+    pub fn add_trust_anchor_der(&mut self, der: &[u8]) {
+        self.add_trust_anchor(CertificateDer::from(der.to_vec()));
     }
 
     pub fn generation(&self) -> u64 {

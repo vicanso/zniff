@@ -1,0 +1,39 @@
+[package]
+name = "zniff-tun"
+version = "0.7.2"
+edition = "2024"
+publish = false
+
+[lib]
+name = "zniff_tun"
+path = "src/lib.rs"
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[dependencies]
+anyhow = "1.0.105"
+bytes = "1.12.2"
+libc = "0.2.191"
+log = "0.4.35"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+smoltcp = { version = "0.14.0", default-features = false, features = [
+    "std",
+    "log",
+    "medium-ip",
+    "proto-ipv4",
+    "proto-ipv6",
+    "proto-dns",
+    "socket-tcp",
+    "socket-udp",
+    "async",
+] }
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+zniff-core = { path = "../zniff-core" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22.4"
+
+[dev-dependencies]
+rcgen = "0.14.10"
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }

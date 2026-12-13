@@ -322,7 +322,7 @@ pub const INSTALL_PAGE_STYLE: &str = r#"  :root {
 pub(super) const TLS_PROBE_HOST: &str = "zniff.local";
 const TLS_PROBE_BODY: &[u8] = br#"{"ok":true,"host":"zniff.local","tls":"trusted"}"#;
 
-pub(super) fn is_tls_probe_host(host: &str) -> bool {
+pub fn is_tls_probe_host(host: &str) -> bool {
     host.trim()
         .trim_end_matches('.')
         .eq_ignore_ascii_case(TLS_PROBE_HOST)

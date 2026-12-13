@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["zniff-core"]
+members = ["zniff-core", "zniff-tun"]
 
 [profile.release]
 opt-level = "s"
