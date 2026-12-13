@@ -181,7 +181,7 @@ pub use ui::apply_initial_window_options;
 #[cfg(any(feature = "desktop", target_arch = "wasm32"))]
 pub use ui::{App, initial_window_size};
 
-#[cfg(all(not(target_arch = "wasm32"), any(target_os = "windows", test)))]
+#[cfg(all(not(target_arch = "wasm32"), test))]
 pub(crate) use zniff_core::WINDOWS_CREATE_NO_WINDOW;
 
 #[cfg(not(target_arch = "wasm32"))]

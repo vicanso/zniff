@@ -144,14 +144,6 @@ jobs:
         if: matrix.name == 'linux' || matrix.name == 'macos'
         shell: bash
         run: make check-mobile-deps
-      - name: verify Android shell
-        if: matrix.name == 'linux' || matrix.name == 'macos'
-        shell: bash
-        run: ./scripts/verify-android-shell.sh
-      - name: verify iOS shell
-        if: matrix.name == 'macos'
-        shell: bash
-        run: ./scripts/verify-ios-shell.sh
       - uses: cargo-bins/cargo-binstall@main
         if: matrix.name == 'linux'
       - name: test linux eBPF workspace & build helper
@@ -186,3 +178,119 @@ jobs:
           tar -xzf "${dl_dir}/${asset}" -C "$RUNNER_TEMP"
           rm -rf "$dl_dir"
           (cd app && "${RUNNER_TEMP}/nsh/bin/nsh" check)
+
+  ios:
+    name: ios
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+          targets: aarch64-apple-ios-sim,aarch64-apple-ios
+      - name: rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates
+          key: test-ios
+      - name: lint iOS crates (simulator & device)
+        run: |
+          cargo clippy --manifest-path crates/Cargo.toml -p zniff-core -p zniff-tun -p zniff-ui -p zniff-mobile --lib --target aarch64-apple-ios-sim -- --deny=warnings
+          cargo clippy --manifest-path crates/Cargo.toml -p zniff-core -p zniff-tun -p zniff-ui -p zniff-mobile --lib --target aarch64-apple-ios -- --deny=warnings
+      - name: build iOS simulator staticlibs
+        run: |
+          cargo build --manifest-path crates/Cargo.toml --target aarch64-apple-ios-sim -p zniff-tun
+          cargo rustc --manifest-path crates/Cargo.toml --target aarch64-apple-ios-sim -p zniff-mobile --crate-type staticlib
+          mkdir -p ios/Frameworks/lib/iphonesimulator
+          cp crates/target/aarch64-apple-ios-sim/debug/libzniff_tun.a ios/Frameworks/lib/iphonesimulator/libzniff_tun.a
+          cp crates/target/aarch64-apple-ios-sim/debug/libzniff_mobile.a ios/Frameworks/lib/iphonesimulator/libzniff_mobile.a
+      - name: verify iOS shell
+        shell: bash
+        run: ./scripts/verify-ios-shell.sh
+      - name: stage NativeShell.xcframework & xcodebuild (iOS Simulator)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dl_dir="${RUNNER_TEMP}/nsh-ios"
+          rm -rf "$dl_dir" ios/Frameworks/NativeShell.xcframework
+          mkdir -p "$dl_dir" ios/Frameworks
+          base_url="https://github.com/longbridge/nsh/releases/download/${NSH_VERSION}"
+          curl -fsSL --retry 3 "${base_url}/nsh-embed-ios.zip" -o "${dl_dir}/nsh-embed-ios.zip"
+          curl -fsSL --retry 3 "${base_url}/nsh-embed-ios.zip.sha256" -o "${dl_dir}/nsh-embed-ios.zip.sha256"
+          (cd "$dl_dir" && shasum -a 256 -c nsh-embed-ios.zip.sha256)
+          unzip -q -o "${dl_dir}/nsh-embed-ios.zip" -d "${dl_dir}/out"
+          cp -R "${dl_dir}/out/nsh-embed-ios/NativeShell.xcframework" ios/Frameworks/NativeShell.xcframework
+          rm -rf "$dl_dir"
+          sdk_sim="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          xcrun swiftc -typecheck ios/App/*.swift \
+            -F ios/Frameworks/NativeShell.xcframework/ios-arm64-simulator \
+            -sdk "$sdk_sim" \
+            -target arm64-apple-ios16.0-simulator \
+            -swift-version 6 \
+            -warnings-as-errors
+          brew install xcodegen
+          (cd ios && xcodegen generate)
+          xcodebuild -project ios/Zniff.xcodeproj \
+            -scheme ZniffApp \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+  android:
+    name: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - name: rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates
+          key: test-android
+      - uses: cargo-bins/cargo-binstall@main
+      - name: install cargo-ndk
+        run: cargo binstall --no-confirm cargo-ndk
+      - name: lint & build Android Rust crates
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          test -n "$ANDROID_NDK_HOME"
+          cargo ndk -t arm64-v8a -p 26 clippy --manifest-path crates/Cargo.toml -p zniff-core -p zniff-tun -p zniff-ui -p zniff-mobile --lib -- --deny=warnings
+          cargo ndk -t arm64-v8a -t x86_64 -p 26 -o android/app/src/main/jniLibs build --manifest-path crates/Cargo.toml -p zniff-tun
+          cargo ndk -t arm64-v8a -t x86_64 -p 26 build --manifest-path crates/Cargo.toml -p zniff-mobile
+      - name: verify Android shell
+        shell: bash
+        run: ./scripts/verify-android-shell.sh
+      - name: stage nsh.aar & build Android Debug APKs (play & github)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dl_dir="${RUNNER_TEMP}/nsh-android"
+          rm -rf "$dl_dir" android/app/libs/nsh.aar
+          mkdir -p "$dl_dir" android/app/libs
+          base_url="https://github.com/longbridge/nsh/releases/download/${NSH_VERSION}"
+          curl -fsSL --retry 3 "${base_url}/nsh-embed-android.zip" -o "${dl_dir}/nsh-embed-android.zip"
+          curl -fsSL --retry 3 "${base_url}/nsh-embed-android.zip.sha256" -o "${dl_dir}/nsh-embed-android.zip.sha256"
+          (cd "$dl_dir" && sha256sum -c nsh-embed-android.zip.sha256)
+          unzip -q -o "${dl_dir}/nsh-embed-android.zip" -d "${dl_dir}/out"
+          cp "${dl_dir}/out/nsh-embed-android/nsh.aar" android/app/libs/nsh.aar
+          rm -rf "$dl_dir"
+          gradle -p android assemblePlayDebug assembleGithubDebug -Pzniff.abis=arm64-v8a,x86_64 --stacktrace

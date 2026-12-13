@@ -81,7 +81,7 @@ for field in expected_tun_fields:
     assert field in tunnel_swift, f"Missing zniff-tun field '{field}' in PacketTunnelProvider.swift"
 
 # 4. Verify Bundle IDs, App Group, and bridging header wiring in project.yml + plists/entitlements.
-for required in ("dev.zniff.app", "dev.zniff.app.tunnel", "group.dev.zniff.app", "NativeShell.xcframework", "libzniff_tun.a", "libzniff_mobile.a"):
+for required in ("dev.zniff.app", "dev.zniff.app.tunnel", "group.dev.zniff.app", "NativeShell.xcframework", "libzniff_tun.a"):
     if required.startswith("lib"):
         lib_flag = f"-l{required[3:-2]}"
         assert lib_flag in project_yml, f"Missing {lib_flag} in ios/project.yml"

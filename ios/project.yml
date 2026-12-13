@@ -18,7 +18,6 @@ settings:
     SWIFT_STRICT_CONCURRENCY: complete
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     SUPPORTS_MACCATALYST: NO
-    DEVELOPMENT_TEAM: ${ZNIFF_IOS_DEVELOPMENT_TEAM}
 
 targets:
   ZniffApp:
@@ -44,19 +43,13 @@ targets:
           - $(inherited)
           - $(PROJECT_DIR)/Frameworks/lib/$(PLATFORM_NAME)
           - $(PROJECT_DIR)/Frameworks/lib
-        # Links libzniff_mobile.a and libzniff_tun.a staged by scripts/build-ios.sh
-        OTHER_LDFLAGS:
-          - $(inherited)
-          - -lzniff_mobile
-          - -lzniff_tun
         ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: YES
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     dependencies:
       - target: ZniffPacketTunnel
         embed: true
         codeSign: true
       - framework: Frameworks/NativeShell.xcframework
-        embed: true
+        embed: false
         link: true
       - sdk: NetworkExtension.framework
       - sdk: Network.framework

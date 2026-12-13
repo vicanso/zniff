@@ -29,6 +29,7 @@ use rustls::pki_types::{
 
 const CA_NAME: &str = "zniff CA";
 /// The previous product name. Still removed so an already-trusted root does not linger.
+#[cfg_attr(any(target_os = "ios", target_os = "android"), allow(dead_code))]
 const LEGACY_CA_NAME: &str = "Snoop CA";
 
 const MAX_CACHED_LEAVES: usize = 512;

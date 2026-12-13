@@ -349,8 +349,16 @@ fn p12_openssl_cli_interop_if_available() {
             let key_pem = sub.join("ca.key");
             let crt_pem = sub.join("ca.crt");
             let p12_path = sub.join("openssl.p12");
+            let openssl_cnf = sub.join("openssl.cnf");
+            fs::write(
+                &openssl_cnf,
+                "[req]\nprompt = no\ndistinguished_name = dn\n[dn]\nCN = OpenSSL Interop CA\n",
+            )
+            .expect("write minimal openssl.cnf");
             let mut req = Command::new(bin);
-            req.args(["req", "-x509", "-newkey"]);
+            req.args(["req", "-x509", "-config"])
+                .arg(&openssl_cnf)
+                .arg("-newkey");
             if alg == "ec" {
                 req.args(["ec", "-pkeyopt", "ec_paramgen_curve:prime256v1"]);
             } else {

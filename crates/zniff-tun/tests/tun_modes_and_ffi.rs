@@ -2,7 +2,9 @@ mod common;
 
 use std::ffi::{CStr, CString, c_void};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::net::UnixDatagram;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -412,29 +414,64 @@ fn c_abi_handle_lifecycle_callback_pop_packet_and_jni_adapter() {
     assert_eq!(unsafe { zniff_tun_stop(handle) }, ZNIFF_TUN_OK);
     unsafe { zniff_tun_destroy(handle) };
 
-    // 3. Android JNI inner adapter lifecycle + Unix fd TUN socketpair smoke test.
-    let jni = JniHandleRegistry::new();
-    let jid = jni.create(&cfg_json).unwrap();
-    let (sock_peer, sock_tun) = UnixDatagram::pair().unwrap();
-    sock_peer
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    jni.start_fd(jid, sock_tun.as_raw_fd(), false).unwrap();
-    sock_peer.send(&dns_pkt).unwrap();
-    let mut reply_buf = [0u8; 2048];
-    let n = sock_peer.recv(&mut reply_buf).unwrap();
-    assert!(matches!(
-        inspect_ip_packet(&reply_buf[..n]),
-        Some(InboundPacket::Udp { .. })
-    ));
-    assert!(
-        jni.report_memory(jid, 10 * 1024 * 1024, 33 * 1024 * 1024)
-            .unwrap()
-    );
-    let stats_json = jni.stats_json(jid).unwrap();
-    assert!(stats_json.contains("\"fakedns_hits\":1"), "{stats_json}");
-    jni.destroy(jid).unwrap();
-    assert!(jni.destroy(jid).is_err());
+    #[cfg(unix)]
+    {
+        // 3. Android JNI inner adapter lifecycle + Unix fd TUN socketpair smoke test.
+        let jni = JniHandleRegistry::new();
+        let jid = jni.create(&cfg_json).unwrap();
+        let (sock_peer, sock_tun) = UnixDatagram::pair().unwrap();
+        sock_peer
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        jni.start_fd(jid, sock_tun.as_raw_fd(), false).unwrap();
+        sock_peer.send(&dns_pkt).unwrap();
+        let mut reply_buf = [0u8; 2048];
+        let n = sock_peer.recv(&mut reply_buf).unwrap();
+        assert!(matches!(
+            inspect_ip_packet(&reply_buf[..n]),
+            Some(InboundPacket::Udp { .. })
+        ));
+        assert!(
+            jni.report_memory(jid, 10 * 1024 * 1024, 33 * 1024 * 1024)
+                .unwrap()
+        );
+        let stats_json = jni.stats_json(jid).unwrap();
+        assert!(stats_json.contains("\"fakedns_hits\":1"), "{stats_json}");
+        jni.destroy(jid).unwrap();
+        assert!(jni.destroy(jid).is_err());
+    }
+
+    #[cfg(not(unix))]
+    {
+        // 3. Non-Unix JNI inner adapter lifecycle + push/pop packet smoke test.
+        let jni = JniHandleRegistry::new();
+        let jid = jni.create(&cfg_json).unwrap();
+        jni.start(jid).unwrap();
+        jni.push_packet(jid, &dns_pkt).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let reply = loop {
+            if let Some(pkt) = jni.pop_packet(jid).unwrap() {
+                break pkt;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for non-unix JNI DNS reply"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(matches!(
+            inspect_ip_packet(&reply),
+            Some(InboundPacket::Udp { .. })
+        ));
+        assert!(
+            jni.report_memory(jid, 10 * 1024 * 1024, 33 * 1024 * 1024)
+                .unwrap()
+        );
+        let stats_json = jni.stats_json(jid).unwrap();
+        assert!(stats_json.contains("\"fakedns_hits\":1"), "{stats_json}");
+        jni.destroy(jid).unwrap();
+        assert!(jni.destroy(jid).is_err());
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }
