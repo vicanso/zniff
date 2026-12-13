@@ -9,12 +9,13 @@ pub(super) async fn hold_hyper_response(
     encoding: Option<String>,
     cond: rules::BreakCondition,
 ) -> Result<Response<RecordingBody<Incoming>>> {
+    let body_cap = hub.limits().body_cap;
     let too_big = parts
         .headers
         .get(http::header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|text| text.parse::<usize>().ok())
-        .is_some_and(|len| len > crate::session::BODY_CAP);
+        .is_some_and(|len| len > body_cap);
     if too_big {
         hub.set_error(id, "响应断点跳过，body 超过 1 MB");
         hub.set_response(
@@ -26,7 +27,7 @@ pub(super) async fn hold_hyper_response(
         let body = RecordingBody::new(body, hub, id, Direction::Response, encoding.as_deref());
         return Ok(Response::from_parts(parts, body));
     }
-    match take_limited(body, crate::session::BODY_CAP).await? {
+    match take_limited(body, body_cap).await? {
         Take::Overflow { prefix, rest } => {
             hub.set_error(id, "响应断点跳过，body 超过 1 MB");
             hub.set_response(
@@ -47,26 +48,19 @@ pub(super) async fn hold_hyper_response(
             Ok(Response::from_parts(parts, body))
         }
         Take::Whole(bytes) => {
-            note_decoded(&hub, id, Direction::Response, &bytes, encoding.as_deref());
+            let decoded = note_decoded(&hub, id, Direction::Response, &bytes, encoding.as_deref());
             hub.set_response(
                 id,
                 parts.status.as_u16(),
                 header_pairs(&parts.headers),
                 None,
             );
-            if cond.needs_body() {
-                let decoded = hub.with_session(|s| {
-                    s.get(id)
-                        .map(|f| f.response_body.clone())
-                        .unwrap_or_default()
-                });
-                if !cond.matches_body(&decoded) {
-                    hub.mark_finished(id);
-                    return Ok(Response::from_parts(
-                        parts,
-                        RecordingBody::from_bytes(bytes),
-                    ));
-                }
+            if cond.needs_body() && !cond.matches_body(&decoded) {
+                hub.mark_finished(id);
+                return Ok(Response::from_parts(
+                    parts,
+                    RecordingBody::from_bytes(bytes),
+                ));
             }
             let decision = hub.wait_break(id, BreakSide::Response).await;
             if decision.drop {
@@ -230,20 +224,21 @@ pub(super) fn current_decoded_request_body(
     id: u64,
     body_override: Option<&[u8]>,
     override_is_decoded: bool,
+    encoding: Option<&str>,
 ) -> Vec<u8> {
     if override_is_decoded {
         return body_override.map(<[u8]>::to_vec).unwrap_or_default();
     }
-    let recorded = hub.with_session(|s| {
-        s.get(id)
-            .map(|f| f.request_body.clone())
-            .unwrap_or_default()
-    });
-    if !recorded.is_empty() {
-        recorded
-    } else {
-        body_override.map(<[u8]>::to_vec).unwrap_or_default()
+    if let Some(recorded) = hub.request_body_snapshot(id) {
+        if !recorded.is_empty() {
+            return recorded;
+        }
+        return body_override.map(<[u8]>::to_vec).unwrap_or_default();
     }
+    let Some(raw) = body_override else {
+        return Vec::new();
+    };
+    decode_body_for_hook(raw, encoding, hub.limits().body_cap).unwrap_or_else(|| raw.to_vec())
 }
 
 pub(super) fn expand_header_ops_for_flow(
@@ -272,13 +267,20 @@ pub(super) fn expand_header_ops_for_flow(
     crate::rule_vars::expand_header_ops(ops, &ctx, only_req_context)
 }
 
-pub(super) fn decode_body_for_hook(raw: &[u8], encoding: Option<&str>) -> Option<Vec<u8>> {
-    if raw.len() > crate::session::BODY_CAP {
+pub(super) fn decode_body_for_hook(
+    raw: &[u8],
+    encoding: Option<&str>,
+    body_cap: usize,
+) -> Option<Vec<u8>> {
+    if raw.len() > body_cap {
         return None;
     }
     let mut decoder = Decoder::from_header(encoding);
     let mut decoded = decoder.push(raw);
     decoded.extend(decoder.finish());
+    if decoded.len() > body_cap {
+        decoded.truncate(body_cap);
+    }
     decoder.error().is_none().then_some(decoded)
 }
 
@@ -303,7 +305,8 @@ pub(super) async fn apply_response_hooks(
     }
     let plain_for_hook = match rewritten.as_ref() {
         Some(bytes) => bytes.clone(),
-        None => decode_body_for_hook(raw, encoding).unwrap_or_else(|| raw.to_vec()),
+        None => decode_body_for_hook(raw, encoding, hub.limits().body_cap)
+            .unwrap_or_else(|| raw.to_vec()),
     };
     let Some(hook_mut) = crate::webhook::run_response_hooks(
         hub,
@@ -352,8 +355,9 @@ pub(super) fn rewrite_body(
     json_ops: &[rules::JsonOp],
     var_info: Option<BodyVarInfo<'_>>,
 ) -> Option<Vec<u8>> {
-    if (pairs.is_empty() && json_ops.is_empty()) || raw.len() > crate::session::BODY_CAP {
-        if !json_ops.is_empty() && raw.len() > crate::session::BODY_CAP {
+    let body_cap = hub.limits().body_cap;
+    if (pairs.is_empty() && json_ops.is_empty()) || raw.len() > body_cap {
+        if !json_ops.is_empty() && raw.len() > body_cap {
             hub.append_comment(id, "[json rule skipped: body exceeds 1 MB]");
         }
         return None;
@@ -414,7 +418,7 @@ pub(super) fn note_decoded(
     direction: Direction,
     raw: &[u8],
     encoding: Option<&str>,
-) {
+) -> Vec<u8> {
     let mut decoder = Decoder::from_header(encoding);
     let early = decoder.error().map(|err| err.to_string());
     let mut decoded = decoder.push(raw);
@@ -424,6 +428,11 @@ pub(super) fn note_decoded(
     }
     let error = decoder.error().map(|err| err.to_string()).or(early);
     hub.record_chunk(id, direction, raw.len() as u64, &decoded, error.as_deref());
+    let cap = hub.limits().body_cap;
+    if decoded.len() > cap {
+        decoded.truncate(cap);
+    }
+    decoded
 }
 
 pub(super) fn mapped_file_response(

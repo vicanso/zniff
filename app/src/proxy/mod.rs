@@ -54,8 +54,97 @@ const H2_IDLE: Duration = Duration::from_secs(45);
 const H2_POOL_CAP: usize = 128;
 const HTTP1_POOL_CAP: usize = 128;
 const MAX_BUFFERED_REQUEST_BODY: usize = 64 * 1024 * 1024;
+/// Default memory-pressure threshold for mobile NetworkExtension (35 MB).
+#[allow(dead_code)]
+pub const MOBILE_MEMORY_PRESSURE_THRESHOLD_BYTES: usize = 35 * 1024 * 1024;
+/// Default upstream connection pool cap for mobile NetworkExtension.
+#[allow(dead_code)]
+pub const MOBILE_POOL_CAP: usize = 16;
+/// Default buffered request body limit for mobile NetworkExtension (1 MB).
+#[allow(dead_code)]
+pub const MOBILE_MAX_BUFFERED_REQUEST_BODY: usize = 1024 * 1024;
+/// Tunnel notice attached when memory pressure triggers passthrough degradation.
+pub const TUNNEL_NOTICE_MEMORY_PRESSURE: &str = "内存压力降级，已改为隧道";
 /// List refreshes follow `generation`. Streaming body chunks bump it at most this often.
 const BODY_UI_TOUCH: Duration = Duration::from_millis(100);
+
+/// Execution environment profile governing proxy memory and connection-pool budgets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RuntimeProfile {
+    #[default]
+    Desktop,
+    #[allow(dead_code)]
+    MobileExtension,
+}
+
+/// Configurable resource limits applied by [`Hub`] and proxy forwarding paths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProxyLimits {
+    pub profile: RuntimeProfile,
+    pub session_cap: usize,
+    pub max_buffered_request_body: usize,
+    pub h2_pool_cap: usize,
+    pub http1_pool_cap: usize,
+    pub body_cap: usize,
+    pub memory_pressure_threshold_bytes: Option<usize>,
+}
+
+impl Default for ProxyLimits {
+    fn default() -> Self {
+        Self::desktop()
+    }
+}
+
+impl ProxyLimits {
+    /// Returns exact desktop defaults preserving existing `SESSION_CAP` and pool behavior.
+    pub const fn desktop() -> Self {
+        Self {
+            profile: RuntimeProfile::Desktop,
+            session_cap: crate::session::SESSION_CAP,
+            max_buffered_request_body: MAX_BUFFERED_REQUEST_BODY,
+            h2_pool_cap: H2_POOL_CAP,
+            http1_pool_cap: HTTP1_POOL_CAP,
+            body_cap: crate::session::BODY_CAP,
+            memory_pressure_threshold_bytes: None,
+        }
+    }
+
+    /// Returns low-memory limits tuned for iOS/Android VPN extensions (< 50 MB Jetsam ceiling).
+    #[allow(dead_code)]
+    pub const fn mobile_extension() -> Self {
+        Self {
+            profile: RuntimeProfile::MobileExtension,
+            session_cap: 0,
+            max_buffered_request_body: MOBILE_MAX_BUFFERED_REQUEST_BODY,
+            h2_pool_cap: MOBILE_POOL_CAP,
+            http1_pool_cap: MOBILE_POOL_CAP,
+            body_cap: crate::session::BODY_CAP,
+            memory_pressure_threshold_bytes: Some(MOBILE_MEMORY_PRESSURE_THRESHOLD_BYTES),
+        }
+    }
+
+    /// Returns default limits for the given [`RuntimeProfile`].
+    #[allow(dead_code)]
+    pub const fn for_profile(profile: RuntimeProfile) -> Self {
+        match profile {
+            RuntimeProfile::Desktop => Self::desktop(),
+            RuntimeProfile::MobileExtension => Self::mobile_extension(),
+        }
+    }
+
+    /// Effective per-direction request buffering cap before streaming through.
+    pub const fn effective_request_buffer_cap(&self) -> usize {
+        if self.body_cap < self.max_buffered_request_body {
+            self.body_cap
+        } else {
+            self.max_buffered_request_body
+        }
+    }
+}
+
+/// Optional callback returning current process resident memory in bytes (or `None` when unavailable).
+#[allow(dead_code)]
+pub type MemoryPressureHook = Arc<dyn Fn() -> Option<usize> + Send + Sync>;
 
 fn body_clock_ms() -> u64 {
     use std::sync::OnceLock;
@@ -88,6 +177,7 @@ use crate::local_proc::{cached_local_app, store_cached_local_app};
 
 type H2Sender = hyper::client::conn::http2::SendRequest<RecordingBody<Incoming>>;
 
+mod flow_sink;
 mod hub;
 mod hub_session;
 mod hyper_forward;
@@ -97,6 +187,7 @@ mod local_routes;
 mod plain_http;
 mod replay;
 mod reverse;
+mod ring_flow_sink;
 mod socks5;
 mod tls_mitm;
 mod tunnel;
@@ -106,6 +197,8 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
+#[allow(unused_imports)]
+pub use self::flow_sink::{FlowSink, SessionFlowSink};
 #[cfg(test)]
 pub(crate) use self::hub::spilled_flow_ids;
 pub use self::hub::{BreakDecision, BreakSide, Hub, ReplayOverride, Upstream, UpstreamKind};
@@ -118,6 +211,8 @@ use self::plain_http::*;
 pub use self::replay::replay_batch;
 pub(crate) use self::replay::replay_once;
 pub use self::reverse::ReverseCapture;
+#[allow(unused_imports)]
+pub use self::ring_flow_sink::RingLogFlowSink;
 use self::tls_mitm::*;
 pub(crate) use self::upstream_io::verify_basic_auth;
 use self::upstream_io::*;
@@ -286,12 +381,7 @@ where
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
             if !ids.is_empty() {
-                hub_bg.with_session(|session| {
-                    for id in ids {
-                        session.set_client_ip(id, resolved.clone());
-                    }
-                });
-                hub_bg.touch();
+                hub_bg.set_client_ip_batch(&ids, &resolved);
             }
         });
     }

@@ -97,30 +97,27 @@ where
         hub.record_allow_denied(&sni_host);
         return Ok(());
     }
-    if hub.skips_tls(&sni_host) {
+    let passthrough = if hub.skips_tls(&sni_host) {
+        Some(("CONNECT", std::borrow::Cow::Borrowed(TUNNEL_NOTICE_BYPASS)))
+    } else if hub.is_memory_pressure_active() {
+        Some((
+            "CONNECT",
+            std::borrow::Cow::Borrowed(TUNNEL_NOTICE_MEMORY_PRESSURE),
+        ))
+    } else if tunnel::is_non_http_alpn_only(&hello.alpn) {
+        Some((
+            "TLS",
+            std::borrow::Cow::Owned(tunnel::tunnel_notice_non_http_alpn(&hello.alpn)),
+        ))
+    } else {
+        None
+    };
+    if let Some((method, notice)) = passthrough {
         return tunnel::run_observed_dialed_tunnel(
             client,
             hello.raw,
             tunnel::ObservedTunnelSpec {
-                method: "CONNECT",
-                display_host: &sni_host,
-                dial_host: host,
-                port,
-                notice: TUNNEL_NOTICE_BYPASS,
-                sample_cap: 0,
-            },
-            hub,
-        )
-        .await
-        .map(|_| ());
-    }
-    if tunnel::is_non_http_alpn_only(&hello.alpn) {
-        let notice = tunnel::tunnel_notice_non_http_alpn(&hello.alpn);
-        return tunnel::run_observed_dialed_tunnel(
-            client,
-            hello.raw,
-            tunnel::ObservedTunnelSpec {
-                method: "TLS",
+                method,
                 display_host: &sni_host,
                 dial_host: host,
                 port,
@@ -375,16 +372,14 @@ where
                 let _ = drain_and_record_request(&hub, id, body, encoding.as_deref()).await;
                 hub.note_rules_with_ops(id, &host, &path, &[]);
                 if hub.ca.has_client_cert_in_dir(&host) {
-                    hub.with_session(|session| {
-                        session.append_rule_hit(
-                            id,
-                            crate::session::RuleHit {
-                                group_name: None,
-                                line_no: 0,
-                                verb: "client-cert".to_string(),
-                            },
-                        );
-                    });
+                    hub.append_rule_hit(
+                        id,
+                        crate::session::RuleHit {
+                            group_name: None,
+                            line_no: 0,
+                            verb: "client-cert".to_string(),
+                        },
+                    );
                 }
                 hub.set_error(id, reason.clone());
                 let body_msg = format!("zniff: {reason}\n");

@@ -67,7 +67,7 @@ impl Hub {
     }
 
     pub fn set_pinned(&self, id: u64, pinned: bool) -> bool {
-        let ok = self.with_session(|session| session.set_pinned(id, pinned));
+        let ok = self.flow_sink.set_pinned(id, pinned);
         if ok {
             self.touch();
         }
@@ -75,7 +75,8 @@ impl Hub {
     }
 
     pub fn set_comment(&self, id: u64, comment: impl Into<String>) -> bool {
-        let ok = self.with_session(|session| session.set_comment(id, comment));
+        let comment = comment.into();
+        let ok = self.flow_sink.set_comment(id, &comment);
         if ok {
             self.touch();
         }
@@ -83,7 +84,8 @@ impl Hub {
     }
 
     pub(crate) fn set_method(&self, id: u64, method: impl Into<String>) -> bool {
-        let ok = self.with_session(|session| session.set_method(id, method));
+        let method = method.into();
+        let ok = self.flow_sink.set_method(id, &method);
         if ok {
             self.touch();
         }
@@ -91,21 +93,7 @@ impl Hub {
     }
 
     pub fn append_comment(&self, id: u64, note: &str) {
-        let changed = self.with_session(|session| {
-            let Some(flow) = session.get(id) else {
-                return false;
-            };
-            if flow.comment.contains(note) {
-                return false;
-            }
-            let next = if flow.comment.is_empty() {
-                note.to_string()
-            } else {
-                format!("{} {note}", flow.comment)
-            };
-            session.set_comment(id, next)
-        });
-        if changed {
+        if self.flow_sink.append_comment(id, note) {
             self.touch();
         }
     }
@@ -275,12 +263,16 @@ impl Hub {
     ) -> (u64, Arc<AtomicBool>) {
         let generation = self.h2_generation.fetch_add(1, Ordering::Relaxed);
         let first_used = Arc::new(AtomicBool::new(false));
+        let cap = self.limits.h2_pool_cap;
+        if cap == 0 || self.is_memory_pressure_active() {
+            return (generation, first_used);
+        }
         let idle_limit = self.idle_timeout();
         let mut pool = self.h2_pool.lock().unwrap_or_else(|err| err.into_inner());
         let replacing = pool.contains_key(&key);
-        if !replacing && pool.len() >= H2_POOL_CAP {
+        if !replacing && pool.len() >= cap {
             pool.retain(|_, v| v.used.elapsed() < idle_limit);
-            if pool.len() >= H2_POOL_CAP
+            if pool.len() >= cap
                 && let Some(oldest_key) = pool
                     .iter()
                     .min_by_key(|(_, v)| v.used)
@@ -357,6 +349,10 @@ impl Hub {
     }
 
     pub(super) async fn park_idle(&self, key: (String, u16), stream: TcpStream) {
+        let cap = self.limits.http1_pool_cap;
+        if cap == 0 || self.is_memory_pressure_active() {
+            return;
+        }
         let mut probe = [0u8; 1];
         if !matches!(
             stream.try_read(&mut probe),
@@ -366,12 +362,12 @@ impl Hub {
         }
         let epoch = self.origin_epoch.load(Ordering::Acquire);
         let mut pool = self.pool.lock().await;
-        if pool.len() >= HTTP1_POOL_CAP && !pool.contains_key(&key) {
+        if pool.len() >= cap && !pool.contains_key(&key) {
             pool.retain(|_, slots| {
                 slots.retain(|(ep, _)| *ep == epoch);
                 !slots.is_empty()
             });
-            if pool.len() >= HTTP1_POOL_CAP
+            if pool.len() >= cap
                 && let Some(evict_key) = pool.keys().next().cloned()
             {
                 pool.remove(&evict_key);
@@ -382,6 +378,16 @@ impl Hub {
             slots.remove(0);
         }
         slots.push((epoch, stream));
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn park_idle_for_test(&self, key: (String, u16), stream: TcpStream) {
+        self.park_idle(key, stream).await;
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn pool_len_for_test(&self) -> usize {
+        self.pool.lock().await.len()
     }
 
     #[cfg(test)]
@@ -610,17 +616,13 @@ impl Hub {
         if wire == 0 && decoded.is_empty() && encoding_error.is_none() {
             return;
         }
-        self.with_session(|session| {
-            if wire > 0 {
-                session.add_transfer(id, direction, wire);
-            }
-            if !decoded.is_empty() {
-                session.append_body(id, direction, decoded);
-            }
-            if let Some(error) = encoding_error {
-                session.set_encoding_error(id, direction, error);
-            }
-        });
+        let payload = if self.is_memory_pressure_active() {
+            &[]
+        } else {
+            decoded
+        };
+        self.flow_sink
+            .record_chunk(id, direction, wire, payload, encoding_error);
         if encoding_error.is_some() {
             self.touch();
         } else {
@@ -641,13 +643,8 @@ impl Hub {
             .as_ref()
             .map(|c| c.label.lock().unwrap_or_else(|e| e.into_inner()).clone())
             .unwrap_or_default();
-        let id = self.with_session(|session| {
-            let id = session.open(draft);
-            if !client_ip.is_empty() {
-                session.set_client_ip(id, client_ip);
-            }
-            id
-        });
+        let ip_opt = (!client_ip.is_empty()).then_some(client_ip.as_str());
+        let id = self.flow_sink.open(draft, ip_opt);
         if let Some(c) = ctx {
             c.opened_ids
                 .lock()
@@ -658,6 +655,19 @@ impl Hub {
         id
     }
 
+    #[cfg_attr(test, allow(dead_code))]
+    pub(super) fn set_client_ip_batch(&self, ids: &[u64], resolved: &str) {
+        for &id in ids {
+            self.flow_sink.set_client_ip(id, resolved);
+        }
+        self.touch();
+    }
+
+    pub(super) fn set_client_ip(&self, id: u64, resolved: &str) {
+        self.flow_sink.set_client_ip(id, resolved);
+        self.touch();
+    }
+
     pub(super) fn set_response(
         &self,
         id: u64,
@@ -665,27 +675,37 @@ impl Hub {
         headers: Vec<(String, String)>,
         protocol: Option<Protocol>,
     ) {
-        self.with_session(|session| session.set_response(id, status, headers, protocol));
+        self.flow_sink.set_response(id, status, headers, protocol);
         self.touch();
     }
 
     pub(super) fn clear_response(&self, id: u64) {
-        self.with_session(|session| session.clear_response(id));
+        self.flow_sink.clear_response(id);
         self.touch();
     }
 
     pub(super) fn set_conn_info(&self, id: u64, conn_info: crate::session::ConnInfo) {
-        self.with_session(|session| session.set_conn_info(id, conn_info));
+        self.flow_sink.set_conn_info(id, conn_info);
         self.touch();
     }
 
     pub(super) fn set_error(&self, id: u64, error: impl Into<String>) {
-        self.with_session(|session| session.set_error(id, error));
+        let msg = error.into();
+        self.flow_sink.set_error(id, &msg);
         self.touch();
     }
 
+    pub(super) fn set_error_if_unset(&self, id: u64, error: &str) -> bool {
+        let set = self.flow_sink.set_error_if_unset(id, error);
+        if set {
+            self.touch();
+        }
+        set
+    }
+
     pub(super) fn set_tunnel_notice(&self, id: u64, notice: impl Into<String>) {
-        self.with_session(|session| session.set_tunnel_notice(id, notice));
+        let msg = notice.into();
+        self.flow_sink.set_tunnel_notice(id, &msg);
         self.touch();
     }
 
@@ -699,12 +719,12 @@ impl Hub {
         if data.is_empty() {
             return;
         }
-        self.with_session(|session| {
-            session.add_transfer(id, direction, data.len() as u64);
-            if sample_cap > 0 {
-                session.append_body_capped(id, direction, data, sample_cap);
-            }
-        });
+        let cap = if self.is_memory_pressure_active() {
+            0
+        } else {
+            sample_cap
+        };
+        self.flow_sink.record_tunnel_chunk(id, direction, data, cap);
         self.touch_body();
     }
 
@@ -712,7 +732,15 @@ impl Hub {
         if data.is_empty() {
             return;
         }
-        self.with_session(|session| session.append_body(id, direction, data));
+        let payload = if self.is_memory_pressure_active() {
+            &[]
+        } else {
+            data
+        };
+        if payload.is_empty() {
+            return;
+        }
+        self.flow_sink.record_chunk(id, direction, 0, payload, None);
         self.touch_body();
     }
 
@@ -720,21 +748,17 @@ impl Hub {
         if bytes == 0 {
             return;
         }
-        self.with_session(|session| session.add_transfer(id, direction, bytes));
+        self.flow_sink.record_chunk(id, direction, bytes, &[], None);
         self.touch_body();
     }
 
     pub fn mark_finished(&self, id: u64) {
-        let flushed = self
-            .with_session(|session| session.begin_finish(id, std::time::SystemTime::now()))
-            .flush();
-        if !flushed.is_empty() {
-            self.with_session(|session| session.commit_finish(id, flushed));
-        }
+        self.flow_sink.mark_finished(id);
         self.touch();
     }
 
     pub fn clear_session(&self) {
+        self.flow_sink.clear();
         self.with_session(|session| session.clear());
         crate::script_inspect::clear_inspect_cache_for_dir(self.ca.dir());
         self.touch();
@@ -973,17 +997,22 @@ impl Hub {
     }
 
     pub(super) fn add_message(&self, id: u64, direction: Direction, kind: &str, text: String) {
-        self.with_session(|session| session.add_message(id, direction, kind, text));
+        self.flow_sink.add_message(id, direction, kind, &text);
         self.touch();
     }
 
     pub(super) fn retarget(&self, id: u64, host: String, path: String, url: String) {
-        self.with_session(|session| session.retarget(id, host, path, url));
+        self.flow_sink.retarget(id, &host, &path, &url);
         self.touch();
     }
 
     pub(super) fn replace_request(&self, id: u64, headers: Vec<(String, String)>, body: Vec<u8>) {
-        self.with_session(|session| session.replace_request(id, headers, body));
+        self.flow_sink.replace_request(id, headers, Some(body));
+        self.touch();
+    }
+
+    pub(super) fn replace_request_headers(&self, id: u64, headers: Vec<(String, String)>) {
+        self.flow_sink.replace_request(id, headers, None);
         self.touch();
     }
 
@@ -994,7 +1023,8 @@ impl Hub {
         headers: Vec<(String, String)>,
         body: Vec<u8>,
     ) {
-        self.with_session(|session| session.replace_response(id, status, headers, body));
+        self.flow_sink
+            .replace_response(id, status, headers, Some(body));
         self.touch();
     }
 
@@ -1004,13 +1034,7 @@ impl Hub {
         status: u16,
         headers: Vec<(String, String)>,
     ) {
-        self.with_session(|session| {
-            let body = session
-                .get(id)
-                .map(|flow| flow.response_body.clone())
-                .unwrap_or_default();
-            session.replace_response(id, status, headers, body);
-        });
+        self.flow_sink.replace_response(id, status, headers, None);
         self.touch();
     }
 
@@ -1020,12 +1044,27 @@ impl Hub {
         direction: Direction,
         error: impl Into<String>,
     ) {
-        self.with_session(|session| session.set_encoding_error(id, direction, error));
+        let msg = error.into();
+        self.flow_sink
+            .record_chunk(id, direction, 0, &[], Some(&msg));
         self.touch();
     }
 
     pub(super) fn mark_protocol(&self, id: u64, protocol: Protocol) {
-        self.with_session(|session| session.set_protocol(id, protocol));
+        self.flow_sink.set_protocol(id, protocol);
         self.touch();
+    }
+
+    pub(super) fn append_rule_hit(&self, id: u64, hit: crate::session::RuleHit) {
+        self.flow_sink.append_rule_hit(id, &hit);
+        self.touch();
+    }
+
+    pub(super) fn has_request_bytes(&self, id: u64) -> bool {
+        self.flow_sink.has_request_bytes(id)
+    }
+
+    pub(super) fn request_body_snapshot(&self, id: u64) -> Option<Vec<u8>> {
+        self.flow_sink.request_body_snapshot(id)
     }
 }

@@ -596,7 +596,7 @@ where
     origin.write_all(outbound.as_bytes()).await?;
     if !body.is_empty() {
         write_all_throttled(&mut origin, body, throttle_up_bps).await?;
-        if hub.with_session(|s| s.get(id).is_some_and(|f| f.request_bytes == 0)) {
+        if !hub.has_request_bytes(id) {
             hub.add_transfer(id, Direction::Request, body.len() as u64);
         }
     }
@@ -662,7 +662,9 @@ where
         pos: 0,
         inner: origin,
     };
+    let resp_cap = hub.limits().body_cap;
     if break_response.is_none()
+        && !hub.is_memory_pressure_active()
         && (has_resp_hooks
             || (!no_resp_body
                 && (!plan.response_replaces.is_empty() || !plan.response_json_ops.is_empty())))
@@ -670,14 +672,14 @@ where
         let buffered_resp = if no_resp_body {
             Some(Vec::new())
         } else if let Some(len) = content_length(&resp_headers) {
-            if len > crate::session::BODY_CAP {
+            if len > resp_cap {
                 hub.append_comment(id, "[rule skipped: body > 1MB]");
                 None
             } else {
                 Some(read_exact(&mut origin, len).await?)
             }
         } else if is_chunked(&resp_headers) {
-            match read_chunked_limited(&mut origin, crate::session::BODY_CAP).await? {
+            match read_chunked_limited(&mut origin, resp_cap).await? {
                 LimitedRead::Whole(raw) => Some(raw),
                 LimitedRead::Overflow { wire_prefix } => {
                     origin.rewind(wire_prefix);
@@ -686,7 +688,7 @@ where
                 }
             }
         } else {
-            match read_eof_limited(&mut origin, crate::session::BODY_CAP).await? {
+            match read_eof_limited(&mut origin, resp_cap).await? {
                 LimitedRead::Whole(raw) => Some(raw),
                 LimitedRead::Overflow { wire_prefix } => {
                     origin.rewind(wire_prefix);
@@ -776,31 +778,21 @@ where
     if let Some(cond) = break_response
         && cond.matches_headers(&resp_headers)
     {
-        match read_capped_body(
-            &mut origin,
-            &resp_headers,
-            crate::session::BODY_CAP,
-            no_resp_body,
-        )
-        .await
-        {
+        match read_capped_body(&mut origin, &resp_headers, resp_cap, no_resp_body).await {
             Ok(Some(resp_body)) => {
                 let encoding = header_value(&resp_headers, "content-encoding");
-                if !resp_body.is_empty() {
+                let decoded = if !resp_body.is_empty() {
                     note_decoded(
                         hub,
                         id,
                         Direction::Response,
                         &resp_body,
                         encoding.as_deref(),
-                    );
-                }
+                    )
+                } else {
+                    Vec::new()
+                };
                 let body_matched = if cond.needs_body() {
-                    let decoded = hub.with_session(|s| {
-                        s.get(id)
-                            .map(|f| f.response_body.clone())
-                            .unwrap_or_default()
-                    });
                     cond.matches_body(&decoded)
                 } else {
                     true

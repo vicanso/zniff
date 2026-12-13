@@ -75,13 +75,7 @@ where
     )
     .await;
     if let Err(ref err) = res {
-        let should_mark = hub.with_session(|s| {
-            s.get(id)
-                .is_some_and(|flow| flow.error.is_none() && flow.status.is_none())
-        });
-        if should_mark {
-            hub.set_error(id, explain_flow_error(err));
-        }
+        let _ = hub.set_error_if_unset(id, &explain_flow_error(err));
     }
     res
 }
@@ -110,41 +104,43 @@ pub(super) async fn plain_http_inner(
     let has_expect = header_has_expect_100_continue(&head.headers);
     let websocket = header_is_websocket(&headers);
     let flow_now_ms = crate::rule_vars::VarContext::current_ms();
+    let req_encoding_header = header_value(&head.headers, "content-encoding");
     let plan = if websocket {
         hub.note_resolve_hit(id, &host);
         rules::Effect::default()
     } else {
         let mut ops = crate::present::graphql_operations(&path, &[]);
         if !has_expect && hub.needs_request_body_buffer(&host, &path) {
+            let req_cap = hub.request_buffer_cap();
             if let Some(len) = content_length(&head.headers) {
-                if len <= crate::session::BODY_CAP && len > 0 {
+                if len <= req_cap && len > 0 {
                     let raw = read_exact(&mut client, len).await?;
                     request_taken = true;
-                    let req_encoding = header_value(&head.headers, "content-encoding");
-                    note_decoded(&hub, id, Direction::Request, &raw, req_encoding.as_deref());
+                    let decoded = note_decoded(
+                        &hub,
+                        id,
+                        Direction::Request,
+                        &raw,
+                        req_encoding_header.as_deref(),
+                    );
                     request_recorded = true;
-                    let decoded = hub.with_session(|s| {
-                        s.get(id)
-                            .map(|f| f.request_body.clone())
-                            .unwrap_or_default()
-                    });
                     ops = crate::present::graphql_operations(&path, &decoded);
                     body_override = Some(raw);
-                } else if len > crate::session::BODY_CAP {
+                } else if len > req_cap {
                     request_overflowed = true;
                 }
             } else if is_chunked(&head.headers) {
-                match read_chunked_limited(&mut client, crate::session::BODY_CAP).await? {
+                match read_chunked_limited(&mut client, req_cap).await? {
                     LimitedRead::Whole(raw) => {
                         request_taken = true;
-                        let req_encoding = header_value(&head.headers, "content-encoding");
-                        note_decoded(&hub, id, Direction::Request, &raw, req_encoding.as_deref());
+                        let decoded = note_decoded(
+                            &hub,
+                            id,
+                            Direction::Request,
+                            &raw,
+                            req_encoding_header.as_deref(),
+                        );
                         request_recorded = true;
-                        let decoded = hub.with_session(|s| {
-                            s.get(id)
-                                .map(|f| f.request_body.clone())
-                                .unwrap_or_default()
-                        });
                         ops = crate::present::graphql_operations(&path, &decoded);
                         body_override = Some(raw);
                     }
@@ -167,6 +163,7 @@ pub(super) async fn plain_http_inner(
             id,
             body_override.as_deref(),
             break_overrode_body || strip_request_encoding,
+            req_encoding_header.as_deref(),
         );
         let expanded = expand_header_ops_for_flow(
             &plan.request_headers,
@@ -180,12 +177,7 @@ pub(super) async fn plain_http_inner(
             false,
         );
         rules::apply_header_ops(&mut headers, &expanded);
-        let existing = hub.with_session(|s| {
-            s.get(id)
-                .map(|f| f.request_body.clone())
-                .unwrap_or_default()
-        });
-        hub.replace_request(id, headers.clone(), existing);
+        hub.replace_request_headers(id, headers.clone());
     }
     let response_ops = plan.response_headers.clone();
     let cors = plan.cors;
@@ -284,6 +276,7 @@ pub(super) async fn plain_http_inner(
                         id,
                         body_override.as_deref(),
                         break_overrode_body || strip_request_encoding,
+                        req_encoding_header.as_deref(),
                     );
                     should_break = cond.matches_body(&decoded);
                 }
@@ -300,12 +293,7 @@ pub(super) async fn plain_http_inner(
                     return Ok(());
                 }
                 if let Some(next) = decision.headers {
-                    let existing = hub.with_session(|s| {
-                        s.get(id)
-                            .map(|f| f.request_body.clone())
-                            .unwrap_or_default()
-                    });
-                    hub.replace_request(id, next.clone(), existing);
+                    hub.replace_request_headers(id, next.clone());
                     headers = next;
                 }
                 if let Some(b) = decision.body {
@@ -355,12 +343,7 @@ pub(super) async fn plain_http_inner(
                 } else {
                     headers.push(("Host".to_string(), authority.clone()));
                 }
-                let existing = hub.with_session(|s| {
-                    s.get(id)
-                        .map(|f| f.request_body.clone())
-                        .unwrap_or_default()
-                });
-                hub.replace_request(id, headers.clone(), existing);
+                hub.replace_request_headers(id, headers.clone());
             }
         }
         Some(Action::BreakResponse(_)) | None => {}
@@ -409,6 +392,7 @@ pub(super) async fn plain_http_inner(
             id,
             body_override.as_deref(),
             break_overrode_body || strip_request_encoding,
+            req_encoding_header.as_deref(),
         );
         let ctx = crate::rule_vars::VarContext {
             method: &method,
@@ -439,6 +423,7 @@ pub(super) async fn plain_http_inner(
             id,
             body_override.as_deref(),
             break_overrode_body || strip_request_encoding,
+            req_encoding_header.as_deref(),
         );
         let ctx = crate::rule_vars::VarContext {
             method: &method,
@@ -464,8 +449,10 @@ pub(super) async fn plain_http_inner(
         }
     }
     if !break_overrode_body
+        && !hub.is_memory_pressure_active()
         && (!plan.request_replaces.is_empty() || !plan.request_json_ops.is_empty())
     {
+        let req_cap = hub.request_buffer_cap();
         if has_expect && body_override.is_none() {
             if !plan.request_json_ops.is_empty() {
                 hub.append_comment(
@@ -496,7 +483,7 @@ pub(super) async fn plain_http_inner(
                 body_override = Some(raw);
             }
         } else if let Some(len) = content_length(&head.headers) {
-            if len > crate::session::BODY_CAP {
+            if len > req_cap {
                 hub.append_comment(id, "[rule skipped: body > 1MB]");
             } else if len > 0 {
                 request_taken = true;
@@ -520,7 +507,7 @@ pub(super) async fn plain_http_inner(
                 }
             }
         } else if is_chunked(&head.headers) {
-            match read_chunked_limited(&mut client, crate::session::BODY_CAP).await? {
+            match read_chunked_limited(&mut client, req_cap).await? {
                 LimitedRead::Whole(raw) => {
                     request_taken = true;
                     let encoding = header_value(&head.headers, "content-encoding");
@@ -555,6 +542,7 @@ pub(super) async fn plain_http_inner(
     if !break_overrode_body
         && !request_overflowed
         && !websocket
+        && !hub.is_memory_pressure_active()
         && (plan.hooks.iter().any(|h| h.phase.runs_request())
             || hub.has_request_interceptors(&host, &path))
     {
@@ -564,6 +552,7 @@ pub(super) async fn plain_http_inner(
             id,
             body_override.as_deref(),
             break_overrode_body || strip_request_encoding,
+            req_encoding_header.as_deref(),
         );
         if let Some(outcome) = crate::webhook::run_request_hooks(
             &hub,
@@ -643,6 +632,7 @@ pub(super) async fn plain_http_inner(
                         id,
                         body_override.as_deref(),
                         strip_request_encoding,
+                        req_encoding_header.as_deref(),
                     );
                     hub.replace_request(id, headers.clone(), synced_body);
                 }
@@ -655,6 +645,7 @@ pub(super) async fn plain_http_inner(
             id,
             body_override.as_deref(),
             break_overrode_body || strip_request_encoding,
+            req_encoding_header.as_deref(),
         );
         let expanded = expand_header_ops_for_flow(
             &plan.request_headers,
@@ -669,18 +660,17 @@ pub(super) async fn plain_http_inner(
         );
         if !expanded.is_empty() {
             rules::apply_header_ops(&mut headers, &expanded);
-            let existing = if body_override.is_some()
+            if body_override.is_some()
                 && (strip_request_encoding || break_overrode_body || !request_recorded)
             {
-                body_override.clone().unwrap_or_default()
+                hub.replace_request(
+                    id,
+                    headers.clone(),
+                    body_override.clone().unwrap_or_default(),
+                );
             } else {
-                hub.with_session(|s| {
-                    s.get(id)
-                        .map(|f| f.request_body.clone())
-                        .unwrap_or_default()
-                })
-            };
-            hub.replace_request(id, headers.clone(), existing);
+                hub.replace_request_headers(id, headers.clone());
+            }
         }
     }
     if scheme == "https" {
@@ -950,8 +940,10 @@ pub(super) async fn plain_http_inner(
         pos: 0,
         inner: origin,
     };
+    let resp_cap = hub.limits().body_cap;
     if !websocket
         && break_response.is_none()
+        && !hub.is_memory_pressure_active()
         && (has_resp_hooks
             || (!no_resp_body
                 && (!plan.response_replaces.is_empty() || !plan.response_json_ops.is_empty())))
@@ -959,14 +951,14 @@ pub(super) async fn plain_http_inner(
         let buffered_resp = if no_resp_body {
             Some(Vec::new())
         } else if let Some(len) = content_length(&resp_headers) {
-            if len > crate::session::BODY_CAP {
+            if len > resp_cap {
                 hub.append_comment(id, "[rule skipped: body > 1MB]");
                 None
             } else {
                 Some(read_exact(&mut origin, len).await?)
             }
         } else if is_chunked(&resp_headers) {
-            match read_chunked_limited(&mut origin, crate::session::BODY_CAP).await? {
+            match read_chunked_limited(&mut origin, resp_cap).await? {
                 LimitedRead::Whole(raw) => Some(raw),
                 LimitedRead::Overflow { wire_prefix } => {
                     origin.rewind(wire_prefix);
@@ -975,7 +967,7 @@ pub(super) async fn plain_http_inner(
                 }
             }
         } else {
-            match read_eof_limited(&mut origin, crate::session::BODY_CAP).await? {
+            match read_eof_limited(&mut origin, resp_cap).await? {
                 LimitedRead::Whole(raw) => Some(raw),
                 LimitedRead::Overflow { wire_prefix } => {
                     origin.rewind(wire_prefix);
@@ -1072,25 +1064,15 @@ pub(super) async fn plain_http_inner(
     if let Some(ref cond) = break_response
         && cond.matches_headers(&resp_headers)
     {
-        match read_capped_body(
-            &mut origin,
-            &resp_headers,
-            crate::session::BODY_CAP,
-            no_resp_body,
-        )
-        .await
-        {
+        match read_capped_body(&mut origin, &resp_headers, resp_cap, no_resp_body).await {
             Ok(Some(body)) => {
                 let encoding = header_value(&resp_headers, "content-encoding");
-                if !body.is_empty() {
-                    note_decoded(&hub, id, Direction::Response, &body, encoding.as_deref());
-                }
+                let decoded = if !body.is_empty() {
+                    note_decoded(&hub, id, Direction::Response, &body, encoding.as_deref())
+                } else {
+                    Vec::new()
+                };
                 let body_matched = if cond.needs_body() {
-                    let decoded = hub.with_session(|s| {
-                        s.get(id)
-                            .map(|f| f.response_body.clone())
-                            .unwrap_or_default()
-                    });
                     cond.matches_body(&decoded)
                 } else {
                     true

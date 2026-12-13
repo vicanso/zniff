@@ -275,12 +275,7 @@ async fn handle_reverse_inner(mut socket: TcpStream, hub: Arc<Hub>) -> Result<()
 
     if let Err(ref err) = res {
         let msg = explain_flow_error(err);
-        let no_response_sent = hub.with_session(|s| {
-            s.get(id)
-                .is_some_and(|flow| flow.error.is_none() && flow.status.is_none())
-        });
-        if no_response_sent {
-            hub.set_error(id, msg.clone());
+        if hub.set_error_if_unset(id, &msg) {
             let _ = write_plain_reply(&mut socket, 502, "Bad Gateway", &msg, omit_body).await;
         }
     }

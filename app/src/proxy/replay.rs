@@ -166,7 +166,7 @@ pub(super) async fn replay_once_attempt(
     if let Some(flow) = source.as_ref()
         && !flow.client_ip.is_empty()
     {
-        hub.with_session(|session| session.set_client_ip(id, flow.client_ip.clone()));
+        hub.set_client_ip(id, &flow.client_ip);
     }
     let prefer_h2 = url_overridden
         || matches!(

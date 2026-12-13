@@ -81,6 +81,11 @@ impl Default for HubConfigSnap {
 
 pub struct Hub {
     pub(super) session: Arc<Mutex<Session>>,
+    pub(super) flow_sink: Arc<dyn FlowSink>,
+    pub(super) limits: ProxyLimits,
+    pub(super) memory_pressure: AtomicBool,
+    pub(super) pressure_tripped: AtomicBool,
+    pub(super) memory_pressure_hook: Mutex<Option<MemoryPressureHook>>,
     pub(super) generation: Arc<AtomicU64>,
     pub(super) preview_rev: Arc<AtomicU64>,
     pub(super) state_tx: watch::Sender<u64>,
@@ -224,48 +229,6 @@ pub struct ReplayOverride {
 }
 
 impl Hub {
-    pub fn new(ca: Arc<Ca>) -> Result<Self> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let mut roots = RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let default_client_config = legacy_tls::build_client_config(&roots, false);
-        let legacy_client_config = legacy_tls::build_client_config(&roots, true);
-        let (state_tx, _) = watch::channel(0_u64);
-        let cfg_init = HubConfigSnap::default();
-        Ok(Self {
-            session: Arc::new(Mutex::new(Session::default())),
-            generation: Arc::new(AtomicU64::new(1)),
-            preview_rev: Arc::new(AtomicU64::new(0)),
-            state_tx,
-            body_touch_ms: AtomicU64::new(0),
-            ca,
-            roots,
-            default_client_config,
-            legacy_client_config,
-            legacy_tls_hosts: Mutex::new(std::collections::VecDeque::new()),
-            cfg_snap: arc_swap::ArcSwap::from_pointee(cfg_init.clone()),
-            cfg_write: Mutex::new(cfg_init),
-            rules_rev: AtomicU64::new(0),
-            apply_rules: AtomicBool::new(true),
-            apply_breaks: AtomicBool::new(true),
-            show_tunnel_failures: AtomicBool::new(false),
-            allow_hosts_strict: AtomicBool::new(false),
-            allow_hosts_locked: AtomicBool::new(false),
-            allow_denied: Mutex::new(crate::allow_hosts::DeniedHostStats::default()),
-            pool: tokio::sync::Mutex::new(HashMap::new()),
-            h2_pool: Mutex::new(HashMap::new()),
-            h2_generation: AtomicU64::new(1),
-            origin_epoch: AtomicU64::new(1),
-            #[cfg(test)]
-            refresh_h2: AtomicBool::new(false),
-            break_queue: Mutex::new(std::collections::VecDeque::new()),
-            share: Mutex::new(None),
-            relay_accept: AtomicBool::new(false),
-            relay_token: Mutex::new(String::new()),
-            relay_in: Mutex::new(HashMap::new()),
-        })
-    }
-
     pub fn set_relay_ingress(&self, accept: bool, token: &str) {
         self.set_relay_token(token);
         self.relay_accept.store(accept, Ordering::Relaxed);
@@ -1016,7 +979,7 @@ impl Hub {
     }
 
     pub(super) fn needs_request_body_buffer(&self, host: &str, path: &str) -> bool {
-        if !self.apply_rules.load(Ordering::Relaxed) {
+        if self.is_memory_pressure_active() || !self.apply_rules.load(Ordering::Relaxed) {
             return false;
         }
         let snap = self.cfg_snap.load();
@@ -1177,7 +1140,7 @@ impl Hub {
         let (hit, details) =
             rules::hit_details_with_ops(&snap.attributed_rules, host, path, ops, include_breaks);
         if !hit.is_empty() || !details.is_empty() {
-            self.with_session(|session| session.set_rule_hit_details(id, hit, details));
+            self.flow_sink.set_rule_hits(id, &hit, &details);
             self.touch();
         }
     }
@@ -1188,7 +1151,7 @@ impl Hub {
         }
         let snap = self.cfg_snap.load();
         if let Some(hit) = rules::matching_resolve_hit(&snap.attributed_rules, host) {
-            self.with_session(|session| session.append_rule_hit(id, hit));
+            self.flow_sink.append_rule_hit(id, &hit);
             self.touch();
         }
     }

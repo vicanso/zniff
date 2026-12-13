@@ -252,27 +252,19 @@ pub(super) async fn forward_request(
     if !websocket {
         let mut ops = crate::present::graphql_operations(&path, &[]);
         if hub.needs_request_body_buffer(&host, &path) {
+            let req_cap = hub.request_buffer_cap();
             let known = parts
                 .headers
                 .get(http::header::CONTENT_LENGTH)
                 .and_then(|value| value.to_str().ok())
                 .and_then(|text| text.parse::<usize>().ok());
             let has_body = incoming.as_ref().is_some_and(|b| !b.is_end_stream());
-            if has_body && known.is_none_or(|len| len <= crate::session::BODY_CAP) {
-                match take_limited(
-                    incoming.take().expect("request body"),
-                    crate::session::BODY_CAP,
-                )
-                .await?
-                {
+            if has_body && known.is_none_or(|len| len <= req_cap) {
+                match take_limited(incoming.take().expect("request body"), req_cap).await? {
                     Take::Whole(bytes) => {
-                        note_decoded(&hub, id, Direction::Request, &bytes, encoding.as_deref());
+                        let decoded =
+                            note_decoded(&hub, id, Direction::Request, &bytes, encoding.as_deref());
                         request_recorded = true;
-                        let decoded = hub.with_session(|s| {
-                            s.get(id)
-                                .map(|f| f.request_body.clone())
-                                .unwrap_or_default()
-                        });
                         ops = crate::present::graphql_operations(&path, &decoded);
                         body_override = Some(bytes.to_vec());
                     }
@@ -304,6 +296,7 @@ pub(super) async fn forward_request(
                 id,
                 body_override.as_deref(),
                 break_overrode_body || strip_request_encoding,
+                encoding.as_deref(),
             );
             let expanded = expand_header_ops_for_flow(
                 &req_header_ops,
@@ -318,12 +311,7 @@ pub(super) async fn forward_request(
             );
             rules::apply_header_ops(&mut pairs, &expanded);
             replace_header_map(&mut parts.headers, &pairs);
-            let existing = hub.with_session(|s| {
-                s.get(id)
-                    .map(|f| f.request_body.clone())
-                    .unwrap_or_default()
-            });
-            hub.replace_request(id, pairs, existing);
+            hub.replace_request_headers(id, pairs);
             headers_replaced = true;
         }
         if cors && parts.method == Method::OPTIONS && plan.action.is_none() {
@@ -411,6 +399,7 @@ pub(super) async fn forward_request(
                             id,
                             body_override.as_deref(),
                             break_overrode_body || strip_request_encoding,
+                            encoding.as_deref(),
                         );
                         should_break = cond.matches_body(&decoded);
                     }
@@ -464,12 +453,7 @@ pub(super) async fn forward_request(
                     if let Ok(val) = http::HeaderValue::from_str(&authority) {
                         parts.headers.insert(http::header::HOST, val);
                         let pairs = header_pairs(&parts.headers);
-                        let existing = hub.with_session(|s| {
-                            s.get(id)
-                                .map(|f| f.request_body.clone())
-                                .unwrap_or_default()
-                        });
-                        hub.replace_request(id, pairs, existing);
+                        hub.replace_request_headers(id, pairs);
                         headers_replaced = true;
                     }
                     if !same {
@@ -515,6 +499,7 @@ pub(super) async fn forward_request(
                 id,
                 body_override.as_deref(),
                 break_overrode_body || strip_request_encoding,
+                encoding.as_deref(),
             );
             let ctx = crate::rule_vars::VarContext {
                 method: req_method.as_str(),
@@ -544,6 +529,7 @@ pub(super) async fn forward_request(
                 id,
                 body_override.as_deref(),
                 break_overrode_body || strip_request_encoding,
+                encoding.as_deref(),
             );
             let ctx = crate::rule_vars::VarContext {
                 method: req_method.as_str(),
@@ -567,8 +553,10 @@ pub(super) async fn forward_request(
             }
         }
         if !break_overrode_body
+            && !hub.is_memory_pressure_active()
             && (!plan.request_replaces.is_empty() || !plan.request_json_ops.is_empty())
         {
+            let req_cap = hub.request_buffer_cap();
             let known = parts
                 .headers
                 .get(http::header::CONTENT_LENGTH)
@@ -601,17 +589,10 @@ pub(super) async fn forward_request(
                 } else {
                     body_override = Some(taken);
                 }
-            } else if request_prefixed.is_some()
-                || known.is_some_and(|len| len > crate::session::BODY_CAP)
-            {
+            } else if request_prefixed.is_some() || known.is_some_and(|len| len > req_cap) {
                 hub.append_comment(id, "[rule skipped: body > 1MB]");
             } else if incoming.as_ref().is_some_and(|b| !b.is_end_stream()) && known != Some(0) {
-                match take_limited(
-                    incoming.take().expect("request body"),
-                    crate::session::BODY_CAP,
-                )
-                .await?
-                {
+                match take_limited(incoming.take().expect("request body"), req_cap).await? {
                     Take::Whole(raw) => {
                         let req_hdrs = header_pairs(&parts.headers);
                         if !raw.is_empty()
@@ -657,22 +638,40 @@ pub(super) async fn forward_request(
         && request_prefixed.is_none()
         && !websocket
         && !parts.headers.contains_key(http::header::CONTENT_LENGTH)
+        && !hub.is_memory_pressure_active()
         && let Some(left) = incoming.take()
     {
-        let raw = collect_request_bytes_capped(
-            &hub,
-            id,
-            left,
-            encoding.as_deref(),
-            MAX_BUFFERED_REQUEST_BODY,
-        )
-        .await?;
-        request_recorded = true;
-        body_override = Some(raw.to_vec());
+        let limits = hub.limits();
+        if limits.profile == RuntimeProfile::Desktop {
+            let raw = collect_request_bytes_capped(
+                &hub,
+                id,
+                left,
+                encoding.as_deref(),
+                limits.max_buffered_request_body,
+            )
+            .await?;
+            request_recorded = true;
+            body_override = Some(raw.to_vec());
+        } else {
+            match take_limited(left, limits.max_buffered_request_body).await? {
+                Take::Whole(raw) => {
+                    note_decoded(&hub, id, Direction::Request, &raw, encoding.as_deref());
+                    request_recorded = true;
+                    body_override = Some(raw.to_vec());
+                }
+                Take::Overflow { prefix, rest } => {
+                    request_prefixed = Some(prefix);
+                    request_prefix_recorded = false;
+                    incoming = Some(rest);
+                }
+            }
+        }
     }
     if !break_overrode_body
         && request_prefixed.is_none()
         && !websocket
+        && !hub.is_memory_pressure_active()
         && (req_hooks.iter().any(|h| h.phase.runs_request())
             || hub.has_request_interceptors(&host, &path))
     {
@@ -683,6 +682,7 @@ pub(super) async fn forward_request(
             id,
             body_override.as_deref(),
             break_overrode_body || strip_request_encoding,
+            encoding.as_deref(),
         );
         if let Some(outcome) = crate::webhook::run_request_hooks(
             &hub,
@@ -760,6 +760,7 @@ pub(super) async fn forward_request(
                             id,
                             body_override.as_deref(),
                             strip_request_encoding,
+                            encoding.as_deref(),
                         );
                         hub.replace_request(id, pairs, synced);
                     }
@@ -774,6 +775,7 @@ pub(super) async fn forward_request(
             id,
             body_override.as_deref(),
             break_overrode_body || strip_request_encoding,
+            encoding.as_deref(),
         );
         let expanded = expand_header_ops_for_flow(
             &req_header_ops,
@@ -807,22 +809,12 @@ pub(super) async fn forward_request(
         if strip_request_encoding || break_overrode_body || !request_recorded {
             hub.replace_request(id, header_pairs(&parts.headers), bytes.clone());
         } else if headers_replaced {
-            let existing = hub.with_session(|s| {
-                s.get(id)
-                    .map(|f| f.request_body.clone())
-                    .unwrap_or_default()
-            });
-            hub.replace_request(id, header_pairs(&parts.headers), existing);
+            hub.replace_request_headers(id, header_pairs(&parts.headers));
         }
         RecordingBody::from_bytes(Bytes::from(bytes)).with_throttle(throttle_up_bps)
     } else if let Some(prefix) = request_prefixed {
         if headers_replaced {
-            let existing = hub.with_session(|s| {
-                s.get(id)
-                    .map(|f| f.request_body.clone())
-                    .unwrap_or_default()
-            });
-            hub.replace_request(id, header_pairs(&parts.headers), existing);
+            hub.replace_request_headers(id, header_pairs(&parts.headers));
         }
         let body = if request_prefix_recorded {
             RecordingBody::prefixed(
@@ -950,8 +942,10 @@ pub(super) async fn forward_request(
         && (req_hooks.iter().any(|h| h.phase.runs_response())
             || hub.has_response_interceptors(&host, &path));
     let no_resp_body = response_has_no_body(req_method.as_str(), parts.status.as_u16());
+    let resp_cap = hub.limits().body_cap;
     if !websocket
         && break_response.is_none()
+        && !hub.is_memory_pressure_active()
         && (has_resp_hooks
             || (!no_resp_body && (!response_replaces.is_empty() || !response_json_ops.is_empty())))
     {
@@ -960,7 +954,7 @@ pub(super) async fn forward_request(
             .get(http::header::CONTENT_LENGTH)
             .and_then(|value| value.to_str().ok())
             .and_then(|text| text.parse::<usize>().ok());
-        if known.is_some_and(|len| len > crate::session::BODY_CAP) {
+        if known.is_some_and(|len| len > resp_cap) {
             hub.append_comment(id, "[rule skipped: body > 1MB]");
         } else if no_resp_body || body.is_end_stream() || known == Some(0) {
             if has_resp_hooks {
@@ -999,7 +993,7 @@ pub(super) async fn forward_request(
                 }
             }
         } else {
-            match take_limited(body, crate::session::BODY_CAP).await? {
+            match take_limited(body, resp_cap).await? {
                 Take::Whole(raw) => {
                     let mut status_code = parts.status.as_u16();
                     let mut resp_pairs = header_pairs(&parts.headers);

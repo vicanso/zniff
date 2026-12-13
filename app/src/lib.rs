@@ -90,6 +90,10 @@ mod redact;
 #[cfg(not(target_arch = "wasm32"))]
 mod relay;
 mod reverse_proxy;
+#[cfg(not(target_arch = "wasm32"))]
+mod ring_log;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod ring_log_tests;
 mod rule_vars;
 mod rules;
 mod sample_har;
