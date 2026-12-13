@@ -56,7 +56,9 @@ pub(crate) use crate::i18n::{
 #[allow(unused_imports)]
 pub(crate) use crate::icon::{Glyph, glyph, glyph_px};
 #[allow(unused_imports)]
-pub(crate) use crate::proxy::{BreakDecision, BreakSide, Capture, Hub, ReplayOverride};
+pub(crate) use crate::proxy::{
+    BreakDecision, BreakSide, Capture, Hub, HubDesktopExt, ReplayOverride, new_desktop_hub,
+};
 #[allow(unused_imports)]
 pub(crate) use crate::session::Direction;
 #[allow(unused_imports)]

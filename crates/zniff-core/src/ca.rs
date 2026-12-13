@@ -85,7 +85,7 @@ thread_local! {
 
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PlatformKind {
+pub enum PlatformKind {
     Macos,
     Windows,
     Ios,
@@ -94,7 +94,7 @@ pub(crate) enum PlatformKind {
 }
 
 #[allow(dead_code)]
-pub(crate) const fn current_platform_kind() -> PlatformKind {
+pub const fn current_platform_kind() -> PlatformKind {
     #[cfg(target_os = "macos")]
     {
         PlatformKind::Macos
@@ -163,7 +163,7 @@ fn get_mobile_data_dir() -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-pub(crate) fn clear_mobile_data_dir_for_test() {
+pub fn clear_mobile_data_dir_for_test() {
     TEST_MOBILE_DATA_DIR.with(|slot| {
         *slot.borrow_mut() = None;
     });
@@ -193,7 +193,7 @@ fn resolve_data_dir_with(
     }
 }
 
-pub(crate) fn default_platform_data_dir_for(
+pub fn default_platform_data_dir_for(
     kind: PlatformKind,
     home: Option<&str>,
     xdg_data_home: Option<&str>,
@@ -249,19 +249,17 @@ fn default_platform_data_dir() -> PathBuf {
     }
 }
 
-#[cfg(not(test))]
 fn default_data_dir() -> PathBuf {
-    default_platform_data_dir()
-}
-
-#[cfg(test)]
-fn default_data_dir() -> PathBuf {
-    static TEST_DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    TEST_DATA_DIR
-        .get_or_init(|| {
-            std::env::temp_dir().join(format!("zniff-test-data-{}", std::process::id()))
-        })
-        .clone()
+    if crate::is_test_isolation() {
+        static TEST_DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        TEST_DATA_DIR
+            .get_or_init(|| {
+                std::env::temp_dir().join(format!("zniff-test-data-{}", std::process::id()))
+            })
+            .clone()
+    } else {
+        default_platform_data_dir()
+    }
 }
 
 pub fn data_dir() -> PathBuf {
@@ -446,11 +444,11 @@ impl Ca {
         hashes
     }
 
-    pub(crate) fn from_pem_pair(dir: PathBuf, cert_pem: String, key_pem: String) -> Result<Self> {
+    pub fn from_pem_pair(dir: PathBuf, cert_pem: String, key_pem: String) -> Result<Self> {
         Self::from_pem(dir, cert_pem, key_pem)
     }
 
-    pub(crate) fn export_materials(&self) -> (String, CertificateDer<'static>, Vec<u8>) {
+    pub fn export_materials(&self) -> (String, CertificateDer<'static>, Vec<u8>) {
         let active = self.active.read().unwrap_or_else(|err| err.into_inner());
         (
             active.ca_name.clone(),
@@ -833,7 +831,7 @@ fn format_ca_common_name(host: Option<&str>) -> String {
     format!("{CA_NAME} ({short})")
 }
 
-pub(crate) fn should_probe_hostname(kind: PlatformKind) -> bool {
+pub fn should_probe_hostname(kind: PlatformKind) -> bool {
     !matches!(kind, PlatformKind::Ios | PlatformKind::Android)
 }
 
@@ -877,7 +875,7 @@ fn detect_short_hostname() -> Option<String> {
     }
 }
 
-pub(crate) fn read_der_tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+pub fn read_der_tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     let (&tag, rest) = input.split_first()?;
     let (&first_len, rest) = rest.split_first()?;
     let (len, rest) = if first_len & 0x80 == 0 {
@@ -899,7 +897,7 @@ pub(crate) fn read_der_tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     Some((tag, &rest[..len], &rest[len..]))
 }
 
-pub(crate) fn extract_spki_der(cert_der: &[u8]) -> Option<&[u8]> {
+pub fn extract_spki_der(cert_der: &[u8]) -> Option<&[u8]> {
     let (cert_tag, cert_body, _) = read_der_tlv(cert_der)?;
     if cert_tag != 0x30 {
         return None;
@@ -924,7 +922,7 @@ pub(crate) fn extract_spki_der(cert_der: &[u8]) -> Option<&[u8]> {
     Some(&spki_start[..spki_start.len() - after_spki.len()])
 }
 
-pub(crate) fn extract_ca_common_name(ca_der: &CertificateDer<'_>) -> Option<String> {
+pub fn extract_ca_common_name(ca_der: &CertificateDer<'_>) -> Option<String> {
     let (cert_tag, cert_body, _) = read_der_tlv(ca_der.as_ref())?;
     if cert_tag != 0x30 {
         return None;
@@ -1001,7 +999,7 @@ fn load_custom_cert_pair(
     Ok((certs, key))
 }
 
-pub(crate) fn certs_from_pem(pem: &str) -> Result<Vec<CertificateDer<'static>>> {
+pub fn certs_from_pem(pem: &str) -> Result<Vec<CertificateDer<'static>>> {
     let mut certs = Vec::new();
     let mut current = String::new();
     let mut inside = false;
@@ -1024,7 +1022,7 @@ pub(crate) fn certs_from_pem(pem: &str) -> Result<Vec<CertificateDer<'static>>> 
     Ok(certs)
 }
 
-pub(crate) fn key_from_pem(pem: &str) -> Result<PrivateKeyDer<'static>> {
+pub fn key_from_pem(pem: &str) -> Result<PrivateKeyDer<'static>> {
     let mut current = String::new();
     let mut kind: Option<&str> = None;
     let mut has_encrypted_pkcs8 = false;
@@ -1126,7 +1124,7 @@ fn write_secret(path: &Path, bytes: &[u8]) -> Result<()> {
     not(any(target_os = "ios", target_os = "android", test)),
     allow(dead_code)
 )]
-pub(crate) fn mobile_install_guidance(kind: PlatformKind) -> Option<&'static str> {
+pub fn mobile_install_guidance(kind: PlatformKind) -> Option<&'static str> {
     match kind {
         PlatformKind::Ios => Some(
             "iOS 沙箱不允许应用直接写入系统根证书存储；请通过本地 .mobileconfig 描述文件安装 zniff CA，并在「设置 → 通用 → 关于本机 → 证书信任设置」开启完全信任",
@@ -1142,7 +1140,7 @@ pub(crate) fn mobile_install_guidance(kind: PlatformKind) -> Option<&'static str
     not(any(target_os = "ios", target_os = "android", test)),
     allow(dead_code)
 )]
-pub(crate) fn mobile_remove_guidance(kind: PlatformKind) -> Option<&'static str> {
+pub fn mobile_remove_guidance(kind: PlatformKind) -> Option<&'static str> {
     match kind {
         PlatformKind::Ios => Some(
             "iOS 不支持从应用内移除根证书；请前往「设置 → 通用 → VPN 与设备管理」移除 zniff CA 描述文件",
@@ -1263,7 +1261,7 @@ pub fn classify_trust_status(installed: bool, verified: bool) -> CaStatus {
 }
 
 /// Checks whether a certificate PEM file and name are currently trusted by this OS.
-pub(crate) fn is_cert_file_trusted(cert_path: &Path, name: &str) -> bool {
+pub fn is_cert_file_trusted(cert_path: &Path, name: &str) -> bool {
     #[cfg(target_os = "macos")]
     {
         let verified_by_file = cert_path

@@ -682,10 +682,7 @@ impl Hub {
             #[cfg(test)]
             refresh_h2: AtomicBool::new(false),
             break_queue: Mutex::new(std::collections::VecDeque::new()),
-            share: Mutex::new(None),
-            relay_accept: AtomicBool::new(false),
-            relay_token: Mutex::new(String::new()),
-            relay_in: Mutex::new(HashMap::new()),
+            hooks: Mutex::new(None),
         })
     }
 

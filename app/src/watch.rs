@@ -126,7 +126,7 @@ impl WatchTracker {
         allow(dead_code)
     )]
     pub fn prepare(rules: &[WatchRule], session: &Session) -> WatchPrepared {
-        let had_existing_session = session.len() > 0;
+        let had_existing_session = !session.is_empty();
         let marker_ids = if session.non_marker_len() != session.iter().len() {
             session
                 .iter()

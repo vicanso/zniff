@@ -266,7 +266,7 @@ where
 }
 
 /// `Ok(None)` means the body is larger than `cap` and was not consumed.
-pub(super) async fn read_capped_body<R>(
+pub async fn read_capped_body<R>(
     reader: &mut R,
     headers: &[(String, String)],
     cap: usize,
@@ -323,7 +323,7 @@ pub(super) fn content_length(headers: &[(String, String)]) -> Option<usize> {
     header_value(headers, "content-length")?.parse().ok()
 }
 
-pub(super) fn is_chunked(headers: &[(String, String)]) -> bool {
+pub fn is_chunked(headers: &[(String, String)]) -> bool {
     header_value(headers, "transfer-encoding")
         .map(|value| value.to_ascii_lowercase().contains("chunked"))
         .unwrap_or(false)
@@ -373,14 +373,14 @@ pub(super) fn header_is_websocket(headers: &[(String, String)]) -> bool {
         .unwrap_or(false)
 }
 
-pub(super) fn header_value(headers: &[(String, String)], name: &str) -> Option<String> {
+pub fn header_value(headers: &[(String, String)], name: &str) -> Option<String> {
     headers
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case(name))
         .map(|(_, value)| value.clone())
 }
 
-pub(super) fn request_target(head: &Head) -> Result<(String, String, u16, String)> {
+pub fn request_target(head: &Head) -> Result<(String, String, u16, String)> {
     let mut parts = head.start.split_whitespace();
     let method = parts.next().unwrap_or("GET").to_string();
     let target = parts.next().unwrap_or("/").to_string();
@@ -406,7 +406,7 @@ pub(super) fn request_target(head: &Head) -> Result<(String, String, u16, String
     Ok((method, host, port, target))
 }
 
-pub(super) fn split_host_port(authority: &str, default_port: u16) -> Result<(String, u16)> {
+pub fn split_host_port(authority: &str, default_port: u16) -> Result<(String, u16)> {
     if let Some(rest) = authority.strip_prefix('[') {
         let (host, port) = rest.split_once(']').context("IPv6 主机")?;
         let port = port.trim_start_matches(':');
@@ -428,12 +428,12 @@ pub(super) fn split_host_port(authority: &str, default_port: u16) -> Result<(Str
     Ok((authority.to_string(), default_port))
 }
 
-pub(super) struct Head {
-    pub(super) start: String,
-    pub(super) headers: Vec<(String, String)>,
+pub struct Head {
+    pub start: String,
+    pub headers: Vec<(String, String)>,
 }
 
-pub(super) fn parse_head(bytes: &[u8]) -> Result<Head> {
+pub fn parse_head(bytes: &[u8]) -> Result<Head> {
     let text = String::from_utf8_lossy(bytes);
     let mut lines = text.split("\r\n");
     let start = lines.next().unwrap_or("").trim().to_string();
@@ -459,7 +459,7 @@ pub(super) async fn read_header_block<R: AsyncRead + Unpin>(
     read_header_block_prefixed_with_timeout(reader, Vec::new(), Some(IO_TIMEOUT)).await
 }
 
-pub(super) async fn read_header_block_with_timeout<R: AsyncRead + Unpin>(
+pub async fn read_header_block_with_timeout<R: AsyncRead + Unpin>(
     reader: &mut R,
     step_timeout: Option<Duration>,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
@@ -591,10 +591,10 @@ pub(super) async fn read_eof_limited<R: AsyncRead + Unpin>(
     }
 }
 
-pub(super) struct Prefixed<S> {
-    pub(super) prefix: Vec<u8>,
-    pub(super) pos: usize,
-    pub(super) inner: S,
+pub struct Prefixed<S> {
+    pub prefix: Vec<u8>,
+    pub pos: usize,
+    pub inner: S,
 }
 
 impl<S> Prefixed<S> {

@@ -3061,7 +3061,7 @@ pub fn combine_rule_pattern(host_input: &str, path_input: &str) -> String {
     }
 }
 
-pub(crate) fn split_pattern(pattern: &str) -> (String, String) {
+pub fn split_pattern(pattern: &str) -> (String, String) {
     let pattern = pattern.trim();
     if let Some((host, path)) = pattern.split_once('/') {
         let path = if path.is_empty() {
@@ -3083,7 +3083,7 @@ fn normalize_host_list(rule: &str) -> String {
         .join("|")
 }
 
-pub(crate) fn host_matches(rule: &str, host: &str) -> bool {
+pub fn host_matches(rule: &str, host: &str) -> bool {
     let host = normalize_host(host);
     rule.split(['|', ','])
         .map(normalize_host)
@@ -3099,7 +3099,7 @@ pub(crate) fn host_matches(rule: &str, host: &str) -> bool {
         })
 }
 
-pub(crate) fn path_matches(prefix: &str, path: &str) -> bool {
+pub fn path_matches(prefix: &str, path: &str) -> bool {
     let path = path.split('?').next().unwrap_or(path);
     prefix
         .split(['|', ','])

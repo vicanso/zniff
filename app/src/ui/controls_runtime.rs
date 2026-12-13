@@ -52,7 +52,7 @@ fn build_controls(hub: Arc<Hub>, seed: ControlsSeed) -> Arc<Controls> {
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn open_controls() -> Arc<Controls> {
-    let hub = Arc::new(Hub::new(Arc::new(Ca::unavailable())).expect("hub"));
+    let hub = Arc::new(new_desktop_hub(Arc::new(Ca::unavailable())).expect("hub"));
     build_controls(
         hub,
         ControlsSeed {
@@ -107,7 +107,7 @@ pub(crate) fn open_controls() -> Arc<Controls> {
         config_error: cfg_err.clone(),
         config_path: cfg_path.clone(),
     };
-    match Ca::open_default().and_then(|ca| Hub::new(Arc::new(ca))) {
+    match Ca::open_default().and_then(|ca| new_desktop_hub(Arc::new(ca))) {
         Ok(hub) => {
             apply_saved_prefs(&hub);
             let fallback_tool = apply_startup_external_ca(&hub, &saved);
@@ -127,7 +127,7 @@ pub(crate) fn open_controls() -> Arc<Controls> {
             // directory so the window can still explain the failure.
             let dir = std::env::temp_dir().join("zniff-fallback");
             let ca = Arc::new(Ca::open(&dir).expect("临时证书目录"));
-            let hub = Arc::new(Hub::new(ca).expect("hub"));
+            let hub = Arc::new(new_desktop_hub(ca).expect("hub"));
             apply_saved_prefs(&hub);
             build_controls(
                 hub,

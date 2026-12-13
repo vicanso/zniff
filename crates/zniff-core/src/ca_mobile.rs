@@ -139,12 +139,7 @@ pub fn import_p12(dir: &Path, p12_bytes: &[u8], password: &str) -> Result<Ca> {
     import_p12_at(dir, p12_bytes, password, now_unix_secs())
 }
 
-pub(crate) fn import_p12_at(
-    dir: &Path,
-    p12_bytes: &[u8],
-    password: &str,
-    now_unix: i64,
-) -> Result<Ca> {
+pub fn import_p12_at(dir: &Path, p12_bytes: &[u8], password: &str, now_unix: i64) -> Result<Ca> {
     let (preview, key_pair) = parse_and_verify_p12(p12_bytes, password, now_unix)?;
     let cert_pem = format!(
         "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",

@@ -861,7 +861,7 @@ fn redact_body_bytes(
     finish_unsanitizable_body(body, opts)
 }
 
-pub(crate) fn redact_json_value(val: &mut serde_json::Value, opts: &RedactOptions) -> usize {
+pub fn redact_json_value(val: &mut serde_json::Value, opts: &RedactOptions) -> usize {
     redact_json_value_depth(val, opts, 0)
 }
 
@@ -897,7 +897,7 @@ fn redact_json_value_depth(
     }
 }
 
-pub(crate) fn redact_string_value(s: &mut String, opts: &RedactOptions, depth: usize) -> usize {
+pub fn redact_string_value(s: &mut String, opts: &RedactOptions, depth: usize) -> usize {
     if s == "[REDACTED]" {
         return 0;
     }
@@ -954,7 +954,7 @@ pub(crate) fn redact_string_value(s: &mut String, opts: &RedactOptions, depth: u
     0
 }
 
-pub(crate) fn clip_chars(text: &str, max: usize) -> String {
+pub fn clip_chars(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 

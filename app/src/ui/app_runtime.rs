@@ -459,7 +459,7 @@ fn project_runtime_list(
         let catalog = facets.as_ref().map(|f| {
             FilterSuggestionsCatalog::from_flows(f_ids.iter().filter_map(|(id, _)| s.get(*id)), f)
         });
-        let diag = (vis.is_empty() && hidden == 0 && s.len() > 0 && !eff.trim().is_empty())
+        let diag = (vis.is_empty() && hidden == 0 && !s.is_empty() && !eff.trim().is_empty())
             .then(|| plan_empty_filter_diagnosis(s, &filter, filter_on, &list_filter));
         let proj = ProjectedList {
             rows: project_rows(s, &vis, lang, sort, path_display, cache),

@@ -11,7 +11,7 @@ fn test_hub() -> Arc<Hub> {
     let dir = std::env::temp_dir().join(format!("zniff-mcp-test-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
-    let hub = Arc::new(Hub::new(ca).unwrap());
+    let hub = Arc::new(crate::proxy::new_desktop_hub(ca).unwrap());
     let _ = std::fs::remove_dir_all(&dir);
     hub
 }
@@ -102,7 +102,7 @@ async fn test_mcp_set_rules_persists_to_disk_and_increments_revision() {
     let dir = std::env::temp_dir().join(format!("zniff-mcp-persist-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
-    let hub = Arc::new(Hub::new(ca).unwrap());
+    let hub = Arc::new(crate::proxy::new_desktop_hub(ca).unwrap());
 
     assert_eq!(hub.rules_revision(), 0);
 
@@ -504,7 +504,7 @@ async fn mcp_mock_flow_and_alias_create_mock_file_and_rules() {
     let dir = std::env::temp_dir().join(format!("zniff-mcp-mock-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
-    let hub = Arc::new(Hub::new(ca).unwrap());
+    let hub = Arc::new(crate::proxy::new_desktop_hub(ca).unwrap());
 
     let id = hub.with_session(|s| {
         let id = s.open(FlowDraft {

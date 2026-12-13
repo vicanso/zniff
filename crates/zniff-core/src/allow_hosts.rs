@@ -257,7 +257,7 @@ fn pac_match_expr(exact: &HashSet<String>, suffixes: &[String]) -> String {
 }
 
 /// Normalizes a domain or IP literal consistently with `bypass.rs`.
-pub(crate) fn normalize_host(host: &str) -> String {
+pub fn normalize_host(host: &str) -> String {
     host.trim()
         .trim_matches(|ch| ch == '[' || ch == ']')
         .trim_end_matches('.')

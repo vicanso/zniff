@@ -938,7 +938,7 @@ mod tests {
             std::env::temp_dir().join(format!("zniff-detail-publish-bytes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let ca = Arc::new(crate::ca::Ca::open(&dir).expect("ca"));
-        let hub = Arc::new(Hub::new(ca).expect("hub"));
+        let hub = Arc::new(new_desktop_hub(ca).expect("hub"));
 
         // 1. Flow with bodies only (wire request_bytes/response_bytes == 0, e.g. imported/synthetic).
         let id_inline = hub.open(session::FlowDraft {

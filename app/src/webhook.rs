@@ -15,41 +15,17 @@ use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
-use crate::proxy::Hub;
+use crate::proxy::{Hub, HubDesktopExt};
+pub use crate::proxy::{
+    RequestHookMutation, RequestHookOutcome, ResponseHookMutation, SyntheticHookResponse,
+    split_url_host_path,
+};
 use crate::rules::{HookSpec, HookTarget, parse_loopback_hook_url};
 use crate::script_runtime::{
     RequestInterceptorState, RequestLocation, ResponseInterceptorState, ResponseLocation,
     run_request_interceptors, run_response_interceptors,
 };
 use crate::session::{BODY_CAP, base64_decode, base64_encode};
-
-#[derive(Debug, Clone)]
-pub struct RequestHookMutation {
-    pub method: Option<String>,
-    pub path: Option<String>,
-    pub headers: Option<Vec<(String, String)>>,
-    pub body: Option<Vec<u8>>,
-}
-
-#[derive(Debug, Clone)]
-pub struct SyntheticHookResponse {
-    pub status: u16,
-    pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
-}
-
-#[derive(Debug, Clone)]
-pub enum RequestHookOutcome {
-    Mutate(RequestHookMutation),
-    RespondWith(SyntheticHookResponse),
-}
-
-#[derive(Debug, Clone)]
-pub struct ResponseHookMutation {
-    pub status: Option<u16>,
-    pub headers: Option<Vec<(String, String)>>,
-    pub body: Option<Vec<u8>>,
-}
 
 struct LoopbackEndpoint {
     connect_host: String,
@@ -508,25 +484,6 @@ pub async fn run_response_hooks(
         })
     } else {
         None
-    }
-}
-
-pub(crate) fn split_url_host_path(url: &str) -> (String, String) {
-    let rest = url.split_once("://").map(|(_, after)| after).unwrap_or(url);
-    match rest.find(['/', '?']) {
-        Some(idx) => {
-            let auth = &rest[..idx];
-            let host = auth
-                .strip_prefix('[')
-                .and_then(|s| s.split_once(']'))
-                .map(|(h, _)| h)
-                .unwrap_or_else(|| auth.split(':').next().unwrap_or(auth));
-            (host.to_string(), rest[idx..].to_string())
-        }
-        None => {
-            let host = rest.split(':').next().unwrap_or(rest);
-            (host.to_string(), "/".to_string())
-        }
     }
 }
 

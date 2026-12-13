@@ -120,7 +120,7 @@ pub(super) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     diff == 0
 }
 
-pub(crate) fn verify_basic_auth(expected_user_pass: &str, header_value: &str) -> bool {
+pub fn verify_basic_auth(expected_user_pass: &str, header_value: &str) -> bool {
     let trimmed = header_value.trim();
     let mut parts = trimmed.splitn(2, char::is_whitespace);
     let Some(scheme) = parts.next() else {
@@ -463,7 +463,7 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn write_static_for_method<S>(
+pub async fn write_static_for_method<S>(
     client: &mut S,
     hub: &Hub,
     id: u64,
@@ -640,13 +640,15 @@ where
     }
     let expanded_res = expand_header_ops_for_flow(
         &plan.response_headers,
-        method,
-        host,
-        path,
-        &resp_headers,
-        &[],
-        Some(status),
-        flow_now_ms,
+        &crate::rule_vars::VarContext {
+            method,
+            host,
+            target: path,
+            headers: &resp_headers,
+            body: &[],
+            status: Some(status),
+            now_ms: flow_now_ms,
+        },
         false,
     );
     rules::apply_header_ops(&mut resp_headers, &expanded_res);

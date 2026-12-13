@@ -83,7 +83,7 @@ impl Hub {
         ok
     }
 
-    pub(crate) fn set_method(&self, id: u64, method: impl Into<String>) -> bool {
+    pub fn set_method(&self, id: u64, method: impl Into<String>) -> bool {
         let method = method.into();
         let ok = self.flow_sink.set_method(id, &method);
         if ok {
@@ -419,157 +419,26 @@ impl Hub {
         self.state_tx.subscribe()
     }
 
-    #[cfg(test)]
+    #[doc(hidden)]
+    #[allow(dead_code)]
     pub fn state_receiver_count(&self) -> usize {
         self.state_tx.receiver_count()
     }
 
-    pub(crate) fn touch(&self) {
+    pub fn touch(&self) {
         self.generation.fetch_add(1, Ordering::Relaxed);
         self.state_tx.send_modify(|v| *v = v.wrapping_add(1));
     }
 
-    pub(crate) fn hook_session_host(&self) -> crate::hook_bridge::HookSessionHost {
-        crate::hook_bridge::HookSessionHost::new(
-            Arc::clone(&self.session),
-            Arc::clone(&self.generation),
-            self.state_tx.clone(),
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn append_body_bytes_for_test(&self, id: u64, dir: Direction, data: &[u8]) {
+    pub fn append_body_bytes_for_test(&self, id: u64, dir: Direction, data: &[u8]) {
         self.append_body(id, dir, data);
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_response_for_test(
-        &self,
-        id: u64,
-        status: u16,
-        headers: Vec<(String, String)>,
-    ) {
+    pub fn set_response_for_test(&self, id: u64, status: u16, headers: Vec<(String, String)>) {
         self.set_response(id, status, headers, None);
     }
 
-    fn flow_inspect_wire_hash(flow: &crate::session::Flow) -> u64 {
-        use std::hash::{Hash, Hasher};
-
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        flow.id.hash(&mut hasher);
-        flow.protocol.label().hash(&mut hasher);
-        flow.method.hash(&mut hasher);
-        flow.url.hash(&mut hasher);
-        flow.host.hash(&mut hasher);
-        flow.path.hash(&mut hasher);
-        flow.status.hash(&mut hasher);
-        flow.error.hash(&mut hasher);
-        flow.finished_at.is_some().hash(&mut hasher);
-        flow.request_headers.hash(&mut hasher);
-        flow.request_bytes.hash(&mut hasher);
-        flow.request_body.hash(&mut hasher);
-        flow.request_spill
-            .map(|s| (s.segment_id, s.offset, s.len))
-            .hash(&mut hasher);
-        flow.response_headers.hash(&mut hasher);
-        flow.response_bytes.hash(&mut hasher);
-        flow.response_body.hash(&mut hasher);
-        flow.response_spill
-            .map(|s| (s.segment_id, s.offset, s.len))
-            .hash(&mut hasher);
-        hasher.finish()
-    }
-
-    fn hydrate_inspect_input(
-        &self,
-        flow: &crate::session::Flow,
-    ) -> crate::script_action::ScriptInspectInput {
-        let read_side = |inline: &[u8], spill: Option<crate::session::SpillRef>, dir: Direction| {
-            if !inline.is_empty() || spill.is_none() {
-                return inline.to_vec();
-            }
-            let plan = self.with_session(|s| s.plan_body_read(flow.id, dir));
-            plan.map_or_else(Vec::new, |p| p.finish())
-        };
-        let req_body = read_side(&flow.request_body, flow.request_spill, Direction::Request);
-        let res_body = read_side(
-            &flow.response_body,
-            flow.response_spill,
-            Direction::Response,
-        );
-        crate::script_action::ScriptInspectInput {
-            flow_id: flow.id,
-            protocol: flow.protocol.label().to_string(),
-            method: flow.method.clone(),
-            host: flow.host.clone(),
-            path: flow.path.clone(),
-            url: flow.url.clone(),
-            status: flow.status,
-            error: flow.error.clone(),
-            elapsed_ms: flow.elapsed_ms(),
-            req_headers: flow.request_headers.clone(),
-            req_body,
-            res_headers: flow.response_headers.clone(),
-            res_body,
-        }
-    }
-
-    /// Evaluates or fetches cached whole-flow `inspect(ctx)` slots for `flow` (desktop UI).
-    /// Runs read-only independently of `rules_enabled` (including offline & imported HAR flows).
-    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-    pub(crate) fn inspect_flow_scripts(
-        &self,
-        flow: &crate::session::Flow,
-    ) -> Option<crate::script_spec::ScriptInspectLookup> {
-        let snap = self.cfg_snap.load();
-        let target = crate::script_inspect::InspectFlowTarget {
-            flow_id: flow.id,
-            wire_hash: Self::flow_inspect_wire_hash(flow),
-            host: &flow.host,
-            path: &flow.path,
-        };
-        let gen_arc = Arc::clone(&self.generation);
-        let preview_rev_arc = Arc::clone(&self.preview_rev);
-        let tx = self.state_tx.clone();
-        crate::script_inspect::inspect_flow_lookup(
-            self.ca.dir(),
-            &snap.scripts,
-            self.hook_session_host(),
-            target,
-            || self.hydrate_inspect_input(flow),
-            move || {
-                preview_rev_arc.fetch_add(1, Ordering::AcqRel);
-                gen_arc.fetch_add(1, Ordering::Relaxed);
-                tx.send_modify(|v| *v = v.wrapping_add(1));
-            },
-        )
-    }
-
-    /// Evaluates or fetches cached whole-flow `inspect(ctx)` slots for `/api/flows/{id}` (`--web`).
-    /// Runs read-only independently of `rules_enabled`.
-    pub(crate) async fn inspect_flow_for_web(
-        &self,
-        flow: &crate::session::Flow,
-    ) -> Option<crate::script_spec::ScriptInspectResult> {
-        let snap = self.cfg_snap.load();
-        let target = crate::script_inspect::InspectFlowTarget {
-            flow_id: flow.id,
-            wire_hash: Self::flow_inspect_wire_hash(flow),
-            host: &flow.host,
-            path: &flow.path,
-        };
-        crate::script_inspect::inspect_flow_async(
-            self.ca.dir(),
-            &snap.scripts,
-            self.hook_session_host(),
-            target,
-            || self.hydrate_inspect_input(flow),
-        )
-        .await
-    }
-
-    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-    pub(crate) fn decode_proto_body(
+    pub fn decode_proto_body(
         &self,
         flow: &crate::session::Flow,
         is_response: bool,
@@ -637,7 +506,7 @@ impl Hub {
         (plan.finish(), rev)
     }
 
-    pub(crate) fn open(&self, draft: FlowDraft) -> u64 {
+    pub fn open(&self, draft: FlowDraft) -> u64 {
         let ctx = current_client_ctx();
         let client_ip = ctx
             .as_ref()
@@ -760,14 +629,18 @@ impl Hub {
     pub fn clear_session(&self) {
         self.flow_sink.clear();
         self.with_session(|session| session.clear());
-        crate::script_inspect::clear_inspect_cache_for_dir(self.ca.dir());
+        if let Some(hooks) = self.hooks() {
+            hooks.on_session_cleared(self.ca.dir());
+        }
         self.touch();
     }
 
     pub fn clear_session_with_undo(&self) -> usize {
         let cleared = self.with_session(|session| session.clear_with_undo());
         if cleared > 0 {
-            crate::script_inspect::clear_inspect_cache_for_dir(self.ca.dir());
+            if let Some(hooks) = self.hooks() {
+                hooks.on_session_cleared(self.ca.dir());
+            }
             self.touch();
         }
         cleared
@@ -819,7 +692,7 @@ impl Hub {
     pub fn export_har_matching_with_redact(
         &self,
         filter: &str,
-        redact: &crate::share::RedactOptions,
+        redact: &crate::redact::RedactOptions,
     ) -> serde_json::Value {
         let (matched, _) = self.matching_ids(filter);
         let flows = self.with_session(|session| {

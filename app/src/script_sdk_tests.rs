@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, fs, io::Write, path::PathBuf, sync::Arc, time::
 
 use crate::ca::Ca;
 use crate::hook_codec_crypto::{aes_gcm_encrypt, hex_encode_bytes};
-use crate::proxy::Hub;
+use crate::proxy::{Hub, HubDesktopExt, new_desktop_hub};
 use crate::script_action::{
     ScriptInspectInput, ScriptRequestInput, ScriptRequestOutcome, ScriptResponseInput,
 };
@@ -41,7 +41,7 @@ impl TempSdkDir {
     }
 
     fn hub(&self) -> Arc<Hub> {
-        Arc::new(Hub::new(Arc::new(Ca::open(&self.0).expect("open ca"))).expect("hub"))
+        Arc::new(new_desktop_hub(Arc::new(Ca::open(&self.0).expect("open ca"))).expect("hub"))
     }
 }
 

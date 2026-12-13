@@ -45,6 +45,15 @@ pub struct Capture {
     pub addr: SocketAddr,
 }
 
+#[allow(dead_code)]
+pub(crate) fn new_desktop_hub(ca: Arc<Ca>) -> anyhow::Result<Hub> {
+    Hub::new(ca)
+}
+
+#[allow(dead_code)]
+pub(crate) trait HubDesktopExt {}
+impl HubDesktopExt for Hub {}
+
 impl Capture {
     pub fn stop(self) {}
 }
@@ -79,6 +88,7 @@ pub struct Hub {
 
 impl Hub {
     pub fn new(ca: Arc<Ca>) -> anyhow::Result<Self> {
+        zniff_core::clock::set_wasm_unix_ms(nsh_core::time::unix_ms);
         Ok(Self {
             session: Mutex::new(Session::default()),
             generation: AtomicU64::new(1),

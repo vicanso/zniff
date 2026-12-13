@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use crate::proxy::Hub;
+use crate::proxy::{Hub, HubDesktopExt};
 use crate::script_runtime::{ScriptActionRunOpts, eval_action_script_with_opts_async};
 use crate::script_spec::{
     ScriptConfig, default_script_template, parse_flow_ids_json, parse_script_vars_json,
@@ -476,7 +476,7 @@ mod tests {
         std::fs::write(legacy_dir.join("old.tsx"), "// legacy").unwrap();
 
         let ca = Arc::new(crate::ca::Ca::open(&dir).unwrap());
-        let hub = Arc::new(Hub::new(ca).unwrap());
+        let hub = Arc::new(crate::proxy::new_desktop_hub(ca).unwrap());
         let flow_id = hub.open(crate::session::FlowDraft {
             protocol: crate::session::Protocol::Http11,
             method: "GET".into(),

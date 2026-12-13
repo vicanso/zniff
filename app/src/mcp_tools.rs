@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::mcp::{flow_summary_json, parse_headers_arg, tool_error, tool_json};
 use crate::present::{self, DiffKind};
-use crate::proxy::Hub;
+use crate::proxy::{Hub, HubDesktopExt};
 use crate::rules;
 use crate::session::Flow;
 

@@ -4,7 +4,7 @@
 //! copy of each body is decompressed and capped; forwarding does not wait
 //! for the UI.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -42,12 +42,12 @@ use crate::client_hello::{ReadHello, read_client_hello_with_timeout};
 use crate::decompress::Decoder;
 use crate::rules::{self, Action, Rule};
 use crate::session::{
-    Direction, FlowDraft, Message, Protocol, RelayDraft, Session, TUNNEL_NOTICE_BYPASS,
-    TUNNEL_NOTICE_NOT_TLS, TUNNEL_NOTICE_SERVER_FIRST, TUNNEL_SAMPLE_CAP,
+    Direction, FlowDraft, Protocol, Session, TUNNEL_NOTICE_BYPASS, TUNNEL_NOTICE_NOT_TLS,
+    TUNNEL_NOTICE_SERVER_FIRST, TUNNEL_SAMPLE_CAP,
 };
 use crate::ws::{self, FrameFeed};
 
-const IO_TIMEOUT: Duration = Duration::from_secs(20);
+pub const IO_TIMEOUT: Duration = Duration::from_secs(20);
 /// Drop a cached origin HTTP/2 connection before a typical server idle timeout.
 #[cfg(test)]
 const H2_IDLE: Duration = Duration::from_secs(45);
@@ -172,18 +172,16 @@ fn current_client_ctx() -> Option<Arc<ClientConnCtx>> {
     CLIENT_CTX.try_with(Arc::clone).ok()
 }
 
-pub use crate::local_proc::resolve_local_process_name;
-use crate::local_proc::{cached_local_app, store_cached_local_app};
-
 type H2Sender = hyper::client::conn::http2::SendRequest<RecordingBody<Incoming>>;
 
 mod flow_sink;
+pub mod hooks;
 mod hub;
 mod hub_session;
 mod hyper_forward;
 mod hyper_helpers;
 mod legacy_tls;
-mod local_routes;
+pub mod local_routes;
 mod plain_http;
 mod replay;
 mod reverse;
@@ -199,24 +197,61 @@ mod tests;
 
 #[allow(unused_imports)]
 pub use self::flow_sink::{FlowSink, SessionFlowSink};
-#[cfg(test)]
-pub(crate) use self::hub::spilled_flow_ids;
+pub use self::hooks::{
+    LocalRouteContext, LocalRouteDispatch, ProxyHooks, RequestHookInput, RequestHookMutation,
+    RequestHookOutcome, ResponseHookInput, ResponseHookMutation, SyntheticHookResponse,
+    split_url_host_path,
+};
 pub use self::hub::{BreakDecision, BreakSide, Hub, ReplayOverride, Upstream, UpstreamKind};
 use self::hub::{BreakSlot, PooledH2};
-pub(crate) use self::hub::{ShareExport, SharePoll};
 use self::hyper_forward::*;
 use self::hyper_helpers::*;
 use self::local_routes::*;
+pub use self::local_routes::{
+    INSTALL_PAGE_STYLE, accepts_gzip, gzip_bytes, head_method, install_page_for, is_loopback_host,
+    parse_http_url, targets_self, write_untracked, write_untracked_encoded_for_method,
+};
 use self::plain_http::*;
 pub use self::replay::replay_batch;
-pub(crate) use self::replay::replay_once;
+pub use self::replay::replay_once;
 pub use self::reverse::ReverseCapture;
 #[allow(unused_imports)]
 pub use self::ring_flow_sink::RingLogFlowSink;
 use self::tls_mitm::*;
-pub(crate) use self::upstream_io::verify_basic_auth;
 use self::upstream_io::*;
+pub use self::upstream_io::{verify_basic_auth, write_static_for_method};
 use self::wire::*;
+pub use self::wire::{
+    Head, Prefixed, header_value, is_chunked, parse_head, read_capped_body,
+    read_header_block_with_timeout, request_target, split_host_port,
+};
+
+fn local_app_cache() -> &'static Mutex<HashMap<u16, (String, Instant)>> {
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<Mutex<HashMap<u16, (String, Instant)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_local_app(port: u16) -> Option<String> {
+    let mut guard = local_app_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((app, at)) = guard.get(&port)
+        && at.elapsed() < Duration::from_secs(15)
+    {
+        return (!app.is_empty()).then(|| app.clone());
+    }
+    if guard.len() > 256 {
+        guard.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(15));
+    }
+    None
+}
+
+fn store_cached_local_app(port: u16, app: String) {
+    if app.is_empty() {
+        return;
+    }
+    let mut guard = local_app_cache().lock().unwrap_or_else(|e| e.into_inner());
+    guard.insert(port, (app, Instant::now()));
+}
 
 pub async fn serve(listener: TcpListener, hub: Arc<Hub>, mut shutdown: watch::Receiver<bool>) {
     log::info!(
@@ -298,13 +333,11 @@ impl Capture {
 
 /// Binds on the caller's runtime and returns the listener. Tests and the
 /// capture thread use this directly.
-#[cfg(test)]
 pub async fn listen() -> Result<TcpListener> {
     Ok(TcpListener::bind("127.0.0.1:0").await?)
 }
 
-#[cfg(test)]
-pub(crate) fn spawn_test_serve(listener: TcpListener, hub: Arc<Hub>) {
+pub fn spawn_test_serve(listener: TcpListener, hub: Arc<Hub>) {
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
             let hub = Arc::clone(&hub);
@@ -340,7 +373,9 @@ where
         .unwrap_or_default();
     let mut initial_label = base_ip.clone();
     let mut lookup_port = None;
-    if let Some(addr) = peer
+    let has_hooks = hub.hooks().is_some();
+    if has_hooks
+        && let Some(addr) = peer
         && addr.ip().is_loopback()
     {
         if let Some(app) = cached_local_app(addr.port()) {
@@ -349,8 +384,9 @@ where
             lookup_port = Some(addr.port());
             // Hold off on populating bare loopback IP while async process lookup is in flight
             // so the Apps sidebar does not flash a transient `127.0.0.1` row on every request.
-            #[cfg(not(test))]
-            initial_label.clear();
+            if !crate::is_test_isolation() {
+                initial_label.clear();
+            }
         }
     }
     let ctx = Arc::new(ClientConnCtx {
@@ -358,13 +394,15 @@ where
         opened_ids: Mutex::new(Vec::new()),
         locked: AtomicBool::new(false),
     });
-    #[cfg(not(test))]
-    if let Some(port) = lookup_port {
+    if !crate::is_test_isolation()
+        && let Some(port) = lookup_port
+        && let Some(hooks) = hub.hooks()
+    {
         let ctx_bg = Arc::clone(&ctx);
         let hub_bg = Arc::clone(hub);
         let ip_bg = base_ip;
         tokio::task::spawn_blocking(move || {
-            let resolved = match resolve_local_process_name(port) {
+            let resolved = match hooks.resolve_local_process(port) {
                 Some(app) => {
                     store_cached_local_app(port, app.clone());
                     format!("{ip_bg} ({app})")
@@ -384,9 +422,9 @@ where
                 hub_bg.set_client_ip_batch(&ids, &resolved);
             }
         });
+    } else {
+        let _ = lookup_port;
     }
-    #[cfg(test)]
-    let _ = lookup_port;
     CLIENT_CTX.scope(ctx, f(socket, Arc::clone(hub))).await
 }
 
@@ -394,26 +432,41 @@ async fn handle_conn_inner(mut socket: TcpStream, hub: Arc<Hub>) -> Result<()> {
     socket.set_nodelay(true).ok();
     let local_addr = socket.local_addr().ok();
     let peer_addr = socket.peer_addr().ok();
-    let (head_bytes, rest) =
+    let (head_bytes, mut rest) =
         read_header_block_with_timeout(&mut socket, Some(hub.connect_timeout())).await?;
     let head = parse_head(&head_bytes)?;
     let mut parts = head.start.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let target = parts.next().unwrap_or("").to_string();
     let self_target = targets_self(local_addr, &head, &method, &target);
+    if let Some(hooks) = hub.hooks() {
+        match hooks
+            .handle_local_route(
+                &hub,
+                socket,
+                rest,
+                LocalRouteContext {
+                    method: &method,
+                    target: &target,
+                    self_target,
+                    local_addr,
+                    start: &head.start,
+                    headers: &head.headers,
+                },
+            )
+            .await
+        {
+            LocalRouteDispatch::Handled(result) => return result,
+            LocalRouteDispatch::Pass(s, r) => {
+                socket = s;
+                rest = r;
+            }
+        }
+    }
     match local_route_for(&method, &target, self_target) {
         Some(LocalRoute::Cert) => return serve_ca_cert(&mut socket, &hub, &head).await,
         Some(LocalRoute::Install) => return serve_install_page(&mut socket, &hub, &head).await,
         Some(LocalRoute::Pac) => return serve_pac(&mut socket, local_addr, &hub, &head).await,
-        Some(LocalRoute::Share(id, kind)) => {
-            return serve_share(&mut socket, &hub, &head, &id, kind).await;
-        }
-        Some(LocalRoute::Relay(id, kind, verb)) => {
-            return serve_relay(&mut socket, rest, &hub, &head, &id, kind, verb).await;
-        }
-        Some(LocalRoute::Mcp) => {
-            return serve_mcp(&mut socket, rest, hub, &method, &head).await;
-        }
         Some(LocalRoute::Favicon) => {
             return write_untracked(&mut socket, 204, "No Content", "image/x-icon", b"").await;
         }

@@ -442,6 +442,22 @@ mod tests {
     }
 
     #[test]
+    fn local_port_is_the_side_before_the_arrow() {
+        assert_eq!(
+            local_endpoint_port("127.0.0.1:54321->1.2.3.4:443"),
+            Some(54321)
+        );
+        assert_eq!(local_endpoint_port("[::1]:54321->1.2.3.4:443"), Some(54321));
+        assert_eq!(local_endpoint_port("10.0.0.5:8080->1.2.3.4:80"), Some(8080));
+        assert_eq!(
+            local_endpoint_port("192.168.1.5:443->192.168.1.9:54321"),
+            Some(443)
+        );
+        assert_eq!(local_endpoint_port("127.0.0.1:443"), Some(443));
+        assert_eq!(resolve_local_process_name(0), None);
+    }
+
+    #[test]
     fn local_endpoint_port_parses_ipv4_ipv6_and_skips_remote() {
         assert_eq!(
             local_endpoint_port("127.0.0.1:54321->127.0.0.1:8878"),

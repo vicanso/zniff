@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["zniff-core"]
+
+[profile.release]
+opt-level = "s"
+codegen-units = 1
+lto = true
+strip = true
+panic = "abort"
+
+[profile.release.package.memchr]
+opt-level = 3
+
+[profile.release.package.rustc-hash]
+opt-level = 3
+
+[profile.release.package.zlib-rs]
+opt-level = 3
+
+[profile.release.package.ring]
+opt-level = 3
+
+[profile.release.package.brotli-decompressor]
+opt-level = 3
+
+[profile.release.package.httparse]
+opt-level = 3
+
+[profile.release.package.hashbrown]
+opt-level = 3

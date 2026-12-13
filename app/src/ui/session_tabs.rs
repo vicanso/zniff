@@ -745,7 +745,7 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("zniff-session-tabs-test-{}", std::process::id()));
         let ca = Arc::new(Ca::open(&dir).expect("ca"));
-        let hub = Arc::new(Hub::new(ca).expect("hub"));
+        let hub = Arc::new(new_desktop_hub(ca).expect("hub"));
         let _ = std::fs::remove_dir_all(&dir);
 
         // Add one flow to Live session (flow_id = 1).

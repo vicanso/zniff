@@ -3887,6 +3887,39 @@ dependencies = [
  "webpki-roots",
  "windows-sys 0.59.0",
  "winreg",
+ "zniff-core",
+ "zstd",
+]
+
+[[package]]
+name = "zniff-core"
+version = "0.7.2"
+dependencies = [
+ "aes",
+ "anyhow",
+ "arc-swap",
+ "brotli-decompressor",
+ "bytes",
+ "flate2",
+ "http",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "log",
+ "memchr",
+ "rcgen",
+ "ring",
+ "rustc-hash",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots",
+ "windows-sys 0.59.0",
  "zstd",
 ]
 

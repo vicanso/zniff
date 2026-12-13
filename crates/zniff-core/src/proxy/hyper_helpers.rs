@@ -243,28 +243,13 @@ pub(super) fn current_decoded_request_body(
 
 pub(super) fn expand_header_ops_for_flow(
     ops: &[rules::HeaderOp],
-    method: &str,
-    host: &str,
-    path: &str,
-    headers: &[(String, String)],
-    body: &[u8],
-    status: Option<u16>,
-    now_ms: u64,
+    ctx: &crate::rule_vars::VarContext<'_>,
     only_req_context: bool,
 ) -> Vec<rules::HeaderOp> {
     if ops.is_empty() {
         return Vec::new();
     }
-    let ctx = crate::rule_vars::VarContext {
-        method,
-        host,
-        target: path,
-        headers,
-        body,
-        status,
-        now_ms,
-    };
-    crate::rule_vars::expand_header_ops(ops, &ctx, only_req_context)
+    crate::rule_vars::expand_header_ops(ops, ctx, only_req_context)
 }
 
 pub(super) fn decode_body_for_hook(
@@ -297,7 +282,7 @@ pub(super) async fn apply_response_hooks(
     status: &mut u16,
     resp_headers: &mut Vec<(String, String)>,
 ) -> (Option<Vec<u8>>, bool) {
-    let (host, path) = crate::webhook::split_url_host_path(url);
+    let (host, path) = split_url_host_path(url);
     if !specs.iter().any(|h| h.phase.runs_response())
         && !hub.has_response_interceptors(&host, &path)
     {
@@ -308,17 +293,17 @@ pub(super) async fn apply_response_hooks(
         None => decode_body_for_hook(raw, encoding, hub.limits().body_cap)
             .unwrap_or_else(|| raw.to_vec()),
     };
-    let Some(hook_mut) = crate::webhook::run_response_hooks(
-        hub,
-        id,
-        specs,
-        method,
-        url,
-        *status,
-        resp_headers,
-        &plain_for_hook,
-    )
-    .await
+    let Some(hook_mut) = hub
+        .run_response_hooks(ResponseHookInput {
+            flow_id: id,
+            specs,
+            method,
+            url,
+            status: *status,
+            headers: resp_headers,
+            body: &plain_for_hook,
+        })
+        .await
     else {
         return (rewritten, false);
     };

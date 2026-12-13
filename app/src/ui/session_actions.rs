@@ -925,7 +925,7 @@ mod tests {
     fn replay_auto_diff_plan_handles_apply_wait_and_cleared_session() {
         let dir = std::env::temp_dir().join(format!("zniff-e2-autodiff-{}", std::process::id()));
         let ca = Arc::new(Ca::open(&dir).expect("ca"));
-        let hub = Hub::new(ca).expect("hub");
+        let hub = new_desktop_hub(ca).expect("hub");
         let _ = std::fs::remove_dir_all(&dir);
 
         let src_id = hub.open(session::FlowDraft {

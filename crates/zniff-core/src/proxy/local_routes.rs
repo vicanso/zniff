@@ -1,7 +1,7 @@
 #[allow(unused_imports)]
 use super::*;
 
-pub(super) fn parse_http_url(url: &str) -> Option<(&str, String, u16, String)> {
+pub fn parse_http_url(url: &str) -> Option<(&str, String, u16, String)> {
     let (scheme, rest) = url.split_once("://")?;
     if scheme != "http" && scheme != "https" {
         return None;
@@ -21,18 +21,10 @@ pub(super) enum LocalRoute {
     Cert,
     Install,
     Pac,
-    Share(String, crate::share::SharePath),
-    Relay(String, crate::share::SharePath, RelayVerb),
     Favicon,
-    Mcp,
 }
 
-pub(super) enum RelayVerb {
-    Put,
-    Delete,
-}
-
-pub(super) fn targets_self(
+pub fn targets_self(
     local_addr: Option<SocketAddr>,
     head: &Head,
     method: &str,
@@ -87,20 +79,6 @@ pub(super) fn local_route_for(method: &str, target: &str, self_target: bool) -> 
     };
     let path = path_and_query.split('?').next().unwrap_or(path_and_query);
     let direct = origin_form || self_target;
-    if direct && (path == "/mcp" || path == "/mcp/") {
-        return Some(LocalRoute::Mcp);
-    }
-    if direct
-        && (method.eq_ignore_ascii_case("PUT") || method.eq_ignore_ascii_case("DELETE"))
-        && let Some((id, kind)) = crate::share::parse_share_path(path_and_query)
-    {
-        let verb = if method.eq_ignore_ascii_case("DELETE") {
-            RelayVerb::Delete
-        } else {
-            RelayVerb::Put
-        };
-        return Some(LocalRoute::Relay(id, kind, verb));
-    }
     if !method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("HEAD") {
         return None;
     }
@@ -116,15 +94,10 @@ pub(super) fn local_route_for(method: &str, target: &str, self_target: bool) -> 
     if direct && path == "/favicon.ico" {
         return Some(LocalRoute::Favicon);
     }
-    // Only a browser hitting this proxy directly (or via proxy targeting this
-    // listener port). An absolute-form request for some other host must still be forwarded.
-    if direct && let Some((id, kind)) = crate::share::parse_share_path(path_and_query) {
-        return Some(LocalRoute::Share(id, kind));
-    }
     None
 }
 
-pub(super) fn is_loopback_host(authority: &str) -> bool {
+pub fn is_loopback_host(authority: &str) -> bool {
     let authority = authority.trim();
     if authority.is_empty() {
         return false;
@@ -143,460 +116,6 @@ pub(super) fn is_loopback_host(authority: &str) -> bool {
         return ip.is_loopback();
     }
     false
-}
-
-pub(super) async fn serve_mcp(
-    socket: &mut TcpStream,
-    rest: Vec<u8>,
-    hub: Arc<Hub>,
-    method: &str,
-    head: &Head,
-) -> Result<()> {
-    let is_loopback = socket.peer_addr().is_ok_and(|peer| peer.ip().is_loopback());
-    if !is_loopback {
-        return write_untracked(
-            socket,
-            403,
-            "Forbidden",
-            "text/plain; charset=utf-8",
-            b"MCP endpoint is restricted to loopback (127.0.0.1 / ::1).",
-        )
-        .await;
-    }
-    if method.eq_ignore_ascii_case("OPTIONS") {
-        return write_untracked(
-            socket,
-            403,
-            "Forbidden",
-            "text/plain; charset=utf-8",
-            b"CORS preflight requests are forbidden.",
-        )
-        .await;
-    }
-    if head
-        .headers
-        .iter()
-        .any(|(k, _)| k.eq_ignore_ascii_case("origin"))
-    {
-        return write_untracked(
-            socket,
-            403,
-            "Forbidden",
-            "text/plain; charset=utf-8",
-            b"Cross-origin requests are forbidden on MCP endpoint.",
-        )
-        .await;
-    }
-    let host_valid = header_value(&head.headers, "host")
-        .as_deref()
-        .map(is_loopback_host)
-        .unwrap_or(false);
-    if !host_valid {
-        return write_untracked(
-            socket,
-            403,
-            "Forbidden",
-            "text/plain; charset=utf-8",
-            b"MCP endpoint requires loopback Host header (127.0.0.1, localhost, [::1]).",
-        )
-        .await;
-    }
-    if !method.eq_ignore_ascii_case("POST") {
-        return write_untracked(
-            socket,
-            405,
-            "Method Not Allowed",
-            "text/plain; charset=utf-8",
-            b"Use POST /mcp with JSON-RPC 2.0 payload.",
-        )
-        .await;
-    }
-    let is_json = header_value(&head.headers, "content-type")
-        .as_deref()
-        .map(|ct| {
-            ct.split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .eq_ignore_ascii_case("application/json")
-        })
-        .unwrap_or(false);
-    if !is_json {
-        return write_untracked(
-            socket,
-            415,
-            "Unsupported Media Type",
-            "text/plain; charset=utf-8",
-            b"MCP endpoint requires Content-Type: application/json.",
-        )
-        .await;
-    }
-    let mut reader = Prefixed {
-        prefix: rest,
-        pos: 0,
-        inner: socket,
-    };
-    let body = match timeout(
-        IO_TIMEOUT,
-        read_capped_body(&mut reader, &head.headers, crate::session::BODY_CAP, false),
-    )
-    .await
-    {
-        Ok(Ok(Some(bytes))) => bytes,
-        _ => {
-            return write_untracked(
-                reader.inner,
-                400,
-                "Bad Request",
-                "application/json; charset=utf-8",
-                br#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Failed to read request body"}}"#,
-            )
-            .await;
-        }
-    };
-    let socket = reader.inner;
-    match crate::mcp::handle_http_jsonrpc(hub, &body).await {
-        Some(reply) => {
-            write_untracked(socket, 200, "OK", "application/json; charset=utf-8", &reply).await
-        }
-        None => write_untracked(socket, 202, "Accepted", "text/plain", b"").await,
-    }
-}
-
-pub(super) async fn serve_relay(
-    socket: &mut TcpStream,
-    rest: Vec<u8>,
-    hub: &Hub,
-    head: &Head,
-    id: &str,
-    kind: crate::share::SharePath,
-    verb: RelayVerb,
-) -> Result<()> {
-    if !hub.relay_accepts() {
-        return write_untracked(
-            socket,
-            404,
-            "Not Found",
-            "text/plain; charset=utf-8",
-            b"Not Found",
-        )
-        .await;
-    }
-    let authorization = header_value(&head.headers, "authorization");
-    if matches!(verb, RelayVerb::Delete) {
-        if !hub.relay_authorized(authorization.as_deref()) {
-            return write_untracked(
-                socket,
-                401,
-                "Unauthorized",
-                "text/plain; charset=utf-8",
-                b"unauthorized",
-            )
-            .await;
-        }
-        return match kind {
-            crate::share::SharePath::Page => {
-                hub.delete_inbound(id);
-                write_untracked(socket, 204, "No Content", "text/plain; charset=utf-8", b"").await
-            }
-            _ => {
-                write_untracked(
-                    socket,
-                    405,
-                    "Method Not Allowed",
-                    "text/plain; charset=utf-8",
-                    b"delete the share url",
-                )
-                .await
-            }
-        };
-    }
-    let body = match read_relay_body(socket, head, &rest).await {
-        Ok(body) => body,
-        Err(status) => {
-            return write_untracked(
-                socket,
-                status.status,
-                status.reason,
-                "text/plain; charset=utf-8",
-                status.message.as_bytes(),
-            )
-            .await;
-        }
-    };
-    if !hub.relay_authorized(authorization.as_deref()) {
-        return write_untracked(
-            socket,
-            401,
-            "Unauthorized",
-            "text/plain; charset=utf-8",
-            b"unauthorized",
-        )
-        .await;
-    }
-    let result = match kind {
-        crate::share::SharePath::Data { .. } => hub.put_inbound_flows(id, &body),
-        crate::share::SharePath::FlowBody(flow_id) => hub.put_inbound_body(id, flow_id, &body),
-        crate::share::SharePath::Page => Err(crate::relay::RelayStatus {
-            status: 405,
-            reason: "Method Not Allowed",
-            message: "upload flows.json",
-        }),
-    };
-    match result {
-        Ok(()) => {
-            write_untracked(socket, 204, "No Content", "text/plain; charset=utf-8", b"").await
-        }
-        Err(status) => {
-            write_untracked(
-                socket,
-                status.status,
-                status.reason,
-                "text/plain; charset=utf-8",
-                status.message.as_bytes(),
-            )
-            .await
-        }
-    }
-}
-
-pub(super) async fn read_relay_body(
-    socket: &mut TcpStream,
-    head: &Head,
-    rest: &[u8],
-) -> Result<Vec<u8>, crate::relay::RelayStatus> {
-    if is_chunked(&head.headers) {
-        return Err(crate::relay::RelayStatus {
-            status: 411,
-            reason: "Length Required",
-            message: "chunked bodies are not accepted",
-        });
-    }
-    let Some(raw) = header_value(&head.headers, "content-length") else {
-        return Err(crate::relay::RelayStatus {
-            status: 411,
-            reason: "Length Required",
-            message: "content-length required",
-        });
-    };
-    let len: usize = match raw.parse() {
-        Ok(len) => len,
-        Err(_) => {
-            return Err(crate::relay::RelayStatus {
-                status: 400,
-                reason: "Bad Request",
-                message: "bad content-length",
-            });
-        }
-    };
-    if len > crate::relay::MAX_BODY {
-        return Err(crate::relay::RelayStatus {
-            status: 413,
-            reason: "Content Too Large",
-            message: "body is too large",
-        });
-    }
-    let mut body = Vec::with_capacity(len);
-    let take = rest.len().min(len);
-    body.extend_from_slice(&rest[..take]);
-    while body.len() < len {
-        let mut buf = [0_u8; 8192];
-        let read = match timeout(Duration::from_secs(5), socket.read(&mut buf)).await {
-            Ok(Ok(0)) => {
-                return Err(crate::relay::RelayStatus {
-                    status: 400,
-                    reason: "Bad Request",
-                    message: "body ended early",
-                });
-            }
-            Ok(Ok(count)) => count,
-            Ok(Err(_)) | Err(_) => {
-                return Err(crate::relay::RelayStatus {
-                    status: 400,
-                    reason: "Bad Request",
-                    message: "body read failed",
-                });
-            }
-        };
-        let need = len - body.len();
-        body.extend_from_slice(&buf[..read.min(need)]);
-    }
-    Ok(body)
-}
-
-pub(super) fn relay_drafts(doc: &crate::share::InboundShare) -> Vec<RelayDraft> {
-    doc.flows
-        .iter()
-        .map(|flow| RelayDraft {
-            remote_id: flow.id,
-            protocol: protocol_from_label(&flow.protocol),
-            method: flow.method.clone(),
-            host: flow.host.clone(),
-            path: flow.path.clone(),
-            url: flow.url.clone(),
-            status: flow.status,
-            error: flow.error.clone(),
-            request_headers: flow.request_headers.clone(),
-            response_headers: flow.response_headers.clone(),
-            request_body: flow.request_body.as_bytes().to_vec(),
-            response_body: flow.response_body.as_bytes().to_vec(),
-            request_bytes: flow.request_bytes,
-            response_bytes: flow.response_bytes,
-            ttfb: flow.ttfb_ms.map(millis),
-            total: flow.total_ms.map(millis),
-            comment: flow.comment.clone(),
-            rule_hit: flow.rule_hit.clone(),
-            messages: shared_messages(&flow.messages),
-        })
-        .collect()
-}
-
-pub(super) fn millis(ms: u128) -> Duration {
-    Duration::from_millis(u64::try_from(ms).unwrap_or(u64::MAX))
-}
-
-pub(super) fn protocol_from_label(label: &str) -> Protocol {
-    if label.eq_ignore_ascii_case("HTTP/2") {
-        Protocol::Http2
-    } else if label.eq_ignore_ascii_case("WebSocket") {
-        Protocol::WebSocket
-    } else if label == "隧道" || label.eq_ignore_ascii_case("Tunnel") {
-        Protocol::Tunnel
-    } else {
-        Protocol::Http11
-    }
-}
-
-pub(super) fn shared_messages(lines: &[String]) -> Vec<Message> {
-    lines
-        .iter()
-        .filter_map(|line| {
-            let (direction, rest) = if let Some(rest) = line.strip_prefix("→ ") {
-                (Direction::Request, rest)
-            } else {
-                let rest = line.strip_prefix("← ")?;
-                (Direction::Response, rest)
-            };
-            let (kind, text) = rest.split_once(' ').unwrap_or((rest, ""));
-            Some(Message {
-                direction,
-                kind: kind.to_string(),
-                text: text.to_string(),
-            })
-        })
-        .collect()
-}
-
-pub(super) async fn serve_share<S>(
-    socket: &mut S,
-    hub: &Hub,
-    head: &Head,
-    id: &str,
-    kind: crate::share::SharePath,
-) -> Result<()>
-where
-    S: AsyncWrite + Unpin,
-{
-    let is_head = head_method(head).eq_ignore_ascii_case("HEAD");
-    let zh = crate::share::prefers_zh(header_value(&head.headers, "accept-language").as_deref());
-    match kind {
-        crate::share::SharePath::Data { since } => {
-            let Some(json) = hub
-                .share_document_since(id, since)
-                .or_else(|| hub.inbound_document(id))
-            else {
-                let body = crate::share::expired_page(zh);
-                return write_untracked_encoded_for_method(
-                    socket,
-                    404,
-                    "Not Found",
-                    "text/html; charset=utf-8",
-                    None,
-                    body.as_bytes(),
-                    is_head,
-                )
-                .await;
-            };
-            let raw = json.into_bytes();
-            let accept = header_value(&head.headers, "accept-encoding");
-            let (encoding, body) = if accepts_gzip(accept.as_deref()) {
-                match gzip_bytes(&raw) {
-                    Some(compressed) => (Some("gzip"), compressed),
-                    None => (None, raw),
-                }
-            } else {
-                (None, raw)
-            };
-            write_untracked_encoded_for_method(
-                socket,
-                200,
-                "OK",
-                "application/json; charset=utf-8",
-                encoding,
-                &body,
-                is_head,
-            )
-            .await
-        }
-        crate::share::SharePath::FlowBody(flow_id) => {
-            let stored = hub
-                .share_flow_body(id, flow_id)
-                .map(String::into_bytes)
-                .or_else(|| hub.inbound_body(id, flow_id));
-            let Some(json) = stored else {
-                return write_untracked_encoded_for_method(
-                    socket,
-                    404,
-                    "Not Found",
-                    "application/json; charset=utf-8",
-                    None,
-                    b"{}",
-                    is_head,
-                )
-                .await;
-            };
-            write_untracked_encoded_for_method(
-                socket,
-                200,
-                "OK",
-                "application/json; charset=utf-8",
-                None,
-                &json,
-                is_head,
-            )
-            .await
-        }
-        crate::share::SharePath::Page => {
-            let Some(json) = hub
-                .share_document_since(id, None)
-                .or_else(|| hub.inbound_document(id))
-            else {
-                let body = crate::share::expired_page(zh);
-                return write_untracked_encoded_for_method(
-                    socket,
-                    404,
-                    "Not Found",
-                    "text/html; charset=utf-8",
-                    None,
-                    body.as_bytes(),
-                    is_head,
-                )
-                .await;
-            };
-            let live = format!("/s/{id}/flows.json");
-            let body = crate::share::page(&json, &live, zh);
-            write_untracked_encoded_for_method(
-                socket,
-                200,
-                "OK",
-                "text/html; charset=utf-8",
-                None,
-                body.as_bytes(),
-                is_head,
-            )
-            .await
-        }
-    }
 }
 
 /// Builds the plain-text body returned for disallowed hosts without control characters.
@@ -646,21 +165,20 @@ where
     Ok(())
 }
 
-pub(super) async fn write_untracked<S>(
-    socket: &mut S,
+pub fn write_untracked<'a, S>(
+    socket: &'a mut S,
     status: u16,
-    reason: &str,
-    content_type: &str,
-    body: &[u8],
-) -> Result<()>
+    reason: &'a str,
+    content_type: &'a str,
+    body: &'a [u8],
+) -> impl std::future::Future<Output = Result<()>> + Send + 'a
 where
-    S: AsyncWrite + Unpin,
+    S: AsyncWrite + Unpin + Send,
 {
     write_untracked_encoded_for_method(socket, status, reason, content_type, None, body, false)
-        .await
 }
 
-pub(super) async fn write_untracked_encoded_for_method<S>(
+pub async fn write_untracked_encoded_for_method<S>(
     socket: &mut S,
     status: u16,
     reason: &str,
@@ -687,7 +205,7 @@ where
     Ok(())
 }
 
-pub(super) fn head_method(head: &Head) -> String {
+pub fn head_method(head: &Head) -> String {
     head.start
         .split_whitespace()
         .next()
@@ -695,7 +213,7 @@ pub(super) fn head_method(head: &Head) -> String {
         .to_string()
 }
 
-pub(super) fn accepts_gzip(header: Option<&str>) -> bool {
+pub fn accepts_gzip(header: Option<&str>) -> bool {
     let Some(header) = header else {
         return false;
     };
@@ -721,14 +239,14 @@ pub(super) fn accepts_gzip(header: Option<&str>) -> bool {
     false
 }
 
-pub(super) fn gzip_bytes(body: &[u8]) -> Option<Vec<u8>> {
+pub fn gzip_bytes(body: &[u8]) -> Option<Vec<u8>> {
     use std::io::Write;
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     encoder.write_all(body).ok()?;
     encoder.finish().ok()
 }
 
-const INSTALL_PAGE_STYLE: &str = r#"  :root {
+pub const INSTALL_PAGE_STYLE: &str = r#"  :root {
     color-scheme: dark light;
     --bg: #141416;
     --fg: #f5f5f7;
@@ -873,11 +391,6 @@ where
 }
 
 fn build_install_page(zh: bool) -> String {
-    let ios_checklist = crate::ios_guide::install_page_ios_checklist(zh);
-    let ios_style = crate::ios_guide::IOS_CHECKLIST_STYLE;
-    let ios_script = crate::ios_guide::IOS_PROBE_SCRIPT;
-    let android_section = crate::android_guide::install_page_android_section(zh);
-    let copy_script = crate::android_guide::INSTALL_PAGE_COPY_SCRIPT;
     if zh {
         format!(
             r#"<!DOCTYPE html>
@@ -889,31 +402,15 @@ fn build_install_page(zh: bool) -> String {
 <title>安装 zniff 根证书</title>
 <style>
 {INSTALL_PAGE_STYLE}
-{ios_style}
 </style>
 </head>
 <body>
 <main>
   <h1>安装 zniff 根证书</h1>
-  <p>手机和电脑在同一局域网。先下载证书，再按系统步骤信任它。</p>
+  <p>先下载根证书，再按系统步骤信任它。</p>
   <a class="btn" href="/zniff-ca.crt">下载根证书</a>
-  <h2>iPhone / iPad</h2>
-  <ol>
-    <li>用 <strong>Safari</strong> 打开本页，点上面的「下载根证书」并允许下载描述文件（微信或第三方浏览器无法唤起描述文件安装）。</li>
-    <li>打开「设置」→「已下载描述文件」（或「设置」→「通用」→「VPN 与设备管理」），安装 zniff CA。</li>
-    <li>安装完成后，才会在「设置」→「通用」→「关于本机」→「证书信任设置」里看到 zniff CA，打开它的完全信任。</li>
-  </ol>
-{ios_checklist}
-  <h2>Android</h2>
-  <ol>
-    <li>点下载，保存 <code>zniff-ca.crt</code>。</li>
-    <li>打开「设置」→「安全」→「加密与凭据」→「安装证书」→「CA 证书」。</li>
-  </ol>
-{android_section}
-  <p class="note">装好后，把手机 Wi-Fi 的代理指到这台电脑的地址和端口（或自动代理 PAC URL <code>/proxy.pac</code>），才能抓到手机的 HTTP(S)。</p>
+  <p class="note">装好后，把代理指向本机端口（或自动代理 PAC URL <code>/proxy.pac</code>）即可抓包。</p>
 </main>
-{copy_script}
-{ios_script}
 </body>
 </html>
 "#
@@ -929,31 +426,15 @@ fn build_install_page(zh: bool) -> String {
 <title>Install the zniff root certificate</title>
 <style>
 {INSTALL_PAGE_STYLE}
-{ios_style}
 </style>
 </head>
 <body>
 <main>
   <h1>Install the zniff root certificate</h1>
-  <p>Keep the phone and the computer on the same network. Download the certificate, then trust it.</p>
+  <p>Download the root certificate, then trust it in system settings.</p>
   <a class="btn" href="/zniff-ca.crt">Download the root certificate</a>
-  <h2>iPhone / iPad</h2>
-  <ol>
-    <li>Open this page in <strong>Safari</strong>, tap Download the root certificate above, and allow the configuration profile (other browsers only save the file).</li>
-    <li>Open Settings → Profile Downloaded (or Settings → General → VPN &amp; Device Management) and install zniff CA.</li>
-    <li>Once installed, zniff CA appears in Settings → General → About → Certificate Trust Settings. Enable full trust for it.</li>
-  </ol>
-{ios_checklist}
-  <h2>Android</h2>
-  <ol>
-    <li>Tap the download and save <code>zniff-ca.crt</code>.</li>
-    <li>Open Settings → Security → Encryption &amp; credentials → Install a certificate → CA certificate.</li>
-  </ol>
-{android_section}
-  <p class="note">After it is installed, point the phone's Wi-Fi HTTP proxy (or Auto Proxy PAC URL <code>/proxy.pac</code>) at this computer's address and port to capture HTTP(S).</p>
+  <p class="note">After installing, point your proxy (or PAC URL <code>/proxy.pac</code>) at this listener.</p>
 </main>
-{copy_script}
-{ios_script}
 </body>
 </html>
 "#
@@ -961,7 +442,7 @@ fn build_install_page(zh: bool) -> String {
     }
 }
 
-pub(super) fn install_page_for(accept_language: Option<&str>) -> &'static str {
+pub fn install_page_for(accept_language: Option<&str>) -> &'static str {
     static PAGE_ZH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     static PAGE_EN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let primary = accept_language

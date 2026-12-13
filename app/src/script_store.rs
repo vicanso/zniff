@@ -12,6 +12,8 @@ use std::time::UNIX_EPOCH;
 use serde::Deserialize;
 
 use crate::layout_tsx::{CompiledScriptProgram, MAX_LAYOUT_SCRIPT_BYTES};
+#[cfg(test)]
+use crate::proxy::HubDesktopExt;
 use crate::script_spec::{
     ScriptConfig, ScriptEntry, ScriptExports, ScriptInitStatus, ScriptMeta, ScriptRole,
     ScriptSummary, ScriptValidationResult, ZNIFF_SCRIPT_DTS, sanitize_script_file,
@@ -952,7 +954,7 @@ export function inspect(ctx: InspectContext) {
         assert_eq!(summaries[0].roles, vec![ScriptRole::Inspector]);
 
         let ca = std::sync::Arc::new(crate::ca::Ca::open(&dir.path).unwrap());
-        let hub = crate::proxy::Hub::new(ca).unwrap();
+        let hub = crate::proxy::new_desktop_hub(ca).unwrap();
         hub.set_scripts(std::slice::from_ref(&cfg));
         assert_eq!(hub.scripts(), vec![cfg]);
 

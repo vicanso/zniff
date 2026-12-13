@@ -51,18 +51,18 @@ struct ReservedSpill {
     segment_id: u32,
 }
 
-pub(crate) struct SpillIo {
+pub struct SpillIo {
     file: File,
     offset: u64,
     len: u32,
 }
 
 impl SpillIo {
-    pub(crate) fn read(&self) -> Vec<u8> {
+    pub fn read(&self) -> Vec<u8> {
         self.try_read().unwrap_or_default()
     }
 
-    pub(crate) fn try_read(&self) -> Option<Vec<u8>> {
+    pub fn try_read(&self) -> Option<Vec<u8>> {
         let mut buf = vec![0u8; self.len as usize];
         read_at(&self.file, &mut buf, self.offset).ok()?;
         Some(buf)
@@ -70,14 +70,14 @@ impl SpillIo {
 }
 
 /// Snapshot plan for hydrating one full [`Flow`] with spill `pread` performed outside the lock.
-pub(crate) struct DeferredFlowHydration {
+pub struct DeferredFlowHydration {
     flow: Flow,
     req_spill: Option<(SpillRef, SpillIo)>,
     res_spill: Option<(SpillRef, SpillIo)>,
 }
 
 impl DeferredFlowHydration {
-    pub(crate) fn hydrate(mut self) -> Flow {
+    pub fn hydrate(mut self) -> Flow {
         if let Some((sref, io)) = self.req_spill {
             match io.try_read() {
                 Some(bytes) => self.flow.request_body = bytes,
@@ -95,13 +95,13 @@ impl DeferredFlowHydration {
 }
 
 /// Snapshot plan for reading one flow body without holding the [`Session`] lock during spill `pread`.
-pub(crate) enum BodyReadPlan {
+pub enum BodyReadPlan {
     Inline(Vec<u8>),
     Spill(SpillIo),
 }
 
 impl BodyReadPlan {
-    pub(crate) fn finish(self) -> Vec<u8> {
+    pub fn finish(self) -> Vec<u8> {
         match self {
             Self::Inline(bytes) => bytes,
             Self::Spill(io) => io.read(),
@@ -1322,7 +1322,8 @@ pub struct Session {
 impl Session {
     const TAIL_MUTATION_WINDOW: usize = 8;
 
-    #[cfg(test)]
+    #[doc(hidden)]
+    #[allow(dead_code)]
     pub fn with_spill_limits(
         inline_cap: usize,
         segment_cap: u64,
@@ -1339,16 +1340,16 @@ impl Session {
         self.next_rev
     }
 
-    pub(crate) fn prefix_epoch(&self) -> u64 {
+    pub fn prefix_epoch(&self) -> u64 {
         self.prefix_epoch
     }
 
-    pub(crate) fn is_prefix_cacheable(&self) -> bool {
+    pub fn is_prefix_cacheable(&self) -> bool {
         !self.ids_unsorted
     }
 
     #[inline(always)]
-    pub(crate) fn as_slices(&self) -> (&[Flow], &[Flow]) {
+    pub fn as_slices(&self) -> (&[Flow], &[Flow]) {
         self.flows.as_slices()
     }
 
@@ -2306,7 +2307,8 @@ impl Session {
         flow.rev = rev;
     }
 
-    #[cfg(test)]
+    #[doc(hidden)]
+    #[allow(dead_code)]
     pub fn flows(&self) -> Vec<Flow> {
         self.flows_matching("")
     }
@@ -2609,7 +2611,8 @@ impl Session {
         true
     }
 
-    #[cfg(test)]
+    #[doc(hidden)]
+    #[allow(dead_code)]
     pub fn set_rule_hit(&mut self, id: u64, hit: impl Into<String>) {
         self.next_rev += 1;
         let rev = self.next_rev;
@@ -2755,7 +2758,7 @@ impl Session {
     }
 
     /// Prepares a [`Flow`] snapshot and open spill handles so disk `pread` can run outside the session lock.
-    pub(crate) fn deferred_hydration(&self, id: u64) -> Option<DeferredFlowHydration> {
+    pub fn deferred_hydration(&self, id: u64) -> Option<DeferredFlowHydration> {
         let mut flow = self.get(id)?.clone();
         let req_spill = if let Some(sref) = flow.request_spill {
             match self.spill.reader(sref) {
@@ -2807,7 +2810,7 @@ impl Session {
     }
 
     /// Clones inline bytes or prepares an unlocked spill descriptor for one flow direction.
-    pub(crate) fn plan_body_read(&self, id: u64, direction: Direction) -> Option<BodyReadPlan> {
+    pub fn plan_body_read(&self, id: u64, direction: Direction) -> Option<BodyReadPlan> {
         let flow = self.get(id)?;
         if flow.is_marker() {
             return None;
@@ -3011,6 +3014,10 @@ impl Session {
         self.cached_total.unwrap_or(self.flows.len())
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     pub fn iter(&self) -> std::collections::vec_deque::Iter<'_, Flow> {
         self.flows.iter()
     }
@@ -3023,7 +3030,8 @@ impl Session {
         self.dropped
     }
 
-    #[cfg(test)]
+    #[doc(hidden)]
+    #[allow(dead_code)]
     pub fn ids_matching(&self, filter: &str) -> Vec<u64> {
         self.matching_with_previous_start(filter)
             .into_iter()
@@ -3137,7 +3145,8 @@ impl Session {
         self.plan_filter(filter).finish()
     }
 
-    #[cfg(test)]
+    #[doc(hidden)]
+    #[allow(dead_code)]
     pub fn facets(&self) -> SessionFacets {
         self.facets_matching("")
     }
@@ -3248,7 +3257,7 @@ fn headers_size(headers: &[(String, String)]) -> usize {
 
 const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-pub(crate) fn base64_encode(data: &[u8]) -> String {
+pub fn base64_encode(data: &[u8]) -> String {
     if data.is_empty() {
         return String::new();
     }
@@ -3274,7 +3283,7 @@ pub(crate) fn base64_encode(data: &[u8]) -> String {
     out
 }
 
-pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
     fn sextet(byte: u8) -> Option<u8> {
         match byte {
             b'A'..=b'Z' => Some(byte - b'A'),
@@ -3538,7 +3547,7 @@ impl StatusMatch {
 }
 
 /// Splits filter text on whitespace while preserving quoted segments (`"..."`).
-pub(crate) fn split_filter_words(text: &str) -> Vec<String> {
+pub fn split_filter_words(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
     let mut in_quotes = false;

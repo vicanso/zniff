@@ -62,6 +62,7 @@ RUN set -eux; \
     /opt/nsh/bin/nsh --version
 
 WORKDIR /src
+COPY crates crates
 COPY app/Cargo.toml app/Cargo.lock app/build.rs app/nsh.json app/
 COPY app/assets app/assets
 COPY app/benches app/benches

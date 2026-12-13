@@ -1,0 +1,384 @@
+//! Pure runtime configuration types, defaults, timeouts, rule groups, and host-policy helpers.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+use serde::{Deserialize, Serialize};
+
+use crate::present::DEFAULT_PORT;
+
+const FILE_NAME: &str = "config.toml";
+const DEV_FILE_NAME: &str = "config.dev.toml";
+pub const DEV_DEFAULT_PORT: u16 = 8878;
+
+/// True in debug builds (outside `cargo test`) or when `ZNIFF_DEV` is enabled.
+/// Dev mode isolates `config.dev.toml` and `proxy-snapshot.dev.toml` while
+/// sharing `ca.crt` and `ca.key`.
+pub fn is_dev_mode() -> bool {
+    (cfg!(debug_assertions) && !crate::is_test_isolation())
+        || is_dev_env(std::env::var("ZNIFF_DEV").ok().as_deref())
+}
+
+pub fn is_dev_env(val: Option<&str>) -> bool {
+    val.is_some_and(|text| {
+        let trimmed = text.trim();
+        trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+    })
+}
+
+pub fn config_file_name(dev: bool) -> &'static str {
+    if dev { DEV_FILE_NAME } else { FILE_NAME }
+}
+
+pub fn default_listen_port(dev: bool) -> u16 {
+    if dev { DEV_DEFAULT_PORT } else { DEFAULT_PORT }
+}
+
+static PROXY_AUTH_OVERRIDE: Mutex<Option<String>> = Mutex::new(None);
+
+/// Overrides `proxy_auth` for the current process (used by `--proxy-auth`).
+pub fn set_proxy_auth_override(auth: impl Into<String>) {
+    *PROXY_AUTH_OVERRIDE
+        .lock()
+        .unwrap_or_else(|err| err.into_inner()) = Some(auth.into().trim().to_string());
+}
+
+pub fn resolve_proxy_auth(cli: Option<&str>, env: Option<&str>, saved: &str) -> String {
+    if let Some(cli) = cli {
+        return cli.trim().to_string();
+    }
+    if let Some(env) = env {
+        return env.trim().to_string();
+    }
+    saved.trim().to_string()
+}
+
+pub const ALLOW_HOSTS_ENV: &str = "ZNIFF_ALLOW_HOSTS";
+pub const STRICT_ALLOW_HOSTS_ENV: &str = "ZNIFF_STRICT_ALLOW_HOSTS";
+
+/// Resolved machine-level proxy host allow-list state at startup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeAllowHosts {
+    pub text: String,
+    pub strict: bool,
+    pub locked: bool,
+}
+
+static ALLOW_HOSTS_OVERRIDE: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+static STRICT_ALLOW_HOSTS_OVERRIDE: AtomicBool = AtomicBool::new(false);
+
+fn allow_hosts_override_slot() -> &'static Mutex<Option<String>> {
+    ALLOW_HOSTS_OVERRIDE.get_or_init(|| Mutex::new(None))
+}
+
+/// Overrides `allow_hosts` for the current process (used by `--allow-hosts`).
+pub fn set_allow_hosts_override(hosts: impl Into<String>) {
+    *allow_hosts_override_slot()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner()) = Some(hosts.into().trim().to_string());
+}
+
+/// Enables strict deny-by-default host policy for the current process (`--strict-allow-hosts`).
+pub fn set_strict_allow_hosts_override(strict: bool) {
+    STRICT_ALLOW_HOSTS_OVERRIDE.store(strict, Ordering::Relaxed);
+}
+
+/// Resolves whether strict deny-by-default host policy is enabled.
+pub fn resolve_strict_allow_hosts(cli: bool, env: Option<&str>) -> bool {
+    cli || is_dev_env(env)
+}
+
+/// Resolves effective allowed hosts and lock state with `CLI > env > config.toml` precedence.
+/// Empty `ZNIFF_ALLOW_HOSTS` falls back to saved config to stay friendly to Compose `${VAR:-}`.
+pub fn resolve_allow_hosts(
+    cli: Option<&str>,
+    env: Option<&str>,
+    saved: &str,
+    strict: bool,
+) -> RuntimeAllowHosts {
+    if let Some(cli) = cli.map(str::trim).filter(|s| !s.is_empty()) {
+        return RuntimeAllowHosts {
+            text: cli.to_string(),
+            strict,
+            locked: true,
+        };
+    }
+    if let Some(env) = env.map(str::trim).filter(|s| !s.is_empty()) {
+        return RuntimeAllowHosts {
+            text: env.to_string(),
+            strict,
+            locked: true,
+        };
+    }
+    RuntimeAllowHosts {
+        text: saved.trim().to_string(),
+        strict,
+        locked: false,
+    }
+}
+
+/// Resolves runtime allowed hosts from process flags, environment variables, and saved config.
+pub fn runtime_allow_hosts(saved: &str) -> RuntimeAllowHosts {
+    let cli_hosts = allow_hosts_override_slot()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    let env_hosts = std::env::var(ALLOW_HOSTS_ENV).ok();
+    let strict = resolve_strict_allow_hosts(
+        STRICT_ALLOW_HOSTS_OVERRIDE.load(Ordering::Relaxed),
+        std::env::var(STRICT_ALLOW_HOSTS_ENV).ok().as_deref(),
+    );
+    resolve_allow_hosts(cli_hosts.as_deref(), env_hosts.as_deref(), saved, strict)
+}
+
+pub fn runtime_proxy_auth(saved: &str) -> String {
+    let cli = PROXY_AUTH_OVERRIDE
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    let env = std::env::var("ZNIFF_PROXY_AUTH").ok();
+    resolve_proxy_auth(cli.as_deref(), env.as_deref(), saved)
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+/// Maximum number of independent rule groups persisted in `config.toml`.
+pub const RULE_GROUP_CAP: usize = 32;
+
+/// Maximum number of saved watch alert rules persisted in `config.toml`.
+pub const WATCH_RULE_CAP: usize = 16;
+
+/// One saved filter expression monitored for live hits and toast alerts (E6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchRule {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    pub filter: String,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+}
+
+/// Trims watch rule fields, drops empty filters, deduplicates by filter case-insensitively,
+/// and caps the list at [`WATCH_RULE_CAP`].
+pub fn sanitize_watch_rules(rules: Vec<WatchRule>) -> Vec<WatchRule> {
+    let mut out: Vec<WatchRule> = Vec::new();
+    for mut rule in rules {
+        rule.name = rule.name.trim().to_string();
+        rule.filter = rule.filter.trim().to_string();
+        if rule.filter.is_empty() {
+            continue;
+        }
+        if !out
+            .iter()
+            .any(|seen| seen.filter.eq_ignore_ascii_case(&rule.filter))
+        {
+            out.push(rule);
+        }
+        if out.len() >= WATCH_RULE_CAP {
+            break;
+        }
+    }
+    out
+}
+
+/// One toggleable named rule group evaluated alongside workspace `rules`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleGroup {
+    pub name: String,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rules: String,
+}
+
+/// Trims group names, drops empty names, deduplicates case-insensitively (keeping first),
+/// and caps the list at [`RULE_GROUP_CAP`].
+pub fn sanitize_rule_groups(groups: Vec<RuleGroup>) -> Vec<RuleGroup> {
+    let mut out: Vec<RuleGroup> = Vec::new();
+    for mut group in groups {
+        group.name = group.name.trim().to_string();
+        if group.name.is_empty() {
+            continue;
+        }
+        if !out
+            .iter()
+            .any(|seen| seen.name.eq_ignore_ascii_case(&group.name))
+        {
+            out.push(group);
+        }
+        if out.len() >= RULE_GROUP_CAP {
+            break;
+        }
+    }
+    out
+}
+
+/// Inserts or updates a named [`RuleGroup`] (matching case-insensitively) and clamps at [`RULE_GROUP_CAP`].
+pub fn upsert_rule_group(
+    existing: &[RuleGroup],
+    name: &str,
+    rules: &str,
+    enabled: bool,
+) -> Vec<RuleGroup> {
+    let clean_name = name.trim();
+    if clean_name.is_empty() {
+        return sanitize_rule_groups(existing.to_vec());
+    }
+    let clean_rules = rules.trim().to_string();
+    let mut next = existing.to_vec();
+    if let Some(slot) = next
+        .iter_mut()
+        .find(|item| item.name.eq_ignore_ascii_case(clean_name))
+    {
+        slot.rules = clean_rules;
+        slot.enabled = enabled;
+    } else {
+        next.push(RuleGroup {
+            name: clean_name.to_string(),
+            enabled,
+            rules: clean_rules,
+        });
+    }
+    sanitize_rule_groups(next)
+}
+
+/// Maximum number of Compose recent requests persisted in `config.toml`.
+pub const COMPOSE_HISTORY_CAP: usize = 20;
+
+/// One persisted Compose request entry in `Config::compose_history`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComposeHistoryItem {
+    pub method: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub headers: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body: String,
+}
+
+/// Trims method/url, drops blank URLs, deduplicates keeping newest first,
+/// and truncates at [`COMPOSE_HISTORY_CAP`].
+pub fn sanitize_compose_history(items: Vec<ComposeHistoryItem>) -> Vec<ComposeHistoryItem> {
+    let mut out: Vec<ComposeHistoryItem> = Vec::new();
+    for mut item in items {
+        item.url = item.url.trim().to_string();
+        if item.url.is_empty() {
+            continue;
+        }
+        let method = item.method.trim();
+        item.method = if method.is_empty() {
+            "GET".to_string()
+        } else {
+            method.to_string()
+        };
+        if !out.contains(&item) {
+            out.push(item);
+        }
+        if out.len() >= COMPOSE_HISTORY_CAP {
+            break;
+        }
+    }
+    out
+}
+
+pub const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 20;
+pub const DEFAULT_RESPONSE_HEADER_TIMEOUT_SECS: u64 = 0;
+pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 45;
+pub const DEFAULT_RELAY_TIMEOUT_SECS: u64 = 5;
+pub const MAX_PROXY_TIMEOUT_SECS: u64 = 3600;
+pub const MAX_RELAY_TIMEOUT_SECS: u64 = 300;
+
+fn default_connect_timeout_secs() -> u64 {
+    DEFAULT_CONNECT_TIMEOUT_SECS
+}
+
+fn default_idle_timeout_secs() -> u64 {
+    DEFAULT_IDLE_TIMEOUT_SECS
+}
+
+fn default_relay_timeout_secs() -> u64 {
+    DEFAULT_RELAY_TIMEOUT_SECS
+}
+
+/// User-configurable forwarding and relay timeouts (in seconds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxyTimeouts {
+    /// TCP/SOCKS dial, TLS handshake, and inbound request-header read timeout (`1..=3600` s).
+    #[serde(default = "default_connect_timeout_secs")]
+    pub connect_secs: u64,
+    /// Upstream response-header timeout (`0` = no limit, `1..=3600` s).
+    #[serde(default)]
+    pub response_header_secs: u64,
+    /// Upstream idle connection pool eviction timeout (`1..=3600` s).
+    #[serde(default = "default_idle_timeout_secs")]
+    pub idle_secs: u64,
+    /// Relay push/receive socket I/O timeout (`1..=300` s).
+    #[serde(default = "default_relay_timeout_secs")]
+    pub relay_secs: u64,
+}
+
+impl Default for ProxyTimeouts {
+    fn default() -> Self {
+        Self {
+            connect_secs: DEFAULT_CONNECT_TIMEOUT_SECS,
+            response_header_secs: DEFAULT_RESPONSE_HEADER_TIMEOUT_SECS,
+            idle_secs: DEFAULT_IDLE_TIMEOUT_SECS,
+            relay_secs: DEFAULT_RELAY_TIMEOUT_SECS,
+        }
+    }
+}
+
+impl ProxyTimeouts {
+    pub fn sanitized(self) -> Self {
+        Self {
+            connect_secs: self.connect_secs.clamp(1, MAX_PROXY_TIMEOUT_SECS),
+            response_header_secs: self.response_header_secs.min(MAX_PROXY_TIMEOUT_SECS),
+            idle_secs: self.idle_secs.clamp(1, MAX_PROXY_TIMEOUT_SECS),
+            relay_secs: self.relay_secs.clamp(1, MAX_RELAY_TIMEOUT_SECS),
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn connect_timeout(self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.connect_secs.clamp(1, MAX_PROXY_TIMEOUT_SECS))
+    }
+
+    pub fn response_header_timeout(self) -> Option<std::time::Duration> {
+        let secs = self.response_header_secs.min(MAX_PROXY_TIMEOUT_SECS);
+        (secs > 0).then(|| std::time::Duration::from_secs(secs))
+    }
+
+    pub fn idle_timeout(self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.idle_secs.clamp(1, MAX_PROXY_TIMEOUT_SECS))
+    }
+
+    #[doc(hidden)]
+    #[allow(dead_code)]
+    pub fn parse_secs(raw: &str, min: u64, max: u64) -> Option<u64> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let val = trimmed.parse::<u64>().ok()?;
+        (min..=max).contains(&val).then_some(val)
+    }
+}
+
+pub fn normalize_external_ca(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "whistle" => "whistle".to_string(),
+        "mitmproxy" => "mitmproxy".to_string(),
+        "mkcert" => "mkcert".to_string(),
+        "proxyman" => "proxyman".to_string(),
+        _ => String::new(),
+    }
+}

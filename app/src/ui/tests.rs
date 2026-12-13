@@ -2653,7 +2653,7 @@ fn web_cached_flow_detail_publishes_loading_then_hydrates_cleanly() {
     let dir = std::env::temp_dir().join(format!("zniff-ui-detail-test-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(crate::ca::Ca::open(&dir).unwrap());
-    let hub = Hub::new(ca).unwrap();
+    let hub = new_desktop_hub(ca).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 
     let t0 = SystemTime::UNIX_EPOCH + Duration::from_millis(10_000);

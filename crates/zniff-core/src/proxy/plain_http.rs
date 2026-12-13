@@ -167,13 +167,15 @@ pub(super) async fn plain_http_inner(
         );
         let expanded = expand_header_ops_for_flow(
             &plan.request_headers,
-            &method,
-            &host,
-            &path,
-            &headers,
-            &init_body,
-            None,
-            flow_now_ms,
+            &crate::rule_vars::VarContext {
+                method: &method,
+                host: &host,
+                target: &path,
+                headers: &headers,
+                body: &init_body,
+                status: None,
+                now_ms: flow_now_ms,
+            },
             false,
         );
         rules::apply_header_ops(&mut headers, &expanded);
@@ -195,13 +197,15 @@ pub(super) async fn plain_http_inner(
         rules::ensure_cors(&mut resp_headers);
         let expanded_res = expand_header_ops_for_flow(
             &response_ops,
-            &method,
-            &host,
-            &path,
-            &resp_headers,
-            &[],
-            Some(204),
-            flow_now_ms,
+            &crate::rule_vars::VarContext {
+                method: &method,
+                host: &host,
+                target: &path,
+                headers: &resp_headers,
+                body: &[],
+                status: Some(204),
+                now_ms: flow_now_ms,
+            },
             false,
         );
         rules::apply_header_ops(&mut resp_headers, &expanded_res);
@@ -221,13 +225,15 @@ pub(super) async fn plain_http_inner(
                 }
                 let expanded_res = expand_header_ops_for_flow(
                     &response_ops,
-                    &method,
-                    &host,
-                    &path,
-                    &[],
-                    &[],
-                    Some(*status),
-                    flow_now_ms,
+                    &crate::rule_vars::VarContext {
+                        method: &method,
+                        host: &host,
+                        target: &path,
+                        headers: &[],
+                        body: &[],
+                        status: Some(*status),
+                        now_ms: flow_now_ms,
+                    },
                     false,
                 );
                 return write_mapped_file(
@@ -363,13 +369,15 @@ pub(super) async fn plain_http_inner(
             }
             let expanded_res = expand_header_ops_for_flow(
                 &response_ops,
-                &method,
-                &host,
-                &path,
-                &resp_headers,
-                &[],
-                Some(*status),
-                flow_now_ms,
+                &crate::rule_vars::VarContext {
+                    method: &method,
+                    host: &host,
+                    target: &path,
+                    headers: &resp_headers,
+                    body: &[],
+                    status: Some(*status),
+                    now_ms: flow_now_ms,
+                },
                 false,
             );
             rules::apply_header_ops(&mut resp_headers, &expanded_res);
@@ -554,35 +562,37 @@ pub(super) async fn plain_http_inner(
             break_overrode_body || strip_request_encoding,
             req_encoding_header.as_deref(),
         );
-        if let Some(outcome) = crate::webhook::run_request_hooks(
-            &hub,
-            id,
-            &plan.hooks,
-            &method,
-            scheme,
-            &host,
-            &authority,
-            &path,
-            &headers,
-            &cur_body,
-        )
-        .await
+        if let Some(outcome) = hub
+            .run_request_hooks(RequestHookInput {
+                flow_id: id,
+                specs: &plan.hooks,
+                method: &method,
+                scheme,
+                host: &host,
+                authority: &authority,
+                path: &path,
+                headers: &headers,
+                body: &cur_body,
+            })
+            .await
         {
             match outcome {
-                crate::webhook::RequestHookOutcome::RespondWith(resp) => {
+                RequestHookOutcome::RespondWith(resp) => {
                     if !request_taken {
                         let _ = drain_request(&mut client, &headers, &hub, id).await;
                     }
                     let mut resp_headers = resp.headers;
                     let expanded_res = expand_header_ops_for_flow(
                         &response_ops,
-                        &method,
-                        &host,
-                        &path,
-                        &resp_headers,
-                        &resp.body,
-                        Some(resp.status),
-                        flow_now_ms,
+                        &crate::rule_vars::VarContext {
+                            method: &method,
+                            host: &host,
+                            target: &path,
+                            headers: &resp_headers,
+                            body: &resp.body,
+                            status: Some(resp.status),
+                            now_ms: flow_now_ms,
+                        },
                         false,
                     );
                     rules::apply_header_ops(&mut resp_headers, &expanded_res);
@@ -606,7 +616,7 @@ pub(super) async fn plain_http_inner(
                     .await?;
                     return Ok(());
                 }
-                crate::webhook::RequestHookOutcome::Mutate(hook_mut) => {
+                RequestHookOutcome::Mutate(hook_mut) => {
                     if let Some(next_method) = hook_mut.method {
                         method = next_method;
                         hub.set_method(id, method.clone());
@@ -649,13 +659,15 @@ pub(super) async fn plain_http_inner(
         );
         let expanded = expand_header_ops_for_flow(
             &plan.request_headers,
-            &method,
-            &host,
-            &path,
-            &headers,
-            &signed_body,
-            None,
-            flow_now_ms,
+            &crate::rule_vars::VarContext {
+                method: &method,
+                host: &host,
+                target: &path,
+                headers: &headers,
+                body: &signed_body,
+                status: None,
+                now_ms: flow_now_ms,
+            },
             true,
         );
         if !expanded.is_empty() {
@@ -903,13 +915,15 @@ pub(super) async fn plain_http_inner(
     if !websocket {
         let expanded_res = expand_header_ops_for_flow(
             &response_ops,
-            &method,
-            &host,
-            &path,
-            &resp_headers,
-            &[],
-            Some(status),
-            flow_now_ms,
+            &crate::rule_vars::VarContext {
+                method: &method,
+                host: &host,
+                target: &path,
+                headers: &resp_headers,
+                body: &[],
+                status: Some(status),
+                now_ms: flow_now_ms,
+            },
             false,
         );
         rules::apply_header_ops(&mut resp_headers, &expanded_res);

@@ -14,7 +14,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::ca::Ca;
 use crate::mcp;
-use crate::proxy::{self, Hub};
+use crate::proxy::{self, HubDesktopExt, new_desktop_hub};
 use crate::script_spec::{ScriptConfig, ScriptInspectLookup};
 use crate::script_store::save_script_file;
 
@@ -95,7 +95,7 @@ async fn live_proxy_hook_correlates_prior_flow_mutates_and_short_circuits_with_z
 {
     let dir = ScratchDir::new("proxy");
     let ca = Arc::new(Ca::open(&dir.path).unwrap());
-    let hub = Arc::new(Hub::new(ca).unwrap());
+    let hub = Arc::new(new_desktop_hub(ca).unwrap());
 
     let origin_hits = Arc::new(AtomicUsize::new(0));
     let origin_hits_bg = Arc::clone(&origin_hits);
@@ -276,7 +276,7 @@ async fn mcp_list_and_run_scripts_annotates_flows() {
     let _gate = crate::script_worker::test_gate::read_permit();
     let dir = ScratchDir::new("mcp");
     let ca = Arc::new(Ca::open(&dir.path).unwrap());
-    let hub = Arc::new(Hub::new(ca).unwrap());
+    let hub = Arc::new(new_desktop_hub(ca).unwrap());
 
     // Leave legacy hooks/ untouched to confirm legacy_hooks_present detection.
     let legacy_dir = dir.path.join("hooks");
@@ -439,7 +439,7 @@ async fn live_proxy_webhook_then_interceptor_and_rules_off_preserves_readonly_in
 
     let dir = ScratchDir::new("views-web");
     let ca = Arc::new(Ca::open(&dir.path).unwrap());
-    let hub = Arc::new(Hub::new(ca).unwrap());
+    let hub = Arc::new(new_desktop_hub(ca).unwrap());
 
     let origin_seen = Arc::new(std::sync::Mutex::new(String::new()));
     let origin_seen_bg = Arc::clone(&origin_seen);

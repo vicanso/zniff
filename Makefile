@@ -112,20 +112,25 @@ build:
 
 fmt:
 	$(CARGO) fmt $(CARGO_FLAGS) $(ARGS)
+	$(CARGO) fmt --manifest-path crates/Cargo.toml --all $(ARGS)
 
 lint:
 	$(CARGO) clippy $(CARGO_FLAGS) --all-targets $(ARGS) -- --deny=warnings
+	$(CARGO) clippy --manifest-path crates/Cargo.toml --workspace --all-targets $(ARGS) -- --deny=warnings
 
 check: check-wasm
 	$(CARGO) check $(CARGO_FLAGS) --all-targets $(ARGS)
+	$(CARGO) check --manifest-path crates/Cargo.toml --workspace --all-targets $(ARGS)
 
 check-wasm:
 	@if [ -d "$$(rustc --print target-libdir --target wasm32-unknown-unknown 2>/dev/null)" ]; then \
 		RUSTFLAGS="-D warnings" $(CARGO) check $(CARGO_FLAGS) --lib --no-default-features --target wasm32-unknown-unknown $(ARGS); \
+		RUSTFLAGS="-D warnings" $(CARGO) check --manifest-path crates/Cargo.toml -p zniff-core --lib --target wasm32-unknown-unknown $(ARGS); \
 	fi
 
 test:
 	$(CARGO) test $(CARGO_FLAGS) --workspace $(ARGS)
+	$(CARGO) test --manifest-path crates/Cargo.toml --workspace $(ARGS)
 
 test-app: fmt lint test
 	@test -n "$(NSH_BIN)" || { echo "需要 nsh $(NSH_VERSION) 才能运行 nsh check / nsh test"; exit 1; }

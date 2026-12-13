@@ -7,7 +7,7 @@ use std::time::UNIX_EPOCH;
 use super::*;
 use crate::ca::Ca;
 use crate::hook_view_spec::{HookViewAction, PreviewCardNode, PreviewTone};
-use crate::proxy::Hub;
+use crate::proxy::{Hub, HubDesktopExt, new_desktop_hub};
 use crate::script_spec::ScriptConfig;
 use crate::script_store::{
     reset_script_circuit_for_file, resolve_script_by_id, save_script_file, scripts_dir,
@@ -46,7 +46,7 @@ impl Drop for TempScriptsDir {
 
 fn open_test_hub(dir: &Path) -> Arc<Hub> {
     let ca = Arc::new(Ca::open(dir).expect("open ca"));
-    Arc::new(Hub::new(ca).expect("hub"))
+    Arc::new(new_desktop_hub(ca).expect("hub"))
 }
 
 fn record_sample_flow(

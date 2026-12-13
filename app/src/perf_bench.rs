@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use crate::i18n::Lang;
 use crate::layout_spec::{LayoutContext, LayoutSpec, LayoutTarget};
+use crate::proxy::HubDesktopExt;
 use crate::session::{Direction, FilteredStats, FlowDraft, Protocol, Session};
 use crate::ui::{EffectivePathDisplay, RowCache, project_rows};
 
@@ -390,7 +391,7 @@ pub fn run_script_benchmark(iterations: usize) -> ScriptBenchReport {
 
     // Measure warm onRequest hook evaluation with `zniff.flows.ids` + `responseHeader` lookup.
     let ca = std::sync::Arc::new(crate::ca::Ca::open(&tmp_dir).expect("bench ca"));
-    let hub = std::sync::Arc::new(crate::proxy::Hub::new(ca).expect("bench hub"));
+    let hub = std::sync::Arc::new(crate::proxy::new_desktop_hub(ca).expect("bench hub"));
     let seed_id = hub.open(FlowDraft {
         protocol: Protocol::Http11,
         method: "POST".into(),

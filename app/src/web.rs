@@ -17,7 +17,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::ca::Ca;
-use crate::proxy::{BreakDecision, BreakSide, Capture, Hub, ReplayOverride};
+use crate::proxy::{
+    BreakDecision, BreakSide, Capture, Hub, HubDesktopExt, ReplayOverride, new_desktop_hub,
+};
 use crate::session::{self, Direction, Flow};
 use crate::share::prefers_zh;
 
@@ -311,7 +313,7 @@ pub fn run_cli(args: &[String], config_port: u16) -> i32 {
             return 1;
         }
     };
-    let hub = match Hub::new(ca) {
+    let hub = match new_desktop_hub(ca) {
         Ok(hub) => Arc::new(hub),
         Err(err) => {
             eprintln!("zniff web 没有准备好: {err:#}");
@@ -3534,7 +3536,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("zniff-web-auth-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let ca = Arc::new(Ca::open(&dir).unwrap());
-        let hub = Arc::new(Hub::new(ca).unwrap());
+        let hub = Arc::new(new_desktop_hub(ca).unwrap());
         let capture_port = reserve_port();
         let prefs = WebPrefs {
             web_auth: "op:s3cr3t".into(),
@@ -3677,7 +3679,7 @@ mod tests {
         let ca_dir = dir.join("ca");
         std::fs::create_dir_all(&ca_dir).unwrap();
         let ca = Arc::new(Ca::open(&ca_dir).unwrap());
-        let hub = Arc::new(Hub::new(ca).unwrap());
+        let hub = Arc::new(new_desktop_hub(ca).unwrap());
         let server = WebServer::start_with(
             "127.0.0.1:0".parse().unwrap(),
             hub,
@@ -3752,7 +3754,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("zniff-web-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let ca = Arc::new(Ca::open(&dir).unwrap());
-        let hub = Arc::new(Hub::new(ca).unwrap());
+        let hub = Arc::new(new_desktop_hub(ca).unwrap());
         let capture_port = reserve_port();
         let server = WebServer::start(
             "127.0.0.1:0".parse().unwrap(),
@@ -3945,7 +3947,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("zniff-web-busy-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let ca = Arc::new(Ca::open(&dir).unwrap());
-        let hub = Arc::new(Hub::new(ca).unwrap());
+        let hub = Arc::new(new_desktop_hub(ca).unwrap());
         let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = held.local_addr().unwrap().port();
         let server = WebServer::start(
@@ -3976,7 +3978,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("zniff-web-hub-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let ca = Arc::new(Ca::open(&dir).unwrap());
-        let hub = Arc::new(Hub::new(ca).unwrap());
+        let hub = Arc::new(new_desktop_hub(ca).unwrap());
         let capture_port = reserve_port();
         let server = WebServer::start(
             "127.0.0.1:0".parse().unwrap(),
@@ -4023,7 +4025,7 @@ mod tests {
         std::fs::write(&cfg_path, broken_toml).unwrap();
 
         let ca = Arc::new(Ca::open(&dir).unwrap());
-        let hub = Arc::new(Hub::new(ca).unwrap());
+        let hub = Arc::new(new_desktop_hub(ca).unwrap());
         let capture_port = reserve_port();
         let prefs = WebPrefs {
             config_dir: Some(dir.clone()),
@@ -4065,7 +4067,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let ca = Arc::new(Ca::open(&dir).unwrap());
-        let hub = Arc::new(Hub::new(ca).unwrap());
+        let hub = Arc::new(new_desktop_hub(ca).unwrap());
 
         let raw_req = vec![0x00, 0xff, 0x89, b'R', b'E', b'Q'];
         let raw_res = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00];
@@ -4312,7 +4314,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let ca = Arc::new(Ca::open(&dir).unwrap());
-        let hub = Arc::new(Hub::new(ca).unwrap());
+        let hub = Arc::new(new_desktop_hub(ca).unwrap());
         // > 16 KB so `mark_finished` spills the unpinned response body to disk.
         let large_padding = "x".repeat(20 * 1024);
         let json_payload =
@@ -4461,7 +4463,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("zniff-web-auth-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let ca = Arc::new(Ca::open(&dir).unwrap());
-        let hub = Arc::new(Hub::new(ca).unwrap());
+        let hub = Arc::new(new_desktop_hub(ca).unwrap());
         let capture_port = reserve_port();
         let server = WebServer::start(
             "127.0.0.1:0".parse().unwrap(),
@@ -4565,7 +4567,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("zniff-web-state-lite-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let ca = Arc::new(Ca::open(&dir).unwrap());
-        let hub = Arc::new(Hub::new(ca).unwrap());
+        let hub = Arc::new(new_desktop_hub(ca).unwrap());
         let capture_port = reserve_port();
         let server = WebServer::start(
             "127.0.0.1:0".parse().unwrap(),
@@ -4685,7 +4687,7 @@ mod tests {
         std::fs::write(web_root.join("nsh.test.wasm"), b"wasmbytes").unwrap();
 
         let ca = Arc::new(Ca::open(&dir).unwrap());
-        let hub = Arc::new(Hub::new(ca).unwrap());
+        let hub = Arc::new(new_desktop_hub(ca).unwrap());
         let capture_port = reserve_port();
         let prefs = WebPrefs {
             web_auth: "ops:secret".into(),
@@ -4801,7 +4803,7 @@ mod tests {
         let ca_dir = dir.join("ca");
         std::fs::create_dir_all(&ca_dir).unwrap();
         let ca = Arc::new(Ca::open(&ca_dir).unwrap());
-        let hub = Arc::new(Hub::new(ca).unwrap());
+        let hub = Arc::new(new_desktop_hub(ca).unwrap());
         let server = WebServer::start_with(
             "127.0.0.1:0".parse().unwrap(),
             hub,
@@ -4932,7 +4934,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("zniff-web-longpoll-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let ca = Arc::new(Ca::open(&dir).unwrap());
-        let hub = Arc::new(Hub::new(ca).unwrap());
+        let hub = Arc::new(new_desktop_hub(ca).unwrap());
         let server = WebServer::start(
             "127.0.0.1:0".parse().unwrap(),
             Arc::clone(&hub),
@@ -5022,7 +5024,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let ca = Arc::new(Ca::open(&dir).unwrap());
-        let hub = Arc::new(Hub::new(ca).unwrap());
+        let hub = Arc::new(new_desktop_hub(ca).unwrap());
         let capture_port = reserve_port();
         let prefs = WebPrefs {
             config_dir: Some(dir.clone()),
@@ -5093,7 +5095,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let ca = Arc::new(Ca::open(&dir).unwrap());
-        let hub = Arc::new(Hub::new(ca).unwrap());
+        let hub = Arc::new(new_desktop_hub(ca).unwrap());
         let capture_port = reserve_port();
         let prefs = WebPrefs {
             config_dir: Some(dir.clone()),
@@ -5288,7 +5290,7 @@ export default (ctx: LayoutContext) => (
         let dir = std::env::temp_dir().join(format!("zniff-web-reverse-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let ca = Arc::new(Ca::open(&dir).unwrap());
-        let hub = Arc::new(Hub::new(ca).unwrap());
+        let hub = Arc::new(new_desktop_hub(ca).unwrap());
         let rev_port = reserve_port();
 
         let server = WebServer::start_with_prefs(
@@ -5421,7 +5423,7 @@ export default (ctx: LayoutContext) => (
         let dir = std::env::temp_dir().join(format!("zniff-web-timeouts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let ca = Arc::new(Ca::open(&dir).unwrap());
-        let hub = Arc::new(Hub::new(ca).unwrap());
+        let hub = Arc::new(new_desktop_hub(ca).unwrap());
         let server = WebServer::start_with_prefs(
             "127.0.0.1:0".parse().unwrap(),
             Arc::clone(&hub),

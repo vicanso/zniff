@@ -300,13 +300,15 @@ pub(super) async fn forward_request(
             );
             let expanded = expand_header_ops_for_flow(
                 &req_header_ops,
-                req_method.as_str(),
-                &host,
-                &path,
-                &pairs,
-                &init_body,
-                None,
-                flow_now_ms,
+                &crate::rule_vars::VarContext {
+                    method: req_method.as_str(),
+                    host: &host,
+                    target: &path,
+                    headers: &pairs,
+                    body: &init_body,
+                    status: None,
+                    now_ms: flow_now_ms,
+                },
                 false,
             );
             rules::apply_header_ops(&mut pairs, &expanded);
@@ -322,13 +324,15 @@ pub(super) async fn forward_request(
             rules::ensure_cors(&mut resp_headers);
             let expanded_res = expand_header_ops_for_flow(
                 &response_ops,
-                req_method.as_str(),
-                &host,
-                &path,
-                &resp_headers,
-                &[],
-                Some(204),
-                flow_now_ms,
+                &crate::rule_vars::VarContext {
+                    method: req_method.as_str(),
+                    host: &host,
+                    target: &path,
+                    headers: &resp_headers,
+                    body: &[],
+                    status: Some(204),
+                    now_ms: flow_now_ms,
+                },
                 false,
             );
             rules::apply_header_ops(&mut resp_headers, &expanded_res);
@@ -348,13 +352,15 @@ pub(super) async fn forward_request(
                     }
                     let expanded_res = expand_header_ops_for_flow(
                         &response_ops,
-                        req_method.as_str(),
-                        &host,
-                        &path,
-                        &[],
-                        &[],
-                        Some(*status),
-                        flow_now_ms,
+                        &crate::rule_vars::VarContext {
+                            method: req_method.as_str(),
+                            host: &host,
+                            target: &path,
+                            headers: &[],
+                            body: &[],
+                            status: Some(*status),
+                            now_ms: flow_now_ms,
+                        },
                         false,
                     );
                     return mapped_file_response(
@@ -478,13 +484,15 @@ pub(super) async fn forward_request(
                 }
                 let expanded_res = expand_header_ops_for_flow(
                     &response_ops,
-                    req_method.as_str(),
-                    &host,
-                    &path,
-                    &resp_headers,
-                    &[],
-                    Some(*status),
-                    flow_now_ms,
+                    &crate::rule_vars::VarContext {
+                        method: req_method.as_str(),
+                        host: &host,
+                        target: &path,
+                        headers: &resp_headers,
+                        body: &[],
+                        status: Some(*status),
+                        now_ms: flow_now_ms,
+                    },
                     false,
                 );
                 rules::apply_header_ops(&mut resp_headers, &expanded_res);
@@ -684,22 +692,22 @@ pub(super) async fn forward_request(
             break_overrode_body || strip_request_encoding,
             encoding.as_deref(),
         );
-        if let Some(outcome) = crate::webhook::run_request_hooks(
-            &hub,
-            id,
-            &req_hooks,
-            req_method.as_str(),
-            &scheme,
-            &host,
-            &authority,
-            &path,
-            &pairs,
-            &cur_body,
-        )
-        .await
+        if let Some(outcome) = hub
+            .run_request_hooks(RequestHookInput {
+                flow_id: id,
+                specs: &req_hooks,
+                method: req_method.as_str(),
+                scheme: &scheme,
+                host: &host,
+                authority: &authority,
+                path: &path,
+                headers: &pairs,
+                body: &cur_body,
+            })
+            .await
         {
             match outcome {
-                crate::webhook::RequestHookOutcome::RespondWith(resp) => {
+                RequestHookOutcome::RespondWith(resp) => {
                     if let Some(left) = incoming.take() {
                         drain_incoming(left).await?;
                     }
@@ -707,13 +715,15 @@ pub(super) async fn forward_request(
                     let mut resp_headers = resp.headers;
                     let expanded_res = expand_header_ops_for_flow(
                         &response_ops,
-                        req_method.as_str(),
-                        &host,
-                        &path,
-                        &resp_headers,
-                        &resp.body,
-                        Some(code.as_u16()),
-                        flow_now_ms,
+                        &crate::rule_vars::VarContext {
+                            method: req_method.as_str(),
+                            host: &host,
+                            target: &path,
+                            headers: &resp_headers,
+                            body: &resp.body,
+                            status: Some(code.as_u16()),
+                            now_ms: flow_now_ms,
+                        },
                         false,
                     );
                     rules::apply_header_ops(&mut resp_headers, &expanded_res);
@@ -728,7 +738,7 @@ pub(super) async fn forward_request(
                     return synthetic_headers(&hub, id, code, resp_headers, resp.body)
                         .map(|res| res.map(|b| b.with_throttle(throttle_down_bps)));
                 }
-                crate::webhook::RequestHookOutcome::Mutate(hook_mut) => {
+                RequestHookOutcome::Mutate(hook_mut) => {
                     if let Some(next_method) = hook_mut.method
                         && let Ok(parsed) = Method::from_bytes(next_method.as_bytes())
                     {
@@ -779,13 +789,15 @@ pub(super) async fn forward_request(
         );
         let expanded = expand_header_ops_for_flow(
             &req_header_ops,
-            req_method.as_str(),
-            &host,
-            &path,
-            &pairs,
-            &signed_body,
-            None,
-            flow_now_ms,
+            &crate::rule_vars::VarContext {
+                method: req_method.as_str(),
+                host: &host,
+                target: &path,
+                headers: &pairs,
+                body: &signed_body,
+                status: None,
+                now_ms: flow_now_ms,
+            },
             true,
         );
         if !expanded.is_empty() {
@@ -923,13 +935,15 @@ pub(super) async fn forward_request(
         let mut pairs = header_pairs(&parts.headers);
         let expanded_res = expand_header_ops_for_flow(
             &response_ops,
-            req_method.as_str(),
-            &host,
-            &path,
-            &pairs,
-            &[],
-            Some(parts.status.as_u16()),
-            flow_now_ms,
+            &crate::rule_vars::VarContext {
+                method: req_method.as_str(),
+                host: &host,
+                target: &path,
+                headers: &pairs,
+                body: &[],
+                status: Some(parts.status.as_u16()),
+                now_ms: flow_now_ms,
+            },
             false,
         );
         rules::apply_header_ops(&mut pairs, &expanded_res);

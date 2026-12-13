@@ -88,7 +88,7 @@ pub(super) fn repeat_tag_comment(
     }
 }
 
-pub(crate) async fn replay_once(
+pub async fn replay_once(
     hub: Arc<Hub>,
     source: Option<crate::session::Flow>,
     edit: ReplayOverride,

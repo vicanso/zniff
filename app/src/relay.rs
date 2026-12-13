@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::proxy::{Hub, ShareExport, SharePoll};
+use crate::proxy::{Hub, HubDesktopExt, ShareExport, SharePoll};
 
 /// Largest accepted upload. A share is at most 400 flows with clipped bodies.
 pub(crate) const MAX_BODY: usize = 32 * 1024 * 1024;
@@ -2062,7 +2062,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("zniff-relay-push-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let ca = Arc::new(crate::ca::Ca::open(&dir).unwrap());
-        let hub = Arc::new(Hub::new(ca).unwrap());
+        let hub = Arc::new(crate::proxy::new_desktop_hub(ca).unwrap());
         hub.open(crate::session::FlowDraft {
             protocol: crate::session::Protocol::Http11,
             method: "GET".into(),
