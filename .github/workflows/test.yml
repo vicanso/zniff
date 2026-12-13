@@ -1,7 +1,8 @@
 name: Test
 
-# rustfmt, clippy with warnings denied, and the test suite. The crate is
-# app/. zniff ships on macOS, Windows, and Linux, so each of those builds.
+# rustfmt, clippy with warnings denied, and the test suite. Covers app/,
+# crates/ (zniff-core, zniff-tun, zniff-ui, zniff-mobile), and mobile shells.
+# zniff ships on macOS, Windows, and Linux, so each of those builds.
 
 on:
   push:
@@ -106,22 +107,51 @@ jobs:
       - name: rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: app
+          workspaces: |
+            app
+            crates
           key: test-${{ matrix.name }}
-      - name: fmt
+      - name: fmt (app)
         run: cargo fmt --manifest-path app/Cargo.toml --check
-      - name: lint
+      - name: fmt (crates)
+        run: cargo fmt --manifest-path crates/Cargo.toml --all -- --check
+      - name: lint (app)
         run: cargo clippy --manifest-path app/Cargo.toml --all-targets -- --deny=warnings
-      - name: check headless cli
+      - name: lint (crates)
+        run: cargo clippy --manifest-path crates/Cargo.toml --workspace --all-targets -- --deny=warnings
+      - name: check headless cli (locked)
         if: matrix.name == 'linux' || matrix.name == 'macos'
-        run: cargo check --manifest-path app/Cargo.toml --no-default-features
+        run: cargo check --manifest-path app/Cargo.toml --locked --no-default-features
+      - name: check crates workspace (locked)
+        if: matrix.name == 'linux' || matrix.name == 'macos'
+        run: cargo check --manifest-path crates/Cargo.toml --locked --workspace --all-targets
       - name: lint wasm32
         if: matrix.name == 'linux'
         run: |
+          set -euo pipefail
           rustup target add wasm32-unknown-unknown
           cargo clippy --manifest-path app/Cargo.toml --lib --no-default-features --target wasm32-unknown-unknown -- --deny=warnings
-      - name: test
+          cargo clippy --manifest-path crates/Cargo.toml -p zniff-core --lib --target wasm32-unknown-unknown -- --deny=warnings
+          cargo clippy --manifest-path crates/Cargo.toml -p zniff-ui --lib --target wasm32-unknown-unknown -- --deny=warnings
+          RUSTFLAGS="-D warnings" cargo check --manifest-path app/Cargo.toml --lib --no-default-features --target wasm32-unknown-unknown
+          RUSTFLAGS="-D warnings" cargo check --manifest-path crates/Cargo.toml -p zniff-core --lib --target wasm32-unknown-unknown
+          RUSTFLAGS="-D warnings" cargo check --manifest-path crates/Cargo.toml -p zniff-ui --lib --target wasm32-unknown-unknown
+      - name: test (app)
         run: cargo test --manifest-path app/Cargo.toml --workspace
+      - name: test (crates)
+        run: cargo test --manifest-path crates/Cargo.toml --workspace
+      - name: check crates dependency isolation
+        if: matrix.name == 'linux' || matrix.name == 'macos'
+        shell: bash
+        run: make check-mobile-deps
+      - name: verify Android shell
+        if: matrix.name == 'linux' || matrix.name == 'macos'
+        shell: bash
+        run: ./scripts/verify-android-shell.sh
+      - name: verify iOS shell
+        if: matrix.name == 'macos'
+        shell: bash
+        run: ./scripts/verify-ios-shell.sh
       - uses: cargo-bins/cargo-binstall@main
         if: matrix.name == 'linux'
       - name: test linux eBPF workspace & build helper

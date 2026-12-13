@@ -4,7 +4,7 @@ trigger: always_on
 
 # zniff 抓包内核、会话与系统代理约束
 
-- **技术选型边界**：禁止引入 `hudsucker`、`HTTP/3`、`QUIC`、通用透明代理（除桌面内置按进程透明代理扩展）、`SQLite`、`cyberapi`、`Firefox` 证书库。连接转发基于 `hyper` + `rustls` + `tokio`（核心已拆为 `app/src/proxy/*.rs` 与 `app/src/local_proc.rs`）。
+- **技术选型边界**：禁止引入 `hudsucker`、`HTTP/3`、`QUIC`、通用透明代理（除桌面内置按进程透明代理扩展与 iOS/Android 移动端本地 VPN TUN `crates/zniff-tun/`），`SQLite`、`cyberapi`、`Firefox` 证书库。连接转发基于 `hyper` + `rustls` + `tokio`（共享核心位于 `crates/zniff-core/src/proxy/*.rs`，桌面回环进程归属位于 `app/src/local_proc.rs`）。
 - **TLS 与协议跟随**：
   - 按客户端 ClientHello ALPN 协商源站协议，不强行降级 HTTP/1.1，不合并 `Cookie`，不擅改业务请求/响应头大小写。
   - TLS 探测失败时必须关闭当前连接、新开 TCP 再放行原始 ClientHello（不得复用已探测失败的 TCP）；ServerHello 之前失败可退回纯 TCP 隧道（仅当打开「隧道失败」开关才写入列表）；ServerHello 之后失败只能记错，不可退回隧道。

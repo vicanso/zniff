@@ -1,14 +1,20 @@
-# zniff desktop capture app. Run from the repository root.
-# The crate lives in app/. app/Cargo.toml is the single source of truth
-# for the version number; app/nsh.json mirrors it (see sync-version).
+# zniff capture app & shared crates workspace. Run from the repository root.
+# app/Cargo.toml is the single source of truth for the version number;
+# app/nsh.json, crates/*, ios/project.yml, and android/app/build.gradle.kts
+# mirror it (see sync-version).
 
 CARGO ?= cargo
 MANIFEST := app/Cargo.toml
+CRATES_MANIFEST := crates/Cargo.toml
 NSH_JSON := app/nsh.json
+IOS_PROJECT_YML := ios/project.yml
+ANDROID_GRADLE := android/app/build.gradle.kts
 CARGO_FLAGS := --manifest-path $(MANIFEST)
+CRATES_CARGO_FLAGS := --manifest-path $(CRATES_MANIFEST)
 VERSION := $(shell sed -n 's/^version = "\([^"]*\)"/\1/p' $(MANIFEST) | head -1)
 
-.PHONY: all help build dev dev-app dev-cargo debug run web web-ui fmt lint test test-app test-ui bench check check-wasm \
+.PHONY: all help build dev dev-app dev-cargo debug run web web-ui fmt lint test test-app test-ui bench check check-crates check-wasm \
+	verify-ios-shell verify-android-shell check-mobile-deps verify-mobile build-ios-rust build-android-rust \
 	build-app build-linux-ebpf package-macos package-macos-universal package-macos-signed release release-cli bundle bundle-signed \
 	clean bloat udeps version sync-version version-patch version-minor version-major tag nightly changelog
 
@@ -24,13 +30,19 @@ help:
 		'debug                  dev with RUST_LOG=debug' \
 		'web                    shared UI at http://127.0.0.1:8080, capture stays closed' \
 		'web-ui                 rebuild the shared page with nsh $(NSH_VERSION)' \
-		'fmt                    cargo fmt' \
-		'lint                   clippy, warnings denied' \
-		'check                  type-check every target (plus wasm32 when installed)' \
-		'check-wasm             type-check the shared wasm32 UI library' \
-		'test                   run the library and binary tests' \
+		'fmt                    cargo fmt (app/ and crates/)' \
+		'lint                   clippy, warnings denied (app/ and crates/)' \
+		'check                  type-check app/, crates/, and wasm32 when installed' \
+		'check-crates           type-check crates/ workspace (zniff-core, zniff-tun, zniff-ui, zniff-mobile)' \
+		'check-wasm             type-check the shared wasm32 crates (app/, zniff-core, zniff-ui)' \
+		'test                   run app/ and crates/ unit/integration tests' \
 		'test-app               run fmt/lint/test + nsh check && nsh test in app/' \
 		'test-ui                run real desktop UI interaction tests in an isolated temp data dir' \
+		'verify-ios-shell       macOS: validate ios/ plists, Swift 5/6, and C-ABI/HostBridge contracts' \
+		'verify-android-shell   validate android/ XMLs, flavors, and JNI/HostBridge contracts' \
+		'verify-mobile          run mobile shell checks and crates/ dependency hygiene checks' \
+		'build-ios-rust         build iOS Rust staticlibs via scripts/build-ios.sh (default --simulator)' \
+		'build-android-rust     build Android Rust JNI libs via scripts/build-android.sh --rust-only' \
 		'bench                  run large-session performance benchmarks (10k / 100k flows)' \
 		'build-app              build desktop nsh runtime artifacts' \
 		'build-linux-ebpf       build Linux aya eBPF helper binary (Linux + nightly + bpf-linker)' \
@@ -39,13 +51,13 @@ help:
 		'package-macos-signed   package zniff.app via nsh and embed/sign system extension' \
 		'release                compile the release binary' \
 		'release-cli            compile the headless CLI binary (--no-default-features)' \
-		'clean                  remove this package from the cargo target directory' \
+		'clean                  clean Cargo target directories (app/ and crates/)' \
 		'bloat                  release binary size by crate' \
 		'udeps                  unused dependencies (nightly)' \
 		'' \
 		'version-patch | version-minor | version-major' \
-		'                       bump app/Cargo.toml, sync app/nsh.json, then prepend CHANGELOG.md' \
-		'sync-version           copy the app/Cargo.toml version into app/nsh.json' \
+		'                       bump app/ & crates/ versions, sync manifests, then prepend CHANGELOG.md' \
+		'sync-version           sync app/Cargo.toml version to nsh.json, crates/*, ios/, android/' \
 		'tag                    annotate v$(VERSION) (push it yourself)' \
 		'nightly                move and push the nightly tag; CI ships pre-release and vicanso/zniff-web:nightly' \
 		'changelog              regenerate CHANGELOG.md from conventional commits' \
@@ -112,26 +124,66 @@ build:
 
 fmt:
 	$(CARGO) fmt $(CARGO_FLAGS) $(ARGS)
-	$(CARGO) fmt --manifest-path crates/Cargo.toml --all $(ARGS)
+	$(CARGO) fmt $(CRATES_CARGO_FLAGS) --all $(ARGS)
 
 lint:
 	$(CARGO) clippy $(CARGO_FLAGS) --all-targets $(ARGS) -- --deny=warnings
-	$(CARGO) clippy --manifest-path crates/Cargo.toml --workspace --all-targets $(ARGS) -- --deny=warnings
+	$(CARGO) clippy $(CRATES_CARGO_FLAGS) --workspace --all-targets $(ARGS) -- --deny=warnings
 
-check: check-wasm
+check-crates:
+	$(CARGO) check $(CRATES_CARGO_FLAGS) --workspace --all-targets $(ARGS)
+
+check: check-wasm check-crates
 	$(CARGO) check $(CARGO_FLAGS) --all-targets $(ARGS)
-	$(CARGO) check --manifest-path crates/Cargo.toml --workspace --all-targets $(ARGS)
 
 check-wasm:
 	@if [ -d "$$(rustc --print target-libdir --target wasm32-unknown-unknown 2>/dev/null)" ]; then \
 		RUSTFLAGS="-D warnings" $(CARGO) check $(CARGO_FLAGS) --lib --no-default-features --target wasm32-unknown-unknown $(ARGS); \
-		RUSTFLAGS="-D warnings" $(CARGO) check --manifest-path crates/Cargo.toml -p zniff-core --lib --target wasm32-unknown-unknown $(ARGS); \
-		RUSTFLAGS="-D warnings" $(CARGO) check --manifest-path crates/Cargo.toml -p zniff-ui --lib --target wasm32-unknown-unknown $(ARGS); \
+		RUSTFLAGS="-D warnings" $(CARGO) check $(CRATES_CARGO_FLAGS) -p zniff-core --lib --target wasm32-unknown-unknown $(ARGS); \
+		RUSTFLAGS="-D warnings" $(CARGO) check $(CRATES_CARGO_FLAGS) -p zniff-ui --lib --target wasm32-unknown-unknown $(ARGS); \
 	fi
 
 test:
 	$(CARGO) test $(CARGO_FLAGS) --workspace $(ARGS)
-	$(CARGO) test --manifest-path crates/Cargo.toml --workspace $(ARGS)
+	$(CARGO) test $(CRATES_CARGO_FLAGS) --workspace $(ARGS)
+
+verify-ios-shell:
+	scripts/verify-ios-shell.sh $(ARGS)
+
+verify-android-shell:
+	scripts/verify-android-shell.sh $(ARGS)
+
+check-mobile-deps:
+	@set -eu; \
+	check_forbidden() { \
+		crate="$$1"; pattern="$$2"; label="$$3"; \
+		tree_out="$$($(CARGO) tree $(CRATES_CARGO_FLAGS) -p "$$crate" -e normal --prefix none)"; \
+		hits="$$(printf '%s\n' "$$tree_out" | awk '{print $$1}' | sort -u | grep -E "$$pattern" || true)"; \
+		if [ -n "$$hits" ]; then \
+			echo "ERROR: $$crate pulled forbidden dependencies ($$label):" >&2; \
+			echo "$$hits" >&2; \
+			exit 1; \
+		fi; \
+		echo "  OK $$crate: zero $$label"; \
+	}; \
+	echo "==> Checking crates/ dependency isolation"; \
+	check_forbidden zniff-core '^(nsh-|quickjs|rquickjs|smoltcp|qrcode)' 'nsh-*/quickjs/smoltcp/qrcode'; \
+	check_forbidden zniff-tun '^(nsh-|quickjs|rquickjs|qrcode)' 'nsh-*/quickjs/qrcode'; \
+	check_forbidden zniff-ui '^(quickjs|rquickjs|nsh-platform-|nsh-js|nsh-bundler|smoltcp)' 'quickjs/desktop-platform/smoltcp'; \
+	check_forbidden zniff-mobile '^(quickjs|rquickjs|nsh-platform-|nsh-js|nsh-bundler|smoltcp)' 'quickjs/desktop-platform/smoltcp'
+
+verify-mobile: verify-android-shell check-mobile-deps
+	@if [ "$$(uname -s)" = "Darwin" ]; then \
+		$(MAKE) verify-ios-shell; \
+	else \
+		echo "==> Skipping verify-ios-shell on $$(uname -s) (requires macOS with Xcode)"; \
+	fi
+
+build-ios-rust:
+	scripts/build-ios.sh $(if $(ARGS),$(ARGS),--simulator)
+
+build-android-rust:
+	scripts/build-android.sh --rust-only $(ARGS)
 
 test-app: fmt lint test
 	@test -n "$(NSH_BIN)" || { echo "需要 nsh $(NSH_VERSION) 才能运行 nsh check / nsh test"; exit 1; }
@@ -244,14 +296,16 @@ udeps:
 
 clean:
 	$(CARGO) clean $(CARGO_FLAGS) $(ARGS)
+	$(CARGO) clean $(CRATES_CARGO_FLAGS) $(ARGS)
 
 # --- version ---------------------------------------------------------------
 
 # Release flow: `make version-patch` (bump + changelog), review the diff,
 # commit it as `chore: version X.Y.Z`, then `make tag` and
 # `git push origin vX.Y.Z`. Nothing here commits or pushes.
-# app/Cargo.toml is where the number is set; app/nsh.json only mirrors it
-# and is rewritten by `sync-version` on every bump.
+# app/Cargo.toml is where the number is set; app/nsh.json, crates/*,
+# ios/project.yml, and android/app/build.gradle.kts mirror it and are
+# updated by `sync-version` (with lockfiles refreshed) on every bump.
 #
 # The tag is not optional bookkeeping: `git cliff --unreleased` bounds its
 # range by the latest tag, so a release that never gets tagged makes the
@@ -277,28 +331,42 @@ version:
 		echo "  git cliff --tag-pattern '^v[0-9]+' --unreleased -vv 2>&1 | grep 'did not match'"; \
 	fi
 
-# Copy the Cargo.toml version into the top-level "version" of app/nsh.json.
+# Copy the Cargo.toml version into app/nsh.json, crates/*/Cargo.toml,
+# ios/project.yml, and android/app/build.gradle.kts, then refresh lockfiles.
 # `-i.bak` + rm keeps the in-place edit portable across BSD and GNU sed.
 sync-version:
 	@test -n "$(VERSION)" || { echo "could not read version from $(MANIFEST)"; exit 1; }
 	@sed -i.bak -E 's/^(  "version": *")[^"]*(",?)$$/\1$(VERSION)\2/' $(NSH_JSON) && rm -f $(NSH_JSON).bak
 	@grep -q '^  "version": "$(VERSION)"' $(NSH_JSON) || { echo "failed to set version in $(NSH_JSON)"; exit 1; }
-	@echo "$(NSH_JSON) version -> $(VERSION)"
+	@for crate_toml in crates/*/Cargo.toml; do \
+		sed -i.bak -E 's/^(version = ")[^"]*(")$$/\1$(VERSION)\2/' "$$crate_toml" && rm -f "$$crate_toml.bak"; \
+		grep -q '^version = "$(VERSION)"' "$$crate_toml" || { echo "failed to set version in $$crate_toml"; exit 1; }; \
+	done
+	@sed -i.bak -E 's/^(    MARKETING_VERSION: ")[^"]*(")$$/\1$(VERSION)\2/' $(IOS_PROJECT_YML) && rm -f $(IOS_PROJECT_YML).bak
+	@grep -q '^    MARKETING_VERSION: "$(VERSION)"' $(IOS_PROJECT_YML) || { echo "failed to set version in $(IOS_PROJECT_YML)"; exit 1; }
+	@sed -i.bak -E 's/^(        versionName = ")[^"]*(")$$/\1$(VERSION)\2/' $(ANDROID_GRADLE) && rm -f $(ANDROID_GRADLE).bak
+	@grep -q '^        versionName = "$(VERSION)"' $(ANDROID_GRADLE) || { echo "failed to set version in $(ANDROID_GRADLE)"; exit 1; }
+	$(CARGO) update $(CRATES_CARGO_FLAGS) --offline -p zniff-core -p zniff-tun -p zniff-ui -p zniff-mobile
+	$(CARGO) update $(CARGO_FLAGS) --offline -p zniff-core -p zniff-ui
+	@echo "Synced version -> $(VERSION) (app/nsh.json, crates/*, ios/, android/)"
 
-# Bump app/Cargo.toml (+ app/Cargo.lock) via cargo-edit, then run
+# Bump app/Cargo.toml (+ crates/*/Cargo.toml and lockfiles) via cargo-edit, then run
 # `sync-version` and `version` in a fresh make invocation — VERSION is
 # expanded at parse time, so the recursive $(MAKE) is what picks up the
 # just-bumped number.
 version-patch:
-	$(CARGO) set-version --manifest-path $(MANIFEST) --bump patch
+	$(CARGO) set-version $(CARGO_FLAGS) --bump patch
+	$(CARGO) set-version $(CRATES_CARGO_FLAGS) --workspace --bump patch
 	$(MAKE) sync-version version
 
 version-minor:
-	$(CARGO) set-version --manifest-path $(MANIFEST) --bump minor
+	$(CARGO) set-version $(CARGO_FLAGS) --bump minor
+	$(CARGO) set-version $(CRATES_CARGO_FLAGS) --workspace --bump minor
 	$(MAKE) sync-version version
 
 version-major:
-	$(CARGO) set-version --manifest-path $(MANIFEST) --bump major
+	$(CARGO) set-version $(CARGO_FLAGS) --bump major
+	$(CARGO) set-version $(CRATES_CARGO_FLAGS) --workspace --bump major
 	$(MAKE) sync-version version
 
 tag:

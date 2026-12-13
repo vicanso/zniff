@@ -16,4 +16,4 @@ trigger: always_on
   - 不要将 `wasm` 产物编进桌面端二进制，不要覆盖用户本机 `~/.nsh`。
 - **测试与构建门禁**：
   - Web 相关集成测试一律调用 `WebServer::start` 绑定 `127.0.0.1:0` 与临时 `--data-dir`；禁止调用 `run_cli`、`saved_config()`、绑定 `8877`、执行 `docker build` 或额外另起 `zniff` 进程。
-  - 每次触碰 `app/src/ui/` 或任何 `#[cfg(target_arch = "wasm32")]` 分支，必须执行 `cargo clippy --manifest-path app/Cargo.toml --target wasm32-unknown-unknown -- -D warnings` 与 `make check-wasm`，确认双架构皆为 0 警告。
+  - 每次触碰 `app/src/ui/`、`crates/zniff-ui/`、`crates/zniff-core/` 或任何 `#[cfg(target_arch = "wasm32")]` 分支，必须执行 `cargo clippy --manifest-path app/Cargo.toml --target wasm32-unknown-unknown -- -D warnings`、`cargo clippy --manifest-path crates/Cargo.toml -p zniff-core -p zniff-ui --target wasm32-unknown-unknown -- -D warnings` 与 `make check-wasm`，确认双架构皆为 0 警告。

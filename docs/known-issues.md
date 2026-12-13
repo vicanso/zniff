@@ -2,7 +2,7 @@
 
 > 返回 [文档索引](./README.md) · 产品取舍决策见 [产品与架构决策记录 (ADR)](./open-questions.md) · 规则语法见 [规则与配置指南](./rules-zh.md)
 
-本文档维护 **zniff（当前基线 `v0.6.0` / `nsh 0.7.2`）** 明确接受的架构边界、平台限制与关键行为约束。核心阶段与演进能力已全部落地，见文末[已落地里程碑速查](#6-已落地里程碑速查)。
+本文档维护 **zniff（当前基线 `v0.7.2` / `nsh 0.9.0`）** 明确接受的架构边界、平台限制与关键行为约束。核心阶段与演进能力已全部落地，见文末[已落地里程碑速查](#6-已落地里程碑速查)。
 
 ---
 
@@ -12,10 +12,12 @@
 
 - **HTTP/3 与 QUIC**：UDP 流量不经过显式 HTTP 代理。
 - **反向代理仅接明文 HTTP/1.1 + WebSocket 入站**：`zniff --reverse`（默认端口 `8880`）定位为紧跟 Nginx/网关 HTTPS 终结之后的中间人抓包/改包层，不在反代端口直接终结入站 TLS；出站上游完整支持 HTTP/HTTPS 与 WebSocket。
-- **透明代理（TUN/TAP）与网卡级随机丢包模拟**：保持显式代理模型；应用层带宽限流已由 `throttle` 规则覆盖，不做内核层丢包/乱序模拟。
+- **透明代理（TUN/TAP）与网卡级随机丢包模拟**：
+  - **桌面端**保持显式 HTTP(S) 代理 + 按进程透明抓包系统扩展（`macos/transparent-proxy/`、`linux/ebpf/`），不引入桌面全局 TUN/TAP 虚拟网卡；
+  - **移动端（iOS / Android）**因手机框架常忽略系统 HTTP 代理，采用本地 TUN VPN + 用户态 TCP/IP 栈（`crates/zniff-tun`，基于 `smoltcp`）接入 `zniff-core` MITM 内核 + 跨进程非 `unlink` 共享环形分片日志（`crates/zniff-core/src/ring_log.rs`，依然**零 SQLite**）；UDP 流量（除 FakeDNS / DNS 嗅探外）直通，两端均不做内核层丢包/乱序模拟（应用层带宽限流已由 `throttle` 规则覆盖）。
 - **Firefox 证书库**：Firefox 默认不代理 `localhost` 且使用独立证书库；验收浏览器为 Chrome、Safari、Edge（及免证书隔离 Chromium）。
-- **SQLite 持久化会话与 cyberapi**：会话为内存 + 临时环形分片，重启清空。
-- **重型脚本运行时与抓包热路径内嵌脚本（Node / Python / `nsh-engine/js` / `swc` / `oxc`）**：代理转发与 10k/100k 列表热路径不跑未命中脚本（动态改写继续使用纯 Rust `rule_vars.rs` + 本机回环 `webhook`）；仅在非 `wasm32` 服务端/桌面端内置轻量沙箱 `quickjs-jit` 懒加载后台池（布局限 `8 MiB / 25 ms`，按需包脚本限 `16 MiB` 内存、Interceptor 默认 `80 ms`、Inspector/Action 默认 `2000 ms`、允许范围 `10..=10000 ms`，连续超时 3 次自动熔断，闲置 60s 或最小化到托盘回收），保持桌面体积极轻且 `wasm32` 零 JS VM 膨胀。
+- **SQLite 持久化会话与 cyberapi**：零 SQLite；桌面端会话为内存 + `zniff-spill/` 临时匿名环形分片（重启清空），移动端为共享目录固定配额环形分片日志（`ring_log`，单活动会话留存直到手动清空推进 `epoch` 或被环形覆盖，长期留档靠导出 HAR 或推流桌面）。
+- **重型脚本运行时与抓包热路径内嵌脚本（Node / Python / `nsh-engine/js` / `swc` / `oxc`）**：代理转发与 10k/100k 列表热路径不跑未命中脚本（动态改写继续使用纯 Rust `rule_vars.rs` + 本机回环 `webhook`）；轻量沙箱 `quickjs-jit` 懒加载后台池仅存在于非 `wasm32` 的桌面/服务端 `app/`（布局限 `8 MiB / 25 ms`，按需包脚本限 `16 MiB` 内存、Interceptor 默认 `80 ms`、Inspector/Action 默认 `2000 ms`、允许范围 `10..=10000 ms`，连续超时 3 次自动熔断，闲置 60s 或最小化到托盘回收），保持 `wasm32` 与 iOS/Android 移动端（App Store 禁 JIT / `crates/*` 零 `quickjs-jit`）**0 B JS VM**。
 - **正则（Regex）过滤与正则替换**：多域名 OR、多 Path 前缀 OR 与 `*` 通配已覆盖绝大多数场景，避免正则转义负担与全量流量匹配开销。
 - **JSON 树级 Diff 与非 JSON 类型推导**：详情正文支持交互式 JSON 树形视图，但**基准对比（Diff）**固定为 URL / 请求头 / 请求体 / 响应头 / 响应体的行级对比（每边上限 200 行）；非 JSON 响应不推导 TypeScript / Rust 类型。
 - **超过 `1 MB` 的正文改写与断点缓冲**：响应断点、`replace` / `json` 改写、`webhook` 与脚本 `Interceptor` 载荷统一受 `BODY_CAP = 1 MB` 约束，超大响应保持流式转发。
@@ -67,6 +69,19 @@
 ### 3.3 自动更新（`updater.rs`）
 
 - 仅从 **GitHub Releases** 检测与下载（已移除 Gitee 回退），全平台强制校验 Release 附带的 `SHA256SUMS`——缺失清单、缺少对应安装包条目或哈希不匹配一律拒绝安装并清理临时下载文件。
+
+### 3.4 移动端（iOS / Android）v1 边界与平台约束
+
+- **v1 明确裁剪的能力**：
+  - **无 QuickJS TSX 脚本**：遵循 iOS App Store 禁 JIT（W+X 内存页）红线与包体隔离原则，移动端不打包也不运行 `Interceptor` / `Inspector` / `Action` TSX 脚本（`crates/*` 零 `quickjs-jit`），规则改写仅执行纯 Rust 声明式规则引擎。
+  - **无本机交互式断点暂停队列**：避免 App 退入后台后断点挂起阻塞系统或其它应用联网；需要交互式断点、TSX 脚本或 MCP 分析时，一键切换「**桌面桥接模式**（`DesktopBridge`）」将移动 VPN 流量安全隧道转发至已配对桌面端处理。
+  - **无桌面专属服务端工具**：移动端不包含 `--reverse` 反向代理、内置 `mcp` 服务端、外部根证书探测复用及自更新器（应用升级走商店/Release 渠道）。
+- **Android `play` vs `github` 双变体权限边界**：
+  - **`play` Flavor（Google Play 上架）**：严守 Google Play `VpnService` 政策与最小权限原则，**不申请 `QUERY_ALL_PACKAGES`**，仅支持全设备抓包、手动输入包名或声明可见的调试包名过滤；证书仅提供非 Root `KeyChain.createInstallIntent()` 用户证书安装与 `network_security_config.xml` 引导。
+  - **`github` Flavor（GitHub Releases 独立 APK）**：声明 `QUERY_ALL_PACKAGES` 提供完整已安装应用选择器，并开放可选 Root / Magisk / Shizuku 系统证书助手（生成适配 Android 14+ Conscrypt APEX `/apex/com.android.conscrypt/cacerts` 的 `<hash>.0` 挂载脚本）。
+- **iOS PacketTunnel（`50 MB`）内存预算与自动直通降级**：
+  - `NEPacketTunnelProvider`（`dev.zniff.app.tunnel`）受系统约 **50 MB** Jetsam 内存硬限制。扩展进程启用 `ProxyLimits::mobile_extension()`（`session_cap = 0`、单请求体缓冲上限 `1 MB`、上游连接池上限 `16` 条、默认 `1` worker 线程）与跨进程 `RingLogSink`（默认 `16 MiB` 分片 / `128 MiB` 总配额，`> 16 KiB` 正文分块写盘，`0` 历史会话常驻内存）。
+  - 运行时通过 `os_proc_available_memory()` 与 `task_vm_info` RSS 持续上报迟滞监控（默认在 `rss >= 32 MiB` 或可用内存 `< 15 MiB` 时触发内存压力，回落至 `rss < 24 MiB` 且可用内存 `>= 20 MiB` 恢复；`Hub` 阈值 `35 MiB`）：进入压力态后自动将 TCP 缓冲由 `16 KiB` 收紧为 `4 KiB`、减半活跃流上限，并将新连接自动降级为隧道直通（`TUNNEL_NOTICE_MEMORY_PRESSURE`）以防触发 Jetsam 强杀。
 
 ---
 
@@ -129,12 +144,12 @@
 
 ## 6. 已落地里程碑速查
 
-以下规划阶段的核心能力均已实现并具备单元/代理往返测试覆盖（源码位于 [`app/src/`](../app/src/)）：
+以下规划阶段的核心能力均已实现并具备单元/代理往返测试覆盖（源码位于 [`app/src/`](../app/src/) 与 [`crates/`](../crates/)）：
 
 | 阶段 | 核心交付 | 关键模块 |
 | :--- | :--- | :--- |
-| **核心基线** | 单进程 MITM（HTTP/1.1 + HTTP/2 ALPN 跟随 + WebSocket/SSE）、`zniff-spill` 环形分片、HAR/HTML 导出与结构化脱敏（含 `multipart` 与 `redact_strict`）、`/s/{uuid}` 实时分享与 `--relay`、同构 Wasm `--web` | `proxy/`、`session.rs`、`ca.rs`、`redact.rs`、`share.rs`、`har.rs`、`relay.rs`、`web.rs` |
-| **P1–P3 调试体验** | 右键一键「本地映射」/「填入断点」、独立「构造请求」（含 cURL 粘贴）、`query` 改参、Body 卡片内搜索与 HTML/Markdown 预览、本地回环进程名归属（`lsof +c 0` / `/proc`）、8 槽位 FIFO 断点队列、备注与「清空未星标」、并发批量重放、列表统计与瀑布/时序/依赖图 | `local_proc.rs`、`rules.rs`、`present.rs`、`ui/` |
-| **P4 差异化增强** | 连接阶段耗时分段条（DNS/TCP/TLS/Wait/Download）与复用标记、内置 JSON-RPC 2.0 MCP（10 个 Tools：`POST /mcp` 与 `--mcp`）、Rust/Go 代码与类型生成、`no-cache`/`block`/`resolve` 规则、iOS 模拟器一键配置与 Linux 系统证书指引、`Split` 可折叠分面侧栏、JSON 树形视图、单行规则辅助条、全局命令面板与多屏窗口记忆 | `mcp.rs`、`ui/json_tree.rs`、`ui/rule_assist.rs`、`ui/command_palette.rs`、`ui/facet_sidebar.rs` |
-| **P5 高阶扩展** | 零配置接入三件套（免证书 SPKI 独立 Chromium / 预注入代理终端 / Android `adb` 一键反代）、`{{...}}` 动态模板变量与 `HMAC-SHA256`、本地回环 HTTP `webhook`、零依赖 `.proto` Schema 挂载解码、OpenAPI 3.0.3（JSON/YAML/复制）与批量本地 Mock 目录生成 | `launcher.rs`、`rule_vars.rs`、`webhook.rs`、`proto_schema.rs`、`openapi.rs`、`mock_gen.rs` |
-| **v0.4–v0.6 脚本、反代与可观测性演进** | 无流量引导卡与底栏「接入中心」、Whistle/Charles 迁移导入、并行多组规则（`[[rule_groups]]`）、`socks5://`/`socks5h://` 上游、动态 `/proxy.pac`、LLM/AI SSE 聚合视图、构造历史、外部根证书探测复用、`allow_hosts`、`TopBottom` 并排详情、纯 HTTP 反向代理（`--reverse` / `/api/reverse`）、非 HTTP TCP/TLS 透明隧道采样、TSX 脚本（`Interceptor`/`Inspector`/`Action`）、独立「脚本」窗口与 MCP `list_scripts`/`run_script` | `import_whistle.rs`、`import_charles.rs`、`reverse_proxy.rs`、`script_*.rs`、`web_scripts_api.rs`、`mcp_tools.rs`、`ui/scripts_*.rs`、`ui/action_run_modal.rs` |
+| **核心基线** | 单进程 MITM（HTTP/1.1 + HTTP/2 ALPN 跟随 + WebSocket/SSE）、`zniff-spill` 环形分片、HAR/HTML 导出与结构化脱敏（含 `multipart` 与 `redact_strict`）、`/s/{uuid}` 实时分享与 `--relay`、同构 Wasm `--web` | `zniff-core/src/proxy/`、`session.rs`、`ca.rs`、`redact.rs`、`har.rs`、`app/src/share.rs`、`relay.rs`、`web.rs` |
+| **P1–P3 调试体验** | 右键一键「本地映射」/「填入断点」、独立「构造请求」（含 cURL 粘贴）、`query` 改参、Body 卡片内搜索与 HTML/Markdown 预览、本地回环进程名归属（`lsof +c 0` / `/proc`）、8 槽位 FIFO 断点队列、备注与「清空未星标」、并发批量重放、列表统计与瀑布/时序/依赖图 | `app/src/local_proc.rs`、`zniff-core/src/rules.rs`、`present.rs`、`zniff-ui/`、`app/src/ui/` |
+| **P4 差异化增强** | 连接阶段耗时分段条（DNS/TCP/TLS/Wait/Download）与复用标记、内置 JSON-RPC 2.0 MCP（10 个 Tools：`POST /mcp` 与 `--mcp`）、Rust/Go 代码与类型生成、`no-cache`/`block`/`resolve` 规则、iOS 模拟器一键配置与 Linux 系统证书指引、`Split` 可折叠分面侧栏、JSON 树形视图、单行规则辅助条、全局命令面板与多屏窗口记忆 | `app/src/mcp.rs`、`zniff-ui/src/json_tree/`、`app/src/ui/rule_assist.rs`、`command_palette.rs`、`facet_sidebar.rs` |
+| **P5 高阶扩展** | 零配置接入三件套（免证书 SPKI 独立 Chromium / 预注入代理终端 / Android `adb` 一键反代）、`{{...}}` 动态模板变量与 `HMAC-SHA256`、本地回环 HTTP `webhook`、零依赖 `.proto` Schema 挂载解码、OpenAPI 3.0.3（JSON/YAML/复制）与批量本地 Mock 目录生成 | `app/src/launcher.rs`、`webhook.rs`、`openapi.rs`、`mock_gen.rs`、`zniff-core/src/rule_vars.rs`、`proto_schema.rs` |
+| **v0.4–v0.7 脚本、反代与移动端多工作区演进** | 无流量引导卡与底栏「接入中心」、Whistle/Charles 迁移导入、并行多组规则（`[[rule_groups]]`）、`socks5://`/`socks5h://` 上游、动态 `/proxy.pac`、LLM/AI SSE 聚合视图、构造历史、外部根证书探测复用、`allow_hosts`、`TopBottom` 并排详情、纯 HTTP 反向代理（`--reverse` / `/api/reverse`）、非 HTTP TCP/TLS 透明隧道采样、TSX 脚本（`Interceptor`/`Inspector`/`Action`）、独立「脚本」窗口与 MCP `list_scripts`/`run_script`；ADR-0003 多 crate 拆解（`zniff-core`/`zniff-tun`/`zniff-ui`/`zniff-mobile`）、共享环形日志、`smoltcp` TUN 引擎、桌面配对/mDNS/推流/规则同步/桥接，以及 `ios/` / `android/` 双端原生壳 | `app/src/import_*.rs`、`script_*.rs`、`mobile_sync*.rs`、`mobile_mdns*.rs`、`zniff-core/src/ring_log.rs`、`ca_mobile.rs`、`crates/zniff-tun/`、`crates/zniff-ui/`、`crates/zniff-mobile/`、`ios/`、`android/` |

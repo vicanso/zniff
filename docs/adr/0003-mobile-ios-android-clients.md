@@ -105,17 +105,17 @@ flowchart TD
     Mobile --> UI
     IosShell -->|"libzniff_mobile.a"| Mobile
     IosShell -->|"libzniff_tun.a (零 UI/零 QuickJS)"| Tun
-    AndroidShell -->|"libzniff_mobile.so"| Mobile
+    AndroidShell -->|"libnsh.so (zniff-mobile)"| Mobile
     AndroidShell -->|"libzniff_tun.so"| Tun
 ```
 
 各模块职责与平台门禁清理清单：
 
-1. **`zniff-core`**：承接与平台 GUI/JS 运行时无关的核心模块（`proxy/`、`session.rs` 数据模型与过滤引擎、`rules.rs`、`rule_vars.rs`、`ca.rs`、`bypass.rs`、`allow_hosts.rs`、`client_hello.rs`、`decompress.rs`、`ws.rs`、`redact.rs`、`har.rs`、`present.rs`、`llm_stream.rs`、`copy_formats.rs`、`i18n.rs`）。零 UI 依赖、零 `quickjs-jit`。
-2. **`zniff-tun`**：仅依赖 `zniff-core`、轻量用户态 TCP/IP 栈与异步 I/O，**彻底隔离 `nsh-core` / `nsh-base` / 字体资源 / `rquickjs` / `qrcode` / `mcp`**，输出 iOS `staticlib`（`libzniff_tun.a`）与 Android `cdylib`（`libzniff_tun.so`），保障 Extension 二进制极小且内存可控。
-3. **`zniff-ui`**：仅依赖 `zniff-core`、`nsh-core`、`nsh-base`，承接全部 L2 跨端自定制 UI 与 `ui/kit/`。
+1. **`crates/zniff-core`**：承接与平台 GUI/JS 运行时无关的核心模块（`proxy/`、`session.rs` 数据模型与过滤引擎、`ring_log.rs`、`rules.rs`、`rule_vars.rs`、`ca.rs`、`ca_mobile.rs`、`bypass.rs`、`allow_hosts.rs`、`client_hello.rs`、`decompress.rs`、`ws.rs`、`redact.rs`、`har.rs`、`present.rs`、`llm_stream.rs`、`copy_formats.rs`、`i18n.rs`）。零 UI 依赖、零 `quickjs-jit`。
+2. **`crates/zniff-tun`**：仅依赖 `zniff-core`、轻量用户态 TCP/IP 栈与异步 I/O，**彻底隔离 `nsh-core` / `nsh-base` / 字体资源 / `rquickjs` / `qrcode` / `mcp`**，输出 iOS `staticlib`（`libzniff_tun.a`）与 Android `cdylib`（`libzniff_tun.so`），保障 Extension 二进制极小且内存可控。
+3. **`crates/zniff-ui`**：仅依赖 `zniff-core`、`nsh-core`、`nsh-base`，承接全部 L2 跨端自定制 UI 与 `kit/`。
 4. **`app/`**：保留桌面（macOS / Windows / Linux）、`zniff --web`（`wasm32`）与 headless CLI（`--relay` / `--mcp` / `--reverse`）；`rquickjs`（`quickjs-jit`）收敛至桌面/服务端专属 feature，不参与任何移动端构建。
-5. **`mobile/`（`zniff-mobile`）**：移动端 NSH 根组件、环形日志增量读取器、协同配对/同步客户端。
+5. **`crates/zniff-mobile`**：移动端 NSH 根组件、环形日志增量读取器、协同配对/同步客户端。
 6. **现有门禁与平台分支清理**：
    - 清理 [app/src/main.rs](../../app/src/main.rs) 对非 `macos/linux/windows/wasm32` 的 `compile_error!`，将移动端启动入口交由原生壳嵌入的 `zniff-mobile`；
    - 清理 [app/build.rs](../../app/build.rs) 字体打包条件，使移动 UI 目标正常获得内嵌等宽字体资源而 `zniff-tun` 完全跳过字体嵌入；
@@ -201,7 +201,7 @@ flowchart TD
    - **PacketTunnel Extension Target（`dev.zniff.app.tunnel`）**：实现 `NEPacketTunnelProvider`，静态链接 `libzniff_tun.a`，仅处理 `packetFlow` 收发与内存警戒回调；主 App 与扩展通过 App Group（`group.dev.zniff.app`）共享配置、CA 与环形日志目录。
    - **Entitlements 与声明**：主 App 与扩展均需独立配置 `com.apple.developer.networking.networkextension`（`packet-tunnel-provider`）及 `App Groups`；主 App `Info.plist` 声明 `NSCameraUsageDescription`、`NSLocalNetworkUsageDescription` 与 `NSBonjourServices`（`_zniff._tcp`）。
 2. **`android/`（Gradle 工程）**：
-   - **主 App**：嵌入 `nsh.aar` + `libzniff_tun.so` + `libzniff_mobile.so`（覆盖 `arm64-v8a`、`armeabi-v7a`、`x86_64`），Kotlin 层负责 CameraX/MLKit 扫码、`NsdManager` 局域网发现、`KeyChain` 证书安装及 `FileProvider` 分享。
+   - **主 App**：嵌入 `nsh.aar` + `libzniff_tun.so` + `libnsh.so`（链接 `zniff-mobile` 与 `nsh-platform-android`，覆盖 `arm64-v8a`、`armeabi-v7a`、`x86_64`），Kotlin 层负责 CameraX/MLKit 扫码、`NsdManager` 局域网发现、`KeyChain` 证书安装及 `FileProvider` 分享。
    - **`ZniffVpnService`（继承 `VpnService`）**：建立前景常驻服务通知（展示实时抓包数与快捷停止动作），通过 `VpnService.Builder` 默认 `addDisallowedApplication(packageName)` 防止回环，并支持 `addAllowedApplication` 按目标 App 包名精细分流，将 `ParcelFileDescriptor` 移交 Rust `zniff-tun` 驱动。
    - **双 Product Flavor 分发策略**：
      - **`play` Flavor（Google Play 上架）**：严格遵守 Google Play `VpnService` 政策与权限最小化（纯非 Root、不申请 `QUERY_ALL_PACKAGES` 等高敏全量扫描权限，默认抓全局流量或由用户输入包名/选择声明调试可见的 App）；

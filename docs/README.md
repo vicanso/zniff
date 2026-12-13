@@ -6,7 +6,7 @@
 
 ## 架构概览
 
-Desktop 与 `zniff --web` 共用同一份 Rust 界面（`nsh 0.7`）与抓包代理内核（`app/src/proxy/`）：桌面端为单进程原生应用；Web 模式将界面编为 WebAssembly 运行在浏览器中，通过 HTTP `/api` 与 `zniff --web` 进程内的 `Hub` 通信（浏览器本身不监听、不解密、不内置 JS 引擎，也不修改系统代理）。
+Desktop、Web 与移动端（iOS / Android）共用 `crates/` 中的纯 Rust 核心（[`crates/zniff-core/`](../crates/zniff-core/)）与跨端 NSH 0.9 组件库（[`crates/zniff-ui/`](../crates/zniff-ui/)）：桌面端（[`app/`](../app/)）为单进程原生应用；Web 模式将界面编为 WebAssembly 运行在浏览器中，通过 HTTP `/api` 与 `zniff --web` 进程内的 `Hub` 通信（浏览器本身不监听、不解密、不内置 JS 引擎，也不修改系统代理）；移动端通过 [`crates/zniff-tun/`](../crates/zniff-tun/)（本地 TUN VPN + `smoltcp` + 跨进程环形日志）与 [`crates/zniff-mobile/`](../crates/zniff-mobile/) 嵌入 [`ios/`](../ios/README.md) 与 [`android/`](../android/README.md) 原生壳。
 
 ![zniff 架构：桌面端与 Web 端代码共享示意图](./zniff-architecture.svg)
 
@@ -35,8 +35,10 @@ Desktop 与 `zniff --web` 共用同一份 Rust 界面（`nsh 0.7`）与抓包代
 | **[ADR-0003：iOS 与 Android 移动客户端架构](./adr/0003-mobile-ios-android-clients.md)** | 架构决策 | 移动双模式定位、多 crate workspace 边界、TUN + 共享环形日志、桌面协同协议，以及 NSH 原生优先 + `zniff-ui` 四端共用 UI 复用模型。 |
 | **[产品与功能详细规格说明](./product-spec.md)** | 实时规格基线 | 界面布局、列表列与过滤语法、详情检查器、脚本角色与工作区、代理内核/规则、分享/中继、`--web` 与自动更新明细。 |
 | **[UI 设计规范 (`Design System`)](./design-system.md)** | 界面规范 | NSH 设计基线、字体/圆角/尺寸刻度、自适应色彩语义、焦点/无障碍与动效词表。 |
-| **[已知限制与行为边界](./known-issues.md)** | 实时维护的权威基线 | 明确不做的边界（Non-Goals）、平台差异（macOS / Windows / Linux / Wasm）、代理与协议细节、界面/内存上限及已落地能力索引。修改代码前应以此与 `app/` 源码为准。 |
+| **[已知限制与行为边界](./known-issues.md)** | 实时维护的权威基线 | 明确不做的边界（Non-Goals）、平台差异（macOS / Windows / Linux / Wasm / iOS / Android）、代理与协议细节、界面/内存上限及已落地能力索引。修改代码前应以此与 `app/`、`crates/`、`ios/`、`android/` 源码为准。 |
 | **[产品与架构决策记录 (ADR)](./open-questions.md)** | 决策档案 | 第 1–24 项已落地交互习惯、协议语义边界、独立脚本工作区与产品复杂度取舍结论。 |
+| **[iOS 原生壳工程说明](../ios/README.md)** | 移动端工程指引 | `ZniffApp` / `ZniffPacketTunnel` Target、App Group 共享目录、Swift/C-ABI 静态校验与 XcodeGen 构建说明。 |
+| **[Android 原生壳工程说明](../android/README.md)** | 移动端工程指引 | `ZniffVpnService`、`play` / `github` 双 Flavor 权限边界、JNI 契约校验与 Gradle 构建说明。 |
 | **[v0.5 易用性与功能增强规划](./usability-roadmap-v0.5.md)** | 下一阶段规划 | 「可见与收敛」主题：信息架构收敛、规则命中可视化、出错自救、日常小摩擦、工作流增强、互操作与 MCP、托盘与移动端接入、性能基线与分发。 |
 | **[竞品横评与演进路线图](./competitive-gap-roadmap.md)** | 架构与规划 | 与 Proxyman / HTTP Toolkit / Reqable / mitmproxy / Charles 的能力对比、Phase 1–3b 已落地验收记录，以及 v0.4 竞品迁移与留存演进规划（Wave 1–4）。 |
 
