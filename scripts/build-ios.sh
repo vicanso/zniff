@@ -10,17 +10,20 @@ BRIDGE_CONTRACT="$ROOT_DIR/crates/zniff-mobile/src/host_bridge.rs"
 RUNNER_DIR="$IOS_DIR/.build/rust-runner"
 
 MODE="check"
+BUILD_TYPE="release"
 RUN_XCODEBUILD=0
 
 usage() {
   cat <<'EOF'
-Usage: scripts/build-ios.sh [--check | --simulator | --device | --all] [--xcodebuild]
+Usage: scripts/build-ios.sh [--check | --simulator | --device | --all] [--debug | --release] [--xcodebuild]
 
 Options:
   --check       Validate bridging headers, host_bridge contract parity, plists, and Swift typecheck (default)
   --simulator   Compile Rust iOS simulator libs (aarch64-apple-ios-sim) + stage ios/Frameworks/ + verify
   --device      Compile Rust iOS device libs (aarch64-apple-ios) + stage ios/Frameworks/ + verify
   --all         Compile both iOS device and simulator Rust libs + stage ios/Frameworks/ + verify
+  --debug       Compile Rust staticlibs in debug profile
+  --release     Compile Rust staticlibs in release profile (default)
   --xcodebuild  Run xcodegen (if installed) and xcodebuild after staging frameworks
 EOF
 }
@@ -31,6 +34,8 @@ while [ "$#" -gt 0 ]; do
     --simulator) MODE="simulator" ;;
     --device) MODE="device" ;;
     --all) MODE="all" ;;
+    --debug) BUILD_TYPE="debug" ;;
+    --release) BUILD_TYPE="release" ;;
     --xcodebuild) RUN_XCODEBUILD=1 ;;
     -h|--help)
       usage
@@ -471,20 +476,33 @@ build_rust_for_target() {
   ensure_rust_target "$target"
   export IPHONEOS_DEPLOYMENT_TARGET=16.0
 
-  echo "==> Building zniff-tun (staticlib) for $target"
-  cargo build --manifest-path "$CRATES_MANIFEST" --release --target "$target" -p zniff-tun
+  local profile_flag=""
+  local profile_dir="debug"
+  if [ "$BUILD_TYPE" = "release" ]; then
+    profile_flag="--release"
+    profile_dir="release"
+  fi
+
+  echo "==> Building zniff-tun (staticlib, $profile_dir) for $target"
+  cargo build --manifest-path "$CRATES_MANIFEST" ${profile_flag:+$profile_flag} --target "$target" -p zniff-tun
 
   echo "==> Verifying zniff-mobile compiles for $target"
   cargo check --manifest-path "$CRATES_MANIFEST" --target "$target" -p zniff-mobile
 
-  echo "==> Generating & building ephemeral zniff-ios-runner (staticlib) for $target"
+  echo "==> Generating & building ephemeral zniff-ios-runner (staticlib, $profile_dir) for $target"
   generate_ios_rust_runner
-  cargo build --manifest-path "$RUNNER_DIR/Cargo.toml" --release --target "$target"
+  cargo build --manifest-path "$RUNNER_DIR/Cargo.toml" ${profile_flag:+$profile_flag} --target "$target"
 
   local crates_target_dir="${CARGO_TARGET_DIR:-$ROOT_DIR/crates/target}"
   local runner_target_dir="${CARGO_TARGET_DIR:-$RUNNER_DIR/target}"
-  local tun_lib="$crates_target_dir/$target/release/libzniff_tun.a"
-  local mobile_lib="$runner_target_dir/$target/release/libzniff_mobile.a"
+  local tun_lib="$crates_target_dir/$target/$profile_dir/libzniff_tun.a"
+  if [ ! -f "$tun_lib" ]; then
+    tun_lib="$ROOT_DIR/crates/target/$target/$profile_dir/libzniff_tun.a"
+  fi
+  local mobile_lib="$runner_target_dir/$target/$profile_dir/libzniff_mobile.a"
+  if [ ! -f "$mobile_lib" ]; then
+    mobile_lib="$RUNNER_DIR/target/$target/$profile_dir/libzniff_mobile.a"
+  fi
 
   test -f "$tun_lib" || { echo "Missing built staticlib: $tun_lib" >&2; exit 1; }
   test -f "$mobile_lib" || { echo "Missing built staticlib: $mobile_lib" >&2; exit 1; }
@@ -528,16 +546,19 @@ if command -v xcodegen >/dev/null 2>&1; then
           -scheme ZniffApp \
           -destination "$DEST" \
           CODE_SIGNING_ALLOWED=NO \
+          CODE_SIGNING_REQUIRED=NO \
           -derivedDataPath "$IOS_DIR/.build/DerivedData" \
           build
       fi
     else
       xcodebuild -project "$IOS_DIR/Zniff.xcodeproj" \
         -scheme ZniffApp \
+        -sdk iphonesimulator \
         -destination 'generic/platform=iOS Simulator' \
         ARCHS=arm64 \
         ONLY_ACTIVE_ARCH=NO \
         CODE_SIGNING_ALLOWED=NO \
+        CODE_SIGNING_REQUIRED=NO \
         -derivedDataPath "$IOS_DIR/.build/DerivedData" \
         build
     fi

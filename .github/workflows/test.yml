@@ -199,55 +199,17 @@ jobs:
         run: |
           cargo clippy --manifest-path crates/Cargo.toml -p zniff-core -p zniff-tun -p zniff-ui -p zniff-mobile --lib --target aarch64-apple-ios-sim -- --deny=warnings
           cargo clippy --manifest-path crates/Cargo.toml -p zniff-core -p zniff-tun -p zniff-ui -p zniff-mobile --lib --target aarch64-apple-ios -- --deny=warnings
-      - name: build iOS simulator staticlibs
-        env:
-          IPHONEOS_DEPLOYMENT_TARGET: '16.0'
-        run: |
-          cargo build --manifest-path crates/Cargo.toml --target aarch64-apple-ios-sim -p zniff-tun
-          cargo rustc --manifest-path crates/Cargo.toml --target aarch64-apple-ios-sim -p zniff-mobile --crate-type staticlib
-          mkdir -p ios/Frameworks/lib/iphonesimulator
-          cp crates/target/aarch64-apple-ios-sim/debug/libzniff_tun.a ios/Frameworks/lib/iphonesimulator/libzniff_tun.a
-          cp crates/target/aarch64-apple-ios-sim/debug/libzniff_mobile.a ios/Frameworks/lib/iphonesimulator/libzniff_mobile.a
       - name: verify iOS shell
         shell: bash
         run: ./scripts/verify-ios-shell.sh
-      - name: stage NativeShell.xcframework & xcodebuild (iOS Simulator)
+      - name: build iOS simulator staticlibs & xcodebuild
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/crates/target
         shell: bash
         run: |
           set -euo pipefail
-          dl_dir="${RUNNER_TEMP}/nsh-ios"
-          rm -rf "$dl_dir" ios/Frameworks/NativeShell.xcframework
-          mkdir -p "$dl_dir" ios/Frameworks
-          base_url="https://github.com/longbridge/nsh/releases/download/${NSH_VERSION}"
-          curl -fsSL --retry 3 "${base_url}/nsh-embed-ios.zip" -o "${dl_dir}/nsh-embed-ios.zip"
-          curl -fsSL --retry 3 "${base_url}/nsh-embed-ios.zip.sha256" -o "${dl_dir}/nsh-embed-ios.zip.sha256"
-          (cd "$dl_dir" && shasum -a 256 -c nsh-embed-ios.zip.sha256)
-          unzip -q -o "${dl_dir}/nsh-embed-ios.zip" -d "${dl_dir}/out"
-          cp -R "${dl_dir}/out/nsh-embed-ios/NativeShell.xcframework" ios/Frameworks/NativeShell.xcframework
-          rm -rf "$dl_dir"
-          sdk_sim="$(xcrun --sdk iphonesimulator --show-sdk-path)"
-          xcrun swiftc -c ios/App/*.swift \
-            -module-name zniff \
-            -whole-module-optimization \
-            -F ios/Frameworks/NativeShell.xcframework/ios-arm64-simulator \
-            -sdk "$sdk_sim" \
-            -target arm64-apple-ios16.0-simulator \
-            -swift-version 6 \
-            -warnings-as-errors \
-            -emit-module-path "${RUNNER_TEMP}/zniff.swiftmodule" \
-            -o "${RUNNER_TEMP}/zniff.o"
           brew install xcodegen
-          (cd ios && xcodegen generate)
-          xcodebuild -project ios/Zniff.xcodeproj \
-            -scheme ZniffApp \
-            -configuration Debug \
-            -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' \
-            ARCHS=arm64 \
-            ONLY_ACTIVE_ARCH=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            build
+          ./scripts/build-ios.sh --simulator --debug --xcodebuild
 
   android:
     name: android
