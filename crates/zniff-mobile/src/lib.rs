@@ -63,10 +63,10 @@ impl Default for MobileLaunchConfig {
     }
 }
 
-/// Registers every NSH component family required by `zniff-mobile` (`zniff-ui` + `nsh_base` + `TabBar`).
+/// Registers every NSH component family required by `zniff-mobile` (`zniff-ui` + `nsh_base`;
+/// `TabBar` is already provided by `nsh_core::runtime::registries()`).
 pub fn register_components(registry: &mut Registry) {
     registry.register::<MobileApp>();
-    registry.register::<nsh_core::mobile::TabBar>();
     nsh_base::parts::core(registry);
     nsh_base::parts::menu(registry);
     nsh_base::parts::overlays(registry);

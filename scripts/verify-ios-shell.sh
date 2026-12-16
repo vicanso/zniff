@@ -18,6 +18,8 @@ import sys
 root = pathlib.Path(sys.argv[1])
 host_bridge_rs = (root / "crates/zniff-mobile/src/host_bridge.rs").read_text()
 dispatcher_swift = (root / "ios/App/HostBridgeDispatcher.swift").read_text()
+app_host_swift = (root / "ios/App/ZniffAppHost.swift").read_text()
+app_bridging_h = (root / "ios/App/ZniffApp-Bridging-Header.h").read_text()
 zniff_tun_h = (root / "crates/zniff-tun/include/zniff_tun.h").read_text()
 tunnel_swift = (root / "ios/PacketTunnel/PacketTunnelProvider.swift").read_text()
 project_yml = (root / "ios/project.yml").read_text()
@@ -81,15 +83,20 @@ for field in expected_tun_fields:
     assert field in tunnel_swift, f"Missing zniff-tun field '{field}' in PacketTunnelProvider.swift"
 
 # 4. Verify Bundle IDs, App Group, and bridging header wiring in project.yml + plists/entitlements.
-for required in ("dev.zniff.app", "dev.zniff.app.tunnel", "group.dev.zniff.app", "NativeShell.xcframework", "libzniff_tun.a"):
+for required in ("dev.zniff.app", "dev.zniff.app.tunnel", "group.dev.zniff.app", "libzniff_mobile.a", "libzniff_tun.a"):
     if required.startswith("lib"):
         lib_flag = f"-l{required[3:-2]}"
         assert lib_flag in project_yml, f"Missing {lib_flag} in ios/project.yml"
     else:
         assert required in project_yml, f"Missing {required} in ios/project.yml"
 
+app_c_syms = sorted(set(re.findall(r"\b(zniff_mobile_[a-z0-9_]+)\s*\(", app_bridging_h)))
+assert len(app_c_syms) == 11, f"Expected 11 zniff_mobile_* functions, got {app_c_syms}"
+for sym in app_c_syms:
+    assert sym in app_host_swift, f"Missing {sym} usage in ios/App/ZniffAppHost.swift"
+
 app_plist = (root / "ios/App/Info.plist").read_text()
-for key in ("NSCameraUsageDescription", "NSLocalNetworkUsageDescription", "NSBonjourServices", "_zniff._tcp"):
+for key in ("NSCameraUsageDescription", "NSLocalNetworkUsageDescription", "NSBonjourServices", "_zniff._tcp", "UIApplicationSceneManifest"):
     assert key in app_plist, f"Missing {key} in ios/App/Info.plist"
 
 tun_plist = (root / "ios/PacketTunnel/Info.plist").read_text()
@@ -100,11 +107,12 @@ for ent_path in ("ios/App/ZniffApp.entitlements", "ios/PacketTunnel/PacketTunnel
     assert "packet-tunnel-provider" in ent_text, f"Missing packet-tunnel-provider in {ent_path}"
     assert "group.dev.zniff.app" in ent_text, f"Missing group.dev.zniff.app in {ent_path}"
 
-print(f"Contract parity OK: {len(rust_cmds)} commands, {len(rust_events)} events, {len(expected_c_syms)} C-ABI symbols.")
+print(f"Contract parity OK: {len(rust_cmds)} commands, {len(rust_events)} events, {len(expected_c_syms)} tun C-ABI symbols, {len(app_c_syms)} app C-ABI symbols.")
 PY
 
-echo "==> Verifying bridging header preprocesses cleanly with Clang"
+echo "==> Verifying bridging headers preprocess cleanly with Clang"
 SDK_SIM=$(xcrun --sdk iphonesimulator --show-sdk-path)
+xcrun clang -fsyntax-only -x objective-c "$IOS_DIR/App/ZniffApp-Bridging-Header.h" -isysroot "$SDK_SIM" -target arm64-apple-ios16.0-simulator
 xcrun clang -fsyntax-only -x c "$IOS_DIR/PacketTunnel/ZniffTun-Bridging-Header.h" -isysroot "$SDK_SIM" -target arm64-apple-ios16.0-simulator
 
 echo "==> All iOS shell checks passed"

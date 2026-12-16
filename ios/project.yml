@@ -16,6 +16,7 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
+    CODE_SIGN_STYLE: Automatic
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     SUPPORTS_MACCATALYST: NO
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
@@ -37,6 +38,10 @@ targets:
         INFOPLIST_FILE: App/Info.plist
         # App Group `group.dev.zniff.app` + NetworkExtension (`packet-tunnel-provider`)
         CODE_SIGN_ENTITLEMENTS: App/ZniffApp.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: App/ZniffApp-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - $(inherited)
+          - $(PROJECT_DIR)/App
         FRAMEWORK_SEARCH_PATHS:
           - $(inherited)
           - $(PROJECT_DIR)/Frameworks
@@ -44,16 +49,18 @@ targets:
           - $(inherited)
           - $(PROJECT_DIR)/Frameworks/lib/$(PLATFORM_NAME)
           - $(PROJECT_DIR)/Frameworks/lib
+        OTHER_LDFLAGS:
+          - $(inherited)
+          - -lzniff_mobile
         ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: YES
     dependencies:
       - target: ZniffPacketTunnel
         embed: true
         codeSign: true
-      - framework: Frameworks/NativeShell.xcframework
-        embed: false
-        link: true
       - sdk: NetworkExtension.framework
       - sdk: Network.framework
+      - sdk: CoreTelephony.framework
+      - sdk: WebKit.framework
       - sdk: AVFoundation.framework
       - sdk: Security.framework
       - sdk: UniformTypeIdentifiers.framework

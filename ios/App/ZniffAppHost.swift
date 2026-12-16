@@ -3,10 +3,6 @@ import Security
 import UIKit
 import os
 
-#if canImport(NativeShell)
-import NativeShell
-#endif
-
 /// Shared App Group directories used by both `dev.zniff.app` and `dev.zniff.app.tunnel`.
 enum AppGroupPaths {
     static let appGroupID = "group.dev.zniff.app"
@@ -49,38 +45,78 @@ enum AppGroupPaths {
     }
 }
 
-/// Reply abstraction matching `NshAppView`'s async `host.call` resolution callback.
+/// Reply abstraction matching `zniff-mobile`'s async `host.call` resolution callback.
 @MainActor
 protocol HostReplyProtocol {
     func resolve(_ value: Any?)
     func reject(_ message: String)
 }
 
-@MainActor
-final class ClosureHostReply: HostReplyProtocol {
-    private let onResolve: (Any?) -> Void
-    private let onReject: (String) -> Void
-    private var completed = false
+private final class RawOpaqueSlot: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ptr: OpaquePointer?
 
-    init(onResolve: @escaping (Any?) -> Void, onReject: @escaping (String) -> Void) {
-        self.onResolve = onResolve
-        self.onReject = onReject
+    init(_ ptr: OpaquePointer?) {
+        self.ptr = ptr
     }
 
-    func resolve(_ value: Any?) {
-        guard !completed else { return }
-        completed = true
-        onResolve(value)
+    func get() -> OpaquePointer? {
+        lock.lock()
+        defer { lock.unlock() }
+        return ptr
     }
 
-    func reject(_ message: String) {
-        guard !completed else { return }
-        completed = true
-        onReject(message)
+    func take() -> OpaquePointer? {
+        lock.lock()
+        defer { lock.unlock() }
+        let current = ptr
+        ptr = nil
+        return current
     }
 }
 
-/// Host surface abstraction bridging `zniff-mobile` (`NshAppView`) with a clean simulator fallback.
+private final class MobileHostReply: HostReplyProtocol, @unchecked Sendable {
+    private let callSlot: RawOpaqueSlot
+
+    init(rawCall: OpaquePointer?) {
+        self.callSlot = RawOpaqueSlot(rawCall)
+    }
+
+    deinit {
+        if let call = callSlot.take() {
+            zniff_mobile_host_call_reject(call, "Host reply dropped without resolution")
+        }
+    }
+
+    func resolve(_ value: Any?) {
+        guard let call = callSlot.take() else { return }
+        guard let value, !(value is NSNull) else {
+            zniff_mobile_host_call_resolve(call, nil)
+            return
+        }
+        if JSONSerialization.isValidJSONObject(value),
+           let data = try? JSONSerialization.data(withJSONObject: value, options: []),
+           let json = String(data: data, encoding: .utf8) {
+            json.withCString { zniff_mobile_host_call_resolve(call, $0) }
+            return
+        }
+        if let fragmentData = try? JSONSerialization.data(withJSONObject: [value], options: []),
+           let arrayStr = String(data: fragmentData, encoding: .utf8),
+           arrayStr.count >= 2 {
+            let inner = String(arrayStr.dropFirst().dropLast())
+            inner.withCString { zniff_mobile_host_call_resolve(call, $0) }
+            return
+        }
+        "\"\(value)\"".withCString { zniff_mobile_host_call_resolve(call, $0) }
+    }
+
+    func reject(_ message: String) {
+        guard let call = callSlot.take() else { return }
+        message.withCString { zniff_mobile_host_call_reject(call, $0) }
+    }
+}
+
+/// Host surface abstraction bridging `zniff-mobile` (`libzniff_mobile.a`).
 @MainActor
 protocol ZniffHostSurface: AnyObject {
     var hostView: UIView { get }
@@ -92,107 +128,197 @@ protocol ZniffHostSurface: AnyObject {
     func start()
 }
 
-#if canImport(NativeShell)
 @MainActor
-private final class NativeShellHostSurface: ZniffHostSurface {
-    private let appView = NshAppView()
+private final class HostHandlerBox {
+    let handler: (Any?, HostReplyProtocol) -> Void
 
-    var hostView: UIView { appView }
+    init(_ handler: @escaping (Any?, HostReplyProtocol) -> Void) {
+        self.handler = handler
+    }
+}
+
+@MainActor
+private final class ErrorHandlerBox {
+    let callback: (String) -> Void
+
+    init(_ callback: @escaping (String) -> Void) {
+        self.callback = callback
+    }
+}
+
+@MainActor
+private final class RustMobileHostSurface: ZniffHostSurface {
+    private let appSlot: RawOpaqueSlot
+    let hostView: UIView
+
+    private var storedParams: [String: Any] = [:]
+    private var errorHandler: ((String) -> Void)?
+
+    init() {
+        guard let rawApp = zniff_mobile_create(CGRect(x: 0, y: 0, width: 390, height: 844)),
+              let rawView = zniff_mobile_view(rawApp)
+        else {
+            fatalError("Failed to initialize Rust zniff-mobile AppView")
+        }
+        self.appSlot = RawOpaqueSlot(rawApp)
+        self.hostView = Unmanaged<UIView>.fromOpaque(rawView).takeUnretainedValue()
+    }
+
+    deinit {
+        let slot = appSlot
+        if Thread.isMainThread {
+            if let app = slot.take() {
+                zniff_mobile_destroy(app)
+            }
+        } else {
+            DispatchQueue.main.async {
+                if let app = slot.take() {
+                    zniff_mobile_destroy(app)
+                }
+            }
+        }
+    }
+
+    private var appPtr: OpaquePointer? {
+        appSlot.get()
+    }
 
     var params: [String: Any] {
-        get { appView.params }
-        set { appView.params = newValue }
+        get { storedParams }
+        set {
+            storedParams = newValue
+            guard let app = appPtr else { return }
+            let jsonText: String?
+            if JSONSerialization.isValidJSONObject(newValue),
+               let data = try? JSONSerialization.data(withJSONObject: newValue, options: []),
+               let str = String(data: data, encoding: .utf8) {
+                jsonText = str
+            } else {
+                jsonText = nil
+            }
+            let errPtr: UnsafeMutablePointer<CChar>?
+            if let jsonText {
+                errPtr = jsonText.withCString { zniff_mobile_set_host_params(app, $0) }
+            } else {
+                errPtr = zniff_mobile_set_host_params(app, nil)
+            }
+            reportCErrorIfAny(errPtr)
+        }
     }
 
     var onError: ((String) -> Void)? {
-        get { appView.onError }
-        set { appView.onError = newValue }
+        get { errorHandler }
+        set {
+            errorHandler = newValue
+            guard let app = appPtr else { return }
+            if let newValue {
+                let box = ErrorHandlerBox(newValue)
+                let ctx = Unmanaged.passRetained(box).toOpaque()
+                zniff_mobile_set_error_handler(
+                    app,
+                    { context, messagePtr in
+                        guard let context, let messagePtr else { return }
+                        let message = String(cString: messagePtr)
+                        MainActor.assumeIsolated {
+                            let box = Unmanaged<ErrorHandlerBox>.fromOpaque(context).takeUnretainedValue()
+                            box.callback(message)
+                        }
+                    },
+                    ctx,
+                    { context in
+                        guard let context else { return }
+                        Unmanaged<ErrorHandlerBox>.fromOpaque(context).release()
+                    }
+                )
+            } else {
+                zniff_mobile_set_error_handler(app, nil, nil, nil)
+            }
+        }
     }
 
     func handle(_ name: String, handler: @escaping (Any?, HostReplyProtocol) -> Void) {
-        appView.handle(name) { data, reply in
-            let adapter = ClosureHostReply(
-                onResolve: { value in reply.resolve(value) },
-                onReject: { message in reply.reject(message) }
+        guard let app = appPtr else { return }
+        let box = HostHandlerBox(handler)
+        let ctx = Unmanaged.passRetained(box).toOpaque()
+        name.withCString { namePtr in
+            zniff_mobile_set_host_handler(
+                app,
+                namePtr,
+                { context, jsonPtr, rawCall in
+                    guard let context else {
+                        if let rawCall {
+                            zniff_mobile_host_call_reject(rawCall, "Missing host handler context")
+                        }
+                        return
+                    }
+                    let reply = MobileHostReply(rawCall: rawCall)
+                    MainActor.assumeIsolated {
+                        var parsed: Any? = nil
+                        if let jsonPtr {
+                            let jsonData = Data(bytes: jsonPtr, count: strlen(jsonPtr))
+                            parsed = try? JSONSerialization.jsonObject(
+                                with: jsonData,
+                                options: [.fragmentsAllowed]
+                            )
+                        }
+                        let box = Unmanaged<HostHandlerBox>.fromOpaque(context).takeUnretainedValue()
+                        box.handler(parsed, reply)
+                    }
+                },
+                ctx,
+                { context in
+                    guard let context else { return }
+                    Unmanaged<HostHandlerBox>.fromOpaque(context).release()
+                }
             )
-            handler(data, adapter)
         }
     }
 
     func send(_ name: String, _ data: Any?) {
-        appView.send(name, data)
+        guard let app = appPtr else { return }
+        let jsonText: String?
+        if let data, !(data is NSNull) {
+            if JSONSerialization.isValidJSONObject(data),
+               let encoded = try? JSONSerialization.data(withJSONObject: data, options: []),
+               let str = String(data: encoded, encoding: .utf8) {
+                jsonText = str
+            } else if let encoded = try? JSONSerialization.data(withJSONObject: [data], options: []),
+                      let arrayStr = String(data: encoded, encoding: .utf8),
+                      arrayStr.count >= 2 {
+                jsonText = String(arrayStr.dropFirst().dropLast())
+            } else {
+                jsonText = nil
+            }
+        } else {
+            jsonText = nil
+        }
+
+        let errPtr: UnsafeMutablePointer<CChar>? = name.withCString { namePtr in
+            if let jsonText {
+                return jsonText.withCString { jsonPtr in
+                    zniff_mobile_send_host_event(app, namePtr, jsonPtr)
+                }
+            } else {
+                return zniff_mobile_send_host_event(app, namePtr, nil)
+            }
+        }
+        reportCErrorIfAny(errPtr)
     }
 
     func start() {
-        #if DEBUG
-        if let devURLString = ProcessInfo.processInfo.environment["NSH_DEV_URL"],
-           let devURL = URL(string: devURLString) {
-            do {
-                try appView.connectDevServer(devURL)
-                return
-            } catch {
-                appView.onError?("connectDevServer failed: \(error.localizedDescription)")
-            }
-        }
-        #endif
-        if let bundleURL = Bundle.main.url(forResource: "bundle", withExtension: "nshc", subdirectory: "nsh")
-            ?? Bundle.main.url(forResource: "bundle", withExtension: "nshc") {
-            do {
-                try appView.loadBundle(at: bundleURL)
-            } catch {
-                appView.onError?("loadBundle failed: \(error.localizedDescription)")
-            }
-        }
-    }
-}
-#endif
-
-@MainActor
-private final class FallbackHostSurface: ZniffHostSurface {
-    let hostView: UIView
-    var params: [String: Any] = [:]
-    var onError: ((String) -> Void)?
-
-    private var handlers: [String: (Any?, HostReplyProtocol) -> Void] = [:]
-    private let statusLabel = UILabel()
-
-    init() {
-        let container = UIView()
-        container.backgroundColor = .systemBackground
-
-        statusLabel.numberOfLines = 0
-        statusLabel.textAlignment = .center
-        statusLabel.font = .preferredFont(forTextStyle: .callout)
-        statusLabel.textColor = .secondaryLabel
-        statusLabel.text = "zniff iOS Host Shell\nWaiting for NativeShell.xcframework bundle"
-        statusLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        container.addSubview(statusLabel)
-        NSLayoutConstraint.activate([
-            statusLabel.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            statusLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            statusLabel.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: 24),
-            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -24),
-        ])
-        self.hostView = container
+        guard let app = appPtr else { return }
+        zniff_mobile_start(app)
     }
 
-    func handle(_ name: String, handler: @escaping (Any?, HostReplyProtocol) -> Void) {
-        handlers[name] = handler
-    }
-
-    func send(_ name: String, _ data: Any?) {
-        _ = (name, data)
-    }
-
-    func start() {
-        let caPath = (params["ca_dir"] as? String) ?? AppGroupPaths.caDirectory().path
-        let ringPath = (params["ring_dir"] as? String) ?? AppGroupPaths.ringDirectory().path
-        statusLabel.text = "zniff iOS Host Shell\nApp Group: \(AppGroupPaths.appGroupID)\nCA: \(caPath)\nRing: \(ringPath)"
+    private func reportCErrorIfAny(_ errPtr: UnsafeMutablePointer<CChar>?) {
+        guard let errPtr else { return }
+        let message = String(cString: errPtr)
+        zniff_mobile_string_free(errPtr)
+        errorHandler?(message)
     }
 }
 
-/// Hosts the embedded NSH UI surface and wires all native iOS bridges.
+/// Hosts the embedded NSH UI surface (`zniff-mobile`) and wires all native iOS bridges.
 @MainActor
 final class ZniffAppHost {
     private let logger = Logger(subsystem: "dev.zniff.app", category: "Host")
@@ -202,11 +328,7 @@ final class ZniffAppHost {
     init() {
         AppGroupPaths.configureRustEnvironment()
 
-        #if canImport(NativeShell)
-        let surface: ZniffHostSurface = NativeShellHostSurface()
-        #else
-        let surface: ZniffHostSurface = FallbackHostSurface()
-        #endif
+        let surface: ZniffHostSurface = RustMobileHostSurface()
 
         self.surface = surface
         self.dispatcher = HostBridgeDispatcher(eventSink: { [weak surface] eventName, payload in

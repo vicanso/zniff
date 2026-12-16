@@ -1,12 +1,12 @@
 # zniff iOS Shell (`ios/`)
 
-Thin native iOS / iPadOS shell hosting the shared Rust NSH UI (`zniff-mobile` via `NativeShell.xcframework`) and the `NEPacketTunnelProvider` VPN capture extension (`zniff-tun` via `libzniff_tun.a`).
+Thin native iOS / iPadOS shell hosting the shared Rust NSH UI (`zniff-mobile` + `nsh-platform-ios` via `libzniff_mobile.a`, zero QuickJS/JIT) and the `NEPacketTunnelProvider` VPN capture extension (`zniff-tun` via `libzniff_tun.a`).
 
 ## Targets & Identifiers
 
 | Target | Type | Bundle ID | Entitlements | Primary Role |
 | :--- | :--- | :--- | :--- | :--- |
-| `ZniffApp` | Application | `dev.zniff.app` | `App/ZniffApp.entitlements` | Hosts `NshAppView`, `HostBridgeDispatcher`, `.mobileconfig` loopback server, Bonjour discovery, QR scanner, HAR/PKCS#12 share/import, and `NETunnelProviderManager` IPC. |
+| `ZniffApp` | Application | `dev.zniff.app` | `App/ZniffApp.entitlements` | Hosts `RustMobileHostSurface` (`libzniff_mobile.a`), `HostBridgeDispatcher`, `.mobileconfig` loopback server, Bonjour discovery, QR scanner, HAR/PKCS#12 share/import, and `NETunnelProviderManager` IPC. |
 | `ZniffPacketTunnel` | Network Extension | `dev.zniff.app.tunnel` | `PacketTunnel/PacketTunnel.entitlements` | Bridges `NEPacketTunnelFlow` L3 packets to `zniff_tun` C-ABI (`zniff_tun.h`), enforces the 50 MB Jetsam ceiling via `os_proc_available_memory()` + `task_vm_info`, and writes cross-process ring segments into the shared App Group. |
 
 - **App Group**: `group.dev.zniff.app` (shared `ca_dir` at `<group>/Library/Application Support/zniff` and `ring_dir` at `<group>/Library/Application Support/zniff/ring`).
@@ -17,7 +17,8 @@ Thin native iOS / iPadOS shell hosting the shared Rust NSH UI (`zniff-mobile` vi
 - `ios/project.yml`: XcodeGen specification for `ZniffApp` and `ZniffPacketTunnel`.
 - `ios/App/`:
   - `AppDelegate.swift`: App lifecycle, `ZNIFF_DATA_DIR` App Group wiring, `zniff://pair?...` deep link handling, foreground CA trust refresh.
-  - `ZniffAppHost.swift`: `ZniffHostSurface` wrapper around `NativeShell.NshAppView` (`#if canImport(NativeShell)` with clean simulator fallback so `swiftc -typecheck` succeeds standalone).
+  - `ZniffApp-Bridging-Header.h`: C-ABI declarations exported by the `zniff-ios-runner` (`libzniff_mobile.a`) linking `zniff-mobile` + `nsh-platform-ios`.
+  - `ZniffAppHost.swift`: `ZniffHostSurface` wrapper (`RustMobileHostSurface`) binding `zniff_mobile_*` C-ABI and `HostBridgeDispatcher`.
   - `HostBridgeDispatcher.swift`: 1:1 dispatcher for all 12 `HostCommand` methods and 6 `HostEvent` channels in `crates/zniff-mobile/src/host_bridge.rs`.
   - `Pkcs12CaImporter.swift`: unlocks PKCS#12 (`.p12`) bundles via `SecPKCS12Import`, verifies X.509 `BasicConstraints` `cA == true`, converts EC X9.63 / RSA PKCS#1 keys into PEM accepted by `zniff-core`, and atomically writes `ca.crt`/`ca.key` (`0600`) into the App Group.
   - `TunnelManager.swift`: `NETunnelProviderManager` preferences, start/stop, `sendProviderMessage` IPC (`reload_rules`, `set_mode`, `clear_ring`, `stats`), offline `seg-*.ring` cleanup, Darwin ring notifications.
@@ -39,7 +40,6 @@ Thin native iOS / iPadOS shell hosting the shared Rust NSH UI (`zniff-mobile` vi
    ```
 3. Optional tools for full `.xcodeproj` generation and `.app` / `.ipa` packaging:
    - `brew install xcodegen`
-   - `NativeShell.xcframework` (from NSH iOS runtime distribution; set `ZNIFF_NATIVE_SHELL_XCFRAMEWORK=/path/to/NativeShell.xcframework` when staging).
 
 ## Build & Verification
 
@@ -54,11 +54,11 @@ Compile Rust static libraries for iOS Simulator (`aarch64-apple-ios-sim`) or Dev
 
 ```sh
 scripts/build-ios.sh --simulator
-# or for device + simulator:
-scripts/build-ios.sh --all
+# or for device:
+scripts/build-ios.sh --device
 ```
 
-Generate the Xcode project with XcodeGen (once `xcodegen` and `NativeShell.xcframework` are present):
+Generate the Xcode project with XcodeGen and build:
 
 ```sh
 cd ios

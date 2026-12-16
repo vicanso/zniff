@@ -1,5 +1,6 @@
 Frameworks/
 Zniff.xcodeproj/
+.build/
 build/
 *.xcarchive
 *.ipa

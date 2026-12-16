@@ -336,7 +336,9 @@ impl MountedMobile {
         let mut registry = Registry::new();
         register_components(&mut registry);
         registry.register::<TestMobileRoot>();
-        core.set_components(registry);
+        let mut sets: Vec<Registry> = nsh_core::runtime::registries().to_vec();
+        sets.push(registry);
+        core.set_components(Registry::merged(&sets));
         core.set_environment(env);
         for op in [
             Op::Create {
