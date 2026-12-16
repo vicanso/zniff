@@ -10,8 +10,8 @@ path = "src/lib.rs"
 [dependencies]
 zniff-core = { path = "../zniff-core" }
 zniff-ui = { path = "../zniff-ui" }
-nsh-core = "0.9.0"
-nsh-base = { version = "0.9.0", default-features = false, features = ["editor"] }
+nsh-core = "0.10.0"
+nsh-base = { version = "0.10.0", default-features = false, features = ["editor"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }

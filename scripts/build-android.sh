@@ -205,7 +205,7 @@ path = "src/lib.rs"
 
 [dependencies]
 zniff-mobile = { path = "$ROOT_DIR/crates/zniff-mobile" }
-nsh-platform-android = { version = "0.9.0", default-features = false, features = ["editor", "highlight", "svg", "websocket"] }
+nsh-platform-android = { version = "0.10.0", default-features = false, features = ["editor", "highlight", "svg", "websocket"] }
 
 [profile.release]
 opt-level = "s"

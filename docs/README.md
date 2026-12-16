@@ -6,7 +6,7 @@
 
 ## 架构概览
 
-Desktop、Web 与移动端（iOS / Android）共用 `crates/` 中的纯 Rust 核心（[`crates/zniff-core/`](../crates/zniff-core/)）与跨端 NSH 0.9 组件库（[`crates/zniff-ui/`](../crates/zniff-ui/)）：桌面端（[`app/`](../app/)）为单进程原生应用；Web 模式将界面编为 WebAssembly 运行在浏览器中，通过 HTTP `/api` 与 `zniff --web` 进程内的 `Hub` 通信（浏览器本身不监听、不解密、不内置 JS 引擎，也不修改系统代理）；移动端通过 [`crates/zniff-tun/`](../crates/zniff-tun/)（本地 TUN VPN + `smoltcp` + 跨进程环形日志）与 [`crates/zniff-mobile/`](../crates/zniff-mobile/) 嵌入 [`ios/`](../ios/README.md) 与 [`android/`](../android/README.md) 原生壳。
+Desktop、Web 与移动端（iOS / Android）共用 `crates/` 中的纯 Rust 核心（[`crates/zniff-core/`](../crates/zniff-core/)）与跨端 NSH 0.10 组件库（[`crates/zniff-ui/`](../crates/zniff-ui/)）：桌面端（[`app/`](../app/)）为单进程原生应用；Web 模式将界面编为 WebAssembly 运行在浏览器中，通过 HTTP `/api` 与 `zniff --web` 进程内的 `Hub` 通信（浏览器本身不监听、不解密、不内置 JS 引擎，也不修改系统代理）；移动端通过 [`crates/zniff-tun/`](../crates/zniff-tun/)（本地 TUN VPN + `smoltcp` + 跨进程环形日志）与 [`crates/zniff-mobile/`](../crates/zniff-mobile/) 嵌入 [`ios/`](../ios/README.md) 与 [`android/`](../android/README.md) 原生壳。
 
 ![zniff 架构：桌面端与 Web 端代码共享示意图](./zniff-architecture.svg)
 

@@ -90,7 +90,7 @@ run: dev-app
 # http://127.0.0.1:8080. The page is the shared App in app/.nsh/web.
 # `make web-ui` rebuilds that directory with nsh $(NSH_VERSION). Extra flags
 # go in ARGS, for example make web ARGS="--web-port 8090".
-NSH_VERSION := 0.9.0
+NSH_VERSION := 0.10.0
 WEB_DIR := $(CURDIR)/app/.nsh/web
 NSH_BIN ?= $(shell \
 	if [ -x "$(HOME)/.nsh/v$(NSH_VERSION)/nsh/bin/nsh" ]; then printf '%s' "$(HOME)/.nsh/v$(NSH_VERSION)/nsh/bin/nsh"; \
@@ -244,7 +244,7 @@ package-macos:
 		*$(NSH_VERSION)*) ;; \
 		*) echo "nsh 必须是 $(NSH_VERSION)，当前是 $$($(NSH_BIN) --version 2>/dev/null || printf '<none>')"; exit 1 ;; \
 	esac
-	cd app && $(NSH_BIN) package --target macos $(ARGS)
+	cd app && $(NSH_BIN) package --target macos --sign - $(ARGS)
 
 package-macos-universal:
 	@case "$$(uname -s)" in \
@@ -256,7 +256,7 @@ package-macos-universal:
 		*$(NSH_VERSION)*) ;; \
 		*) echo "nsh 必须是 $(NSH_VERSION)，当前是 $$($(NSH_BIN) --version 2>/dev/null || printf '<none>')"; exit 1 ;; \
 	esac
-	cd app && $(NSH_BIN) package --target macos --arch universal $(ARGS)
+	cd app && $(NSH_BIN) package --target macos --arch universal --sign - $(ARGS)
 
 # Signed macOS .app with embedded NETransparentProxyProvider System Extension.
 # Pass ARCH=universal to package arm64+x86_64 via nsh before embedding sysext.

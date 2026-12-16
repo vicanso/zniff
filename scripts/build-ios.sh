@@ -152,10 +152,10 @@ path = "src/lib.rs"
 
 [dependencies]
 zniff-mobile = { path = "$ROOT_DIR/crates/zniff-mobile" }
-nsh-platform-ios = { version = "0.9.0", default-features = false, features = ["editor", "highlight", "svg", "websocket"] }
-nsh-platform-apple = "0.9.0"
-nsh-core = "0.9.0"
-nsh-engine = { version = "0.9.0", default-features = false }
+nsh-platform-ios = { version = "0.10.0", default-features = false, features = ["editor", "highlight", "svg", "websocket"] }
+nsh-platform-apple = "0.10.0"
+nsh-core = "0.10.0"
+nsh-engine = { version = "0.10.0", default-features = false }
 objc2 = "0.6.5"
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["std", "UIView"] }

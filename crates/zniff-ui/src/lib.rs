@@ -1,4 +1,4 @@
-//! Cross-platform NSH 0.9 UI kit, design tokens, theme, accessibility, typography,
+//! Cross-platform NSH 0.10 UI kit, design tokens, theme, accessibility, typography,
 //! syntax highlighters, and shared L2 domain widgets for zniff desktop, web (`wasm32`),
 //! and mobile shells.
 

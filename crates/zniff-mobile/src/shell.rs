@@ -1,4 +1,4 @@
-//! Adaptive Phone + Tablet NSH 0.9 root shell (`NavStack`, `TabBar`, `SplitView`, `ToastStack`).
+//! Adaptive Phone + Tablet NSH 0.10 root shell (`NavStack`, `TabBar`, `SplitView`, `ToastStack`).
 //!
 //! ## Motion Inventory (Design Guides)
 //! - Tab switch & press feedback: `MOTION_PRESS_MS` (80ms) ease-out scale / opacity, `reduce_motion()` instant.
