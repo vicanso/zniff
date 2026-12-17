@@ -1,19 +1,23 @@
 //! Settings tab: CA trust management (`.p12` import/export, OS profile/KeyChain install,
 //! `https://zniff.local/probe` verification), ring retention & reset, and appearance prefs.
 
+use std::time::Duration;
+
 use nsh_core::prelude::*;
 use zniff_core::ca::MIN_P12_EXPORT_PASSWORD_LEN;
 use zniff_core::i18n::Lang;
 use zniff_ui::appearance::{scaled_px, theme_mode_segmented_control};
-use zniff_ui::context::{tr, tr_opt, ui_lang, ui_langs};
+use zniff_ui::context::{set_clipboard, tr, tr_opt, ui_lang, ui_langs};
 use zniff_ui::font::mono;
 use zniff_ui::kit::{
-    BadgeTone, ButtonVariant, ControlSize, RADIUS_MD, ui_col, ui_confirm_danger_button, ui_modal,
-    ui_modal_footer, ui_modal_header, ui_row, ui_row_between, ui_switch_row, ui_timed_copy_button,
+    BadgeTone, ButtonVariant, ControlSize, RADIUS_MD, ui_button, ui_col, ui_confirm_danger_button,
+    ui_modal, ui_modal_footer, ui_modal_header, ui_row, ui_row_between, ui_switch_row,
     ui_tone_badge, ui_validated_input,
 };
 use zniff_ui::primitives::section_title;
-use zniff_ui::theme::{bg_code, border_subtle, fg_muted, fg_primary};
+use zniff_ui::theme::{
+    accent_blue_text, bg_code, border_subtle, fg_muted, fg_primary, status_ok_fg,
+};
 
 use crate::ca_manager::{
     CaStatusKind, TlsProbeState, build_export_p12_command, build_install_command,
@@ -55,7 +59,7 @@ fn ca_trust_card(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl Int
         .child(mobile_kv_row(tr("证书名称", "CA Name"), move || {
             SharedString::from(ca_sig.with(|c| c.ca_name.clone()))
         }))
-        .child(ca_fingerprint_block(ca_sig))
+        .child(ca_fingerprint_block(ca_sig, langs))
         .child(mobile_kv_row(
             tr("本地 TLS 探针", "TLS Probe"),
             move || {
@@ -91,7 +95,12 @@ fn format_sha256_two_lines(raw: &str) -> String {
     }
 }
 
-fn ca_fingerprint_block(ca_sig: Signal<crate::ca_manager::CaStateSnapshot>) -> impl IntoElement {
+fn ca_fingerprint_block(
+    ca_sig: Signal<crate::ca_manager::CaStateSnapshot>,
+    langs: Signal<Option<Lang>>,
+) -> impl IntoElement {
+    let done = signal(false);
+    let timer = stored(None::<Spawned<()>>);
     ui_col()
         .w_full()
         .gap_1p5()
@@ -104,13 +113,42 @@ fn ca_fingerprint_block(ca_sig: Signal<crate::ca_manager::CaStateSnapshot>) -> i
                         .text_size(move || scaled_px(12.5))
                         .text_color(fg_muted()),
                 )
-                .child(ui_timed_copy_button(
-                    ControlSize::Xs,
-                    ButtonVariant::Ghost,
-                    "复制",
-                    "Copy",
-                    move || ca_sig.with_untracked(|c| c.fingerprint_sha256.clone()),
-                )),
+                .child(
+                    ui_button(ButtonVariant::Ghost, ControlSize::Xs)
+                        .style_with(|s| s.px_1p5())
+                        .accessibility_label(tr_opt(
+                            "复制 SHA-256 指纹",
+                            "Copy SHA-256 Fingerprint",
+                        ))
+                        .on_press(move || {
+                            let fp = ca_sig.with_untracked(|c| c.fingerprint_sha256.clone());
+                            if !fp.is_empty() {
+                                set_clipboard(fp);
+                                done.set(true);
+                                timer.replace(Some(set_timeout(
+                                    Duration::from_millis(1800),
+                                    move || done.set(false),
+                                )));
+                            }
+                        })
+                        .child(
+                            text(move || match (done.get(), ui_lang(langs)) {
+                                (true, Lang::Zh) => SharedString::from("✓ 已复制"),
+                                (true, Lang::En) => SharedString::from("✓ Copied"),
+                                (false, Lang::Zh) => SharedString::from("复制"),
+                                (false, Lang::En) => SharedString::from("Copy"),
+                            })
+                            .text_size(move || scaled_px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(move || {
+                                if done.get() {
+                                    status_ok_fg()
+                                } else {
+                                    accent_blue_text()
+                                }
+                            }),
+                        ),
+                ),
         )
         .child(
             view()
@@ -383,19 +421,24 @@ fn session_retention_card(state: MobileAppState) -> impl IntoElement {
         )
         .child(
             ui_row()
-                .flex_wrap()
+                .w_full()
                 .gap_2()
-                .child(mobile_outline_button(
-                    tr("导出当前 HAR", "Export Active HAR"),
-                    move || export_state.export_har_via_host(),
-                ))
-                .child(ui_confirm_danger_button(
-                    ControlSize::Xs,
-                    move || armed.get(),
-                    tr("清空会话并重置 Ring", "Clear Session & Ring"),
-                    tr("再次点击确认清空", "Tap again to confirm"),
-                    move || clear_state.trigger_clear_session(),
-                )),
+                .child(
+                    mobile_outline_button(tr("导出当前 HAR", "Export Active HAR"), move || {
+                        export_state.export_har_via_host();
+                    })
+                    .flex_1(),
+                )
+                .child(
+                    ui_confirm_danger_button(
+                        ControlSize::Xs,
+                        move || armed.get(),
+                        tr("清空会话并重置 Ring", "Clear Session & Ring"),
+                        tr("再次点击确认清空", "Tap again to confirm"),
+                        move || clear_state.trigger_clear_session(),
+                    )
+                    .flex_1(),
+                ),
         )
 }
 

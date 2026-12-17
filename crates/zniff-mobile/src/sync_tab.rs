@@ -168,24 +168,26 @@ fn pair_connect_card(state: MobileAppState) -> impl IntoElement {
         ))
         .child(
             ui_row()
-                .flex_wrap()
+                .w_full()
                 .gap_2()
-                .child(mobile_primary_button(
-                    tr("连接配对", "Pair Now"),
-                    move || {
+                .child(
+                    mobile_primary_button(tr("连接配对", "Pair Now"), move || {
                         trigger_pair_exchange(pair_btn_state.clone());
-                    },
-                ))
-                .child(mobile_outline_button(
-                    tr("扫码配对", "Scan QR"),
-                    move || {
+                    })
+                    .flex_1(),
+                )
+                .child(
+                    mobile_outline_button(tr("扫码配对", "Scan QR"), move || {
                         scan_state.host.post(HostCommand::SyncScanQr);
-                    },
-                ))
-                .child(mobile_outline_button(
-                    tr("局域网发现", "Discover LAN"),
-                    move || discover_state.request_mdns_discovery(),
-                )),
+                    })
+                    .flex_1(),
+                )
+                .child(
+                    mobile_outline_button(tr("局域网发现", "Discover LAN"), move || {
+                        discover_state.request_mdns_discovery()
+                    })
+                    .flex_1(),
+                ),
         )
 }
 
@@ -281,24 +283,27 @@ fn sync_actions_card(state: MobileAppState) -> impl IntoElement {
         )))
         .child(
             ui_row()
-                .flex_wrap()
+                .w_full()
                 .gap_2()
                 .child(
                     mobile_outline_button(tr("推送增量流", "Push Flows"), move || {
                         trigger_push_flows(push_flows_state.clone());
                     })
+                    .flex_1()
                     .disabled(disabled),
                 )
                 .child(
                     mobile_outline_button(tr("拉取桌面规则", "Pull Rules"), move || {
                         trigger_pull_rules(pull_rules_state.clone());
                     })
+                    .flex_1()
                     .disabled(disabled),
                 )
                 .child(
                     mobile_outline_button(tr("推送规则", "Push Rules"), move || {
                         trigger_push_rules(push_rules_state.clone());
                     })
+                    .flex_1()
                     .disabled(disabled),
                 ),
         )

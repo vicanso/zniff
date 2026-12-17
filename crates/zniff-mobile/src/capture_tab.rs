@@ -245,7 +245,7 @@ fn capture_clear_btn(
             if armed.get() {
                 danger_button_bg()
             } else {
-                bg_control()
+                bg_card()
             }
         })
         .on_press(move || clear_state.trigger_clear_session())

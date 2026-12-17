@@ -85,22 +85,26 @@ fn rules_header_card(
         )
         .child(
             ui_row()
-                .flex_wrap()
+                .w_full()
                 .gap_2()
                 .child(
                     mobile_primary_button(tr("应用到抓包引擎", "Apply Rules"), move || {
                         apply_state.reload_rules_on_vpn();
-                    }),
+                    })
+                    .flex_1(),
                 )
-                .child(ui_timed_confirm_danger_button(
-                    ControlSize::Xs,
-                    tr("清空工作区规则", "Clear Workspace"),
-                    tr("再次点击确认清空", "Tap again to confirm"),
-                    move || {
-                        clear_state.rules_text.set(String::new());
-                        clear_state.reload_rules_on_vpn();
-                    },
-                )),
+                .child(
+                    ui_timed_confirm_danger_button(
+                        ControlSize::Xs,
+                        tr("清空工作区规则", "Clear Workspace"),
+                        tr("再次点击确认清空", "Tap again to confirm"),
+                        move || {
+                            clear_state.rules_text.set(String::new());
+                            clear_state.reload_rules_on_vpn();
+                        },
+                    )
+                    .flex_1(),
+                ),
         )
 }
 

@@ -12,7 +12,7 @@ use super::tokens::{
     BadgeTone, ControlSize, MOTION_EXIT_MS, MOTION_FAST_MS, MOTION_INSTANT_MS, MOTION_PRESS_MS,
     PRESS_SCALE_ICON, RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL, TEXT_SM, TEXT_XS,
     TOUCH_TARGET_MIN_PT, TypeRole, apple_spring_layout, apple_spring_smooth, apple_spring_snappy,
-    apply_type_role, control_height_px, control_text_px, current_density, motion_ms,
+    apply_type_role, control_height_px, current_density, motion_ms,
 };
 
 fn apple_ease_timing(duration_ms: f32) -> KeyframeTiming {
@@ -196,13 +196,24 @@ pub fn ui_switch_row(
     style_compact_switch(
         switch()
             .w_full()
-            .min_h(move || control_height_px(ControlSize::Md))
-            .px_2p5()
+            .min_h(move || {
+                if current_density().is_touch() {
+                    control_height_px(ControlSize::Xs)
+                } else {
+                    control_height_px(ControlSize::Md)
+                }
+            })
             .py_1()
             .gap_2p5()
             .rounded(px(RADIUS_MD))
-            .flex_row()
             .items_center()
+            .style_with(|s| {
+                if current_density().is_touch() {
+                    s.flex_row_reverse().justify_between().px_0()
+                } else {
+                    s.flex_row().px_2p5()
+                }
+            })
             .hover(|s| s.bg(bg_control_hover()))
             .active(|s| s.bg(bg_control_active()))
             .transition_colors()
@@ -218,7 +229,7 @@ pub fn ui_switch_row(
             .min_w(px(0.0))
             .text_size(move || {
                 if current_density().is_touch() {
-                    control_text_px(ControlSize::Md)
+                    scaled_px(13.0)
                 } else {
                     scaled_px(TEXT_SM)
                 }
