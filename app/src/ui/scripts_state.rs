@@ -799,12 +799,5 @@ fn finish_action_run_result(controls: &Controls, res: Result<ActionRunModalData,
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn open_scripts_folder(dir: std::path::PathBuf) {
-    std::thread::spawn(move || {
-        #[cfg(target_os = "macos")]
-        let _ = std::process::Command::new("open").arg(&dir).spawn();
-        #[cfg(target_os = "linux")]
-        let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
-        #[cfg(target_os = "windows")]
-        let _ = std::process::Command::new("explorer").arg(&dir).spawn();
-    });
+    open_folder_in_system(dir);
 }

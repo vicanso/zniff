@@ -167,7 +167,7 @@ pub(crate) fn qr_pair_body(qr: QrPopoverProps, pair_ui: MobilePairUi) -> impl In
         let _ = effect_qr.listen.get();
         let _ = effect_qr.lan_choice.get();
         if effect_qr.qr_mode.get() == 1 {
-            ensure_mobile_pairing(&effect_qr, pair_ui, false);
+            untracked(|| ensure_mobile_pairing(&effect_qr, pair_ui, false));
         }
     });
     let notice_controls = qr.controls.clone();

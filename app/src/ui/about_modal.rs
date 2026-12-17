@@ -479,7 +479,7 @@ fn start_gpu_probe_polling(about_open: Signal<bool>, gpu_label: Signal<String>) 
             return;
         }
         if let Some(ready) = GPU_INFO.get().map(String::as_str) {
-            gpu_label.set(ready.to_string());
+            untracked(|| gpu_label.set(ready.to_string()));
             gpu_poll.replace(None);
             return;
         }

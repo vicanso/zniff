@@ -177,7 +177,10 @@ pub(crate) fn profile_saved_menu(ctx: ProfileDockMenuCtx) -> impl IntoElement {
     let history_open = ctx.history_open;
     let confirm_delete = signal(None::<String>);
     let open = signal(false);
-    effect(move || open.set(dropdown_open.get() && !saved.with(Vec::is_empty)));
+    effect(move || {
+        let show = dropdown_open.get() && !saved.with(Vec::is_empty);
+        untracked(|| open.set(show));
+    });
     let trigger_ctx = ctx.clone();
 
     ui_menu_with(open, Placement::Bottom, Align::Start, move |next| {
@@ -481,7 +484,10 @@ pub(crate) fn profile_history_menu(ctx: ProfileDockMenuCtx) -> impl IntoElement 
     let history_open = ctx.history_open;
     let dropdown_open = ctx.dropdown_open;
     let open = signal(false);
-    effect(move || open.set(history_open.get() && !history.with(Vec::is_empty)));
+    effect(move || {
+        let show = history_open.get() && !history.with(Vec::is_empty);
+        untracked(|| open.set(show));
+    });
     let trigger_ctx = ctx.clone();
 
     ui_menu_with(open, Placement::Bottom, Align::Start, move |next| {

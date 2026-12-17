@@ -1,23 +1,28 @@
-//! Reusable mobile L2/L3 UI building blocks atop `zniff_ui::kit` under [`Density::Touch`].
+//! Reusable mobile L2/L3 UI building blocks delegating to `zniff_ui` under [`Density::Touch`].
 
 use nsh_core::EllipsizeMode;
 use nsh_core::prelude::*;
 use zniff_core::i18n::Lang;
 use zniff_core::present;
-use zniff_core::session::Protocol;
 use zniff_ui::appearance::scaled_px;
 use zniff_ui::context::{tr, ui_lang, ui_langs};
 use zniff_ui::font::mono;
 use zniff_ui::icon::{Glyph, glyph_px};
 use zniff_ui::kit::{
-    ControlSize, MOTION_FAST_MS, RADIUS_LG, RADIUS_MD, RADIUS_SM, TOUCH_TARGET_MIN_PT, TypeRole,
-    apply_type_role, motion_ms, ui_card, ui_row, ui_row_between,
+    ControlSize, MOTION_FAST_MS, RADIUS_MD, TOUCH_TARGET_MIN_PT, TypeRole, apply_type_role,
+    motion_ms, ui_row, ui_row_between,
+};
+pub use zniff_ui::kit::{
+    ui_kv_text_row as mobile_kv_row, ui_section_card as mobile_section_card,
+    ui_status_pill as mobile_status_pill,
+};
+pub use zniff_ui::primitives::{
+    http_status_badge_label, short_protocol_badge, uncull_nested_scroll,
 };
 use zniff_ui::theme::{
     accent_blue, accent_blue_border, accent_blue_soft, accent_blue_text, bg_card, bg_chrome,
-    bg_control, border_control, border_strong, border_subtle, fg_muted, fg_on_accent, fg_primary,
-    fg_secondary, status_err_bg, status_err_fg, status_ok_bg, status_ok_fg, status_warn_bg,
-    status_warn_fg,
+    bg_control, border_strong, border_subtle, fg_muted, fg_on_accent, fg_primary,
+    http_status_pill_palette,
 };
 
 use crate::session_store::MobileFlowRow;
@@ -28,53 +33,12 @@ pub fn status_pill_colors(
     has_error: bool,
     is_tunnel: bool,
 ) -> (AdaptiveColor, AdaptiveColor) {
-    if has_error && !is_tunnel {
-        return (status_err_fg(), status_err_bg());
-    }
-    match status {
-        Some(s) if s >= 500 => (status_err_fg(), status_err_bg()),
-        Some(s) if s >= 400 => (status_warn_fg(), status_warn_bg()),
-        Some(s) if (200..400).contains(&s) => (status_ok_fg(), status_ok_bg()),
-        _ => (fg_secondary(), bg_control()),
-    }
+    http_status_pill_palette(status, has_error, is_tunnel)
 }
 
 /// Formats status badge string for a compact flow card.
 pub fn status_badge_label(row: &MobileFlowRow) -> String {
-    if let Some(code) = row.status {
-        code.to_string()
-    } else if row.is_tunnel {
-        "TUN".to_string()
-    } else if row.error.is_some() {
-        "ERR".to_string()
-    } else {
-        "...".to_string()
-    }
-}
-
-/// Renders a card container following mobile touch surface contrast and 12pt corner radius.
-pub fn mobile_section_card() -> View {
-    ui_card().p_3().gap_2().rounded(px(RADIUS_LG))
-}
-
-/// Renders an explicit `>= 44pt` touch status/action pill chip.
-pub fn mobile_status_pill(
-    label: impl IntoReactive<SharedString>,
-    fg: impl Fn() -> AdaptiveColor + Copy + 'static,
-    bg: impl Fn() -> AdaptiveColor + Copy + 'static,
-) -> View {
-    ui_row()
-        .h(move || scaled_px(24.0))
-        .px_2()
-        .rounded(px(RADIUS_SM))
-        .bg(bg)
-        .child(
-            mono(label)
-                .text_size(move || scaled_px(11.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .tabular_nums()
-                .text_color(fg),
-        )
+    http_status_badge_label(row.status, row.error.is_some(), row.is_tunnel)
 }
 
 /// Renders a compact 2-row flow list card enforcing mobile touch height (`>= 56pt`) and ellipsis.
@@ -309,14 +273,12 @@ pub fn mobile_nav_header(
         .children(right_slot)
 }
 
-/// Primary CTA touch button (`>= 44pt` tall) using kit spacing and accent theme.
+/// Primary CTA touch button using `zniff_ui::kit::ui_button` (`Density::Touch` enforces `>= 44pt`).
 pub fn mobile_primary_button(
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
     zniff_ui::kit::ui_button(zniff_ui::kit::ButtonVariant::Primary, ControlSize::Md)
-        .min_h(move || scaled_px(TOUCH_TARGET_MIN_PT))
-        .px_3p5()
         .on_press(on_press)
         .child(
             text(label)
@@ -326,16 +288,12 @@ pub fn mobile_primary_button(
         )
 }
 
-/// Secondary outline touch button (`>= 44pt` tall).
+/// Secondary outline touch button using `zniff_ui::kit::ui_button` (`Density::Touch` enforces `>= 44pt`).
 pub fn mobile_outline_button(
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
     zniff_ui::kit::ui_button(zniff_ui::kit::ButtonVariant::Outline, ControlSize::Md)
-        .min_h(move || scaled_px(TOUCH_TARGET_MIN_PT))
-        .px_3()
-        .border_1()
-        .border_color(border_control())
         .on_press(on_press)
         .child(
             text(label)
@@ -343,49 +301,6 @@ pub fn mobile_outline_button(
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(fg_primary()),
         )
-}
-
-/// Builds a compact two-line key/value row for mobile summary cards.
-pub fn mobile_kv_row(
-    key: impl IntoReactive<SharedString>,
-    val: impl IntoReactive<SharedString>,
-) -> View {
-    ui_row_between()
-        .w_full()
-        .min_h(move || scaled_px(28.0))
-        .gap_2()
-        .child(
-            text(key)
-                .text_size(move || scaled_px(12.5))
-                .text_color(fg_muted()),
-        )
-        .child(
-            mono(val)
-                .flex_1()
-                .min_w(px(0.0))
-                .text_right()
-                .number_of_lines(2)
-                .text_overflow(EllipsizeMode::Tail)
-                .text_size(move || scaled_px(12.5))
-                .text_color(fg_primary()),
-        )
-}
-
-/// Helper formatting a protocol short label (`HTTP/1.1`, `HTTP/2`, `WS`, `TUN`, `MARK`).
-pub fn short_protocol_badge(proto: Protocol) -> &'static str {
-    match proto {
-        Protocol::Http11 => "HTTP/1.1",
-        Protocol::Http2 => "HTTP/2",
-        Protocol::WebSocket => "WS",
-        Protocol::Tunnel => "TUN",
-        Protocol::Marker => "MARK",
-    }
-}
-
-/// Prevents NSH's viewport content-culling from skipping or blocking pointer events inside
-/// nested `editor()` / `diff_view()` / scroll containers (matches `app/src/ui/flow_cells.rs`).
-pub fn uncull_nested_scroll(el: View) -> View {
-    el.translate_x(px(0.0))
 }
 
 /// Helper creating a scrollable content column padded from horizontal safe area with unculled child scope.

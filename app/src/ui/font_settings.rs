@@ -262,10 +262,12 @@ fn font_override_row(
     effect(move || {
         let external = state.bound.get();
         state.timer.replace(None);
-        state.dirty.set(false);
-        if state.draft.get_untracked() != external {
-            state.draft.set(external);
-        }
+        untracked(|| {
+            state.dirty.set(false);
+            if state.draft.get_untracked() != external {
+                state.draft.set(external);
+            }
+        });
     });
 
     ui_col()

@@ -206,14 +206,7 @@ fn open_layouts_folder() {
         let store_dir = layout_store_dir();
         let dir = crate::layout_runtime::layouts_dir(&store_dir);
         let _ = crate::layout_runtime::ensure_layout_types(&store_dir);
-        std::thread::spawn(move || {
-            #[cfg(target_os = "macos")]
-            let _ = std::process::Command::new("open").arg(&dir).spawn();
-            #[cfg(target_os = "linux")]
-            let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
-            #[cfg(target_os = "windows")]
-            let _ = std::process::Command::new("explorer").arg(&dir).spawn();
-        });
+        open_folder_in_system(dir);
     }
 }
 

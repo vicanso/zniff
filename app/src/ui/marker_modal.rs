@@ -49,7 +49,7 @@ pub(crate) fn marker_modal(open: Signal<bool>, controls: Arc<Controls>) -> impl 
 
     effect(move || {
         if open.get() {
-            draft.set(String::new());
+            untracked(|| draft.set(String::new()));
             focus_job.replace(Some(set_timeout(Duration::from_millis(20), move || {
                 focus.focus()
             })));
@@ -356,7 +356,10 @@ pub(crate) fn marker_detail_card(
 ) -> impl IntoElement {
     let langs = ui_langs();
     let edit_label = signal(String::new());
-    effect(move || edit_label.set(shown.url.get()));
+    effect(move || {
+        let url = shown.url.get();
+        untracked(|| edit_label.set(url));
+    });
     let c_ro_note = controls.clone();
 
     uncull_nested_scroll(view())

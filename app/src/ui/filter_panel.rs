@@ -23,13 +23,6 @@ const FILTER_OR_FIELDS: &[OrFieldSpec] = &[
     ),
 ];
 
-const QUICK_FILTER_CHIPS: &[(&str, &str, &str, &[&str])] = &[
-    ("JSON", "JSON", "type:json", JSON_ALIASES),
-    ("出错", "Errors", "status:4xx|5xx|err", ERR_ALIASES),
-    ("星标", "Starred", "pin:", PIN_ALIASES),
-    ("慢请求", "Slow", "slow:", SLOW_ALIASES),
-];
-
 pub(crate) fn saved_filter_menu(
     profiles: ProfileSignals,
     controls: Arc<Controls>,
@@ -246,7 +239,7 @@ fn filter_or_field_row(filter: Signal<String>, spec: &'static OrFieldSpec) -> im
     effect(move || {
         let current = extract(&filter.get());
         if extract(&apply("", &field.get_untracked())) != current {
-            field.set(current);
+            untracked(|| field.set(current));
         }
     });
     config_field(
@@ -278,11 +271,10 @@ fn filter_quick_chips_row(filter: Signal<String>) -> impl IntoElement {
                 .items_center()
                 .gap_1p5()
                 .children(
-                    QUICK_FILTER_CHIPS
+                    QUICK_FILTER_PRESETS
                         .iter()
-                        .map(move |&(zh, en, tok, aliases)| {
-                            filter_chip(filter, zh, en, tok, aliases)
-                        }),
+                        .copied()
+                        .map(move |p| filter_chip(filter, p.zh, p.en, p.token, p.aliases)),
                 ),
         )
 }

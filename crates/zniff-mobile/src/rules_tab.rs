@@ -4,9 +4,10 @@
 
 use nsh_core::prelude::*;
 use zniff_core::i18n::Lang;
+use zniff_core::rule_templates::MOBILE_QUICK_RULE_TEMPLATES;
 use zniff_core::rules;
 use zniff_ui::appearance::scaled_px;
-use zniff_ui::context::{tr, ui_lang, ui_langs};
+use zniff_ui::context::{tr, tr_opt, ui_lang, ui_langs};
 use zniff_ui::kit::{
     BadgeTone, ButtonVariant, CodeEditorOpts, ControlSize, TOUCH_TARGET_MIN_PT, ui_button,
     ui_code_editor, ui_col, ui_row, ui_row_between, ui_switch_row, ui_text_input_sized,
@@ -101,20 +102,21 @@ fn rules_header_card(
 }
 
 fn quick_templates_card(state: MobileAppState) -> impl IntoElement {
-    let add_snippet = move |snippet: &'static str| {
+    let add_snippet = move |tpl: zniff_core::rule_templates::RuleTemplate| {
         let s = state.clone();
         ui_button(ButtonVariant::Outline, ControlSize::Sm)
             .min_h(move || scaled_px(TOUCH_TARGET_MIN_PT))
+            .accessibility_label(tr_opt(tpl.label_zh, tpl.label_en))
             .on_press(move || {
                 s.rules_text.update(|txt| {
                     if !txt.trim_end().is_empty() {
                         txt.push('\n');
                     }
-                    txt.push_str(snippet);
+                    txt.push_str(tpl.rule_line);
                 });
             })
             .child(
-                text(snippet)
+                text(tpl.rule_line)
                     .text_size(move || scaled_px(12.0))
                     .text_color(fg_primary()),
             )
@@ -126,10 +128,7 @@ fn quick_templates_card(state: MobileAppState) -> impl IntoElement {
             ui_row()
                 .flex_wrap()
                 .gap_2()
-                .child(add_snippet("cors *.vicanso.dev"))
-                .child(add_snippet("block ads.vicanso.dev 403"))
-                .child(add_snippet("delay api.vicanso.dev 500ms"))
-                .child(add_snippet("header api.vicanso.dev res set X-Mobile 1")),
+                .children(MOBILE_QUICK_RULE_TEMPLATES.iter().copied().map(add_snippet)),
         )
 }
 

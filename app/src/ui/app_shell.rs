@@ -465,7 +465,7 @@ fn install_web_effects(rt: &AppRuntime, ws: Ws) {
     effect(move || {
         let bg = lifecycle() == Lifecycle::Background;
         if web_bg.get_untracked() != bg {
-            web_bg.set(bg);
+            untracked(|| web_bg.set(bg));
             if !bg {
                 proxy::notify_poll_wake();
             }
@@ -495,29 +495,32 @@ fn install_workspace_effects(rt: &AppRuntime, ws: Ws) {
         } else {
             String::new()
         };
-        ws.effective_filter
-            .set(session::combine_filters(&primary, &list_filter.get()));
+        let combined = session::combine_filters(&primary, &list_filter.get());
+        untracked(|| ws.effective_filter.set(combined));
     });
     effect(move || {
         crate::startup_metrics::mark_first_frame();
         if ws.compose.composing.get() && !ws.compose.response.get() && selected.get().is_none() {
-            ws.compose.draft_saved.set((
+            let draft = (
                 ws.compose.method.get(),
                 ws.compose.url.get(),
                 ws.compose.headers.get(),
                 ws.compose.body.get(),
-            ));
+            );
+            untracked(|| ws.compose.draft_saved.set(draft));
         }
     });
     effect(move || {
         if selected.get().is_some() || ws.compose.composing.get() {
-            close_sequence_diagram(ws.seq_builder);
+            untracked(|| close_sequence_diagram(ws.seq_builder));
         }
     });
     effect(move || {
         let active = ws.shown.default_json_tree.get() && untracked(|| ws.shown.pretty.get());
-        ws.shown.req_json_tree.set(active);
-        ws.shown.res_json_tree.set(active);
+        untracked(|| {
+            ws.shown.req_json_tree.set(active);
+            ws.shown.res_json_tree.set(active);
+        });
     });
     let rt_layout = rt.clone();
     effect(move || {
@@ -531,11 +534,13 @@ fn install_workspace_effects(rt: &AppRuntime, ws: Ws) {
     effect(move || {
         let rev = tray_clear_rev.get();
         if seen_tray_clear.replace(rev) != rev {
-            selected.set(None);
-            baseline.set(None);
-            reset_compose(ws.compose);
-            close_sequence_diagram(ws.seq_builder);
-            clear_shown(ws.shown);
+            untracked(|| {
+                selected.set(None);
+                baseline.set(None);
+                reset_compose(ws.compose);
+                close_sequence_diagram(ws.seq_builder);
+                clear_shown(ws.shown);
+            });
         }
     });
     #[cfg(target_arch = "wasm32")]
@@ -652,18 +657,18 @@ fn install_layout_resize_effect(ws: Ws, saved_active_layout: String) {
                 && ((w - config::WINDOW_WIDTH_DEFAULT as f32).abs() > 20.0
                     || (h - config::WINDOW_HEIGHT_DEFAULT as f32).abs() > 20.0)
             {
-                schedule_debounced_layout_resize(ws.layout_ui, ctx);
+                untracked(|| schedule_debounced_layout_resize(ws.layout_ui, ctx));
             }
             return;
         }
         if seen_spec.with(|cur| *cur != spec_key) {
             seen_spec.replace(spec_key);
             seen_size.replace(size_key);
-            evaluate_active_layout(ws.layout_ui, mode, ctx);
+            untracked(|| evaluate_active_layout(ws.layout_ui, mode, ctx));
         } else if seen_size.with(|cur| *cur != size_key) {
             seen_size.replace(size_key);
             if !id.is_empty() {
-                schedule_debounced_layout_resize(ws.layout_ui, ctx);
+                untracked(|| schedule_debounced_layout_resize(ws.layout_ui, ctx));
             }
         }
     });
@@ -673,10 +678,8 @@ fn provide_workspace_contexts(rt: &AppRuntime, ws: Ws, install_ca_cb: Rc<dyn Fn(
     let active_layout = ws.layout_ui.active_spec;
     let standalone_summary = signal(active_layout.get_untracked().has_standalone_summary());
     effect(move || {
-        sync_eq(
-            standalone_summary,
-            active_layout.with(|s| s.has_standalone_summary()),
-        );
+        let has_summary = active_layout.with(|s| s.has_standalone_summary());
+        untracked(|| sync_eq(standalone_summary, has_summary));
     });
     provide_context(StandaloneSummaryContext(standalone_summary));
     provide_context(TlsFailureBannerSignals {

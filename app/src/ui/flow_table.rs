@@ -385,7 +385,7 @@ fn bind_table_effects(ctx: TableCtx) {
             && !ctx.header_menu.get()
             && let Some(api) = ctx.table.api::<DataTableApi>()
         {
-            api.clear_menu_target();
+            untracked(|| api.clear_menu_target());
         }
     });
     // Keep keyboard/programmatic selection inside the visible viewport, and clear
@@ -394,7 +394,7 @@ fn bind_table_effects(ctx: TableCtx) {
     effect(move || {
         let clear = || {
             if let Some(api) = ctx.table.api::<DataTableApi>() {
-                api.select(None);
+                untracked(|| api.select(None));
             }
         };
         let Some(id) = ctx.selected.get() else {
@@ -412,10 +412,12 @@ fn bind_table_effects(ctx: TableCtx) {
             return;
         };
         if let Some(api) = ctx.table.api::<DataTableApi>() {
-            if should_reveal_selected_row(idx, api.visible_rows()) {
-                ctx.follow.replace(idx.saturating_add(1) >= count);
-            }
-            api.select(table_selection_for_row(Some(idx as usize)));
+            untracked(|| {
+                if should_reveal_selected_row(idx, api.visible_rows()) {
+                    ctx.follow.replace(idx.saturating_add(1) >= count);
+                }
+                api.select(table_selection_for_row(Some(idx as usize)));
+            });
         }
     });
 }

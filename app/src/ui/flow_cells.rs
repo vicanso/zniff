@@ -667,22 +667,4 @@ pub(crate) fn cell_tip(full: impl Fn() -> String + 'static) -> impl IntoElement 
     .shadow_md()
 }
 
-/// Opts an outer `scroll()`'s content subtree out of `nsh-core` 0.5's `cull_scope`
-/// and `pace::sight` deferral.
-///
-/// With `content_culling: true` (enabled on macOS, Linux, and Windows in `nsh` 0.5),
-/// nodes mounted inside a `scroll()` via `sync_culled` or `sync_paced` go through
-/// `ensure_created -> mount_state`, where `mount_state` omits `dirty::VIEW_PROPS` when
-/// `node.props.is_none()` even if `node.class_pointer != PointerEvents::Auto`. For
-/// `editor()` (whose `Layer::Paint` overlay covers `vscroll` with
-/// `.pointer_events(PointerEvents::None)`) and `diff_view()`, missing `ViewProps` leaves
-/// the paint overlay at `PointerEvents::Auto` natively, intercepting wheel/trackpad and
-/// pointer hit-tests so scrolling falls through to the outer `scroll()`. Recording an
-/// identity `translate_x(px(0.0))` op makes `cull_scope` return `None` and `pace::sight`
-/// return `0.0` (immediate creation even below the fold) while `Transform::is_identity()`
-/// stays `true` (so native backends allocate no layer transform matrix).
-pub(crate) fn uncull_nested_scroll(el: View) -> View {
-    el.translate_x(px(0.0))
-}
-
-pub(crate) use zniff_ui::primitives::guard_culled_pointer_events;
+pub(crate) use zniff_ui::primitives::{guard_culled_pointer_events, uncull_nested_scroll};

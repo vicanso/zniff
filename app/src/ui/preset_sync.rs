@@ -579,7 +579,7 @@ pub(crate) fn preset_sync_bar(
     effect(move || {
         let _ = state.get();
         confirm_job.replace(None);
-        confirm_discard.set(false);
+        untracked(|| confirm_discard.set(false));
     });
     let ctx = SyncBarCtx {
         state,

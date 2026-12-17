@@ -4417,6 +4417,39 @@ fn narrow_split_layout_keeps_status_column_visible_without_overriding_user_width
 }
 
 #[test]
+fn default_1200_split_layout_fits_elapsed_column_without_clipping() {
+    let shown = ListColumns::from_config(&config::Config::default());
+    let list_w_1200 = clamp_list_px_for_layout(
+        config::LIST_WIDTH_DEFAULT as f32,
+        1200.0,
+        config::LayoutMode::Split,
+        config::SIDEBAR_WIDTH_DEFAULT as f32,
+    );
+    assert_eq!(list_w_1200, 576.0);
+
+    let cols = flow_table_columns_for_layout(shown, &HashMap::new(), false, list_w_1200);
+    let width_of = |key: &str| {
+        cols.iter()
+            .find(|c| !c.hidden && c.key.as_ref() == key)
+            .and_then(|c| c.width)
+            .map(|p| p.0)
+            .unwrap_or(0.0)
+    };
+    assert_eq!(width_of("path"), 280.0);
+    assert_eq!(width_of("elapsed"), 54.0);
+    let up_to_elapsed = width_of("id")
+        + width_of("method")
+        + width_of("path")
+        + width_of("status")
+        + width_of("gap")
+        + width_of("elapsed");
+    assert!(
+        up_to_elapsed <= list_w_1200 - 8.0,
+        "columns up to elapsed ({up_to_elapsed}px) must fit within 1200px split pane ({list_w_1200}px)"
+    );
+}
+
+#[test]
 fn a11y_backdrop_hidden_inputs_labeled_and_native_layout_and_kind_controls() {
     #[component]
     fn A11yControlsHarness() -> impl IntoElement {

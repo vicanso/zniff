@@ -33,8 +33,10 @@ pub mod reverse_proxy;
 pub mod ring_log;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod ring_log_tests;
+pub mod rule_templates;
 pub mod rule_vars;
 pub mod rules;
+pub mod rules_portable;
 pub mod session;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ws;

@@ -1,14 +1,17 @@
 //! Capture tab: live VPN capture bar, compact 2-row flow list (`list()`),
 //! filter/facets bottom [`nsh_base::sheet`], and HAR export / session reset actions.
 
-use nsh_base::{SheetDetent, SheetEvent, sheet};
+use nsh_base::{SheetDetent, SheetEvent, sheet, toggle_group};
+use nsh_core::geometry::Axis;
 use nsh_core::prelude::*;
 use zniff_core::i18n::Lang;
 use zniff_core::present;
 use zniff_ui::appearance::scaled_px;
 use zniff_ui::context::{tr, ui_lang, ui_langs};
 use zniff_ui::filter_autocomplete::{filter_assist_input, filter_syntax_error_inline};
-use zniff_ui::filter_tokens::{filter_chip, host_facet_active, toggle_host_facet};
+use zniff_ui::filter_tokens::{
+    QUICK_FILTER_PRESETS, filter_chip, host_facet_active, toggle_host_facet,
+};
 use zniff_ui::font::mono;
 use zniff_ui::kit::{
     BadgeTone, ButtonVariant, ControlSize, RADIUS_LG, TOUCH_TARGET_MIN_PT, ui_button, ui_col,
@@ -247,7 +250,7 @@ fn capture_flow_list(state: MobileAppState) -> impl IntoElement {
             let row_sig = signal(row_memo.get_untracked().unwrap_or_else(placeholder_row));
             effect(move || {
                 if let Some(next) = row_memo.get() {
-                    row_sig.set(next);
+                    untracked(|| row_sig.set(next));
                 }
             });
             let st = select_state.clone();
@@ -374,42 +377,18 @@ fn quick_filter_chips_row(draft: Signal<String>) -> impl IntoElement {
                 .text_color(fg_muted()),
         )
         .child(
-            ui_row()
+            toggle_group()
+                .axis(Some(Axis::Horizontal))
+                .w_full()
+                .flex_row()
                 .flex_wrap()
                 .gap_2()
-                .child(filter_chip(
-                    draft,
-                    "错误 (4xx/5xx)",
-                    "Errors (4xx/5xx)",
-                    "status:4xx|5xx|err",
-                    &[
-                        "status:4xx|5xx|err",
-                        "status:5xx",
-                        "status:4xx",
-                        "status:fail",
-                    ],
-                ))
-                .child(filter_chip(
-                    draft,
-                    "慢请求",
-                    "Slow",
-                    "slow:",
-                    &["slow:", "慢"],
-                ))
-                .child(filter_chip(
-                    draft,
-                    "已星标",
-                    "Pinned",
-                    "pin:",
-                    &["pin:", "pinned:true"],
-                ))
-                .child(filter_chip(
-                    draft,
-                    "仅 JSON",
-                    "JSON",
-                    "type:json",
-                    &["type:json", "ct:json"],
-                )),
+                .children(
+                    QUICK_FILTER_PRESETS
+                        .iter()
+                        .copied()
+                        .map(move |p| filter_chip(draft, p.zh, p.en, p.token, p.aliases)),
+                ),
         )
 }
 

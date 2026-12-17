@@ -66,7 +66,7 @@ fn on_body_scroll_reset(reset_key: Memo<(Option<u64>, usize)>, reset: impl Fn() 
     effect(move || {
         let key = reset_key.get();
         if prev.replace(Some(key)).is_some_and(|old| old != key) {
-            reset();
+            untracked(&reset);
         }
     });
 }

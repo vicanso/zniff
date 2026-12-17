@@ -11,8 +11,9 @@ use crate::detail_timing::summary_timing_bar;
 use crate::filter_autocomplete::{
     FilterSuggestionsCatalog, filter_assist_input, filter_syntax_error_inline,
 };
+use crate::filter_tokens::{ERR_ALIASES, filter_chip};
 use crate::json_tree::{JsonBody, json_tree_panel};
-use crate::kit::{ControlSize, TOUCH_TARGET_MIN_PT, current_density};
+use crate::kit::{ControlSize, TOUCH_TARGET_MIN_PT, current_density, ui_toast_card};
 use crate::llm_view::{LlmCopyKind, llm_stream_panel};
 use crate::prelude::*;
 use crate::primitives::HeaderLine;
@@ -349,6 +350,11 @@ fn headless_allow_denied_diff_and_filter_assist_touch_targets_and_actions() {
         ControlSize::Xs.height()
     );
     assert!(tree.has_text_containing("bad:"));
+    assert!(
+        tree.has_text("+1") && tree.has_text("-1"),
+        "diff legend should render live DiffView::stats (+1/-1); texts={:?}",
+        tree.collect_live_texts(nsh_core::ROOT_ID)
+    );
 
     core.set_environment(android_phone_env(size));
     tree.pump(&mut core);
@@ -375,4 +381,77 @@ fn headless_allow_denied_diff_and_filter_assist_touch_targets_and_actions() {
 
     assert!(tree.press_text(&mut core, "SET_VALID_FILTER"));
     assert!(!tree.has_text_containing("bad:"));
+}
+
+#[component]
+fn ToastRoleThemeAndChipHarness() -> impl IntoElement {
+    provide_base_contexts(Lang::En);
+    let mode = signal(zniff_core::config::ThemeMode::System);
+    let filter = signal(String::new());
+
+    view()
+        .w(px(460.0))
+        .flex_col()
+        .gap_2()
+        .child(
+            toast_stack()
+                .w(px(320.0))
+                .child(
+                    ui_toast_card(|| true, || {})
+                        .transition_status(ToastTransitionStatus::Present)
+                        .accessibility_label(Some(SharedString::from("toast_alert")))
+                        .child(text("Alert toast")),
+                )
+                .child(
+                    ui_toast_card(|| false, || {})
+                        .transition_status(ToastTransitionStatus::Present)
+                        .accessibility_label(Some(SharedString::from("toast_status")))
+                        .child(text("Status toast")),
+                ),
+        )
+        .child(text(move || format!("THEME|{:?}", mode.get())))
+        .child(theme_mode_segmented_control(mode, move |next| {
+            mode.set(next)
+        }))
+        .child(ui_row().child(filter_chip(
+            filter,
+            "出错",
+            "Errors",
+            "status:4xx|5xx|err",
+            ERR_ALIASES,
+        )))
+}
+
+#[test]
+fn headless_toast_roles_theme_mode_and_filter_chip_density() {
+    let size = Size::new(px(480.0), px(720.0));
+    let (mut core, mut tree) =
+        mount_env::<ToastRoleThemeAndChipHarness>(size, Some(desktop_env(size)));
+
+    let alert_id = tree.node_id_by_label("toast_alert");
+    let status_id = tree.node_id_by_label("toast_status");
+    assert_eq!(tree.roles.get(&alert_id), Some(&AccessibilityRole::Alert));
+    assert_eq!(tree.roles.get(&status_id), Some(&AccessibilityRole::Status));
+
+    assert!(tree.has_text("THEME|System"));
+    assert!(tree.press_text(&mut core, "Dark"));
+    assert!(tree.has_text("THEME|Dark"));
+    assert!(tree.press_text(&mut core, "Light"));
+    assert!(tree.has_text("THEME|Light"));
+    assert!(tree.press_text(&mut core, "System"));
+    assert!(tree.has_text("THEME|System"));
+
+    let chip_id = tree.node_id_by_label("Errors");
+    assert_eq!(
+        tree.abs_frame(chip_id).size.height.0,
+        ControlSize::Sm.height()
+    );
+
+    core.set_environment(ios_phone_env(size));
+    tree.pump(&mut core);
+    let chip_id_touch = tree.node_id_by_label("Errors");
+    assert!(
+        tree.abs_frame(chip_id_touch).size.height.0 >= TOUCH_TARGET_MIN_PT,
+        "filter_chip should satisfy 44pt minimum touch height"
+    );
 }

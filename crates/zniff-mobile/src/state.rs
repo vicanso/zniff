@@ -269,6 +269,17 @@ impl MobileAppState {
         removed
     }
 
+    pub fn dismiss_toast(&self, id: u64) -> bool {
+        let mut removed = false;
+        self.toasts.update(|list| {
+            if let Some(pos) = list.iter().position(|item| item.id == id) {
+                list.remove(pos);
+                removed = true;
+            }
+        });
+        removed
+    }
+
     /// Switches primary tabs and closes transient overlays / confirmation arms.
     pub fn switch_tab(&self, next: MobileTab) {
         self.filter_sheet_open.set(false);
@@ -545,13 +556,17 @@ impl MobileAppState {
         }
     }
 
+    pub fn set_theme_mode(&self, mode: ThemeMode) {
+        self.appearance.theme_mode.set(mode);
+    }
+
     pub fn cycle_theme_mode(&self) {
         let next = match self.appearance.theme_mode.get_untracked() {
             ThemeMode::System => ThemeMode::Light,
             ThemeMode::Light => ThemeMode::Dark,
             ThemeMode::Dark => ThemeMode::System,
         };
-        self.appearance.theme_mode.set(next);
+        self.set_theme_mode(next);
     }
 
     pub fn toggle_language(&self) {

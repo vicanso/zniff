@@ -84,6 +84,42 @@ pub fn next_zoom_percent(current: u16, delta: i16) -> u16 {
     next as u16
 }
 
+/// Reusable segmented `[System][Light][Dark]` radio selector for [`config::ThemeMode`].
+pub fn theme_mode_segmented_control(
+    theme_mode: Signal<config::ThemeMode>,
+    on_select: impl Fn(config::ThemeMode) + Clone + 'static,
+) -> impl IntoElement {
+    let (r_sys, r_light, r_dark) = (element_ref(), element_ref(), element_ref());
+    let target_ref = move || match theme_mode.get() {
+        config::ThemeMode::System => Some(r_sys),
+        config::ThemeMode::Light => Some(r_light),
+        config::ThemeMode::Dark => Some(r_dark),
+    };
+    let modes = [
+        (config::ThemeMode::System, r_sys, "系统", "System"),
+        (config::ThemeMode::Light, r_light, "浅色", "Light"),
+        (config::ThemeMode::Dark, r_dark, "深色", "Dark"),
+    ];
+    let mut track = ui_segmented_radio_track(tr_opt("主题", "Theme"))
+        .child(ui_sliding_indicator(target_ref, SegmentedTone::Accent));
+    for (mode, r, zh, en) in modes {
+        let on_sel = on_select.clone();
+        let active = move || theme_mode.get() == mode;
+        track = track.child(ui_tracked_radio(
+            r,
+            active,
+            tr_opt(zh, en),
+            move || on_sel(mode),
+            compact_control_text(
+                tr(zh, en),
+                ui_pick(current_density().is_touch(), TEXT_SM, TEXT_XS),
+            )
+            .text_color(move || ui_pick(active(), accent_blue_text(), fg_secondary())),
+        ));
+    }
+    track
+}
+
 #[cfg(test)]
 mod tests {
     use crate::prelude::*;

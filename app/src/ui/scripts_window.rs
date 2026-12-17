@@ -65,7 +65,7 @@ fn bind_open_refresh(open: Signal<bool>, state: ScriptsUiState, controls: Arc<Co
     effect(move || {
         let is_open = open.get();
         if is_open && !was_open.get() {
-            refresh_scripts_state(state, &controls);
+            untracked(|| refresh_scripts_state(state, &controls));
         }
         was_open.replace(is_open);
     });

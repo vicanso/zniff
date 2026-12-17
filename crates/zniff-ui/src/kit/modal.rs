@@ -160,40 +160,42 @@ pub fn ui_modal_shell(
         if is_open == prev_open {
             return;
         }
-        epoch.update(|n| *n = n.wrapping_add(1));
-        if is_open {
-            exit_timer.replace(None);
-            exiting.set(false);
-            if let Some(d) = dismiss {
-                d.dismiss();
-            }
-            if mounted.get_untracked() {
-                play_modal_enter_motion(backdrop_motion, card_motion);
-            } else {
-                seed_modal_enter_motion(backdrop_motion, card_motion);
-                mounted.set(true);
-            }
-        } else if mounted.get_untracked() {
-            if reduce_motion() {
+        untracked(|| {
+            epoch.update(|n| *n = n.wrapping_add(1));
+            if is_open {
                 exit_timer.replace(None);
                 exiting.set(false);
-                mounted.set(false);
-            } else {
-                let my_epoch = epoch.get_untracked();
-                exiting.set(true);
-                let _ = backdrop_motion.play(modal_backdrop_exit_spec());
-                let _ = card_motion.play(modal_card_exit_spec());
-                exit_timer.replace(Some(set_timeout(
-                    Duration::from_millis(MOTION_EXIT_MS as u64),
-                    move || {
-                        if epoch.get_untracked() == my_epoch && !open() {
-                            exiting.set(false);
-                            mounted.set(false);
-                        }
-                    },
-                )));
+                if let Some(d) = dismiss {
+                    d.dismiss();
+                }
+                if mounted.get_untracked() {
+                    play_modal_enter_motion(backdrop_motion, card_motion);
+                } else {
+                    seed_modal_enter_motion(backdrop_motion, card_motion);
+                    mounted.set(true);
+                }
+            } else if mounted.get_untracked() {
+                if reduce_motion() {
+                    exit_timer.replace(None);
+                    exiting.set(false);
+                    mounted.set(false);
+                } else {
+                    let my_epoch = epoch.get_untracked();
+                    exiting.set(true);
+                    let _ = backdrop_motion.play(modal_backdrop_exit_spec());
+                    let _ = card_motion.play(modal_card_exit_spec());
+                    exit_timer.replace(Some(set_timeout(
+                        Duration::from_millis(MOTION_EXIT_MS as u64),
+                        move || {
+                            if epoch.get_untracked() == my_epoch && !open() {
+                                exiting.set(false);
+                                mounted.set(false);
+                            }
+                        },
+                    )));
+                }
             }
-        }
+        });
     });
 
     when(
@@ -238,7 +240,13 @@ pub fn ui_modal_shell(
                 .close_on_escape(false)
                 .optional_label(a11y_label.clone())
                 .on_cancel(cancel_dlg)
-                .child(overlay().inset_0().on_cancel(cancel_ov).child(host))
+                .child(
+                    overlay()
+                        .inset_0()
+                        .closing(move || exiting.get())
+                        .on_cancel(cancel_ov)
+                        .child(host),
+                )
         },
     )
 }

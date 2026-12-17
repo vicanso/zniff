@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use zniff_core::i18n::Lang;
-use zniff_core::rules;
+pub use zniff_core::rules_portable::SkippedRuleWarning;
 use zniff_core::session::Flow;
 
 use crate::host_bridge::{BridgeRuleGroup, DesktopBridgeTarget, MobileCaptureMode};
@@ -243,22 +243,6 @@ impl SyncFlowPushItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SkippedRuleWarning {
-    #[serde(default)]
-    pub scope: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group: Option<String>,
-    #[serde(default, alias = "line_no")]
-    pub line: usize,
-    #[serde(default)]
-    pub verb: String,
-    #[serde(default)]
-    pub reason: String,
-    #[serde(default, alias = "line_text")]
-    pub raw: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncRulesDocument {
     #[serde(default)]
     pub ok: bool,
@@ -466,60 +450,7 @@ pub async fn push_rules(
 /// Filters out desktop-only rules (`map-local` host paths, loopback `webhook`, breakpoints)
 /// while keeping pure Rust matching/rewrite/header/status/block/throttle rules intact.
 pub fn filter_mobile_compatible_rules(rules_text: &str) -> (String, Vec<SkippedRuleWarning>) {
-    let mut kept = Vec::new();
-    let mut skipped = Vec::new();
-    for (idx, line) in rules_text.lines().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
-            kept.push(line.to_string());
-            continue;
-        }
-        let parsed = rules::parse_single_rule(trimmed);
-        let reason = match parsed.as_ref() {
-            Some(rules::Rule::MapLocal { .. }) => {
-                Some("map-local filesystem paths are unavailable on mobile")
-            }
-            Some(rules::Rule::Break { .. } | rules::Rule::BreakResponse { .. }) => {
-                Some("interactive breakpoints are paused only on desktop")
-            }
-            Some(rules::Rule::Cert { .. } | rules::Rule::ClientCert { .. }) => {
-                Some("host filesystem TLS cert paths are unavailable on mobile")
-            }
-            Some(rules::Rule::Proto { .. }) => {
-                Some("desktop schema filesystem paths are unavailable on mobile")
-            }
-            Some(rules::Rule::Hook { target, .. }) => {
-                let raw = format!("{target:?}").to_ascii_lowercase();
-                if raw.contains("127.0.0.1") || raw.contains("localhost") {
-                    Some("desktop loopback webhook unreachable from mobile sandbox")
-                } else {
-                    None
-                }
-            }
-            _ if trimmed.contains("map-local") => {
-                Some("map-local filesystem paths are unavailable on mobile")
-            }
-            _ => None,
-        };
-        if let Some(reason) = reason {
-            let verb = trimmed
-                .split_whitespace()
-                .next()
-                .unwrap_or_default()
-                .to_string();
-            skipped.push(SkippedRuleWarning {
-                scope: "workspace".to_string(),
-                group: None,
-                line: idx + 1,
-                verb,
-                reason: reason.to_string(),
-                raw: trimmed.to_string(),
-            });
-        } else {
-            kept.push(line.to_string());
-        }
-    }
-    (kept.join("\n"), skipped)
+    zniff_core::rules_portable::filter_portable_rules(rules_text, "workspace", None, false)
 }
 
 fn percent_decode(input: &str) -> String {

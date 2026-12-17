@@ -1038,17 +1038,10 @@ pub(crate) fn facet_drawer(
         ))
 }
 
-pub(crate) const JSON_ALIASES: &[&str] = &["type:json", "ct:json"];
-#[cfg(test)]
-pub(crate) const FAIL_ALIASES: &[&str] = &["失败", "fail", "err", "error"];
-pub(crate) const ERR_ALIASES: &[&str] = &[
-    "status:4xx|5xx|err",
-    "status:4xx,5xx,err",
-    "4xx|5xx|err",
-    "4xx,5xx,err",
-];
-pub(crate) const PIN_ALIASES: &[&str] = &["pin:"];
-pub(crate) const SLOW_ALIASES: &[&str] = &["slow:"];
+#[allow(unused_imports)]
+pub(crate) use zniff_ui::filter_tokens::{
+    ERR_ALIASES, FAIL_ALIASES, JSON_ALIASES, PIN_ALIASES, SLOW_ALIASES,
+};
 
 pub(crate) fn remember_filter(controls: &Controls, current: &str) {
     let current = current.trim().to_string();

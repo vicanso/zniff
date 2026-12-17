@@ -266,7 +266,7 @@ fn menu_clear_unstarred_row(
     effect(move || {
         if !open.get() {
             clear_job.replace(None);
-            confirm_clear.set(false);
+            untracked(|| confirm_clear.set(false));
         }
     });
     let row_fg = move || {

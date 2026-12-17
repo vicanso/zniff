@@ -132,6 +132,36 @@ pub fn guard_culled_pointer_events(el: View) -> View {
         })
 }
 
+/// Opts an outer `scroll()`'s content subtree out of `nsh-core` `cull_scope`
+/// and `pace::sight` deferral while keeping `Transform::is_identity() == true`.
+pub fn uncull_nested_scroll(el: View) -> View {
+    el.translate_x(px(0.0))
+}
+
+/// Formats compact badge text for HTTP status codes, tunnels, and errors.
+pub fn http_status_badge_label(status: Option<u16>, has_error: bool, is_tunnel: bool) -> String {
+    if let Some(code) = status {
+        code.to_string()
+    } else if is_tunnel {
+        "TUN".to_string()
+    } else if has_error {
+        "ERR".to_string()
+    } else {
+        "...".to_string()
+    }
+}
+
+/// Formats a short protocol pill label (`HTTP/1.1`, `HTTP/2`, `WS`, `TUN`, `MARK`).
+pub fn short_protocol_badge(proto: zniff_core::session::Protocol) -> &'static str {
+    match proto {
+        zniff_core::session::Protocol::Http11 => "HTTP/1.1",
+        zniff_core::session::Protocol::Http2 => "HTTP/2",
+        zniff_core::session::Protocol::WebSocket => "WS",
+        zniff_core::session::Protocol::Tunnel => "TUN",
+        zniff_core::session::Protocol::Marker => "MARK",
+    }
+}
+
 pub fn body_line_count(text: &str) -> usize {
     text.lines().count().max(1)
 }

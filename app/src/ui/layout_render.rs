@@ -327,12 +327,14 @@ fn build_slot_tracks(
         tracks.iter().map(|(p, t)| (p.clone(), t.drag_px)).collect();
     effect(move || {
         pane_overrides.with(|map| {
-            for (path, drag_px) in &sync {
-                let expected = map.get(path).copied().map(|v| v as f32);
-                if drag_px.get_untracked() != expected {
-                    drag_px.set(expected);
+            untracked(|| {
+                for (path, drag_px) in &sync {
+                    let expected = map.get(path).copied().map(|v| v as f32);
+                    if drag_px.get_untracked() != expected {
+                        drag_px.set(expected);
+                    }
                 }
-            }
+            });
         });
     });
     tracks

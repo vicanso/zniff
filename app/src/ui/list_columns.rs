@@ -396,6 +396,34 @@ fn col_limit_max(col: ListColumn) -> u32 {
         .max
 }
 
+fn flex_column_floor(col: ListColumn, min_floor: u32) -> u32 {
+    config::column_width_limit(col.key())
+        .expect("known column")
+        .min
+        .max(min_floor)
+}
+
+fn shrink_flex_columns(
+    visible: &[ListColumn],
+    resolved: &mut [u32],
+    widths: &HashMap<String, u32>,
+    floor_min: u32,
+    mut excess: u32,
+) {
+    for (idx, col) in visible.iter().enumerate() {
+        if excess == 0 {
+            break;
+        }
+        if !matches!(col, ListColumn::Path | ListColumn::Host) || widths.contains_key(col.key()) {
+            continue;
+        }
+        let min_w = flex_column_floor(*col, floor_min);
+        let cut = resolved[idx].saturating_sub(min_w).min(excess);
+        resolved[idx] -= cut;
+        excess -= cut;
+    }
+}
+
 fn shrink_split_core_columns(
     visible: &[ListColumn],
     resolved: &mut [u32],
@@ -407,23 +435,47 @@ fn shrink_split_core_columns(
     };
     let core_total: u32 = resolved[..=status_idx].iter().sum();
     let target = (available_w - 8.0).max(0.0) as u32;
-    if core_total <= target {
+    if core_total > target {
+        shrink_flex_columns(
+            &visible[..=status_idx],
+            &mut resolved[..=status_idx],
+            widths,
+            0,
+            core_total - target,
+        );
+    }
+
+    // Phase 2: if Elapsed is visible after Status, trim unset Path/Host columns down to a
+    // soft floor in an all-or-nothing pass so Elapsed avoids mid-character clipping at 1200x760.
+    let Some(elapsed_idx) = visible.iter().position(|col| *col == ListColumn::Elapsed) else {
+        return;
+    };
+    if elapsed_idx <= status_idx {
         return;
     }
-    let mut excess = core_total - target;
-    for (idx, col) in visible[..=status_idx].iter().enumerate() {
-        if excess == 0 {
-            break;
-        }
-        if !matches!(col, ListColumn::Path | ListColumn::Host) || widths.contains_key(col.key()) {
-            continue;
-        }
-        let min_w = config::column_width_limit(col.key())
-            .expect("known column")
-            .min;
-        let cut = resolved[idx].saturating_sub(min_w).min(excess);
-        resolved[idx] -= cut;
-        excess -= cut;
+    let elapsed_total: u32 = resolved[..=elapsed_idx].iter().sum();
+    if elapsed_total <= target {
+        return;
+    }
+    const SPLIT_SOFT_FLEX_MIN: u32 = 220;
+    let excess = elapsed_total - target;
+    let avail: u32 = visible[..=elapsed_idx]
+        .iter()
+        .enumerate()
+        .filter(|(_, col)| matches!(col, ListColumn::Path | ListColumn::Host))
+        .filter(|(_, col)| !widths.contains_key(col.key()))
+        .map(|(idx, col)| {
+            resolved[idx].saturating_sub(flex_column_floor(*col, SPLIT_SOFT_FLEX_MIN))
+        })
+        .sum();
+    if avail >= excess {
+        shrink_flex_columns(
+            &visible[..=elapsed_idx],
+            &mut resolved[..=elapsed_idx],
+            widths,
+            SPLIT_SOFT_FLEX_MIN,
+            excess,
+        );
     }
 }
 

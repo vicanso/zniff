@@ -8,17 +8,23 @@
 //! - Modals (Replay / .p12): 110ms interruptible fade/scale via `zniff_ui::kit::ui_modal`.
 
 use nsh_base::{
-    ColumnVisibility, ToastTransitionStatus, nav_page, nav_stack, split_view, toast, toast_stack,
+    ColumnVisibility, SplitColumnWidth, ToastTransitionStatus, nav_page, nav_stack, split_view,
+    tab, tabs, toast_stack,
 };
+use nsh_core::geometry::Axis;
 use nsh_core::mobile::{TabBarItem, tab_bar};
 use nsh_core::prelude::*;
 use zniff_core::i18n::Lang;
 use zniff_ui::appearance::scaled_px;
 use zniff_ui::context::{tr, ui_lang, ui_langs};
-use zniff_ui::kit::{MOTION_PRESS_MS, RADIUS_MD, TOUCH_TARGET_MIN_PT, motion_ms, ui_col, ui_row};
+use zniff_ui::icon::{Glyph, glyph_px};
+use zniff_ui::kit::{
+    MOTION_PRESS_MS, RADIUS_MD, TOUCH_TARGET_MIN_PT, motion_ms, ui_col, ui_pick, ui_row,
+    ui_toast_card,
+};
 use zniff_ui::theme::{
     accent_blue_soft, accent_blue_text, bg_canvas, bg_chrome, border_strong, fg_muted, fg_primary,
-    status_err_bg, status_err_fg,
+    status_err_fg, status_ok_fg,
 };
 
 use crate::capture_tab::capture_tab_view;
@@ -87,6 +93,12 @@ fn tablet_split_shell(state: MobileAppState) -> impl IntoElement {
         .flex_1()
         .w_full()
         .min_h(px(0.0))
+        .sidebar_width(
+            SplitColumnWidth::new()
+                .min(px(280.0))
+                .ideal(px(340.0))
+                .max(px(440.0)),
+        )
         .column_visibility(move || Some(visibility.get()))
         .on_column_visibility_change(move |next: &ColumnVisibility| visibility.set(*next))
         .sidebar(nav_stack().flex_1().child(sidebar_page))
@@ -241,72 +253,56 @@ fn phone_bottom_bar_host(state: MobileAppState, langs: Signal<Option<Lang>>) -> 
                     nsh_core::platform::Os::Ios | nsh_core::platform::Os::Android
                 )
             },
-            move || fallback_bottom_tab_bar(fallback_state.clone(), langs),
+            move || mobile_tab_strip(fallback_state.clone(), langs, true),
         ))
-}
-
-fn fallback_bottom_tab_bar(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl IntoElement {
-    let active = state.active_tab;
-    let insets = safe_area();
-    let tab_btn = |tab: MobileTab| {
-        let st = state.clone();
-        let selected = move || active.get() == tab;
-        nsh_base::button()
-            .flex_1()
-            .min_h(move || scaled_px(TOUCH_TARGET_MIN_PT))
-            .py_1p5()
-            .rounded(px(RADIUS_MD))
-            .bg(move || {
-                if selected() {
-                    accent_blue_soft()
-                } else {
-                    AdaptiveColor::TRANSPARENT
-                }
-            })
-            .transition_colors()
-            .duration(move || motion_ms(MOTION_PRESS_MS))
-            .on_press(move || st.switch_tab(tab))
-            .child(
-                text(move || SharedString::from(tab_title_string(tab, ui_lang(langs))))
-                    .text_size(move || scaled_px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(move || {
-                        if selected() {
-                            accent_blue_text()
-                        } else {
-                            fg_muted()
-                        }
-                    }),
-            )
-    };
-
-    ui_row()
-        .w_full()
-        .px_2()
-        .pt_1p5()
-        .pb(px(insets.bottom.0.max(8.0)))
-        .gap_1()
-        .bg(bg_chrome())
-        .border_t_1()
-        .border_color(border_strong())
-        .child(tab_btn(MobileTab::Capture))
-        .child(tab_btn(MobileTab::Rules))
-        .child(tab_btn(MobileTab::Sync))
-        .child(tab_btn(MobileTab::Settings))
 }
 
 fn tablet_sidebar_tab_switcher(
     state: MobileAppState,
     langs: Signal<Option<Lang>>,
 ) -> impl IntoElement {
+    mobile_tab_strip(state, langs, false)
+}
+
+fn mobile_tab_strip(
+    state: MobileAppState,
+    langs: Signal<Option<Lang>>,
+    bottom_bar: bool,
+) -> impl IntoElement {
     let active = state.active_tab;
-    let tab_btn = |tab: MobileTab| {
+    let insets = safe_area();
+    let row = tabs()
+        .orientation(Axis::Horizontal)
+        .w_full()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .bg(bg_chrome());
+    let row = if bottom_bar {
+        row.px_2()
+            .pt_1p5()
+            .pb(px(insets.bottom.0.max(8.0)))
+            .border_t_1()
+            .border_color(border_strong())
+    } else {
+        row.px_3().py_2().border_b_1().border_color(border_strong())
+    };
+    let all_tabs = [
+        MobileTab::Capture,
+        MobileTab::Rules,
+        MobileTab::Sync,
+        MobileTab::Settings,
+    ];
+    row.children(all_tabs.into_iter().map(move |tab_kind| {
         let st = state.clone();
-        let selected = move || active.get() == tab;
-        nsh_base::button()
+        let selected = move || active.get() == tab_kind;
+        let item = tab()
+            .selected(selected)
             .flex_1()
             .min_h(move || scaled_px(TOUCH_TARGET_MIN_PT))
-            .px_2()
+            .flex_row()
+            .items_center()
+            .justify_center()
             .rounded(px(RADIUS_MD))
             .bg(move || {
                 if selected() {
@@ -315,37 +311,32 @@ fn tablet_sidebar_tab_switcher(
                     AdaptiveColor::TRANSPARENT
                 }
             })
-            .on_press(move || st.switch_tab(tab))
-            .child(
-                text(move || SharedString::from(tab_title_string(tab, ui_lang(langs))))
-                    .text_size(move || scaled_px(12.5))
-                    .text_color(move || {
-                        if selected() {
-                            accent_blue_text()
-                        } else {
-                            fg_muted()
-                        }
-                    }),
-            )
-    };
-
-    ui_row()
-        .w_full()
-        .px_3()
-        .py_2()
-        .gap_1()
-        .border_b_1()
-        .border_color(border_strong())
-        .bg(bg_chrome())
-        .child(tab_btn(MobileTab::Capture))
-        .child(tab_btn(MobileTab::Rules))
-        .child(tab_btn(MobileTab::Sync))
-        .child(tab_btn(MobileTab::Settings))
+            .on_press(move |_: &()| st.switch_tab(tab_kind));
+        let item = if bottom_bar {
+            item.py_1p5()
+                .transition_colors()
+                .duration(move || motion_ms(MOTION_PRESS_MS))
+        } else {
+            item.px_2()
+        };
+        item.child(
+            text(move || SharedString::from(tab_title_string(tab_kind, ui_lang(langs))))
+                .text_size(move || scaled_px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if selected() {
+                        accent_blue_text()
+                    } else {
+                        fg_muted()
+                    }
+                }),
+        )
+    }))
 }
 
 fn toast_overlay(state: MobileAppState) -> impl IntoElement {
     let toasts = state.toasts;
-    let cancel_state = state;
+    let cancel_state = state.clone();
     toast_stack()
         .w(px(320.0))
         .on_cancel(move || {
@@ -356,30 +347,39 @@ fn toast_overlay(state: MobileAppState) -> impl IntoElement {
             |item| item.id,
             move |entry, _| {
                 let item = entry.get_untracked();
-                toast()
-                    .transition_status(ToastTransitionStatus::Present)
-                    .child(
-                        view()
-                            .px_3p5()
-                            .py_2p5()
-                            .rounded(px(RADIUS_MD))
-                            .border_1()
-                            .border_color(border_strong())
-                            .bg(if item.is_error {
-                                status_err_bg()
-                            } else {
-                                bg_chrome()
-                            })
-                            .child(
-                                text(item.message)
-                                    .text_size(move || scaled_px(13.0))
-                                    .text_color(if item.is_error {
-                                        status_err_fg()
-                                    } else {
-                                        fg_primary()
-                                    }),
-                            ),
-                    )
+                let toast_id = item.id;
+                let is_err = item.is_error;
+                let dismiss_state = state.clone();
+                ui_toast_card(
+                    move || is_err,
+                    move || {
+                        dismiss_state.dismiss_toast(toast_id);
+                    },
+                )
+                .transition_status(ToastTransitionStatus::Present)
+                .accessibility_label(Some(SharedString::from(item.message.clone())))
+                .child(
+                    ui_row()
+                        .px_3p5()
+                        .py_2p5()
+                        .gap_2p5()
+                        .child(glyph_px(
+                            16.0,
+                            move || ui_pick(is_err, Glyph::Alert, Glyph::Check),
+                            move || color(ui_pick(is_err, status_err_fg(), status_ok_fg())),
+                        ))
+                        .child(
+                            text(item.message)
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(move || scaled_px(13.0))
+                                .text_color(if is_err {
+                                    status_err_fg()
+                                } else {
+                                    fg_primary()
+                                }),
+                        ),
+                )
             },
         ))
 }

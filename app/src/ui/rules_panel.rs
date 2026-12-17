@@ -256,16 +256,18 @@ fn bind_rules_panel_effects(
     let prefill = profiles.quick_rule_prefill;
     effect(move || {
         if let Some(next) = prefill.get() {
-            apply_quick_rule_prefill(next, draft);
-            active_tab.set(0);
-            quick_add_open.set(true);
-            prefill.set(None);
+            untracked(|| {
+                apply_quick_rule_prefill(next, draft);
+                active_tab.set(0);
+                quick_add_open.set(true);
+                prefill.set(None);
+            });
         }
     });
     let focused = profiles.focused_rule_line;
     effect(move || {
         if focused.with(Option::is_some) {
-            active_tab.set(0);
+            untracked(|| active_tab.set(0));
         }
     });
 }

@@ -309,7 +309,8 @@ fn bind_break_ttl_ticker(
     let ttl_job = stored(None::<Spawned<()>>);
     effect(move || {
         let _ = paused.get();
-        ttl_secs.set(ttl_c.hub.paused_remaining_secs());
+        let remaining = ttl_c.hub.paused_remaining_secs();
+        untracked(|| ttl_secs.set(remaining));
         if ttl_job.with(|j| j.is_none()) {
             let tick_c = ttl_c.clone();
             ttl_job.replace(Some(set_interval(Duration::from_secs(1), move || {

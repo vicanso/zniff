@@ -110,6 +110,16 @@ pub fn diff_card_view(
     on_clear_baseline: impl Fn() + Clone + 'static,
 ) -> impl IntoElement {
     let ignore_ws = signal(false);
+    let stats = computed(move || {
+        let old = diff.old_value.get();
+        let new = diff.new_value.get();
+        if old.is_empty() && new.is_empty() {
+            return nsh_base::DiffStats::default();
+        }
+        let mut opts = nsh_base::DiffStatsOptions::default();
+        opts.ignore_whitespace = ignore_ws.get();
+        nsh_base::DiffView::stats(old, new, Some(opts))
+    });
     let header = detail_card_header_bar(diff.folded, FOLD_DIFF)
         .flex_wrap()
         .child(
@@ -134,7 +144,7 @@ pub fn diff_card_view(
                     .h(px(320.0))
                     .flex_col()
                     .overflow_hidden()
-                    .child(diff_legend())
+                    .child(diff_legend_with_stats(stats))
                     .child(
                         guard_culled_pointer_events(view())
                             .flex_1()
@@ -169,6 +179,44 @@ pub fn diff_legend() -> impl IntoElement {
         .border_b_color(border_subtle())
         .child(diff_key(baseline_mark(), tr("基准", "Baseline")))
         .child(diff_key(diff_current_mark(), tr("当前", "Current")))
+}
+
+/// Diff header strip pairing the baseline/current legend with live line counts from `DiffView::stats`.
+pub fn diff_legend_with_stats(stats: Memo<nsh_base::DiffStats>) -> impl IntoElement {
+    ui_row_between()
+        .flex_shrink_0()
+        .gap_3()
+        .px_3()
+        .py_1p5()
+        .border_b_1()
+        .border_b_color(border_subtle())
+        .child(
+            ui_row()
+                .gap_3()
+                .child(diff_key(baseline_mark(), tr("基准", "Baseline")))
+                .child(diff_key(diff_current_mark(), tr("当前", "Current"))),
+        )
+        .child(when(
+            move || {
+                let s = stats.get();
+                s.added > 0 || s.deleted > 0
+            },
+            move || {
+                ui_row()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .child(
+                        ui_mono_xs(move || SharedString::from(format!("+{}", stats.get().added)))
+                            .tabular_nums()
+                            .text_color(status_ok_fg()),
+                    )
+                    .child(
+                        ui_mono_xs(move || SharedString::from(format!("-{}", stats.get().deleted)))
+                            .tabular_nums()
+                            .text_color(status_err_fg()),
+                    )
+            },
+        ))
 }
 
 pub fn diff_key(color: AdaptiveColor, label: impl Fn() -> String + 'static) -> impl IntoElement {

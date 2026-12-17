@@ -86,44 +86,8 @@ fn toast_card(
             .on_press(dismiss_one)
             .child(glyph_px(11.0, || Glyph::Close, || color(fg_muted()))),
     );
-    let (enter_cls, exit_cls) = ui_pick(
-        reduce_motion(),
-        ("", ""),
-        ("opacity-0 translate-y-2", "opacity-0 scale-95"),
-    );
-    toast()
+    ui_toast_card(move || is_warn_toast(item), dismiss_one)
         .transition_status(move || item.with(|(_, _, s)| *s))
-        .swipe_direction(Some(nsh_base::SwipeDirection::Right))
-        .on_dismiss_request(dismiss_one)
-        .rounded(px(RADIUS_LG))
-        .border_1()
-        .border_color(move || {
-            if reduce_transparency() {
-                border_high_contrast()
-            } else {
-                border_material()
-            }
-        })
-        .bg(move || {
-            if use_solid_surface(false) {
-                MaterialTier::Popover.solid_bg()
-            } else {
-                MaterialTier::Popover.translucent_bg()
-            }
-        })
-        .style_with(move |s| {
-            if use_solid_surface(false) {
-                s
-            } else {
-                s.backdrop_blur(px(MaterialTier::Popover.blur_radius()))
-                    .backdrop_saturate(MaterialTier::Popover.saturate())
-            }
-        })
-        .shadow_xl()
-        .transition_all()
-        .ease_spring(apple_spring_momentum())
-        .starting_class(enter_cls)
-        .ending_class(exit_cls)
         .child(row)
 }
 

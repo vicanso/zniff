@@ -13,6 +13,7 @@ use zniff_core::session::Flow;
 use zniff_ui::appearance::scaled_px;
 use zniff_ui::body_search::{BodySearchSignals, body_search_view};
 use zniff_ui::context::{set_clipboard, tr, tr_opt, ui_lang, ui_langs};
+use zniff_ui::detail_cards::detail_filter_group;
 use zniff_ui::detail_timing::summary_timing_bar;
 use zniff_ui::font::mono;
 use zniff_ui::json_tree::{JsonBody, json_tree_panel, update_json_body_signal};
@@ -105,15 +106,19 @@ fn detail_section_tabs(state: MobileAppState, langs: Signal<Option<Lang>>) -> im
     };
 
     view().w_full().px_3().py_2().child(
-        scroll().horizontal().w_full().child(
-            ui_segmented_tabs_track(tr_opt("详情视图切换", "Detail Sections"))
-                .child(ui_sliding_indicator(target_ref, SegmentedTone::Card))
-                .child(mk_tab(DetailSection::Overview, r_over, "概览", "Overview"))
-                .child(mk_tab(DetailSection::Headers, r_hdr, "头部", "Headers"))
-                .child(mk_tab(DetailSection::Body, r_body, "正文", "Body"))
-                .child(mk_tab(DetailSection::Messages, r_msg, "消息", "Messages"))
-                .child(mk_tab(DetailSection::Llm, r_llm, "LLM", "LLM")),
-        ),
+        scroll()
+            .horizontal()
+            .w_full()
+            .fading_edge_length(move || nsh_core::FadingEdge::both(scaled_px(16.0)))
+            .child(
+                ui_segmented_tabs_track(tr_opt("详情视图切换", "Detail Sections"))
+                    .child(ui_sliding_indicator(target_ref, SegmentedTone::Card))
+                    .child(mk_tab(DetailSection::Overview, r_over, "概览", "Overview"))
+                    .child(mk_tab(DetailSection::Headers, r_hdr, "头部", "Headers"))
+                    .child(mk_tab(DetailSection::Body, r_body, "正文", "Body"))
+                    .child(mk_tab(DetailSection::Messages, r_msg, "消息", "Messages"))
+                    .child(mk_tab(DetailSection::Llm, r_llm, "LLM", "LLM")),
+            ),
     )
 }
 
@@ -139,12 +144,17 @@ fn overview_panel(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl In
         flow_sig.with(|opt| {
             if let Some(snap) = opt {
                 let f = &snap.0;
-                timing_sig.set(present::flow_timing_breakdown(f));
-                hits_sig.set(f.rule_hits.clone());
-                summary_sig.set(f.rule_hit.clone());
+                let timing = present::flow_timing_breakdown(f);
+                let hits = f.rule_hits.clone();
+                let summary = f.rule_hit.clone();
                 let op =
                     present::graphql_operation_label(&f.path, &f.request_body).unwrap_or_default();
-                gql_sig.set(op);
+                untracked(|| {
+                    timing_sig.set(timing);
+                    hits_sig.set(hits);
+                    summary_sig.set(summary);
+                    gql_sig.set(op);
+                });
             }
         });
     });
@@ -346,26 +356,28 @@ fn bind_body_signals(
     effect(move || {
         let is_res = side.get() != 0;
         flow_sig.with(|opt| {
-            let Some(snap) = opt else {
-                body_sig.set(String::new());
-                json_sig.set(None);
-                return;
-            };
-            let f = &snap.0;
-            let (raw, headers) = if is_res {
-                (&f.response_body, &f.response_headers)
-            } else {
-                (&f.request_body, &f.request_headers)
-            };
-            let ct = present::content_type(headers);
-            let txt = String::from_utf8_lossy(raw);
-            let pretty = present::pretty_body(ct, &txt);
-            let lang = present::editor_language(ct, &pretty).unwrap_or("txt");
-            lang_sig.set(Some(SharedString::from(lang)));
-            body_sig.set(pretty);
-            hex_sig.set(Vec::new());
-            form_sig.set(Vec::new());
-            update_json_body_signal(json_sig, f.id, ct, raw, false);
+            untracked(|| {
+                let Some(snap) = opt else {
+                    body_sig.set(String::new());
+                    json_sig.set(None);
+                    return;
+                };
+                let f = &snap.0;
+                let (raw, headers) = if is_res {
+                    (&f.response_body, &f.response_headers)
+                } else {
+                    (&f.request_body, &f.request_headers)
+                };
+                let ct = present::content_type(headers);
+                let txt = String::from_utf8_lossy(raw);
+                let pretty = present::pretty_body(ct, &txt);
+                let lang = present::editor_language(ct, &pretty).unwrap_or("txt");
+                lang_sig.set(Some(SharedString::from(lang)));
+                body_sig.set(pretty);
+                hex_sig.set(Vec::new());
+                form_sig.set(Vec::new());
+                update_json_body_signal(json_sig, f.id, ct, raw, false);
+            });
         });
     });
 }
@@ -373,18 +385,14 @@ fn bind_body_signals(
 fn body_toolbar_row(side: Signal<u8>, search_signals: BodySearchSignals) -> impl IntoElement {
     ui_row_between()
         .w_full()
+        .flex_wrap()
         .gap_2()
         .child(
-            ui_row()
-                .gap_1p5()
-                .child(mobile_outline_button(
-                    tr("请求正文", "Request"),
-                    move || side.set(0),
-                ))
-                .child(mobile_outline_button(
-                    tr("响应正文", "Response"),
-                    move || side.set(1),
-                )),
+            detail_filter_group(
+                side,
+                &[(0, "请求正文", "Request"), (1, "响应正文", "Response")],
+            )
+            .accessibility_label(tr_opt("正文方向", "Body side")),
         )
         .child(body_search_view(
             search_signals,
@@ -469,7 +477,7 @@ fn llm_panel(state: MobileAppState) -> impl IntoElement {
                 let total = f.finished_at.and_then(|t| t.duration_since(f.started).ok());
                 llm_stream::parse_llm_sse_body(&f.response_headers, &f.response_body, ttfb, total)
             });
-            summary_sig.set(parsed);
+            untracked(|| summary_sig.set(parsed));
         });
     });
 

@@ -139,7 +139,7 @@ fn sync_draft_from_source(source: Signal<String>, draft: Signal<String>) {
         let mut prev = last_synced.borrow_mut();
         if *prev != cur {
             *prev = cur.clone();
-            draft.set(cur);
+            untracked(|| draft.set(cur));
         }
     });
 }

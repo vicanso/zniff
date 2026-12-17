@@ -135,6 +135,24 @@ pub fn http_status_bg(status: Option<u16>, failed: bool) -> AdaptiveColor {
     status_palette(status, failed).1
 }
 
+/// Pill palette `(fg, bg)` used for compact HTTP status badges (distinguishing 5xx errors,
+/// 4xx warnings, 2xx/3xx ok, and tunnel passthrough).
+pub fn http_status_pill_palette(
+    status: Option<u16>,
+    has_error: bool,
+    is_tunnel: bool,
+) -> (AdaptiveColor, AdaptiveColor) {
+    if has_error && !is_tunnel {
+        return (status_err_fg(), status_err_bg());
+    }
+    match status {
+        Some(s) if s >= 500 => (status_err_fg(), status_err_bg()),
+        Some(s) if s >= 400 => (status_warn_fg(), status_warn_bg()),
+        Some(s) if (200..400).contains(&s) => (status_ok_fg(), status_ok_bg()),
+        _ => (fg_secondary(), bg_control()),
+    }
+}
+
 /// Builds an `nsh_base::Theme` synchronized with zniff's semantic tokens and optional font overrides.
 pub fn build_nsh_theme_with_fonts(
     ui_family: Option<&str>,

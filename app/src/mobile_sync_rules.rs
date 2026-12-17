@@ -3,21 +3,12 @@
 use serde::{Deserialize, Serialize};
 use zniff_core::config::{RuleGroup, sanitize_rule_groups};
 use zniff_core::proxy::Hub;
-use zniff_core::rules::{Rule, parse_rules};
+pub use zniff_core::rules_portable::{
+    SkippedRuleWarning, filter_portable_rules, merge_preserving_desktop_only,
+};
 
 use crate::config::SavedProfile;
 use crate::mobile_sync::MobileSyncManager;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SkippedRuleWarning {
-    pub scope: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group: Option<String>,
-    pub line: usize,
-    pub verb: String,
-    pub reason: String,
-    pub raw: String,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncRulesExport {
@@ -170,73 +161,4 @@ pub(crate) fn apply_rules_state(
         presets_count: sync.presets().len(),
         skipped_rules: skipped,
     }
-}
-
-/// Filters out desktop-only rules (`map-local` filesystem path, loopback `webhook`,
-/// `cert`, `client-cert`, `proto`, and optionally `break`/`break-res`), returning portable
-/// rule text and structured [`SkippedRuleWarning`] entries.
-pub fn filter_portable_rules(
-    raw: &str,
-    scope: &str,
-    group: Option<&str>,
-    allow_breaks: bool,
-) -> (String, Vec<SkippedRuleWarning>) {
-    let mut kept = Vec::new();
-    let mut warnings = Vec::new();
-    for (idx, line) in raw.lines().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            kept.push(line);
-            continue;
-        }
-        let parsed = parse_rules(line);
-        if let Some(rule) = parsed.first()
-            && let Some((verb, reason)) = desktop_only_reason(rule, allow_breaks)
-        {
-            warnings.push(SkippedRuleWarning {
-                scope: scope.to_string(),
-                group: group.map(ToOwned::to_owned),
-                line: idx + 1,
-                verb: verb.to_string(),
-                reason: reason.to_string(),
-                raw: trimmed.to_string(),
-            });
-            continue;
-        }
-        kept.push(line);
-    }
-    (kept.join("\n").trim().to_string(), warnings)
-}
-
-fn desktop_only_reason(rule: &Rule, allow_breaks: bool) -> Option<(&'static str, &'static str)> {
-    match rule {
-        Rule::MapLocal { file: Some(_), .. } => Some(("map-local", "host_filesystem_path")),
-        Rule::Hook { .. } => Some(("webhook", "loopback_webhook")),
-        Rule::Cert { .. } => Some(("cert", "host_filesystem_path")),
-        Rule::ClientCert { .. } => Some(("client-cert", "host_filesystem_path")),
-        Rule::Proto { .. } => Some(("proto", "host_filesystem_path")),
-        Rule::Break { .. } if !allow_breaks => Some(("break", "desktop_breakpoint")),
-        Rule::BreakResponse { .. } if !allow_breaks => Some(("break-res", "desktop_breakpoint")),
-        _ => None,
-    }
-}
-
-fn merge_preserving_desktop_only(existing_raw: &str, portable_incoming: &str) -> String {
-    let mut preserved = Vec::new();
-    for line in existing_raw.lines() {
-        let parsed = parse_rules(line);
-        if let Some(rule) = parsed.first()
-            && desktop_only_reason(rule, false).is_some()
-        {
-            preserved.push(line.trim());
-        }
-    }
-    let clean_in = portable_incoming.trim();
-    if preserved.is_empty() {
-        return clean_in.to_string();
-    }
-    if clean_in.is_empty() {
-        return preserved.join("\n");
-    }
-    format!("{clean_in}\n{}", preserved.join("\n"))
 }

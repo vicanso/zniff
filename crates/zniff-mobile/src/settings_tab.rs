@@ -4,12 +4,12 @@
 use nsh_core::prelude::*;
 use zniff_core::ca::mobile_install_guidance;
 use zniff_core::i18n::Lang;
-use zniff_ui::appearance::scaled_px;
+use zniff_ui::appearance::{scaled_px, theme_mode_segmented_control};
 use zniff_ui::context::{tr, tr_opt, ui_lang, ui_langs};
 use zniff_ui::font::mono;
 use zniff_ui::kit::{
     BadgeTone, ui_col, ui_modal, ui_modal_footer, ui_modal_header, ui_row, ui_row_between,
-    ui_tone_badge, ui_validated_input,
+    ui_switch_row, ui_tone_badge, ui_validated_input,
 };
 use zniff_ui::primitives::section_title;
 use zniff_ui::theme::fg_muted;
@@ -38,7 +38,7 @@ pub fn settings_tab_view(state: MobileAppState) -> impl IntoElement {
                 .gap_3()
                 .child(ca_trust_card(state.clone(), langs))
                 .child(session_retention_card(state.clone(), langs))
-                .child(appearance_card(state.clone(), langs)),
+                .child(appearance_card(state.clone())),
         ))
         .child(p12_modal_overlay(state))
 }
@@ -333,7 +333,7 @@ fn session_retention_card(state: MobileAppState, langs: Signal<Option<Lang>>) ->
         )
 }
 
-fn appearance_card(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl IntoElement {
+fn appearance_card(state: MobileAppState) -> impl IntoElement {
     let theme_state = state.clone();
     let lang_state = state.clone();
     let zoom_out_state = state.clone();
@@ -352,36 +352,29 @@ fn appearance_card(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl I
             SharedString::from(format!("{}%", prefs.ui_zoom.get()))
         }))
         .child(
+            ui_row_between()
+                .w_full()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    text(tr("主题外观", "Theme"))
+                        .text_size(move || scaled_px(12.5))
+                        .text_color(fg_muted()),
+                )
+                .child(theme_mode_segmented_control(
+                    prefs.theme_mode,
+                    move |mode| theme_state.set_theme_mode(mode),
+                )),
+        )
+        .child(ui_switch_row(
+            tr("降低透明度", "Reduce transparency"),
+            move || prefs.reduce_transparency.get(),
+            move |next| prefs.reduce_transparency.set(next),
+        ))
+        .child(
             ui_row()
                 .flex_wrap()
                 .gap_2()
-                .child(mobile_outline_button(
-                    move || {
-                        let lang = ui_lang(langs);
-                        let m = prefs.theme_mode.get();
-                        match (m, lang) {
-                            (zniff_core::config::ThemeMode::System, Lang::Zh) => {
-                                SharedString::from("外观：跟随系统")
-                            }
-                            (zniff_core::config::ThemeMode::System, Lang::En) => {
-                                SharedString::from("Theme: System")
-                            }
-                            (zniff_core::config::ThemeMode::Light, Lang::Zh) => {
-                                SharedString::from("外观：浅色")
-                            }
-                            (zniff_core::config::ThemeMode::Light, Lang::En) => {
-                                SharedString::from("Theme: Light")
-                            }
-                            (zniff_core::config::ThemeMode::Dark, Lang::Zh) => {
-                                SharedString::from("外观：深色")
-                            }
-                            (zniff_core::config::ThemeMode::Dark, Lang::En) => {
-                                SharedString::from("Theme: Dark")
-                            }
-                        }
-                    },
-                    move || theme_state.cycle_theme_mode(),
-                ))
                 .child(mobile_outline_button(
                     tr("语言：中 / EN", "Lang: 中 / EN"),
                     move || {

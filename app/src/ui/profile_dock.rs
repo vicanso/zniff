@@ -474,7 +474,7 @@ fn setup_profile_dock_effects(
             return;
         }
         if !profiles.name.get().trim().is_empty() {
-            adopted.set(true);
+            untracked(|| adopted.set(true));
             return;
         }
         if let Some(name) = profiles.saved.with(|items| {
@@ -486,19 +486,23 @@ fn setup_profile_dock_effects(
                 &profiles.upstream.get(),
             )
         }) {
-            profiles.name.set(name);
-            adopted.set(true);
+            untracked(|| {
+                profiles.name.set(name);
+                adopted.set(true);
+            });
         }
     });
     let seen_deselect_rev = signal(profiles.deselect_rev.get_untracked());
     effect(move || {
         let rev = profiles.deselect_rev.get();
         if rev != seen_deselect_rev.get_untracked() {
-            seen_deselect_rev.set(rev);
-            adopted.set(true);
-            dropdown_open.set(false);
-            history_open.set(false);
-            clear_quick_draft(draft);
+            untracked(|| {
+                seen_deselect_rev.set(rev);
+                adopted.set(true);
+                dropdown_open.set(false);
+                history_open.set(false);
+                clear_quick_draft(draft);
+            });
         }
     });
 }

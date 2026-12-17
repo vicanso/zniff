@@ -198,8 +198,14 @@ fn shared_zniff_ui_detail_widgets_sync_qr_and_settings_ca_install_render() {
     assert!(app.tree.has_text("Matched Rules"));
     assert!(app.tree.has_text("[mobile] header #1"));
     assert!(app.tree.press_text(&mut app.core, "Body"));
-    // `json_tree_panel` renders parsed JSON keys inside the shared L2 widget.
+    // `json_tree_panel` renders parsed JSON keys inside the shared L2 widget,
+    // and shared `detail_filter_group` toggles Request (0) vs Response (1) body side.
     assert!(app.tree.has_text_containing("user"));
+    assert_eq!(app.snap().body_side, 1);
+    assert!(app.tree.press_text(&mut app.core, "Request"));
+    assert_eq!(app.snap().body_side, 0);
+    assert!(app.tree.press_text(&mut app.core, "Response"));
+    assert_eq!(app.snap().body_side, 1);
 
     // Sync tab shows `allow_denied_summary_view` & handles QrScanned host event.
     assert!(app.tree.press_text(&mut app.core, "Sync"));
@@ -215,9 +221,13 @@ fn shared_zniff_ui_detail_widgets_sync_qr_and_settings_ca_install_render() {
         "zniff://pair?v=1&hosts=127.0.0.1&port=8877&token=abc"
     );
 
-    // Settings tab displays zniff CA and dispatches CaInstall + Start VPN command cleanly.
+    // Settings tab displays zniff CA, shared theme segmented control, and CaInstall action.
     assert!(app.tree.press_text(&mut app.core, "Settings"));
     assert!(app.tree.has_text("HTTPS Root CA & Trust"));
+    assert!(app.tree.press_text(&mut app.core, "Dark"));
+    assert_eq!(app.snap().theme_mode, zniff_core::config::ThemeMode::Dark);
+    assert!(app.tree.press_text(&mut app.core, "Light"));
+    assert_eq!(app.snap().theme_mode, zniff_core::config::ThemeMode::Light);
     assert!(app.tree.press_text(&mut app.core, "Install CA Profile"));
     assert!(
         app.mock

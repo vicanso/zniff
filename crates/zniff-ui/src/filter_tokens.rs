@@ -1,6 +1,53 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+pub const JSON_ALIASES: &[&str] = &["type:json", "ct:json"];
+pub const FAIL_ALIASES: &[&str] = &["失败", "fail", "err", "error"];
+pub const ERR_ALIASES: &[&str] = &[
+    "status:4xx|5xx|err",
+    "status:4xx,5xx,err",
+    "4xx|5xx|err",
+    "4xx,5xx,err",
+];
+pub const PIN_ALIASES: &[&str] = &["pin:"];
+pub const SLOW_ALIASES: &[&str] = &["slow:"];
+
+/// Shared quick-filter chip definition used by Desktop/Web and Mobile filter sheets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuickFilterPreset {
+    pub zh: &'static str,
+    pub en: &'static str,
+    pub token: &'static str,
+    pub aliases: &'static [&'static str],
+}
+
+pub const QUICK_FILTER_PRESETS: &[QuickFilterPreset] = &[
+    QuickFilterPreset {
+        zh: "JSON",
+        en: "JSON",
+        token: "type:json",
+        aliases: JSON_ALIASES,
+    },
+    QuickFilterPreset {
+        zh: "出错",
+        en: "Errors",
+        token: "status:4xx|5xx|err",
+        aliases: ERR_ALIASES,
+    },
+    QuickFilterPreset {
+        zh: "星标",
+        en: "Starred",
+        token: "pin:",
+        aliases: PIN_ALIASES,
+    },
+    QuickFilterPreset {
+        zh: "慢请求",
+        en: "Slow",
+        token: "slow:",
+        aliases: SLOW_ALIASES,
+    },
+];
+
 fn filter_token_toggle(
     filter: Signal<String>,
     zh: &'static str,
@@ -12,11 +59,7 @@ fn filter_token_toggle(
     let is_active = computed(move || filter_has_token(&filter.get(), aliases));
     let base = toggle()
         .pressed(move || is_active.get())
-        .h(px(ui_pick(
-            compact,
-            ControlSize::Xs.height(),
-            ControlSize::Sm.height(),
-        )))
+        .h(move || control_height_px(ui_pick(compact, ControlSize::Xs, ControlSize::Sm)))
         .rounded(px(ui_pick(compact, RADIUS_SM, RADIUS_MD)))
         .border_1()
         .border_color(move || ui_pick(is_active.get(), accent_blue_border(), border_control()))
@@ -52,7 +95,9 @@ fn filter_token_toggle(
     let label = if compact {
         compact_control_text(tr(zh, en), TEXT_XS)
     } else {
-        text(tr(zh, en)).number_of_lines(1).text_size(px(TEXT_SM))
+        text(tr(zh, en))
+            .number_of_lines(1)
+            .text_size(move || scaled_px(TEXT_SM))
     };
     sized
         .child(
