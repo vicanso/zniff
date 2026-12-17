@@ -21,16 +21,18 @@ use crate::sync_client::{
     PairingUri, exchange_pair_token, pull_rules, push_rules, send_flow_batch,
 };
 use crate::ui_helpers::{
-    mobile_kv_row, mobile_outline_button, mobile_page_scroll_body, mobile_primary_button,
-    mobile_section_card,
+    mobile_kv_row, mobile_outline_button, mobile_primary_button, mobile_section_card,
+    mobile_tab_scroll_body,
 };
 
 pub fn sync_tab_view(state: MobileAppState) -> impl IntoElement {
     let langs = ui_langs();
+    let split_state = state.clone();
     let allow_reset_state = state.clone();
     let allow_add_state = state.clone();
 
-    mobile_page_scroll_body(
+    mobile_tab_scroll_body(
+        move || split_state.is_tablet_split(),
         ui_col()
             .w_full()
             .gap_3()

@@ -167,12 +167,21 @@ pub async fn run_tls_probe(url: Option<&str>) -> TlsProbeState {
     }
 }
 
-/// Returns concise platform-specific trust follow-up guidance reusing [`zniff_core::ca`].
-pub fn trust_guidance(os_is_ios: bool) -> &'static str {
+/// Returns localized platform-specific trust follow-up guidance reusing [`zniff_core::ca`].
+pub fn trust_guidance_in(os_is_ios: bool, lang: Lang) -> &'static str {
     let kind = if os_is_ios {
         ca::PlatformKind::Ios
     } else {
         ca::PlatformKind::Android
     };
-    ca::mobile_install_guidance(kind).unwrap_or("Install CA certificate in system trust store.")
+    ca::mobile_install_guidance_in(kind, lang).unwrap_or(match lang {
+        Lang::Zh => "请在系统信任存储中安装根证书。",
+        Lang::En => "Install CA certificate in system trust store.",
+    })
+}
+
+/// Returns concise platform-specific trust follow-up guidance reusing [`zniff_core::ca`].
+#[allow(dead_code)]
+pub fn trust_guidance(os_is_ios: bool) -> &'static str {
+    trust_guidance_in(os_is_ios, Lang::Zh)
 }

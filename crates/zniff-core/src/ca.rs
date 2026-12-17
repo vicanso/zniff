@@ -1121,20 +1121,36 @@ fn write_secret(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Returns localized platform-specific root CA installation guidance for iOS and Android.
+#[allow(dead_code)]
+pub fn mobile_install_guidance_in(
+    kind: PlatformKind,
+    lang: crate::i18n::Lang,
+) -> Option<&'static str> {
+    use crate::i18n::Lang;
+    match (kind, lang) {
+        (PlatformKind::Ios, Lang::Zh) => Some(
+            "iOS 沙箱不允许应用直接写入系统根证书存储；请通过本地 .mobileconfig 描述文件安装 zniff CA，并在「设置 → 通用 → 关于本机 → 证书信任设置」开启完全信任",
+        ),
+        (PlatformKind::Ios, Lang::En) => Some(
+            "iOS sandboxing prevents apps from installing root certificates directly. Install the local .mobileconfig profile, then enable Full Trust in Settings → General → About → Certificate Trust Settings.",
+        ),
+        (PlatformKind::Android, Lang::Zh) => Some(
+            "Android 沙箱不允许应用直接写入系统 CA 存储；请通过 Android KeyChain 或「设置 → 安全 → 加密与凭据」安装用户根证书",
+        ),
+        (PlatformKind::Android, Lang::En) => Some(
+            "Android sandboxing prevents apps from writing to the system CA store. Install the user CA via Android KeyChain or Settings → Security → Encryption & credentials.",
+        ),
+        (PlatformKind::Macos | PlatformKind::Windows | PlatformKind::Linux, _) => None,
+    }
+}
+
 #[cfg_attr(
     not(any(target_os = "ios", target_os = "android", test)),
     allow(dead_code)
 )]
 pub fn mobile_install_guidance(kind: PlatformKind) -> Option<&'static str> {
-    match kind {
-        PlatformKind::Ios => Some(
-            "iOS 沙箱不允许应用直接写入系统根证书存储；请通过本地 .mobileconfig 描述文件安装 zniff CA，并在「设置 → 通用 → 关于本机 → 证书信任设置」开启完全信任",
-        ),
-        PlatformKind::Android => Some(
-            "Android 沙箱不允许应用直接写入系统 CA 存储；请通过 Android KeyChain 或「设置 → 安全 → 加密与凭据」安装用户根证书",
-        ),
-        PlatformKind::Macos | PlatformKind::Windows | PlatformKind::Linux => None,
-    }
+    mobile_install_guidance_in(kind, crate::i18n::Lang::Zh)
 }
 
 #[cfg_attr(

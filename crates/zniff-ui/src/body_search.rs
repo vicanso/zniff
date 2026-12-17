@@ -85,7 +85,13 @@ pub fn next_paged_match_offset(full_text: &str, window: TextWindow, query: &str)
 }
 
 pub fn body_search_width(pane_width: f32) -> f32 {
-    if pane_width > 0.0 && pane_width <= 460.0 {
+    if current_density().is_touch() {
+        if pane_width > 0.0 {
+            (pane_width - 210.0).clamp(136.0, 220.0)
+        } else {
+            156.0
+        }
+    } else if pane_width > 0.0 && pane_width <= 460.0 {
         76.0
     } else if pane_width > 0.0 && pane_width < 520.0 {
         104.0

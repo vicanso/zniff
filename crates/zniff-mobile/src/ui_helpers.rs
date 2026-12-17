@@ -273,12 +273,26 @@ pub fn mobile_nav_header(
         .children(right_slot)
 }
 
+/// Clearance added below root-tab scrollable content so the bottom-most item scrolls cleanly
+/// above the iOS floating Liquid Glass `UITabBar` capsule (`49pt` bar + bottom safe area).
+pub const MOBILE_TAB_BAR_CLEARANCE_PT: f32 = 96.0;
+
+/// Computes bottom scroll clearance for root tabs (`16pt` on split tablet, `>= 96pt` on phone).
+pub fn mobile_tab_bottom_clearance(is_tablet_split: bool) -> f32 {
+    if is_tablet_split {
+        16.0
+    } else {
+        safe_area().bottom.0.max(MOBILE_TAB_BAR_CLEARANCE_PT)
+    }
+}
+
 /// Primary CTA touch button using `zniff_ui::kit::ui_button` (`Density::Touch` enforces `>= 44pt`).
 pub fn mobile_primary_button(
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
-    zniff_ui::kit::ui_button(zniff_ui::kit::ButtonVariant::Primary, ControlSize::Md)
+    zniff_ui::kit::ui_button(zniff_ui::kit::ButtonVariant::Primary, ControlSize::Xs)
+        .style_with(|s| s.px_3p5())
         .on_press(on_press)
         .child(
             text(label)
@@ -293,7 +307,8 @@ pub fn mobile_outline_button(
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
-    zniff_ui::kit::ui_button(zniff_ui::kit::ButtonVariant::Outline, ControlSize::Md)
+    zniff_ui::kit::ui_button(zniff_ui::kit::ButtonVariant::Outline, ControlSize::Xs)
+        .style_with(|s| s.px_3())
         .on_press(on_press)
         .child(
             text(label)
@@ -312,6 +327,25 @@ pub fn mobile_page_scroll_body(content: impl IntoElement) -> Scroll {
         .px(px(insets.left.0.max(insets.right.0).max(12.0)))
         .py_3()
         .child(uncull_nested_scroll(view().w_full().child(content)))
+}
+
+/// Root-tab scrollable body adding bottom clearance for the floating bottom `UITabBar` on phones.
+pub fn mobile_tab_scroll_body(
+    is_tablet_split: impl Fn() -> bool + 'static,
+    content: impl IntoElement,
+) -> Scroll {
+    let insets = safe_area();
+    scroll()
+        .flex_1()
+        .w_full()
+        .px(px(insets.left.0.max(insets.right.0).max(12.0)))
+        .child(uncull_nested_scroll(
+            view()
+                .w_full()
+                .pt_3()
+                .pb(move || px(mobile_tab_bottom_clearance(is_tablet_split())))
+                .child(content),
+        ))
 }
 
 /// Highlights an active pill button with accent tint.

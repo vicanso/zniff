@@ -6,13 +6,14 @@ pub use self::builder::*;
 use crate::prelude::*;
 
 const TREE_ROW_H: f32 = 22.0;
+const TREE_ROW_TOUCH_H: f32 = 34.0;
 const TREE_CHROME: f32 = 12.0;
 const TREE_BAR_H: f32 = 26.0;
 const TREE_BAR_TOUCH_H: f32 = 52.0;
 
 fn tree_row_height() -> f32 {
     if current_density().is_touch() {
-        TOUCH_TARGET_MIN_PT
+        TREE_ROW_TOUCH_H
     } else {
         TREE_ROW_H
     }
@@ -53,7 +54,7 @@ pub fn tree_box_height(visible_rows: usize) -> f32 {
 
 fn tree_panel_box_height(visible_rows: usize) -> f32 {
     if current_density().is_touch() {
-        (visible_rows.clamp(1, MAX_TREE_ROWS) as f32 * TOUCH_TARGET_MIN_PT + TREE_CHROME).min(360.0)
+        (visible_rows.clamp(1, MAX_TREE_ROWS) as f32 * TREE_ROW_TOUCH_H + TREE_CHROME).min(360.0)
             + tree_bar_height()
     } else {
         tree_box_height(visible_rows) + TREE_BAR_H
@@ -161,6 +162,13 @@ fn render_node_row(
         .min_w(px(0.0))
         .pl(px(10.0 + depth as f32 * 16.0))
         .pr_3()
+        .style_with(|s| {
+            if current_density().is_touch() {
+                s.border_b_1().border_b_color(border_subtle())
+            } else {
+                s
+            }
+        })
         .bg(move || node_row_bg(is_selected.get(), false))
         .hover(move |h| h.bg(move || node_row_bg(is_selected.get(), true)))
         .transition_colors()
@@ -257,10 +265,22 @@ fn copy_json_id(json: Signal<Option<JsonBody>>, id: &str, on_copy: &(impl Fn(Str
 }
 
 fn tree_header_bar(st: TreeState, on_copy: impl Fn(String) + Clone + 'static) -> View {
-    let hint = ui_muted_xs(tr(
-        "双击或按 Enter 复制节点值",
-        "Double-click or press Enter to copy value",
-    ))
+    let langs = st.langs;
+    let hint = ui_muted_xs(move || -> SharedString {
+        let lang = ui_lang(langs);
+        if current_density().is_touch() {
+            t(lang, "点选节点后点击复制", "Tap a node, then Copy value").into()
+        } else {
+            t(
+                lang,
+                "双击或按 Enter 复制节点值",
+                "Double-click or press Enter to copy value",
+            )
+            .into()
+        }
+    })
+    .flex_1()
+    .min_w(px(0.0))
     .number_of_lines(1)
     .text_overflow(EllipsizeMode::Tail);
     let copy_btn = ui_button(ButtonVariant::Ghost, ControlSize::Xs)
@@ -286,6 +306,7 @@ fn tree_header_bar(st: TreeState, on_copy: impl Fn(String) + Clone + 'static) ->
     ui_row_between()
         .h(move || px(tree_bar_height()))
         .px_2p5()
+        .gap_2()
         .border_b_1()
         .border_b_color(border_subtle())
         .child(hint)
@@ -369,6 +390,15 @@ pub fn json_tree_panel(
             }
         })
         .bg(bg_code())
+        .style_with(|s| {
+            if current_density().is_touch() {
+                s.rounded(px(RADIUS_MD))
+                    .border_1()
+                    .border_color(border_subtle())
+            } else {
+                s
+            }
+        })
         .overflow_hidden()
         .child(dynamic(move || {
             if st.is_empty.get() {

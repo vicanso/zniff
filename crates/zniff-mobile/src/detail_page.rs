@@ -18,14 +18,14 @@ use zniff_ui::detail_timing::summary_timing_bar;
 use zniff_ui::font::mono;
 use zniff_ui::json_tree::{JsonBody, json_tree_panel, update_json_body_signal};
 use zniff_ui::kit::{
-    CodeEditorOpts, SegmentedTone, ui_col, ui_modal, ui_modal_footer, ui_modal_header,
-    ui_readonly_code_editor, ui_row, ui_row_between, ui_segmented_tabs_track, ui_sliding_indicator,
-    ui_text_input, ui_text_input_sized, ui_tracked_tab,
+    CodeEditorOpts, RADIUS_MD, SegmentedTone, ui_col, ui_group_label, ui_modal, ui_modal_footer,
+    ui_modal_header, ui_readonly_code_editor, ui_row, ui_row_between, ui_segmented_tabs_track,
+    ui_sliding_indicator, ui_text_input, ui_text_input_sized, ui_tracked_tab,
 };
 use zniff_ui::llm_view::{LlmCopyKind, llm_stream_panel};
 use zniff_ui::primitives::{HeaderLine, section_title};
 use zniff_ui::rule_badges::rule_badges_strip;
-use zniff_ui::theme::{fg_muted, fg_primary};
+use zniff_ui::theme::{bg_code, border_subtle, fg_muted, fg_primary};
 
 use crate::replay::{execute_http_direct, execute_via_nsh_fetch};
 use crate::state::{DetailSection, FlowDetailSnapshot, MobileAppState};
@@ -420,18 +420,26 @@ fn body_content_pane(
         },
     )
     .otherwise(move || {
-        view().w_full().h(px(280.0)).child(ui_readonly_code_editor(
-            move || Some(SharedString::from(body_sig.get())),
-            move || lang_sig.get(),
-            CodeEditorOpts {
-                read_only: true,
-                line_numbers: false,
-                folding: false,
-                soft_wrap: true,
-                font_size: 12.5,
-                line_height: 18.0,
-            },
-        ))
+        view()
+            .w_full()
+            .h(px(280.0))
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(border_subtle())
+            .bg(bg_code())
+            .overflow_hidden()
+            .child(ui_readonly_code_editor(
+                move || Some(SharedString::from(body_sig.get())),
+                move || lang_sig.get(),
+                CodeEditorOpts {
+                    read_only: true,
+                    line_numbers: false,
+                    folding: false,
+                    soft_wrap: true,
+                    font_size: 12.5,
+                    line_height: 18.0,
+                },
+            ))
     })
 }
 
@@ -585,6 +593,7 @@ fn replay_modal_overlay(state: MobileAppState) -> impl IntoElement {
 
 fn replay_modal_footer(state: MobileAppState, open: Signal<bool>) -> AnyElement {
     let running = state.replay_running;
+    let langs = ui_langs();
     ui_modal_footer(
         Some(
             text(tr("单条请求重放", "Single-flow replay"))
@@ -599,10 +608,12 @@ fn replay_modal_footer(state: MobileAppState, open: Signal<bool>) -> AnyElement 
             }))
             .child(mobile_primary_button(
                 move || {
-                    if running.get() {
-                        SharedString::from("Sending...")
-                    } else {
-                        SharedString::from("Send")
+                    let lang = ui_lang(langs);
+                    match (running.get(), lang) {
+                        (true, Lang::Zh) => SharedString::from("发送中…"),
+                        (true, Lang::En) => SharedString::from("Sending…"),
+                        (false, Lang::Zh) => SharedString::from("发送请求"),
+                        (false, Lang::En) => SharedString::from("Send"),
                     }
                 },
                 move || trigger_replay_send(state.clone()),
@@ -618,34 +629,69 @@ fn replay_modal_body(state: MobileAppState) -> AnyElement {
         .w_full()
         .p_4()
         .gap_3()
-        .child(ui_text_input(
-            move || draft.with(|d| d.method.clone()),
-            tr("HTTP 方法", "Method"),
-            "GET",
-            move |next| draft.update(|d| d.method = next.to_string()),
-        ))
-        .child(ui_text_input(
-            move || draft.with(|d| d.url.clone()),
-            tr("请求 URL", "URL"),
-            "https://api.vicanso.dev/...",
-            move |next| draft.update(|d| d.url = next.to_string()),
-        ))
-        .child(ui_text_input_sized(
-            move || draft.with(|d| d.headers_text.clone()),
-            tr("请求头", "Headers"),
-            "Accept: application/json",
-            88.0,
-            true,
-            move |next| draft.update(|d| d.headers_text = next.to_string()),
-        ))
-        .child(ui_text_input_sized(
-            move || draft.with(|d| d.body_text.clone()),
-            tr("请求体", "Body"),
-            "{}",
-            100.0,
-            true,
-            move |next| draft.update(|d| d.body_text = next.to_string()),
-        ))
+        .child(
+            ui_row()
+                .w_full()
+                .gap_2()
+                .items_end()
+                .child(
+                    ui_col()
+                        .w(px(96.0))
+                        .gap_1()
+                        .flex_shrink_0()
+                        .child(ui_group_label(tr("方法", "Method")))
+                        .child(ui_text_input(
+                            move || draft.with(|d| d.method.clone()),
+                            tr("HTTP 方法", "Method"),
+                            "GET",
+                            move |next| draft.update(|d| d.method = next.to_string()),
+                        )),
+                )
+                .child(
+                    ui_col()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .gap_1()
+                        .child(ui_group_label(tr("请求 URL", "URL")))
+                        .child(ui_text_input(
+                            move || draft.with(|d| d.url.clone()),
+                            tr("请求 URL", "URL"),
+                            "https://api.vicanso.dev/...",
+                            move |next| draft.update(|d| d.url = next.to_string()),
+                        )),
+                ),
+        )
+        .child(
+            ui_col()
+                .w_full()
+                .gap_1()
+                .child(ui_group_label(tr(
+                    "请求头（每行 Key: Value）",
+                    "Headers (one per line)",
+                )))
+                .child(ui_text_input_sized(
+                    move || draft.with(|d| d.headers_text.clone()),
+                    tr("请求头", "Headers"),
+                    "Accept: application/json",
+                    84.0,
+                    true,
+                    move |next| draft.update(|d| d.headers_text = next.to_string()),
+                )),
+        )
+        .child(
+            ui_col()
+                .w_full()
+                .gap_1()
+                .child(ui_group_label(tr("请求正文", "Body")))
+                .child(ui_text_input_sized(
+                    move || draft.with(|d| d.body_text.clone()),
+                    tr("请求体", "Body"),
+                    "{}",
+                    96.0,
+                    true,
+                    move |next| draft.update(|d| d.body_text = next.to_string()),
+                )),
+        )
         .child(when(
             move || result.with(Option::is_some),
             move || {

@@ -8774,7 +8774,8 @@ export function inspect(ctx: InspectContext) {
 
     for lang in [Lang::Zh, Lang::En] {
         TEST_LANG.set(lang);
-        let (mut core, mut tree) = mount::<PreviewSyncHarness>(Size::new(px(900.0), px(1100.0)));
+        let size = Size::new(px(900.0), px(1100.0));
+        let (mut core, mut tree) = mount_env::<PreviewSyncHarness>(size, Some(desktop_env(size)));
         let controls = SYNC_PREVIEW_CTX.with(|slot| slot.borrow().clone().unwrap());
         let _cleanup = TempCleanup(controls.hub.ca.dir().to_path_buf());
 

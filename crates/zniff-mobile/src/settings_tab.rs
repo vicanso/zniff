@@ -2,43 +2,47 @@
 //! `https://zniff.local/probe` verification), ring retention & reset, and appearance prefs.
 
 use nsh_core::prelude::*;
-use zniff_core::ca::mobile_install_guidance;
+use zniff_core::ca::MIN_P12_EXPORT_PASSWORD_LEN;
 use zniff_core::i18n::Lang;
 use zniff_ui::appearance::{scaled_px, theme_mode_segmented_control};
 use zniff_ui::context::{tr, tr_opt, ui_lang, ui_langs};
 use zniff_ui::font::mono;
 use zniff_ui::kit::{
-    BadgeTone, ui_col, ui_modal, ui_modal_footer, ui_modal_header, ui_row, ui_row_between,
-    ui_switch_row, ui_tone_badge, ui_validated_input,
+    BadgeTone, ButtonVariant, ControlSize, RADIUS_MD, ui_col, ui_modal, ui_modal_footer,
+    ui_modal_header, ui_row, ui_row_between, ui_switch_row, ui_timed_copy_button, ui_tone_badge,
+    ui_validated_input,
 };
 use zniff_ui::primitives::section_title;
-use zniff_ui::theme::fg_muted;
+use zniff_ui::theme::{bg_code, border_subtle, fg_muted, fg_primary};
 
 use crate::ca_manager::{
     CaStatusKind, TlsProbeState, build_export_p12_command, build_install_command,
-    import_p12_into_dir, load_ca_snapshot, request_host_p12_import, run_tls_probe, trust_guidance,
+    import_p12_into_dir, load_ca_snapshot, request_host_p12_import, run_tls_probe,
+    trust_guidance_in,
 };
 use crate::host_bridge::decode_base64;
 use crate::state::MobileAppState;
 use crate::ui_helpers::{
-    mobile_kv_row, mobile_outline_button, mobile_page_scroll_body, mobile_primary_button,
-    mobile_section_card,
+    mobile_kv_row, mobile_outline_button, mobile_primary_button, mobile_section_card,
+    mobile_tab_scroll_body,
 };
 
 pub fn settings_tab_view(state: MobileAppState) -> impl IntoElement {
     let langs = ui_langs();
+    let split_state = state.clone();
     view()
         .flex_1()
         .min_h(px(0.0))
         .w_full()
         .flex_col()
-        .child(mobile_page_scroll_body(
+        .child(mobile_tab_scroll_body(
+            move || split_state.is_tablet_split(),
             ui_col()
                 .w_full()
                 .gap_3()
                 .child(ca_trust_card(state.clone(), langs))
                 .child(session_retention_card(state.clone(), langs))
-                .child(appearance_card(state.clone())),
+                .child(appearance_card(state.clone(), langs)),
         ))
         .child(p12_modal_overlay(state))
 }
@@ -51,21 +55,17 @@ fn ca_trust_card(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl Int
         .child(mobile_kv_row(tr("证书名称", "CA Name"), move || {
             SharedString::from(ca_sig.with(|c| c.ca_name.clone()))
         }))
-        .child(mobile_kv_row(tr("SHA-256 指纹", "SHA-256"), move || {
-            SharedString::from(ca_sig.with(|c| {
-                if c.fingerprint_sha256.is_empty() {
-                    "-".to_string()
-                } else {
-                    c.fingerprint_sha256.clone()
-                }
-            }))
-        }))
+        .child(ca_fingerprint_block(ca_sig))
         .child(mobile_kv_row(
             tr("本地 TLS 探针", "TLS Probe"),
             move || {
+                let lang = ui_lang(langs);
                 ca_sig.with(|c| match &c.tls_probe {
                     TlsProbeState::Idle => SharedString::from("https://zniff.local/probe"),
-                    TlsProbeState::Probing => SharedString::from("Probing..."),
+                    TlsProbeState::Probing => match lang {
+                        Lang::Zh => SharedString::from("探测中…"),
+                        Lang::En => SharedString::from("Probing…"),
+                    },
                     TlsProbeState::Trusted(ok) => SharedString::from(ok.clone()),
                     TlsProbeState::Untrusted(err) => SharedString::from(err.clone()),
                 })
@@ -74,17 +74,60 @@ fn ca_trust_card(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl Int
         .child(
             text(move || {
                 let kind_is_ios = matches!(os(), nsh_core::platform::Os::Ios);
-                let _ = mobile_install_guidance(if kind_is_ios {
-                    zniff_core::ca::PlatformKind::Ios
-                } else {
-                    zniff_core::ca::PlatformKind::Android
-                });
-                SharedString::from(trust_guidance(kind_is_ios))
+                SharedString::from(trust_guidance_in(kind_is_ios, ui_lang(langs)))
             })
             .text_size(move || scaled_px(12.0))
             .text_color(fg_muted()),
         )
         .child(ca_trust_actions_row(state))
+}
+
+fn ca_fingerprint_block(ca_sig: Signal<crate::ca_manager::CaStateSnapshot>) -> impl IntoElement {
+    ui_col()
+        .w_full()
+        .gap_1p5()
+        .child(
+            ui_row_between()
+                .w_full()
+                .gap_2()
+                .child(
+                    text(tr("SHA-256 指纹", "SHA-256 Fingerprint"))
+                        .text_size(move || scaled_px(12.5))
+                        .text_color(fg_muted()),
+                )
+                .child(ui_timed_copy_button(
+                    ControlSize::Xs,
+                    ButtonVariant::Outline,
+                    "复制",
+                    "Copy",
+                    move || ca_sig.with_untracked(|c| c.fingerprint_sha256.clone()),
+                )),
+        )
+        .child(
+            view()
+                .w_full()
+                .rounded(px(RADIUS_MD))
+                .border_1()
+                .border_color(border_subtle())
+                .bg(bg_code())
+                .px_2p5()
+                .py_2()
+                .child(
+                    mono(move || {
+                        SharedString::from(ca_sig.with(|c| {
+                            if c.fingerprint_sha256.is_empty() {
+                                "-".to_string()
+                            } else {
+                                c.fingerprint_sha256.clone()
+                            }
+                        }))
+                    })
+                    .select_text()
+                    .text_size(move || scaled_px(11.5))
+                    .line_height(move || scaled_px(16.5))
+                    .text_color(fg_primary()),
+                ),
+        )
 }
 
 fn ca_trust_header(
@@ -225,10 +268,10 @@ fn p12_modal_body(state: MobileAppState) -> AnyElement {
         .child(ui_validated_input(
             move || pwd.get(),
             tr(".p12 保护密码", "PKCS#12 Password"),
-            "Password (>= 4 chars)",
+            tr("输入口令（至少 6 位）", "Password (>= 6 chars)"),
             move || {
                 let cur = pwd.get();
-                !cur.is_empty() && cur.chars().count() < 4
+                !cur.is_empty() && cur.chars().count() < MIN_P12_EXPORT_PASSWORD_LEN
             },
             || true,
             move |next| pwd.set(next.to_string()),
@@ -263,9 +306,12 @@ fn p12_modal_body(state: MobileAppState) -> AnyElement {
                 )),
         )
         .child(
-            mono(move || SharedString::from("Base64 .p12 (optional paste):"))
-                .text_size(move || scaled_px(11.5))
-                .text_color(fg_muted()),
+            text(tr(
+                "Base64 .p12 内容（可选粘贴）",
+                "Base64 .p12 (optional paste)",
+            ))
+            .text_size(move || scaled_px(11.5))
+            .text_color(fg_muted()),
         )
         .child(zniff_ui::kit::ui_text_input(
             move || paste_b64.get(),
@@ -333,21 +379,22 @@ fn session_retention_card(state: MobileAppState, langs: Signal<Option<Lang>>) ->
         )
 }
 
-fn appearance_card(state: MobileAppState) -> impl IntoElement {
+fn appearance_card(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl IntoElement {
     let theme_state = state.clone();
     let lang_state = state.clone();
     let zoom_out_state = state.clone();
-    let zoom_in_state = state.clone();
-    let prefs = state.appearance;
+    let zoom_in_state = state;
+    let prefs = theme_state.appearance;
 
     mobile_section_card()
         .child(section_title(tr(
             "外观与无障碍",
             "Appearance & Accessibility",
         )))
-        .child(mobile_kv_row(tr("触控密度", "Touch Density"), || {
-            SharedString::from("Touch (>= 44pt)")
-        }))
+        .child(mobile_kv_row(
+            tr("触控密度", "Touch Density"),
+            tr("触控（≥ 44pt）", "Touch (>= 44pt)"),
+        ))
         .child(mobile_kv_row(tr("缩放倍率", "Zoom Scale"), move || {
             SharedString::from(format!("{}%", prefs.ui_zoom.get()))
         }))
@@ -394,10 +441,15 @@ fn appearance_card(state: MobileAppState) -> impl IntoElement {
         )
         .child(
             text(move || {
-                SharedString::from(format!(
-                    "System font scale: {:.2}x · Target min: 44pt",
-                    font_scale()
-                ))
+                let scale = font_scale();
+                match ui_lang(langs) {
+                    Lang::Zh => SharedString::from(format!(
+                        "系统字体倍率：{scale:.2}x · 最小触控热区：44pt"
+                    )),
+                    Lang::En => SharedString::from(format!(
+                        "System font scale: {scale:.2}x · Min target: 44pt"
+                    )),
+                }
             })
             .text_size(move || scaled_px(11.5))
             .text_color(fg_muted()),

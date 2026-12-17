@@ -8,25 +8,25 @@ use zniff_core::rule_templates::MOBILE_QUICK_RULE_TEMPLATES;
 use zniff_core::rules;
 use zniff_ui::appearance::scaled_px;
 use zniff_ui::context::{tr, tr_opt, ui_lang, ui_langs};
+use zniff_ui::font::mono;
 use zniff_ui::kit::{
-    BadgeTone, ButtonVariant, CodeEditorOpts, ControlSize, TOUCH_TARGET_MIN_PT, ui_button,
-    ui_code_editor, ui_col, ui_row, ui_row_between, ui_switch_row, ui_text_input_sized,
-    ui_tone_badge,
+    BadgeTone, ButtonVariant, CodeEditorOpts, ControlSize, RADIUS_MD, ui_button, ui_code_editor,
+    ui_col, ui_row, ui_row_between, ui_switch_row, ui_timed_confirm_danger_button, ui_tone_badge,
 };
 use zniff_ui::primitives::section_title;
-use zniff_ui::theme::{fg_muted, fg_primary, status_err_fg, status_ok_fg};
+use zniff_ui::theme::{bg_code, border_control, fg_muted, fg_primary, status_err_fg, status_ok_fg};
 
 use crate::state::MobileAppState;
-use crate::ui_helpers::{
-    mobile_outline_button, mobile_page_scroll_body, mobile_primary_button, mobile_section_card,
-};
+use crate::ui_helpers::{mobile_primary_button, mobile_section_card, mobile_tab_scroll_body};
 
 pub fn rules_tab_view(state: MobileAppState) -> impl IntoElement {
     let langs = ui_langs();
     let invalid_lines =
         computed(move || state.rules_text.with(|txt| rules::invalid_rule_lines(txt)));
+    let split_state = state.clone();
 
-    mobile_page_scroll_body(
+    mobile_tab_scroll_body(
+        move || split_state.is_tablet_split(),
         ui_col()
             .w_full()
             .gap_3()
@@ -92,20 +92,22 @@ fn rules_header_card(
                         apply_state.reload_rules_on_vpn();
                     }),
                 )
-                .child(
-                    mobile_outline_button(tr("清空工作区规则", "Clear Workspace"), move || {
+                .child(ui_timed_confirm_danger_button(
+                    ControlSize::Xs,
+                    tr("清空工作区规则", "Clear Workspace"),
+                    tr("再次点击确认清空", "Tap again to confirm"),
+                    move || {
                         clear_state.rules_text.set(String::new());
                         clear_state.reload_rules_on_vpn();
-                    }),
-                ),
+                    },
+                )),
         )
 }
 
 fn quick_templates_card(state: MobileAppState) -> impl IntoElement {
     let add_snippet = move |tpl: zniff_core::rule_templates::RuleTemplate| {
         let s = state.clone();
-        ui_button(ButtonVariant::Outline, ControlSize::Sm)
-            .min_h(move || scaled_px(TOUCH_TARGET_MIN_PT))
+        ui_button(ButtonVariant::Outline, ControlSize::Xs)
             .accessibility_label(tr_opt(tpl.label_zh, tpl.label_en))
             .on_press(move || {
                 s.rules_text.update(|txt| {
@@ -116,7 +118,7 @@ fn quick_templates_card(state: MobileAppState) -> impl IntoElement {
                 });
             })
             .child(
-                text(tpl.rule_line)
+                mono(tpl.rule_line)
                     .text_size(move || scaled_px(12.0))
                     .text_color(fg_primary()),
             )
@@ -133,8 +135,7 @@ fn quick_templates_card(state: MobileAppState) -> impl IntoElement {
 }
 
 fn rule_editor_card(state: MobileAppState) -> impl IntoElement {
-    let ed_state = state.clone();
-    let fallback_state = state;
+    let ed_state = state;
     let invalid = computed(move || {
         ed_state
             .rules_text
@@ -164,30 +165,43 @@ fn rule_editor_card(state: MobileAppState) -> impl IntoElement {
                     }),
                 ),
         )
-        .child(view().w_full().h(px(200.0)).child(ui_code_editor(
-            move || Some(SharedString::from(ed_state.rules_text.get())),
-            "txt",
-            CodeEditorOpts {
-                read_only: false,
-                line_numbers: true,
-                folding: false,
-                soft_wrap: true,
-                font_size: 13.0,
-                line_height: 19.0,
-            },
-            move |next| ed_state.rules_text.set(next.to_string()),
-        )))
-        .child(ui_text_input_sized(
-            move || fallback_state.rules_text.get(),
-            tr("快速追加或编辑规则", "Quick rule edit"),
-            tr(
+        .child(
+            view()
+                .w_full()
+                .h(px(196.0))
+                .rounded(px(RADIUS_MD))
+                .border_1()
+                .border_color(move || {
+                    if invalid.get() {
+                        status_err_fg()
+                    } else {
+                        border_control()
+                    }
+                })
+                .bg(bg_code())
+                .overflow_hidden()
+                .child(ui_code_editor(
+                    move || Some(SharedString::from(ed_state.rules_text.get())),
+                    "txt",
+                    CodeEditorOpts {
+                        read_only: false,
+                        line_numbers: true,
+                        folding: false,
+                        soft_wrap: true,
+                        font_size: 13.0,
+                        line_height: 19.0,
+                    },
+                    move |next| ed_state.rules_text.set(next.to_string()),
+                )),
+        )
+        .child(
+            text(tr(
                 "每行一条规则，例如：header api.vicanso.dev res set X-Debug 1",
                 "One rule per line, e.g. header api.vicanso.dev res set X-Debug 1",
-            ),
-            46.0,
-            true,
-            move |next| fallback_state.rules_text.set(next.to_string()),
-        ))
+            ))
+            .text_size(move || scaled_px(11.5))
+            .text_color(fg_muted()),
+        )
 }
 
 fn rule_groups_card(state: MobileAppState) -> impl IntoElement {

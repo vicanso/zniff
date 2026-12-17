@@ -71,6 +71,10 @@ test(
     await app.wait(200);
     await maybeShot(app, "03-mobile-detail-overview-dark.png");
 
+    await app.press("Headers");
+    await app.wait(150);
+    await maybeShot(app, "03b-mobile-detail-headers-dark.png");
+
     await app.press("Body");
     await app.waitFor("Response");
     await app.wait(200);

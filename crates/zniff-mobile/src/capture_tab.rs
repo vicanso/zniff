@@ -28,6 +28,7 @@ use crate::host_bridge::MobileCaptureMode;
 use crate::state::MobileAppState;
 use crate::ui_helpers::{
     mobile_flow_row_card, mobile_outline_button, mobile_primary_button, mobile_section_card,
+    mobile_tab_bottom_clearance,
 };
 
 /// Main Capture workspace rendered both inside Phone Tab 1 and Tablet Master Sidebar.
@@ -69,9 +70,8 @@ fn capture_top_status_row(state: MobileAppState, langs: Signal<Option<Lang>>) ->
             ui_row()
                 .gap_2()
                 .child(
-                    ui_button(ButtonVariant::Primary, ControlSize::Md)
-                        .min_h(move || scaled_px(TOUCH_TARGET_MIN_PT))
-                        .px_3p5()
+                    ui_button(ButtonVariant::Primary, ControlSize::Xs)
+                        .style_with(|s| s.px_3p5())
                         .bg(move || {
                             if capturing.get() {
                                 danger_button_bg()
@@ -116,8 +116,16 @@ fn capture_top_status_row(state: MobileAppState, langs: Signal<Option<Lang>>) ->
         )
         .child(
             mono(move || {
-                let n = present::format_thousands(count.get() as u64);
-                SharedString::from(format!("{n} flows"))
+                let total = count.get();
+                let n = present::format_thousands(total as u64);
+                match ui_lang(langs) {
+                    Lang::Zh => SharedString::from(format!("{n} 条流量")),
+                    Lang::En => SharedString::from(if total == 1 {
+                        "1 flow".to_string()
+                    } else {
+                        format!("{n} flows")
+                    }),
+                }
             })
             .tabular_nums()
             .text_size(move || scaled_px(11.5))
@@ -241,6 +249,7 @@ fn capture_clear_btn(
 fn capture_flow_list(state: MobileAppState) -> impl IntoElement {
     let flows_sig = state.flows;
     let selected_sig = state.selected_flow_id;
+    let split_state = state.clone();
     let select_state = state;
 
     list(
@@ -263,7 +272,9 @@ fn capture_flow_list(state: MobileAppState) -> impl IntoElement {
     )
     .key_at(move |idx| flows_sig.with(|list| list.get(idx).map_or(idx as u64, |r| r.id)))
     .estimated_item_size(px(74.0))
-    .content_padding(px(12.0))
+    .content_padding_x(px(12.0))
+    .content_padding_top(px(12.0))
+    .content_padding_bottom(move || px(mobile_tab_bottom_clearance(split_state.is_tablet_split())))
     .row_gap(px(8.0))
     .empty(
         view()
