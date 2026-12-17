@@ -212,19 +212,8 @@ fn phone_bottom_bar_host(state: MobileAppState, langs: Signal<Option<Lang>>) -> 
     let tab_items = computed(move || {
         let lang = ui_lang(langs);
         let title = |tab: MobileTab| -> String { tab_title_string(tab, lang) };
-        let count_badge = state.flows.with(|list| {
-            if list.is_empty() {
-                None
-            } else {
-                Some(list.len().to_string())
-            }
-        });
-        let mut capture_item = TabBarItem::new(title(MobileTab::Capture)).icon("waveform");
-        if let Some(b) = count_badge {
-            capture_item = capture_item.badge(b);
-        }
         vec![
-            capture_item,
+            TabBarItem::new(title(MobileTab::Capture)).icon("waveform"),
             TabBarItem::new(title(MobileTab::Rules)).icon("slider.horizontal.3"),
             TabBarItem::new(title(MobileTab::Sync)).icon("arrow.triangle.2.circlepath"),
             TabBarItem::new(title(MobileTab::Settings)).icon("gearshape"),

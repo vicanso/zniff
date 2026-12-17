@@ -6,7 +6,7 @@ pub use self::builder::*;
 use crate::prelude::*;
 
 const TREE_ROW_H: f32 = 22.0;
-const TREE_ROW_TOUCH_H: f32 = 34.0;
+const TREE_ROW_TOUCH_H: f32 = 30.0;
 const TREE_CHROME: f32 = 12.0;
 const TREE_BAR_H: f32 = 26.0;
 const TREE_BAR_TOUCH_H: f32 = 52.0;
@@ -157,18 +157,12 @@ fn render_node_row(
             .child(glyph_px(11.0, || Glyph::ChevronRight, || color(fg_muted())));
     }
     let row = ui_row()
+        .flex_1()
         .w_full()
         .h_full()
         .min_w(px(0.0))
         .pl(px(10.0 + depth as f32 * 16.0))
         .pr_3()
-        .style_with(|s| {
-            if current_density().is_touch() {
-                s.border_b_1().border_b_color(border_subtle())
-            } else {
-                s
-            }
-        })
         .bg(move || node_row_bg(is_selected.get(), false))
         .hover(move |h| h.bg(move || node_row_bg(is_selected.get(), true)))
         .transition_colors()
@@ -345,6 +339,14 @@ fn render_tree_panel_body(st: TreeState, on_copy: impl Fn(String) + Clone + 'sta
                         .h(move || px(tree_row_height()))
                         .flex_row()
                         .items_center()
+                        .border_b(move || {
+                            px(if current_density().is_touch() {
+                                1.0
+                            } else {
+                                0.0
+                            })
+                        })
+                        .border_b_color(border_subtle())
                 })
                 .render_item(move |entry: &TreeEntry| {
                     let (node_id, sel_id, depth, folder) = (

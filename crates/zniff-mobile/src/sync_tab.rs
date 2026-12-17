@@ -9,11 +9,11 @@ use zniff_ui::appearance::scaled_px;
 use zniff_ui::context::{tr, ui_lang, ui_langs};
 use zniff_ui::font::mono;
 use zniff_ui::kit::{
-    BadgeTone, ButtonVariant, ControlSize, TOUCH_TARGET_MIN_PT, ui_banner, ui_button, ui_col,
-    ui_row, ui_row_between, ui_switch_row, ui_text_input, ui_tone_badge,
+    BadgeTone, ButtonVariant, ControlSize, ui_banner, ui_button, ui_col, ui_row, ui_row_between,
+    ui_switch_row, ui_text_input, ui_tone_badge,
 };
 use zniff_ui::primitives::section_title;
-use zniff_ui::theme::{fg_muted, fg_primary};
+use zniff_ui::theme::{accent_blue_text, fg_muted, fg_primary};
 
 use crate::host_bridge::{HostCommand, MobileCaptureMode};
 use crate::state::MobileAppState;
@@ -87,58 +87,70 @@ fn pairing_status_card(state: MobileAppState, langs: Signal<Option<Lang>>) -> im
                     },
                 )),
         )
-        .child(when(
-            move || paired.with(Option::is_some),
-            move || {
-                let mode_check = mode_state.clone();
-                let mode_toggle = mode_state.clone();
-                let unpair = unpair_state.clone();
-                ui_col()
-                    .w_full()
-                    .gap_2()
-                    .child(mobile_kv_row(tr("桌面实例", "Desktop"), move || {
-                        paired.with(|opt| {
-                            SharedString::from(
-                                opt.as_ref()
-                                    .map_or(String::new(), |p| p.desktop_name.clone()),
-                            )
-                        })
-                    }))
-                    .child(mobile_kv_row(
-                        tr("控制地址", "Control URL"),
-                        move || {
+        .child(
+            when(
+                move || paired.with(Option::is_some),
+                move || {
+                    let mode_check = mode_state.clone();
+                    let mode_toggle = mode_state.clone();
+                    let unpair = unpair_state.clone();
+                    ui_col()
+                        .w_full()
+                        .gap_2()
+                        .child(mobile_kv_row(tr("桌面实例", "Desktop"), move || {
                             paired.with(|opt| {
                                 SharedString::from(
-                                    opt.as_ref().map_or(String::new(), |p| p.base_url.clone()),
+                                    opt.as_ref()
+                                        .map_or(String::new(), |p| p.desktop_name.clone()),
                                 )
                             })
-                        },
-                    ))
-                    .child(ui_switch_row(
-                        tr(
-                            "VPN 桌面桥接模式（经桌面 proxy 抓包）",
-                            "VPN Desktop Bridge Mode (forward via desktop)",
-                        ),
-                        move || mode_check.capture_mode.get() == MobileCaptureMode::DesktopBridge,
-                        move |on| {
-                            let next = if on {
-                                MobileCaptureMode::DesktopBridge
-                            } else {
-                                MobileCaptureMode::LocalMitm
-                            };
-                            mode_toggle.switch_capture_mode(next);
-                        },
-                    ))
-                    .child(mobile_outline_button(
-                        tr("解除配对", "Unpair"),
-                        move || {
-                            unpair.paired.set(None);
-                            unpair.switch_capture_mode(MobileCaptureMode::LocalMitm);
-                            unpair.pusher.borrow_mut().reset();
-                        },
-                    ))
-            },
-        ))
+                        }))
+                        .child(mobile_kv_row(
+                            tr("控制地址", "Control URL"),
+                            move || {
+                                paired.with(|opt| {
+                                    SharedString::from(
+                                        opt.as_ref().map_or(String::new(), |p| p.base_url.clone()),
+                                    )
+                                })
+                            },
+                        ))
+                        .child(ui_switch_row(
+                            tr(
+                                "VPN 桌面桥接模式（经桌面 proxy 抓包）",
+                                "VPN Desktop Bridge Mode (forward via desktop)",
+                            ),
+                            move || {
+                                mode_check.capture_mode.get() == MobileCaptureMode::DesktopBridge
+                            },
+                            move |on| {
+                                let next = if on {
+                                    MobileCaptureMode::DesktopBridge
+                                } else {
+                                    MobileCaptureMode::LocalMitm
+                                };
+                                mode_toggle.switch_capture_mode(next);
+                            },
+                        ))
+                        .child(mobile_outline_button(
+                            tr("解除配对", "Unpair"),
+                            move || {
+                                unpair.paired.set(None);
+                                unpair.switch_capture_mode(MobileCaptureMode::LocalMitm);
+                                unpair.pusher.borrow_mut().reset();
+                            },
+                        ))
+                },
+            )
+            .otherwise(move || {
+                text(tr(
+                    "在桌面端 zniff 打开「连接手机」扫描二维码，或点击下方「局域网发现」快速配对。",
+                    "Scan the pairing QR code in zniff Desktop → Connect, or tap Discover LAN below.",
+                ))
+                .text_size(move || scaled_px(12.0))
+                .text_color(fg_muted())
+            }),
+        )
 }
 
 fn pair_connect_card(state: MobileAppState) -> impl IntoElement {
@@ -219,8 +231,9 @@ fn mdns_peers_card(state: MobileAppState) -> impl IntoElement {
                         let peer = item.get_untracked();
                         let st = outer_state.clone();
                         let label = format!("{} ({}:{})", peer.name, peer.host, peer.port);
-                        ui_button(ButtonVariant::Outline, ControlSize::Sm)
-                            .min_h(move || scaled_px(TOUCH_TARGET_MIN_PT))
+                        ui_button(ButtonVariant::Outline, ControlSize::Xs)
+                            .w_full()
+                            .justify_between()
                             .on_press(move || {
                                 if let Some(uri) = &peer.pair_uri {
                                     st.pair_input.set(uri.clone());
@@ -231,7 +244,21 @@ fn mdns_peers_card(state: MobileAppState) -> impl IntoElement {
                                     ));
                                 }
                             })
-                            .child(text(label).text_color(fg_primary()))
+                            .child(
+                                text(label)
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .number_of_lines(1)
+                                    .text_size(move || scaled_px(12.5))
+                                    .text_color(fg_primary()),
+                            )
+                            .child(
+                                text(tr("填入", "Use"))
+                                    .flex_shrink_0()
+                                    .text_size(move || scaled_px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(accent_blue_text()),
+                            )
                     },
                 ))
         },
@@ -242,7 +269,10 @@ fn sync_actions_card(state: MobileAppState) -> impl IntoElement {
     let push_flows_state = state.clone();
     let pull_rules_state = state.clone();
     let push_rules_state = state.clone();
+    let paired = state.paired;
+    let busy = state.sync_busy;
     let warnings = state.sync_warnings;
+    let disabled = move || paired.with(Option::is_none) || busy.get();
 
     mobile_section_card()
         .child(section_title(tr(
@@ -253,19 +283,36 @@ fn sync_actions_card(state: MobileAppState) -> impl IntoElement {
             ui_row()
                 .flex_wrap()
                 .gap_2()
-                .child(mobile_outline_button(
-                    tr("推送增量流", "Push Flows"),
-                    move || trigger_push_flows(push_flows_state.clone()),
-                ))
-                .child(mobile_outline_button(
-                    tr("拉取桌面规则", "Pull Rules"),
-                    move || trigger_pull_rules(pull_rules_state.clone()),
-                ))
-                .child(mobile_outline_button(
-                    tr("推送规则", "Push Rules"),
-                    move || trigger_push_rules(push_rules_state.clone()),
-                )),
+                .child(
+                    mobile_outline_button(tr("推送增量流", "Push Flows"), move || {
+                        trigger_push_flows(push_flows_state.clone());
+                    })
+                    .disabled(disabled),
+                )
+                .child(
+                    mobile_outline_button(tr("拉取桌面规则", "Pull Rules"), move || {
+                        trigger_pull_rules(pull_rules_state.clone());
+                    })
+                    .disabled(disabled),
+                )
+                .child(
+                    mobile_outline_button(tr("推送规则", "Push Rules"), move || {
+                        trigger_push_rules(push_rules_state.clone());
+                    })
+                    .disabled(disabled),
+                ),
         )
+        .child(when(
+            move || paired.with(Option::is_none),
+            move || {
+                text(tr(
+                    "配对桌面端后可双向同步流量与规则",
+                    "Pair with zniff Desktop to sync flows and rules.",
+                ))
+                .text_size(move || scaled_px(11.5))
+                .text_color(fg_muted())
+            },
+        ))
         .child(when(
             move || warnings.with(|w| !w.is_empty()),
             move || {

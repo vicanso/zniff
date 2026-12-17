@@ -9,8 +9,8 @@ use zniff_ui::context::{tr, ui_lang, ui_langs};
 use zniff_ui::font::mono;
 use zniff_ui::icon::{Glyph, glyph_px};
 use zniff_ui::kit::{
-    ControlSize, MOTION_FAST_MS, RADIUS_MD, TOUCH_TARGET_MIN_PT, TypeRole, apply_type_role,
-    motion_ms, ui_row, ui_row_between,
+    ControlSize, MOTION_FAST_MS, RADIUS_MD, RADIUS_SM, TOUCH_TARGET_MIN_PT, TypeRole,
+    apply_type_role, motion_ms, ui_row, ui_row_between,
 };
 pub use zniff_ui::kit::{
     ui_kv_text_row as mobile_kv_row, ui_section_card as mobile_section_card,
@@ -22,7 +22,7 @@ pub use zniff_ui::primitives::{
 use zniff_ui::theme::{
     accent_blue, accent_blue_border, accent_blue_soft, accent_blue_text, bg_card, bg_chrome,
     bg_control, border_strong, border_subtle, fg_muted, fg_on_accent, fg_primary,
-    http_status_pill_palette,
+    http_status_pill_palette, method_bg, method_fg,
 };
 
 use crate::session_store::MobileFlowRow;
@@ -105,18 +105,20 @@ fn flow_row_line_one(
             ui_row()
                 .flex_1()
                 .min_w(px(0.0))
-                .gap_1p5()
+                .gap_2()
                 .child(
-                    mono(move || SharedString::from(row.with(|r| r.method.clone())))
-                        .text_size(move || scaled_px(12.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(move || {
-                            if row.with(|r| r.pinned) {
-                                accent_blue_text()
-                            } else {
-                                fg_primary()
-                            }
-                        }),
+                    view()
+                        .px_1p5()
+                        .py(px(1.5))
+                        .rounded(px(RADIUS_SM))
+                        .bg(move || row.with(|r| method_bg(&r.method)))
+                        .flex_shrink_0()
+                        .child(
+                            mono(move || SharedString::from(row.with(|r| r.method.clone())))
+                                .text_size(move || scaled_px(11.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(move || row.with(|r| method_fg(&r.method))),
+                        ),
                 )
                 .child(
                     text(move || {
@@ -141,6 +143,10 @@ fn flow_row_line_one(
             ui_row()
                 .gap_1p5()
                 .flex_shrink_0()
+                .child(when(
+                    move || row.with(|r| r.pinned),
+                    move || glyph_px(12.0, || Glyph::StarFilled, || color(accent_blue_text())),
+                ))
                 .child(when(
                     move || row.with(|r| r.has_llm),
                     move || mobile_status_pill("LLM", accent_blue_text, accent_blue_soft),

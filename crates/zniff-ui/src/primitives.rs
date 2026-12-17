@@ -4,9 +4,9 @@ use crate::appearance::scaled_px;
 use crate::context::tr;
 use crate::kit::{
     ButtonVariant, ControlSize, TEXT_SM, TRACKING_HEADING, UI_WEIGHT_MEDIUM, control_height_px,
-    ui_button, ui_pick,
+    current_density, ui_button, ui_pick,
 };
-use crate::theme::{bg_control, fg_muted, fg_secondary};
+use crate::theme::{accent_blue_text, bg_control, border_control, fg_muted, fg_secondary};
 
 #[allow(unused_imports)]
 pub use crate::detail_cards::*;
@@ -82,11 +82,34 @@ pub fn detail_button(
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
     ui_button(ButtonVariant::Outline, ControlSize::Sm)
-        .h(move || control_height_px(ControlSize::Sm))
-        .px_2()
-        .bg(bg_control())
+        .h(move || {
+            if current_density().is_touch() {
+                control_height_px(ControlSize::Xs)
+            } else {
+                control_height_px(ControlSize::Sm)
+            }
+        })
+        .style_with(|s| {
+            if current_density().is_touch() {
+                s.px_2p5()
+                    .bg(AdaptiveColor::TRANSPARENT)
+                    .border_color(AdaptiveColor::TRANSPARENT)
+                    .shadow_none()
+            } else {
+                s.px_2()
+                    .bg(bg_control())
+                    .border_color(border_control())
+                    .shadow_2xs()
+            }
+        })
         .on_press(move |_: &()| on_press())
-        .child(control_text(label).text_color(fg_secondary()))
+        .child(control_text(label).text_color(move || {
+            if current_density().is_touch() {
+                accent_blue_text()
+            } else {
+                fg_secondary()
+            }
+        }))
 }
 
 pub fn section_title(label: impl IntoReactive<SharedString>) -> Text {

@@ -2,26 +2,28 @@
 //! filter/facets bottom [`nsh_base::sheet`], and HAR export / session reset actions.
 
 use nsh_base::{SheetDetent, SheetEvent, sheet, toggle_group};
+use nsh_core::EllipsizeMode;
 use nsh_core::geometry::Axis;
 use nsh_core::prelude::*;
 use zniff_core::i18n::Lang;
 use zniff_core::present;
 use zniff_ui::appearance::scaled_px;
-use zniff_ui::context::{tr, ui_lang, ui_langs};
+use zniff_ui::context::{tr, tr_opt, ui_lang, ui_langs};
 use zniff_ui::filter_autocomplete::{filter_assist_input, filter_syntax_error_inline};
 use zniff_ui::filter_tokens::{
     QUICK_FILTER_PRESETS, filter_chip, host_facet_active, toggle_host_facet,
 };
 use zniff_ui::font::mono;
+use zniff_ui::icon::{Glyph, glyph_px};
 use zniff_ui::kit::{
-    BadgeTone, ButtonVariant, ControlSize, RADIUS_LG, TOUCH_TARGET_MIN_PT, ui_button, ui_col,
-    ui_row, ui_row_between, ui_tone_badge,
+    BadgeTone, ButtonVariant, ControlSize, RADIUS_LG, ui_button, ui_col, ui_icon_button,
+    ui_modal_close_button, ui_row, ui_row_between, ui_tone_badge,
 };
 use zniff_ui::primitives::section_title;
 use zniff_ui::theme::{
     accent_blue, accent_blue_soft, accent_blue_text, bg_card, bg_chrome, bg_control,
-    border_control, border_strong, border_subtle, danger_button_bg, fg_muted, fg_on_accent,
-    fg_primary, fg_secondary, status_ok_bg, status_ok_fg,
+    border_control, border_divider, border_strong, border_subtle, danger_button_bg, fg_muted,
+    fg_on_accent, fg_primary, fg_secondary, status_ok_bg, status_ok_fg,
 };
 
 use crate::host_bridge::MobileCaptureMode;
@@ -138,6 +140,7 @@ fn capture_filter_actions_row(
     langs: Signal<Option<Lang>>,
 ) -> impl IntoElement {
     let filter_state = state.clone();
+    let clear_filter_state = state.clone();
     let poll_state = state.clone();
     let clear_state = state;
     let filter_sig = filter_state.filter;
@@ -147,10 +150,18 @@ fn capture_filter_actions_row(
         .w_full()
         .gap_2()
         .child(capture_filter_trigger_btn(filter_state, filter_sig, langs))
+        .child(when(
+            move || !filter_sig.with(|f| f.trim().is_empty()),
+            move || {
+                let st = clear_filter_state.clone();
+                ui_icon_button(ButtonVariant::Outline, ControlSize::Xs)
+                    .accessibility_label(tr_opt("清除过滤", "Clear filter"))
+                    .on_press(move || st.clear_filter_and_close_sheet())
+                    .child(glyph_px(12.0, || Glyph::Close, || color(fg_secondary())))
+            },
+        ))
         .child(
-            ui_button(ButtonVariant::Outline, ControlSize::Sm)
-                .min_h(move || scaled_px(TOUCH_TARGET_MIN_PT))
-                .px_2p5()
+            ui_button(ButtonVariant::Outline, ControlSize::Xs)
                 .on_press(move || poll_state.poll_ring())
                 .child(
                     text(tr("刷新", "Poll"))
@@ -166,12 +177,10 @@ fn capture_filter_trigger_btn(
     filter_sig: Signal<String>,
     langs: Signal<Option<Lang>>,
 ) -> impl IntoElement {
-    ui_button(ButtonVariant::Outline, ControlSize::Sm)
+    ui_button(ButtonVariant::Outline, ControlSize::Xs)
         .flex_1()
         .min_w(px(0.0))
-        .min_h(move || scaled_px(TOUCH_TARGET_MIN_PT))
         .justify_start()
-        .px_3()
         .border_1()
         .border_color(move || {
             if filter_sig.with(|f| f.trim().is_empty()) {
@@ -188,6 +197,17 @@ fn capture_filter_trigger_btn(
             }
         })
         .on_press(move || filter_state.open_filter_sheet())
+        .child(glyph_px(
+            13.0,
+            || Glyph::Search,
+            move || {
+                color(if filter_sig.with(|f| f.trim().is_empty()) {
+                    fg_muted()
+                } else {
+                    accent_blue_text()
+                })
+            },
+        ))
         .child(
             text(move || {
                 let f = filter_sig.get();
@@ -200,7 +220,10 @@ fn capture_filter_trigger_btn(
                     SharedString::from(format!("Filter: {f}"))
                 }
             })
+            .flex_1()
+            .min_w(px(0.0))
             .number_of_lines(1)
+            .text_overflow(EllipsizeMode::Tail)
             .text_size(move || scaled_px(12.5))
             .text_color(move || {
                 if filter_sig.with(|f| f.trim().is_empty()) {
@@ -217,9 +240,7 @@ fn capture_clear_btn(
     armed: Signal<bool>,
     langs: Signal<Option<Lang>>,
 ) -> impl IntoElement {
-    ui_button(ButtonVariant::Outline, ControlSize::Sm)
-        .min_h(move || scaled_px(TOUCH_TARGET_MIN_PT))
-        .px_2p5()
+    ui_button(ButtonVariant::Outline, ControlSize::Xs)
         .bg(move || {
             if armed.get() {
                 danger_button_bg()
@@ -354,13 +375,31 @@ fn filter_bottom_sheet(state: MobileAppState) -> impl IntoElement {
             scroll()
                 .w_full()
                 .rounded_t(px(RADIUS_LG))
+                .border_t_1()
+                .border_color(border_strong())
                 .bg(bg_card())
-                .p_4()
+                .px_4()
+                .pt_2()
+                .pb_4()
                 .child(
                     ui_col()
                         .w_full()
                         .gap_3()
-                        .child(section_title(tr("过滤表达式与快捷条件", "Filter & Facets")))
+                        .child(
+                            view().w_full().items_center().pb_0p5().child(
+                                view()
+                                    .w(px(36.0))
+                                    .h(px(4.0))
+                                    .rounded_full()
+                                    .bg(border_divider()),
+                            ),
+                        )
+                        .child(
+                            ui_row_between()
+                                .w_full()
+                                .child(section_title(tr("过滤表达式与快捷条件", "Filter & Facets")))
+                                .child(ui_modal_close_button(move || open.set(false))),
+                        )
                         .child(filter_assist_input(
                             draft,
                             tr(
@@ -427,7 +466,6 @@ fn top_host_facets_section(
                         let label = format!("{} ({})", entry.label, entry.count);
                         let toggle_host = entry.label;
                         ui_button(ButtonVariant::Outline, ControlSize::Xs)
-                            .min_h(move || scaled_px(TOUCH_TARGET_MIN_PT))
                             .bg(move || {
                                 if draft.with(|f| host_facet_active(f, &host_bg)) {
                                     status_ok_bg()

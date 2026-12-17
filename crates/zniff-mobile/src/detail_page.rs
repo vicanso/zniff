@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use nsh_core::EllipsizeMode;
 use nsh_core::prelude::*;
 use zniff_core::i18n::Lang;
 use zniff_core::llm_stream;
@@ -13,19 +14,24 @@ use zniff_core::session::Flow;
 use zniff_ui::appearance::scaled_px;
 use zniff_ui::body_search::{BodySearchSignals, body_search_view};
 use zniff_ui::context::{set_clipboard, tr, tr_opt, ui_lang, ui_langs};
-use zniff_ui::detail_cards::detail_filter_group;
+use zniff_ui::detail_cards::{card_count_badge, detail_filter_group};
 use zniff_ui::detail_timing::summary_timing_bar;
 use zniff_ui::font::mono;
+use zniff_ui::icon::{Glyph, glyph_px};
 use zniff_ui::json_tree::{JsonBody, json_tree_panel, update_json_body_signal};
 use zniff_ui::kit::{
-    CodeEditorOpts, RADIUS_MD, SegmentedTone, ui_col, ui_group_label, ui_modal, ui_modal_footer,
-    ui_modal_header, ui_readonly_code_editor, ui_row, ui_row_between, ui_segmented_tabs_track,
-    ui_sliding_indicator, ui_text_input, ui_text_input_sized, ui_tracked_tab,
+    ButtonVariant, CodeEditorOpts, ControlSize, RADIUS_MD, SegmentedTone, ui_button, ui_col,
+    ui_group_label, ui_modal, ui_modal_footer, ui_modal_header, ui_pick, ui_readonly_code_editor,
+    ui_row, ui_row_between, ui_segmented_tabs_track, ui_sliding_indicator, ui_text_input,
+    ui_text_input_sized, ui_tracked_tab,
 };
 use zniff_ui::llm_view::{LlmCopyKind, llm_stream_panel};
 use zniff_ui::primitives::{HeaderLine, section_title};
 use zniff_ui::rule_badges::rule_badges_strip;
-use zniff_ui::theme::{bg_code, border_subtle, fg_muted, fg_primary};
+use zniff_ui::theme::{
+    accent_blue_border, accent_blue_soft, accent_blue_text, bg_chrome, bg_code, bg_control,
+    border_control, border_strong, border_subtle, fg_muted, fg_primary,
+};
 
 use crate::replay::{execute_http_direct, execute_via_nsh_fetch};
 use crate::state::{DetailSection, FlowDetailSnapshot, MobileAppState};
@@ -93,6 +99,8 @@ fn detail_section_tabs(state: MobileAppState, langs: Signal<Option<Lang>>) -> im
             move || section.get() == sec,
             move || section.set(sec),
             text(tr(zh, en))
+                .number_of_lines(1)
+                .text_overflow(EllipsizeMode::Tail)
                 .text_size(move || scaled_px(12.5))
                 .text_color(move || {
                     let _ = langs.get();
@@ -103,22 +111,20 @@ fn detail_section_tabs(state: MobileAppState, langs: Signal<Option<Lang>>) -> im
                     }
                 }),
         )
+        .flex_1()
+        .min_w(px(0.0))
+        .items_stretch()
     };
 
     view().w_full().px_3().py_2().child(
-        scroll()
-            .horizontal()
+        ui_segmented_tabs_track(tr_opt("详情视图切换", "Detail Sections"))
             .w_full()
-            .fading_edge_length(move || nsh_core::FadingEdge::both(scaled_px(16.0)))
-            .child(
-                ui_segmented_tabs_track(tr_opt("详情视图切换", "Detail Sections"))
-                    .child(ui_sliding_indicator(target_ref, SegmentedTone::Card))
-                    .child(mk_tab(DetailSection::Overview, r_over, "概览", "Overview"))
-                    .child(mk_tab(DetailSection::Headers, r_hdr, "头部", "Headers"))
-                    .child(mk_tab(DetailSection::Body, r_body, "正文", "Body"))
-                    .child(mk_tab(DetailSection::Messages, r_msg, "消息", "Messages"))
-                    .child(mk_tab(DetailSection::Llm, r_llm, "LLM", "LLM")),
-            ),
+            .child(ui_sliding_indicator(target_ref, SegmentedTone::Card))
+            .child(mk_tab(DetailSection::Overview, r_over, "概览", "Overview"))
+            .child(mk_tab(DetailSection::Headers, r_hdr, "头部", "Headers"))
+            .child(mk_tab(DetailSection::Body, r_body, "正文", "Body"))
+            .child(mk_tab(DetailSection::Messages, r_msg, "消息", "Messages"))
+            .child(mk_tab(DetailSection::Llm, r_llm, "LLM", "LLM")),
     )
 }
 
@@ -165,16 +171,24 @@ fn overview_panel(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl In
         .gap_3()
         .child(overview_summary_card(flow_sig, langs))
         .child(mobile_section_card().child(summary_timing_bar(timing_sig)))
-        .child(
-            mobile_section_card()
-                .child(section_title(tr("命中的规则", "Matched Rules")))
-                .child(rule_badges_strip(
-                    hits_sig,
-                    summary_sig,
-                    gql_sig,
-                    move |_| jump_rules.switch_tab(crate::state::MobileTab::Rules),
-                )),
-        )
+        .child(when(
+            move || {
+                !hits_sig.with(Vec::is_empty)
+                    || !summary_sig.with(String::is_empty)
+                    || !gql_sig.with(String::is_empty)
+            },
+            move || {
+                let jump = jump_rules.clone();
+                mobile_section_card()
+                    .child(section_title(tr("命中的规则", "Matched Rules")))
+                    .child(rule_badges_strip(
+                        hits_sig,
+                        summary_sig,
+                        gql_sig,
+                        move |_| jump.switch_tab(crate::state::MobileTab::Rules),
+                    ))
+            },
+        ))
 }
 
 fn overview_summary_card(
@@ -299,15 +313,40 @@ fn header_list_card(
     items_fn: impl Fn() -> Vec<(String, String)> + Copy + 'static,
 ) -> impl IntoElement {
     mobile_section_card()
-        .child(section_title(title))
-        .child(each(
-            items_fn,
-            |(k, v)| format!("{k}:{v}"),
-            move |entry, _| {
-                let (k, v) = entry.get_untracked();
-                mobile_kv_row(k, v)
-            },
-        ))
+        .child(
+            ui_row_between()
+                .w_full()
+                .gap_2()
+                .child(section_title(title))
+                .child(card_count_badge(move || {
+                    SharedString::from(items_fn().len().to_string())
+                })),
+        )
+        .child(
+            when(
+                move || !items_fn().is_empty(),
+                move || {
+                    ui_col().w_full().gap_1p5().child(each(
+                        move || items_fn().into_iter().enumerate().collect::<Vec<_>>(),
+                        |(idx, (k, v))| format!("{idx}:{k}:{v}"),
+                        move |entry, _| {
+                            let (idx, (k, v)) = entry.get_untracked();
+                            let row = view().w_full().child(mobile_kv_row(k, v));
+                            if idx > 0 {
+                                row.pt_1p5().border_t_1().border_color(border_subtle())
+                            } else {
+                                row
+                            }
+                        },
+                    ))
+                },
+            )
+            .otherwise(move || {
+                text(tr("无", "None"))
+                    .text_size(move || scaled_px(12.0))
+                    .text_color(fg_muted())
+            }),
+        )
 }
 
 fn body_panel(state: MobileAppState) -> impl IntoElement {
@@ -385,7 +424,7 @@ fn bind_body_signals(
 fn body_toolbar_row(side: Signal<u8>, search_signals: BodySearchSignals) -> impl IntoElement {
     ui_row_between()
         .w_full()
-        .flex_wrap()
+        .items_center()
         .gap_2()
         .child(
             detail_filter_group(
@@ -517,32 +556,58 @@ fn llm_panel(state: MobileAppState) -> impl IntoElement {
     })
 }
 
-fn detail_bottom_actions(state: MobileAppState, _langs: Signal<Option<Lang>>) -> impl IntoElement {
+fn detail_bottom_actions(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl IntoElement {
     let flow_sig = state.detail_flow;
     let pin_state = state.clone();
     let curl_state = state.clone();
     let replay_state = state.clone();
     let har_state = state;
+    let is_pinned = move || flow_sig.with(|o| o.as_ref().is_some_and(|snap| snap.0.pinned));
+    let insets = safe_area();
 
     ui_row()
         .w_full()
         .flex_wrap()
-        .p_3()
+        .px_3()
+        .pt_2p5()
+        .pb(px(insets.bottom.0.max(12.0)))
         .gap_2()
         .border_t_1()
-        .border_color(zniff_ui::theme::border_strong())
-        .bg(zniff_ui::theme::bg_chrome())
-        .child(mobile_outline_button(tr("星标", "Pin"), move || {
-            if let Some(id) = flow_sig.with_untracked(|o| o.as_ref().map(|snap| snap.0.id)) {
-                pin_state.store.borrow_mut().toggle_pin(id);
-                pin_state.refresh_rows_from_store();
-                if let Some(updated) = pin_state.store.borrow().flow_detail(id) {
-                    pin_state
-                        .detail_flow
-                        .set(Some(FlowDetailSnapshot(Arc::new(updated))));
-                }
-            }
-        }))
+        .border_color(border_strong())
+        .bg(bg_chrome())
+        .child(
+            ui_button(ButtonVariant::Outline, ControlSize::Xs)
+                .border_color(move || ui_pick(is_pinned(), accent_blue_border(), border_control()))
+                .bg(move || ui_pick(is_pinned(), accent_blue_soft(), bg_control()))
+                .on_press(move || {
+                    if let Some(id) = flow_sig.with_untracked(|o| o.as_ref().map(|snap| snap.0.id))
+                    {
+                        pin_state.store.borrow_mut().toggle_pin(id);
+                        pin_state.refresh_rows_from_store();
+                        if let Some(updated) = pin_state.store.borrow().flow_detail(id) {
+                            pin_state
+                                .detail_flow
+                                .set(Some(FlowDetailSnapshot(Arc::new(updated))));
+                        }
+                    }
+                })
+                .child(glyph_px(
+                    13.0,
+                    move || ui_pick(is_pinned(), Glyph::StarFilled, Glyph::Star),
+                    move || color(ui_pick(is_pinned(), accent_blue_text(), fg_muted())),
+                ))
+                .child(
+                    text(move || match (is_pinned(), ui_lang(langs)) {
+                        (true, Lang::Zh) => SharedString::from("已星标"),
+                        (true, Lang::En) => SharedString::from("Pinned"),
+                        (false, Lang::Zh) => SharedString::from("星标"),
+                        (false, Lang::En) => SharedString::from("Pin"),
+                    })
+                    .text_size(move || scaled_px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || ui_pick(is_pinned(), accent_blue_text(), fg_primary())),
+                ),
+        )
         .child(mobile_outline_button(
             tr("复制 cURL", "Copy cURL"),
             move || {
@@ -557,14 +622,15 @@ fn detail_bottom_actions(state: MobileAppState, _langs: Signal<Option<Lang>>) ->
         .child(mobile_outline_button(tr("导出 HAR", "HAR"), move || {
             har_state.export_har_via_host();
         }))
-        .child(mobile_primary_button(
-            tr("编辑并重放", "Edit & Resend"),
-            move || {
+        .child(
+            mobile_primary_button(tr("编辑并重放", "Edit & Resend"), move || {
                 if let Some(id) = flow_sig.with_untracked(|o| o.as_ref().map(|snap| snap.0.id)) {
                     replay_state.open_replay_for_flow(id);
                 }
-            },
-        ))
+            })
+            .flex_1()
+            .min_w(px(110.0)),
+        )
 }
 
 fn replay_modal_overlay(state: MobileAppState) -> impl IntoElement {

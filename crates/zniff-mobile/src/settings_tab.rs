@@ -8,9 +8,9 @@ use zniff_ui::appearance::{scaled_px, theme_mode_segmented_control};
 use zniff_ui::context::{tr, tr_opt, ui_lang, ui_langs};
 use zniff_ui::font::mono;
 use zniff_ui::kit::{
-    BadgeTone, ButtonVariant, ControlSize, RADIUS_MD, ui_col, ui_modal, ui_modal_footer,
-    ui_modal_header, ui_row, ui_row_between, ui_switch_row, ui_timed_copy_button, ui_tone_badge,
-    ui_validated_input,
+    BadgeTone, ButtonVariant, ControlSize, RADIUS_MD, ui_col, ui_confirm_danger_button, ui_modal,
+    ui_modal_footer, ui_modal_header, ui_row, ui_row_between, ui_switch_row, ui_timed_copy_button,
+    ui_tone_badge, ui_validated_input,
 };
 use zniff_ui::primitives::section_title;
 use zniff_ui::theme::{bg_code, border_subtle, fg_muted, fg_primary};
@@ -41,7 +41,7 @@ pub fn settings_tab_view(state: MobileAppState) -> impl IntoElement {
                 .w_full()
                 .gap_3()
                 .child(ca_trust_card(state.clone(), langs))
-                .child(session_retention_card(state.clone(), langs))
+                .child(session_retention_card(state.clone()))
                 .child(appearance_card(state.clone(), langs)),
         ))
         .child(p12_modal_overlay(state))
@@ -82,6 +82,15 @@ fn ca_trust_card(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl Int
         .child(ca_trust_actions_row(state))
 }
 
+fn format_sha256_two_lines(raw: &str) -> String {
+    let parts: Vec<&str> = raw.split(':').collect();
+    if parts.len() == 32 {
+        format!("{}\n{}", parts[..16].join(":"), parts[16..].join(":"))
+    } else {
+        raw.to_string()
+    }
+}
+
 fn ca_fingerprint_block(ca_sig: Signal<crate::ca_manager::CaStateSnapshot>) -> impl IntoElement {
     ui_col()
         .w_full()
@@ -97,7 +106,7 @@ fn ca_fingerprint_block(ca_sig: Signal<crate::ca_manager::CaStateSnapshot>) -> i
                 )
                 .child(ui_timed_copy_button(
                     ControlSize::Xs,
-                    ButtonVariant::Outline,
+                    ButtonVariant::Ghost,
                     "复制",
                     "Copy",
                     move || ca_sig.with_untracked(|c| c.fingerprint_sha256.clone()),
@@ -118,13 +127,13 @@ fn ca_fingerprint_block(ca_sig: Signal<crate::ca_manager::CaStateSnapshot>) -> i
                             if c.fingerprint_sha256.is_empty() {
                                 "-".to_string()
                             } else {
-                                c.fingerprint_sha256.clone()
+                                format_sha256_two_lines(&c.fingerprint_sha256)
                             }
                         }))
                     })
                     .select_text()
-                    .text_size(move || scaled_px(11.5))
-                    .line_height(move || scaled_px(16.5))
+                    .text_size(move || scaled_px(10.5))
+                    .line_height(move || scaled_px(16.0))
                     .text_color(fg_primary()),
                 ),
         )
@@ -172,57 +181,73 @@ fn ca_trust_actions_row(state: MobileAppState) -> impl IntoElement {
     let p12_state = state.clone();
     let reload_state = state;
 
-    ui_row()
-        .flex_wrap()
+    ui_col()
+        .w_full()
         .gap_2()
-        .child(mobile_primary_button(
-            tr("安装信任配置", "Install CA Profile"),
-            move || {
-                let lang = install_state.lang();
-                match build_install_command(&install_state.ca_dir, lang) {
-                    Ok(cmd) => {
-                        install_state.host.post(cmd);
-                        install_state.notify(
-                            "已唤起系统证书安装",
-                            "Opened system CA installer",
-                            false,
-                        );
-                    }
-                    Err(err) => install_state.notify_raw(err, true),
-                }
-            },
-        ))
-        .child(mobile_outline_button(
-            tr("验证 HTTPS", "Verify HTTPS"),
-            move || {
-                let st = probe_state.clone();
-                st.ca_state
-                    .update(|ca| ca.tls_probe = TlsProbeState::Probing);
-                spawn(async move {
-                    let res = run_tls_probe(None).await;
-                    let trusted = matches!(res, TlsProbeState::Trusted(_));
-                    st.ca_state.update(|ca| {
-                        ca.tls_probe = res.clone();
-                        if trusted {
-                            ca.os_trusted = true;
-                            ca.trust_status = CaStatusKind::Trusted;
-                        }
-                    });
-                });
-            },
-        ))
-        .child(mobile_outline_button(
-            tr("导入 / 导出 .p12", "Import / Export .p12"),
-            move || p12_state.p12_sheet_open.set(true),
-        ))
-        .child(mobile_outline_button(
-            tr("刷新 CA", "Reload CA"),
-            move || {
-                reload_state
-                    .ca_state
-                    .set(load_ca_snapshot(&reload_state.ca_dir));
-            },
-        ))
+        .child(
+            ui_row()
+                .w_full()
+                .gap_2()
+                .child(
+                    mobile_primary_button(
+                        tr("安装信任配置", "Install CA Profile"),
+                        move || {
+                            let lang = install_state.lang();
+                            match build_install_command(&install_state.ca_dir, lang) {
+                                Ok(cmd) => {
+                                    install_state.host.post(cmd);
+                                    install_state.notify(
+                                        "已唤起系统证书安装",
+                                        "Opened system CA installer",
+                                        false,
+                                    );
+                                }
+                                Err(err) => install_state.notify_raw(err, true),
+                            }
+                        },
+                    )
+                    .flex_1(),
+                )
+                .child(
+                    mobile_outline_button(tr("验证 HTTPS", "Verify HTTPS"), move || {
+                        let st = probe_state.clone();
+                        st.ca_state
+                            .update(|ca| ca.tls_probe = TlsProbeState::Probing);
+                        spawn(async move {
+                            let res = run_tls_probe(None).await;
+                            let trusted = matches!(res, TlsProbeState::Trusted(_));
+                            st.ca_state.update(|ca| {
+                                ca.tls_probe = res.clone();
+                                if trusted {
+                                    ca.os_trusted = true;
+                                    ca.trust_status = CaStatusKind::Trusted;
+                                }
+                            });
+                        });
+                    })
+                    .flex_1(),
+                ),
+        )
+        .child(
+            ui_row()
+                .w_full()
+                .gap_2()
+                .child(
+                    mobile_outline_button(
+                        tr("导入 / 导出 .p12", "Import / Export .p12"),
+                        move || p12_state.p12_sheet_open.set(true),
+                    )
+                    .flex_1(),
+                )
+                .child(
+                    mobile_outline_button(tr("刷新 CA", "Reload CA"), move || {
+                        reload_state
+                            .ca_state
+                            .set(load_ca_snapshot(&reload_state.ca_dir));
+                    })
+                    .flex_1(),
+                ),
+        )
 }
 
 fn p12_modal_overlay(state: MobileAppState) -> impl IntoElement {
@@ -341,7 +366,7 @@ fn p12_modal_body(state: MobileAppState) -> AnyElement {
         .into_element()
 }
 
-fn session_retention_card(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl IntoElement {
+fn session_retention_card(state: MobileAppState) -> impl IntoElement {
     let armed = state.clear_confirm_armed;
     let clear_state = state.clone();
     let export_state = state;
@@ -364,16 +389,11 @@ fn session_retention_card(state: MobileAppState, langs: Signal<Option<Lang>>) ->
                     tr("导出当前 HAR", "Export Active HAR"),
                     move || export_state.export_har_via_host(),
                 ))
-                .child(mobile_outline_button(
-                    move || {
-                        let lang = ui_lang(langs);
-                        match (armed.get(), lang) {
-                            (true, Lang::Zh) => SharedString::from("再次点击确认清空"),
-                            (true, Lang::En) => SharedString::from("Tap again to confirm"),
-                            (false, Lang::Zh) => SharedString::from("清空会话并重置 Ring"),
-                            (false, Lang::En) => SharedString::from("Clear Session & Ring"),
-                        }
-                    },
+                .child(ui_confirm_danger_button(
+                    ControlSize::Xs,
+                    move || armed.get(),
+                    tr("清空会话并重置 Ring", "Clear Session & Ring"),
+                    tr("再次点击确认清空", "Tap again to confirm"),
                     move || clear_state.trigger_clear_session(),
                 )),
         )
@@ -419,8 +439,8 @@ fn appearance_card(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl I
             move |next| prefs.reduce_transparency.set(next),
         ))
         .child(
-            ui_row()
-                .flex_wrap()
+            ui_row_between()
+                .w_full()
                 .gap_2()
                 .child(mobile_outline_button(
                     tr("语言：中 / EN", "Lang: 中 / EN"),
@@ -428,16 +448,20 @@ fn appearance_card(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl I
                         lang_state.toggle_language();
                     },
                 ))
-                .child(mobile_outline_button("A-", move || {
-                    zoom_out_state.appearance.ui_zoom.update(|z| {
-                        *z = zniff_ui::appearance::next_zoom_percent(*z, -10);
-                    });
-                }))
-                .child(mobile_outline_button("A+", move || {
-                    zoom_in_state.appearance.ui_zoom.update(|z| {
-                        *z = zniff_ui::appearance::next_zoom_percent(*z, 10);
-                    });
-                })),
+                .child(
+                    ui_row()
+                        .gap_2()
+                        .child(mobile_outline_button("A-", move || {
+                            zoom_out_state.appearance.ui_zoom.update(|z| {
+                                *z = zniff_ui::appearance::next_zoom_percent(*z, -10);
+                            });
+                        }))
+                        .child(mobile_outline_button("A+", move || {
+                            zoom_in_state.appearance.ui_zoom.update(|z| {
+                                *z = zniff_ui::appearance::next_zoom_percent(*z, 10);
+                            });
+                        })),
+                ),
         )
         .child(
             text(move || {
