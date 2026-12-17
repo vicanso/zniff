@@ -235,6 +235,8 @@ fn phone_bottom_bar_host(state: MobileAppState, langs: Signal<Option<Lang>>) -> 
     let fallback_state = state;
 
     view()
+        .test_id("mobile-tab-bar")
+        .on_press(|| {})
         .w_full()
         .style_when(move || route_len.get() > 1, |s| s.hidden())
         .child(
@@ -251,7 +253,7 @@ fn phone_bottom_bar_host(state: MobileAppState, langs: Signal<Option<Lang>>) -> 
                 !matches!(
                     os(),
                     nsh_core::platform::Os::Ios | nsh_core::platform::Os::Android
-                )
+                ) || std::env::var_os("ZNIFF_MOBILE_FALLBACK_TABS").is_some()
             },
             move || mobile_tab_strip(fallback_state.clone(), langs, true),
         ))

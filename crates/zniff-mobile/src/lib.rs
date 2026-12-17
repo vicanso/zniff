@@ -4,6 +4,7 @@ pub mod ca_manager;
 pub mod capture_tab;
 pub mod detail_page;
 pub mod host_bridge;
+pub mod preview;
 pub mod replay;
 pub mod rules_tab;
 pub mod session_store;
@@ -110,4 +111,17 @@ pub fn mount_mobile_app_with(cfg: MobileLaunchConfig) -> impl IntoElement {
 pub fn MobileApp() -> impl IntoElement {
     let cfg = use_context::<MobileLaunchConfig>().unwrap_or_default();
     mount_mobile_app_with(cfg)
+}
+
+/// Interactive preview root for Mac Catalyst (`nsh run --target catalyst`) and UI E2E tests.
+#[component]
+pub fn PreviewMobileApp() -> impl IntoElement {
+    preview::mount_preview_mobile_app()
+}
+
+/// Exposes mobile root components to NSH CLI runners (`nsh run` / `nsh test`).
+#[native_module("zniff-mobile/native")]
+fn native(registry: &mut Registry) {
+    registry.register::<MobileApp>();
+    registry.register::<PreviewMobileApp>();
 }

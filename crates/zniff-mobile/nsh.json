@@ -1,0 +1,9 @@
+{
+  "name": "zniff Mobile",
+  "id": "dev.zniff.app.preview",
+  "version": "0.7.2",
+  "build": 1,
+  "appearance": "system",
+  "rust": ".",
+  "root": "PreviewMobileApp"
+}

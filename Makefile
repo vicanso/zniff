@@ -7,13 +7,14 @@ CARGO ?= cargo
 MANIFEST := app/Cargo.toml
 CRATES_MANIFEST := crates/Cargo.toml
 NSH_JSON := app/nsh.json
+MOBILE_NSH_JSON := crates/zniff-mobile/nsh.json
 IOS_PROJECT_YML := ios/project.yml
 ANDROID_GRADLE := android/app/build.gradle.kts
 CARGO_FLAGS := --manifest-path $(MANIFEST)
 CRATES_CARGO_FLAGS := --manifest-path $(CRATES_MANIFEST)
 VERSION := $(shell sed -n 's/^version = "\([^"]*\)"/\1/p' $(MANIFEST) | head -1)
 
-.PHONY: all help build dev dev-app dev-cargo debug run web web-ui fmt lint test test-app test-ui bench check check-crates check-wasm \
+.PHONY: all help build dev dev-app dev-cargo dev-ios dev-mobile debug run web web-ui fmt lint test test-app test-ui test-ui-ios test-ui-mobile bench check check-crates check-wasm \
 	verify-ios-shell verify-android-shell check-mobile-deps verify-mobile build-ios-rust build-android-rust \
 	build-app build-linux-ebpf package-macos package-macos-universal package-macos-signed release release-cli bundle bundle-signed \
 	clean bloat udeps version sync-version version-patch version-minor version-major tag nightly changelog
@@ -27,6 +28,7 @@ help:
 		'build                  compile the debug binary' \
 		'dev-app | dev | run    run desktop app via nsh $(NSH_VERSION) (`ZNIFF_DEV=1`)' \
 		'dev-cargo              bacon: rebuild and open the window directly via cargo' \
+		'dev-ios | dev-mobile   preview iOS UI on macOS via Mac Catalyst (`nsh run --target catalyst`)' \
 		'debug                  dev with RUST_LOG=debug' \
 		'web                    shared UI at http://127.0.0.1:8080, capture stays closed' \
 		'web-ui                 rebuild the shared page with nsh $(NSH_VERSION)' \
@@ -38,6 +40,7 @@ help:
 		'test                   run app/ and crates/ unit/integration tests' \
 		'test-app               run fmt/lint/test + nsh check && nsh test in app/' \
 		'test-ui                run real desktop UI interaction tests in an isolated temp data dir' \
+		'test-ui-ios | test-ui-mobile  run iOS UI interaction tests via Mac Catalyst (or --target ios/headless)' \
 		'verify-ios-shell       macOS: validate ios/ plists, Swift 5/6, and C-ABI/HostBridge contracts' \
 		'verify-android-shell   validate android/ XMLs, flavors, and JNI/HostBridge contracts' \
 		'verify-mobile          run mobile shell checks and crates/ dependency hygiene checks' \
@@ -74,6 +77,20 @@ dev-app:
 	cd app && ZNIFF_DEV=1 $(NSH_BIN) run $(ARGS)
 
 dev: dev-app
+
+# Mac Catalyst preview of the mobile iOS/iPadOS UI on macOS using isolated demo storage.
+dev-ios: dev-mobile
+dev-mobile:
+	@test -n "$(NSH_BIN)" || { echo "需要 nsh $(NSH_VERSION) 才能运行 iOS Catalyst 预览"; exit 1; }
+	@case "$$($(NSH_BIN) --version 2>/dev/null)" in \
+		*$(NSH_VERSION)*) ;; \
+		*) echo "nsh 必须是 $(NSH_VERSION)，当前是 $$($(NSH_BIN) --version 2>/dev/null || printf '<none>')"; exit 1 ;; \
+	esac
+	@rustup target list --installed | grep -qx 'aarch64-apple-ios-macabi' || { \
+		echo "缺少 Rust target 'aarch64-apple-ios-macabi'，请先执行: rustup target add aarch64-apple-ios-macabi" >&2; exit 1; }
+	@tmp_dir="$$(mktemp -d "$${TMPDIR:-/tmp}/zniff-mobile-preview.XXXXXX")"; \
+	trap 'rm -rf "$$tmp_dir"' EXIT INT TERM; \
+	cd crates/zniff-mobile && ZNIFF_MOBILE_DATA_DIR="$$tmp_dir" $(NSH_BIN) run --target catalyst $(ARGS)
 
 # Direct Cargo debug build + launch with bacon keeping console attached.
 dev-cargo:
@@ -204,6 +221,10 @@ test-app: fmt lint test
 
 test-ui:
 	scripts/test-ui-desktop.sh $(ARGS)
+
+test-ui-ios: test-ui-mobile
+test-ui-mobile:
+	scripts/test-ui-mobile.sh $(ARGS)
 
 bench:
 	$(CARGO) bench $(CARGO_FLAGS) --bench large_session $(ARGS)
@@ -338,6 +359,8 @@ sync-version:
 	@test -n "$(VERSION)" || { echo "could not read version from $(MANIFEST)"; exit 1; }
 	@sed -i.bak -E 's/^(  "version": *")[^"]*(",?)$$/\1$(VERSION)\2/' $(NSH_JSON) && rm -f $(NSH_JSON).bak
 	@grep -q '^  "version": "$(VERSION)"' $(NSH_JSON) || { echo "failed to set version in $(NSH_JSON)"; exit 1; }
+	@sed -i.bak -E 's/^(  "version": *")[^"]*(",?)$$/\1$(VERSION)\2/' $(MOBILE_NSH_JSON) && rm -f $(MOBILE_NSH_JSON).bak
+	@grep -q '^  "version": "$(VERSION)"' $(MOBILE_NSH_JSON) || { echo "failed to set version in $(MOBILE_NSH_JSON)"; exit 1; }
 	@for crate_toml in crates/*/Cargo.toml; do \
 		sed -i.bak -E 's/^(version = ")[^"]*(")$$/\1$(VERSION)\2/' "$$crate_toml" && rm -f "$$crate_toml.bak"; \
 		grep -q '^version = "$(VERSION)"' "$$crate_toml" || { echo "failed to set version in $$crate_toml"; exit 1; }; \
@@ -348,7 +371,7 @@ sync-version:
 	@grep -q '^        versionName = "$(VERSION)"' $(ANDROID_GRADLE) || { echo "failed to set version in $(ANDROID_GRADLE)"; exit 1; }
 	$(CARGO) update $(CRATES_CARGO_FLAGS) --offline -p zniff-core -p zniff-tun -p zniff-ui -p zniff-mobile
 	$(CARGO) update $(CARGO_FLAGS) --offline -p zniff-core -p zniff-ui
-	@echo "Synced version -> $(VERSION) (app/nsh.json, crates/*, ios/, android/)"
+	@echo "Synced version -> $(VERSION) (app/nsh.json, crates/zniff-mobile/nsh.json, crates/*, ios/, android/)"
 
 # Bump app/Cargo.toml (+ crates/*/Cargo.toml and lockfiles) via cargo-edit, then run
 # `sync-version` and `version` in a fresh make invocation — VERSION is

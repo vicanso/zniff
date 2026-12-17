@@ -409,3 +409,46 @@ fn sync_pair_push_pull_and_direct_replay_against_local_loopback() {
         server.await.expect("server join");
     });
 }
+
+#[test]
+fn preview_workspace_seeds_demo_flows_and_handles_bridge_commands() {
+    let dir = TempDirGuard::new("preview-seed");
+    let (ring_dir, ca_dir) = crate::preview::seed_preview_workspace(&dir.0, true);
+    assert!(ca_dir.join("ca.crt").exists());
+
+    let store = MobileSessionStore::open(&ring_dir);
+    let rows = store.matching_rows("");
+    assert_eq!(rows.len(), 6);
+    assert!(rows.iter().any(|r| r.host == "api.vicanso.dev"));
+    assert!(rows.iter().any(|r| r.host == "llm.vicanso.dev"));
+
+    let bridge = crate::preview::PreviewHostBridge::new();
+    bridge.post(HostCommand::VpnStart(VpnStartPayload {
+        mode: MobileCaptureMode::LocalMitm,
+        ring_dir: ring_dir.to_string_lossy().into_owned(),
+        ca_dir: ca_dir.to_string_lossy().into_owned(),
+        allow_hosts: String::new(),
+        rules_text: String::new(),
+        dns_mode: MobileDnsMode::FakeDns,
+        bridge: None,
+    }));
+    bridge.post(HostCommand::SyncMdnsDiscover(MdnsDiscoverPayload {
+        timeout_ms: 1000,
+    }));
+    bridge.post(HostCommand::VpnStop);
+
+    let events = bridge.drain_events();
+    assert_eq!(events.len(), 3);
+    assert!(matches!(
+        &events[0],
+        HostEvent::VpnStateChanged { active: true, .. }
+    ));
+    assert!(matches!(
+        &events[1],
+        HostEvent::MdnsDiscovered { peers } if peers.len() == 1
+    ));
+    assert!(matches!(
+        &events[2],
+        HostEvent::VpnStateChanged { active: false, .. }
+    ));
+}
