@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use zniff_core::i18n::Lang;
+use zniff_core::i18n::{Lang, t};
 pub use zniff_core::rules_portable::SkippedRuleWarning;
 use zniff_core::session::Flow;
 
@@ -34,10 +34,20 @@ impl PairingUri {
     /// Parses `zniff://pair?...` supporting comma-separated candidate LAN IPs (`ips=` or `hosts=`),
     /// `ctrl=` control port + `port=` proxy port (Step 3A Desktop format), and fallback legacy `port=`.
     pub fn parse(raw: &str) -> Result<Self, String> {
+        Self::parse_in(raw, Lang::En)
+    }
+
+    /// Parses `zniff://pair?...` with validation error messages localized to `lang`.
+    pub fn parse_in(raw: &str, lang: Lang) -> Result<Self, String> {
         let trimmed = raw.trim();
-        let query = trimmed
-            .strip_prefix("zniff://pair?")
-            .ok_or_else(|| "URI must begin with zniff://pair?".to_string())?;
+        let query = trimmed.strip_prefix("zniff://pair?").ok_or_else(|| {
+            t(
+                lang,
+                "配对链接必须以 zniff://pair? 开头",
+                "URI must begin with zniff://pair?",
+            )
+            .to_string()
+        })?;
 
         let mut version: u8 = 1;
         let mut hosts: Vec<String> = Vec::new();
@@ -56,9 +66,9 @@ impl PairingUri {
             let v = percent_decode(raw_v);
             match k.as_str() {
                 "v" => {
-                    version = v
-                        .parse::<u8>()
-                        .map_err(|_| "invalid pairing URI version".to_string())?;
+                    version = v.parse::<u8>().map_err(|_| {
+                        t(lang, "配对链接版本号无效", "invalid pairing URI version").to_string()
+                    })?;
                 }
                 "ips" | "hosts" | "host" | "addrs" | "ip" => {
                     for part in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -86,18 +96,37 @@ impl PairingUri {
         }
 
         if hosts.is_empty() {
-            return Err("pairing URI missing host IP".to_string());
+            return Err(t(lang, "配对链接缺少主机 IP", "pairing URI missing host IP").to_string());
         }
         let proxy_port = explicit_proxy
             .or(port_param)
             .or(explicit_ctrl)
-            .ok_or_else(|| "pairing URI missing valid port".to_string())?;
+            .ok_or_else(|| {
+                t(
+                    lang,
+                    "配对链接缺少有效端口",
+                    "pairing URI missing valid port",
+                )
+                .to_string()
+            })?;
         let control_port = explicit_ctrl
             .or(port_param)
             .or(explicit_proxy)
-            .ok_or_else(|| "pairing URI missing valid control port".to_string())?;
+            .ok_or_else(|| {
+                t(
+                    lang,
+                    "配对链接缺少有效控制端口",
+                    "pairing URI missing valid control port",
+                )
+                .to_string()
+            })?;
         if pair_token.is_empty() {
-            return Err("pairing URI missing pair token".to_string());
+            return Err(t(
+                lang,
+                "配对链接缺少配对令牌",
+                "pairing URI missing pair token",
+            )
+            .to_string());
         }
         Ok(Self {
             version,
@@ -445,6 +474,32 @@ pub async fn push_rules(
         return Err(format!("push rules HTTP {}", resp.status));
     }
     serde_json::from_slice(&resp.body).map_err(|e| format!("bad rules JSON: {e}"))
+}
+
+/// Formats low-level desktop sync error messages cleanly for the active UI language.
+pub fn localize_sync_error(err: &str, lang: Lang) -> String {
+    if lang == Lang::En {
+        return err.to_string();
+    }
+    if err == "no candidate host reached" {
+        return "未能连通任何桌面地址".to_string();
+    }
+    if let Some(status) = err.strip_prefix("push failed HTTP ") {
+        return format!("推送流量失败（HTTP {status}）");
+    }
+    if let Some(status) = err.strip_prefix("pull rules HTTP ") {
+        return format!("拉取规则失败（HTTP {status}）");
+    }
+    if let Some(status) = err.strip_prefix("push rules HTTP ") {
+        return format!("推送规则失败（HTTP {status}）");
+    }
+    if let Some(rest) = err.strip_prefix("bad rules JSON: ") {
+        return format!("规则 JSON 解析失败：{rest}");
+    }
+    if let Some(rest) = err.strip_prefix("bad JSON: ") {
+        return format!("响应 JSON 解析失败：{rest}");
+    }
+    err.to_string()
 }
 
 /// Filters out desktop-only rules (`map-local` host paths, loopback `webhook`, breakpoints)

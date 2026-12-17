@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use nsh_core::platform::HttpRequest;
 use serde::{Deserialize, Serialize};
 use zniff_core::ca::{
-    self, Ca, CaStatus, P12Preview, build_ios_mobileconfig, cert_sha256_fingerprint, export_p12,
-    import_p12, preview_p12, validate_p12_export_password,
+    self, Ca, CaStatus, P12Preview, build_ios_mobileconfig, cert_sha256_fingerprint, export_p12_in,
+    import_p12_in, preview_p12, validate_p12_export_password_in,
 };
 use zniff_core::i18n::Lang;
 
@@ -120,20 +120,41 @@ pub fn build_install_command(ca_dir: &Path, lang: Lang) -> Result<HostCommand, S
 }
 
 /// Exports the active `zniff CA` + private key into a password-protected `.p12` container
-/// and wraps it into [`HostCommand::CaExportP12`].
-pub fn build_export_p12_command(ca_dir: &Path, password: &str) -> Result<HostCommand, String> {
-    validate_p12_export_password(password).map_err(|e| e.to_string())?;
+/// and wraps it into [`HostCommand::CaExportP12`], localizing validation errors to `lang`.
+pub fn build_export_p12_command_in(
+    ca_dir: &Path,
+    password: &str,
+    lang: Lang,
+) -> Result<HostCommand, String> {
+    validate_p12_export_password_in(password, lang).map_err(|e| e.to_string())?;
     let ca = Ca::open_in_dir(ca_dir).map_err(|e| e.to_string())?;
-    let bytes = export_p12(&ca, password).map_err(|e| e.to_string())?;
+    let bytes = export_p12_in(&ca, password, lang).map_err(|e| e.to_string())?;
     Ok(HostCommand::CaExportP12(CaExportP12Payload {
         filename: "zniff-ca.p12".to_string(),
         p12_base64: encode_base64(&bytes),
     }))
 }
 
+/// Exports the active `zniff CA` + private key into a password-protected `.p12` container
+/// and wraps it into [`HostCommand::CaExportP12`].
+pub fn build_export_p12_command(ca_dir: &Path, password: &str) -> Result<HostCommand, String> {
+    build_export_p12_command_in(ca_dir, password, Lang::Zh)
+}
+
 /// Previews `.p12` identity metadata before committing replacement of the local CA.
 pub fn preview_p12_bytes(p12_bytes: &[u8], password: &str) -> Result<P12Preview, String> {
     preview_p12(p12_bytes, password).map_err(|e| e.to_string())
+}
+
+/// Imports a `.p12` certificate + private key into `ca_dir`, localizing validation errors to `lang`.
+pub fn import_p12_into_dir_in(
+    ca_dir: &Path,
+    p12_bytes: &[u8],
+    password: &str,
+    lang: Lang,
+) -> Result<CaStateSnapshot, String> {
+    let ca = import_p12_in(ca_dir, p12_bytes, password, lang).map_err(|e| e.to_string())?;
+    Ok(snapshot_from_ca(&ca, ca_dir))
 }
 
 /// Imports a `.p12` certificate + private key into `ca_dir` and returns the updated snapshot.
@@ -142,8 +163,7 @@ pub fn import_p12_into_dir(
     p12_bytes: &[u8],
     password: &str,
 ) -> Result<CaStateSnapshot, String> {
-    let ca = import_p12(ca_dir, p12_bytes, password).map_err(|e| e.to_string())?;
-    Ok(snapshot_from_ca(&ca, ca_dir))
+    import_p12_into_dir_in(ca_dir, p12_bytes, password, Lang::Zh)
 }
 
 /// Builds the host command asking Android/iOS file picker to provide a `.p12` bundle.

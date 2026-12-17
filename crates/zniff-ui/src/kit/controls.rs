@@ -93,6 +93,15 @@ pub fn ui_validated_input(
                 border_control()
             }
         })
+        .focus(move |s| {
+            s.border_color(move || {
+                if invalid() {
+                    status_err_fg()
+                } else {
+                    accent_blue()
+                }
+            })
+        })
 }
 
 /// Layout and behavior options for [`ui_code_editor`] and [`ui_readonly_code_editor`].

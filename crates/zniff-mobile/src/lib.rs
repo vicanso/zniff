@@ -6,6 +6,7 @@ pub mod detail_page;
 pub mod host_bridge;
 pub mod preview;
 pub mod replay;
+pub mod replay_modal;
 pub mod rules_tab;
 pub mod session_store;
 pub mod settings_tab;
@@ -13,6 +14,7 @@ pub mod shell;
 pub mod state;
 pub mod sync_client;
 pub mod sync_tab;
+pub mod toast_host;
 pub mod ui_helpers;
 
 #[cfg(test)]
@@ -23,6 +25,8 @@ mod tests_harness;
 mod tests_sync_contract;
 #[cfg(test)]
 mod tests_ui;
+#[cfg(test)]
+mod tests_ui_polish;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,7 +35,7 @@ use nsh_core::prelude::*;
 use zniff_core::ca::data_dir;
 use zniff_core::config::ThemeMode;
 use zniff_core::i18n::{Lang, lang_from_tag};
-use zniff_ui::appearance::{nsh_appearance, provide_appearance_prefs};
+use zniff_ui::appearance::provide_appearance_prefs;
 use zniff_ui::code_highlight::ensure_highlighters_registered;
 use zniff_ui::filter_autocomplete::FilterSuggestionsCatalog;
 use zniff_ui::font::provide_mono_font;
@@ -89,14 +93,24 @@ pub fn mount_mobile_app_with(cfg: MobileLaunchConfig) -> impl IntoElement {
     provide_context(langs);
     provide_mono_font(false);
     let appearance = provide_appearance_prefs(cfg.theme_mode, 100, false);
-    provide_context(signal(FilterSuggestionsCatalog::default()));
+    let filter_catalog = signal(FilterSuggestionsCatalog::default());
+    provide_context(filter_catalog);
 
-    effect(move || {
-        set_color_scheme(nsh_appearance(appearance.theme_mode.get()));
-    });
-
-    let state = MobileAppState::new(cfg.ring_dir, cfg.ca_dir, cfg.host, langs, appearance);
+    let state = MobileAppState::new(
+        cfg.ring_dir,
+        cfg.ca_dir,
+        cfg.host,
+        langs,
+        appearance,
+        filter_catalog,
+    );
     provide_context(state.clone());
+
+    let timer_state = state.clone();
+    let timer_tick = set_interval(std::time::Duration::from_millis(80), move || {
+        timer_state.tick_timers();
+    });
+    cleanup(move || timer_tick.cancel());
 
     let event_state = state.clone();
     NshHostBridge::subscribe_events(move |ev| {

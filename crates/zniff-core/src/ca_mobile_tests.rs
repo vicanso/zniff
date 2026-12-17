@@ -600,3 +600,44 @@ fn mobile_platform_isolation_and_data_dir_override() {
     assert!(mobile_install_guidance(PlatformKind::Linux).is_none());
     assert!(mobile_remove_guidance(PlatformKind::Macos).is_none());
 }
+
+#[test]
+fn p12_validation_and_import_localize_errors_in_english() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let dir = TempDirGuard::new("pw-en");
+    let ca = Ca::open_in_dir(dir.path()).expect("open ca");
+
+    let short_err = validate_p12_export_password_in("123", Lang::En)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        short_err.contains("at least 6 characters"),
+        "expected English length error, got: {short_err}"
+    );
+    let empty_err = validate_p12_export_password_in("   ", Lang::En)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        empty_err.contains("empty or whitespace"),
+        "expected English empty error, got: {empty_err}"
+    );
+
+    let p12 = export_p12_in(&ca, "secret-42", Lang::En).expect("export p12 in EN");
+    let empty_imp_err = import_p12_in(dir.path(), &p12, "", Lang::En)
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        empty_imp_err.contains("non-empty .p12 import password"),
+        "expected English empty import password error, got: {empty_imp_err}"
+    );
+
+    let wrong_pw_err = import_p12_in(dir.path(), &p12, "wrong-pass", Lang::En)
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        wrong_pw_err.contains("Invalid PKCS#12 password"),
+        "expected English wrong password error, got: {wrong_pw_err}"
+    );
+}

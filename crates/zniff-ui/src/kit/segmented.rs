@@ -8,8 +8,8 @@ use nsh_core::LayoutTransition;
 use nsh_core::element::IntoProp;
 
 use super::tokens::{
-    ControlSize, MOTION_PRESS_MS, PRESS_SCALE, RADIUS_MD, RADIUS_SM, apple_spring_snappy,
-    control_height_px, current_density, motion_ms,
+    ControlSize, MOTION_PRESS_MS, PRESS_SCALE, RADIUS_MD, RADIUS_SM, TOUCH_TARGET_MIN_PT,
+    apple_spring_snappy, control_height_px, current_density, motion_ms,
 };
 
 /// Visual tone for a [`ui_sliding_indicator`] selection highlight.
@@ -218,7 +218,13 @@ where
                         scaled_px(ControlSize::Xs.height() - 2.0)
                     }
                 })
-                .px_1p5()
+                .style_with(|s| {
+                    if current_density().is_touch() {
+                        s.min_w(px(TOUCH_TARGET_MIN_PT)).px_2p5()
+                    } else {
+                        s.px_1p5()
+                    }
+                })
                 .flex_row()
                 .items_center()
                 .justify_center()

@@ -56,6 +56,7 @@ test(
     await app.press("Apply");
     await app.waitFor("Filter & Facets", { state: "gone" });
     await app.waitFor("checkout.vicanso.dev");
+    await app.waitFor("2 / 6 flows");
     expect(app.shows("api.vicanso.dev")).toBe(false);
 
     await app.press("Filter: status:4xx|5xx|err");
@@ -84,7 +85,11 @@ test(
     await app.waitFor("Single-flow replay");
     await app.wait(200);
     await maybeShot(app, "06-mobile-replay-modal-dark.png");
-    await app.press("Cancel");
+    const closeBox = await app.layout("label:Close");
+    expect(closeBox).not.toBeNull();
+    expect(closeBox!.width).toBeGreaterThanOrEqual(44);
+    expect(closeBox!.height).toBeGreaterThanOrEqual(44);
+    await app.press("label:Close");
     await app.waitFor("Single-flow replay", { state: "gone" });
 
     await app.back();
@@ -123,9 +128,20 @@ test(
     await tapTab(app, 3);
     await app.waitFor("HTTPS Root CA & Trust");
     await app.waitFor("text:/^zniff CA/");
+    for (const mode of ["System", "Light", "Dark"]) {
+      const box = await app.layout(`role:radio[${mode}]`);
+      expect(box).not.toBeNull();
+      expect(box!.width).toBeGreaterThanOrEqual(44);
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+    }
     await app.press("Light");
     await app.wait(200);
     await maybeShot(app, "09-mobile-settings-light.png");
+
+    await app.press("label:Copy SHA-256 Fingerprint");
+    await app.waitFor("✓ Copied");
+    await app.waitFor("Copied SHA-256 fingerprint");
+    await app.waitFor("Copied SHA-256 fingerprint", { state: "gone", timeout: 5000 });
 
     await app.press("Lang: 中 / EN");
     await app.waitFor("HTTPS 根证书与信任");

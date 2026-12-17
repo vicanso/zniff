@@ -81,6 +81,7 @@ make build-ios-rust     # 编译 iOS Rust 静态库并暂存 ios/Frameworks/（�
 make build-android-rust # 仅编译 Android Rust JNI 动态库（scripts/build-android.sh --rust-only）
 make web                # 增量编译 app/.nsh/web 并以 ZNIFF_DEV=1 启动 --web
 make dev-app            # nsh run 启动桌面开发窗口
+make catalyst           # macOS 启动移动端 Mac Catalyst 实时预览窗口
 ```
 
 - **强制检查门禁**：每次改完 Rust 代码，必须跑 `make fmt` 与 `make lint`；若改动涉及 `app/src/ui/`、`crates/zniff-ui/`、`crates/zniff-core/` 或 `#[cfg(target_arch = "wasm32")]` 代码，必须加跑 `cargo clippy --manifest-path app/Cargo.toml --target wasm32-unknown-unknown -- -D warnings`、`cargo clippy --manifest-path crates/Cargo.toml -p zniff-core -p zniff-ui --target wasm32-unknown-unknown -- -D warnings` 与 `make check-wasm` 并确认全部 0 警告；涉及 CLI/`proxy`/`web`/`updater` 变动时加跑 `cargo check --manifest-path app/Cargo.toml --no-default-features`；涉及 `crates/`、`ios/`、`android/` 或依赖变更时加跑 `make check-crates` 与 `make verify-mobile`（含 `cargo tree` 依赖隔离检查，确保 `zniff-core`/`zniff-tun` 零 `nsh-*`/`quickjs-jit`，`zniff-ui`/`zniff-mobile` 零 `quickjs-jit`/桌面平台 crate）；提交前必须确保 `fmt`、双端与全工作区 `clippy` 及 `make test` 全绿。

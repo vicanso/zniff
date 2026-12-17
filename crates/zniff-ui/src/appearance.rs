@@ -63,7 +63,13 @@ pub fn ui_zoom_scale() -> f32 {
     let zoom_pct = appearance_prefs()
         .map(|prefs| prefs.ui_zoom.get())
         .unwrap_or(config::UI_ZOOM_DEFAULT);
-    combine_zoom_scale(zoom_pct, font_scale())
+    let raw_sys = font_scale();
+    let sys = if crate::kit::current_density().is_touch() && raw_sys.is_finite() && raw_sys > 0.0 {
+        raw_sys.max(1.0)
+    } else {
+        raw_sys
+    };
+    combine_zoom_scale(zoom_pct, sys)
 }
 
 pub fn scaled_px(base: f32) -> Points {

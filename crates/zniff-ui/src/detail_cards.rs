@@ -120,6 +120,14 @@ pub fn detail_filter_group(
     state: Signal<u8>,
     items: &[(u8, &'static str, &'static str)],
 ) -> RadioGroupElement {
+    detail_filter_group_on(state, items, |_| {})
+}
+
+pub fn detail_filter_group_on(
+    state: Signal<u8>,
+    items: &[(u8, &'static str, &'static str)],
+    on_change: impl Fn(u8) + Clone + 'static,
+) -> RadioGroupElement {
     let refs: Vec<(u8, &'static str, &'static str, ElementRef)> = items
         .iter()
         .map(|&(val, zh, en)| (val, zh, en, element_ref()))
@@ -139,11 +147,15 @@ pub fn detail_filter_group(
         .child(ui_sliding_indicator(target_ref, SegmentedTone::Accent));
     for (val, zh, en, item_ref) in refs {
         let checked = move || state.get() == val;
+        let on_sel = on_change.clone();
         row = row.child(ui_tracked_radio(
             item_ref,
             checked,
             tr_opt(zh, en),
-            move || state.set(val),
+            move || {
+                state.set(val);
+                on_sel(val);
+            },
             ui_xs(tr(zh, en))
                 .number_of_lines(1)
                 .font_weight(UI_WEIGHT_MEDIUM)

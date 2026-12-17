@@ -9,8 +9,8 @@ use zniff_ui::appearance::scaled_px;
 use zniff_ui::context::{tr, ui_lang, ui_langs};
 use zniff_ui::font::mono;
 use zniff_ui::kit::{
-    BadgeTone, ButtonVariant, ControlSize, ui_banner, ui_button, ui_col, ui_row, ui_row_between,
-    ui_switch_row, ui_text_input, ui_tone_badge,
+    BadgeTone, ButtonVariant, ControlSize, ui_banner, ui_button, ui_col, ui_group_label, ui_row,
+    ui_row_between, ui_switch_row, ui_text_input, ui_tone_badge,
 };
 use zniff_ui::primitives::section_title;
 use zniff_ui::theme::{accent_blue_text, fg_muted, fg_primary};
@@ -18,7 +18,7 @@ use zniff_ui::theme::{accent_blue_text, fg_muted, fg_primary};
 use crate::host_bridge::{HostCommand, MobileCaptureMode};
 use crate::state::MobileAppState;
 use crate::sync_client::{
-    PairingUri, exchange_pair_token, pull_rules, push_rules, send_flow_batch,
+    PairingUri, exchange_pair_token, localize_sync_error, pull_rules, push_rules, send_flow_batch,
 };
 use crate::ui_helpers::{
     mobile_kv_row, mobile_outline_button, mobile_primary_button, mobile_section_card,
@@ -160,12 +160,21 @@ fn pair_connect_card(state: MobileAppState) -> impl IntoElement {
 
     mobile_section_card()
         .child(section_title(tr("配对桌面 zniff", "Pair With Desktop")))
-        .child(ui_text_input(
-            move || state.pair_input.get(),
-            tr("配对 URI", "Pairing URI"),
-            "zniff://pair?v=1&hosts=192.168.1.10&port=8877&token=...",
-            move |next| state.pair_input.set(next.to_string()),
-        ))
+        .child(
+            ui_col()
+                .w_full()
+                .gap_1()
+                .child(ui_group_label(tr(
+                    "配对链接（zniff://pair）",
+                    "Pairing URI (zniff://pair)",
+                )))
+                .child(ui_text_input(
+                    move || state.pair_input.get(),
+                    tr("配对 URI", "Pairing URI"),
+                    "zniff://pair?v=1&hosts=192.168.1.10&port=8877&token=...",
+                    move |next| state.pair_input.set(next.to_string()),
+                )),
+        )
         .child(
             ui_row()
                 .w_full()
@@ -193,7 +202,8 @@ fn pair_connect_card(state: MobileAppState) -> impl IntoElement {
 
 fn trigger_pair_exchange(state: MobileAppState) {
     let raw = state.pair_input.get_untracked();
-    let uri = match PairingUri::parse(&raw) {
+    let lang = state.lang();
+    let uri = match PairingUri::parse_in(&raw, lang) {
         Ok(u) => u,
         Err(err) => {
             state.notify_raw(err, true);
@@ -212,7 +222,12 @@ fn trigger_pair_exchange(state: MobileAppState) {
             }
             Err(err) => {
                 state.sync_busy.set(false);
-                state.notify_raw(format!("Pair failed: {err}"), true);
+                let detail = localize_sync_error(&err, state.lang());
+                state.notify(
+                    &format!("配对失败：{detail}"),
+                    &format!("Pair failed: {detail}"),
+                    true,
+                );
             }
         }
     });
@@ -358,8 +373,15 @@ fn trigger_push_flows(state: MobileAppState) {
         }
         state.sync_busy.set(false);
         match res {
-            Ok(n) => state.notify_raw(format!("Pushed {n} flows"), false),
-            Err(err) => state.notify_raw(err, true),
+            Ok(n) => {
+                let en = if n == 1 {
+                    "Pushed 1 flow".to_string()
+                } else {
+                    format!("Pushed {n} flows")
+                };
+                state.notify(&format!("已推送 {n} 条流量"), &en, false);
+            }
+            Err(err) => state.notify_raw(localize_sync_error(&err, state.lang()), true),
         }
     });
 }
@@ -384,7 +406,7 @@ fn trigger_pull_rules(state: MobileAppState) {
             }
             Err(err) => {
                 state.sync_busy.set(false);
-                state.notify_raw(err, true);
+                state.notify_raw(localize_sync_error(&err, state.lang()), true);
             }
         }
     });
@@ -407,7 +429,7 @@ fn trigger_push_rules(state: MobileAppState) {
             }
             Err(err) => {
                 state.sync_busy.set(false);
-                state.notify_raw(err, true);
+                state.notify_raw(localize_sync_error(&err, state.lang()), true);
             }
         }
     });

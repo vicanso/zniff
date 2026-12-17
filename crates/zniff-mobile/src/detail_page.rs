@@ -2,38 +2,32 @@
 //! `rule_badges_strip`, `json_tree_panel`, `body_search_view`, `llm_stream_panel`,
 //! `ui_readonly_code_editor`) plus single-flow Replay / Edit & Resend modal.
 
-use std::sync::Arc;
-use std::time::Duration;
-
 use nsh_core::EllipsizeMode;
 use nsh_core::prelude::*;
 use zniff_core::i18n::Lang;
-use zniff_core::llm_stream;
-use zniff_core::present;
-use zniff_core::session::Flow;
+use zniff_core::session::{Direction, Flow};
 use zniff_ui::appearance::scaled_px;
 use zniff_ui::body_search::{BodySearchSignals, body_search_view};
 use zniff_ui::context::{set_clipboard, tr, tr_opt, ui_lang, ui_langs};
-use zniff_ui::detail_cards::{card_count_badge, detail_filter_group};
+use zniff_ui::detail_cards::{card_count_badge, detail_filter_group_on};
 use zniff_ui::detail_timing::summary_timing_bar;
 use zniff_ui::font::mono;
 use zniff_ui::icon::{Glyph, glyph_px};
-use zniff_ui::json_tree::{JsonBody, json_tree_panel, update_json_body_signal};
+use zniff_ui::json_tree::json_tree_panel;
 use zniff_ui::kit::{
     ButtonVariant, CodeEditorOpts, ControlSize, RADIUS_MD, SegmentedTone, ui_button, ui_col,
-    ui_group_label, ui_modal, ui_modal_footer, ui_modal_header, ui_pick, ui_readonly_code_editor,
-    ui_row, ui_row_between, ui_segmented_tabs_track, ui_sliding_indicator, ui_text_input,
-    ui_text_input_sized, ui_tracked_tab,
+    ui_pick, ui_readonly_code_editor, ui_row, ui_row_between, ui_segmented_tabs_track,
+    ui_sliding_indicator, ui_tracked_tab,
 };
 use zniff_ui::llm_view::{LlmCopyKind, llm_stream_panel};
-use zniff_ui::primitives::{HeaderLine, section_title};
+use zniff_ui::primitives::section_title;
 use zniff_ui::rule_badges::rule_badges_strip;
 use zniff_ui::theme::{
     accent_blue_border, accent_blue_soft, accent_blue_text, bg_chrome, bg_code, bg_control,
     border_control, border_strong, border_subtle, fg_muted, fg_primary,
 };
 
-use crate::replay::{execute_http_direct, execute_via_nsh_fetch};
+use crate::replay_modal::replay_modal_overlay;
 use crate::state::{DetailSection, FlowDetailSnapshot, MobileAppState};
 use crate::ui_helpers::{
     mobile_kv_row, mobile_outline_button, mobile_page_scroll_body, mobile_primary_button,
@@ -133,7 +127,7 @@ fn detail_body_scroll(state: MobileAppState, langs: Signal<Option<Lang>>) -> imp
     mobile_page_scroll_body(dynamic(move || match section.get() {
         DetailSection::Overview => overview_panel(state.clone(), langs).into_element(),
         DetailSection::Headers => headers_panel(state.clone()).into_element(),
-        DetailSection::Body => body_panel(state.clone()).into_element(),
+        DetailSection::Body => body_panel(state.clone(), langs).into_element(),
         DetailSection::Messages => messages_panel(state.clone()).into_element(),
         DetailSection::Llm => llm_panel(state.clone()).into_element(),
     }))
@@ -141,29 +135,11 @@ fn detail_body_scroll(state: MobileAppState, langs: Signal<Option<Lang>>) -> imp
 
 fn overview_panel(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl IntoElement {
     let flow_sig = state.detail_flow;
-    let timing_sig = signal(present::TimingBreakdown::default());
-    let hits_sig = signal(Vec::new());
-    let summary_sig = signal(String::new());
-    let gql_sig = signal(String::new());
-
-    effect(move || {
-        flow_sig.with(|opt| {
-            if let Some(snap) = opt {
-                let f = &snap.0;
-                let timing = present::flow_timing_breakdown(f);
-                let hits = f.rule_hits.clone();
-                let summary = f.rule_hit.clone();
-                let op =
-                    present::graphql_operation_label(&f.path, &f.request_body).unwrap_or_default();
-                untracked(|| {
-                    timing_sig.set(timing);
-                    hits_sig.set(hits);
-                    summary_sig.set(summary);
-                    gql_sig.set(op);
-                });
-            }
-        });
-    });
+    let derived = state.detail_derived;
+    let timing_sig = derived.timing;
+    let hits_sig = derived.rule_hits;
+    let summary_sig = derived.rule_hit_summary;
+    let gql_sig = derived.graphql_op;
 
     let jump_rules = state;
     ui_col()
@@ -185,7 +161,10 @@ fn overview_panel(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl In
                         hits_sig,
                         summary_sig,
                         gql_sig,
-                        move |_| jump.switch_tab(crate::state::MobileTab::Rules),
+                        move |_| {
+                            jump.pop_detail_route();
+                            jump.switch_tab(crate::state::MobileTab::Rules);
+                        },
                     ))
             },
         ))
@@ -349,27 +328,17 @@ fn header_list_card(
         )
 }
 
-fn body_panel(state: MobileAppState) -> impl IntoElement {
-    let flow_sig = state.detail_flow;
+fn body_panel(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl IntoElement {
+    let derived = state.detail_derived;
     let side = state.body_side;
     let search = state.body_search;
 
-    let body_sig = signal(String::new());
-    let hex_sig = signal(Vec::new());
-    let form_sig = signal(Vec::<HeaderLine>::new());
-    let json_sig = signal(None::<JsonBody>);
-    let lang_sig = signal(Some(SharedString::from("txt")));
-
-    bind_body_signals(
-        flow_sig, side, body_sig, hex_sig, form_sig, json_sig, lang_sig,
-    );
-
     let search_signals = BodySearchSignals {
         search,
-        body: body_sig,
-        hex: hex_sig,
-        form: form_sig,
-        json: json_sig,
+        body: derived.body_text,
+        hex: derived.body_hex,
+        form: derived.body_form,
+        json: derived.body_json,
         tree_flag: signal(true),
         pane_width: state.window_width,
     };
@@ -377,59 +346,24 @@ fn body_panel(state: MobileAppState) -> impl IntoElement {
     ui_col()
         .w_full()
         .gap_3()
-        .child(body_toolbar_row(side, search_signals))
-        .child(body_content_pane(
-            state, body_sig, json_sig, lang_sig, search,
-        ))
+        .child(body_toolbar_row(state.clone(), side, search_signals))
+        .child(body_content_pane(state, side, search, langs))
 }
 
-fn bind_body_signals(
-    flow_sig: Signal<Option<FlowDetailSnapshot>>,
+fn body_toolbar_row(
+    state: MobileAppState,
     side: Signal<u8>,
-    body_sig: Signal<String>,
-    hex_sig: Signal<Vec<u8>>,
-    form_sig: Signal<Vec<HeaderLine>>,
-    json_sig: Signal<Option<JsonBody>>,
-    lang_sig: Signal<Option<SharedString>>,
-) {
-    effect(move || {
-        let is_res = side.get() != 0;
-        flow_sig.with(|opt| {
-            untracked(|| {
-                let Some(snap) = opt else {
-                    body_sig.set(String::new());
-                    json_sig.set(None);
-                    return;
-                };
-                let f = &snap.0;
-                let (raw, headers) = if is_res {
-                    (&f.response_body, &f.response_headers)
-                } else {
-                    (&f.request_body, &f.request_headers)
-                };
-                let ct = present::content_type(headers);
-                let txt = String::from_utf8_lossy(raw);
-                let pretty = present::pretty_body(ct, &txt);
-                let lang = present::editor_language(ct, &pretty).unwrap_or("txt");
-                lang_sig.set(Some(SharedString::from(lang)));
-                body_sig.set(pretty);
-                hex_sig.set(Vec::new());
-                form_sig.set(Vec::new());
-                update_json_body_signal(json_sig, f.id, ct, raw, false);
-            });
-        });
-    });
-}
-
-fn body_toolbar_row(side: Signal<u8>, search_signals: BodySearchSignals) -> impl IntoElement {
+    search_signals: BodySearchSignals,
+) -> impl IntoElement {
     ui_row_between()
         .w_full()
         .items_center()
         .gap_2()
         .child(
-            detail_filter_group(
+            detail_filter_group_on(
                 side,
                 &[(0, "请求正文", "Request"), (1, "响应正文", "Response")],
+                move |_| state.sync_detail_body(),
             )
             .accessibility_label(tr_opt("正文方向", "Body side")),
         )
@@ -443,11 +377,15 @@ fn body_toolbar_row(side: Signal<u8>, search_signals: BodySearchSignals) -> impl
 
 fn body_content_pane(
     state: MobileAppState,
-    body_sig: Signal<String>,
-    json_sig: Signal<Option<JsonBody>>,
-    lang_sig: Signal<Option<SharedString>>,
+    side: Signal<u8>,
     search: Signal<String>,
+    langs: Signal<Option<Lang>>,
 ) -> impl IntoElement {
+    let derived = state.detail_derived;
+    let body_sig = derived.body_text;
+    let body_empty = derived.body_empty;
+    let json_sig = derived.body_json;
+    let lang_sig = derived.body_lang;
     when(
         move || json_sig.with(Option::is_some),
         move || {
@@ -459,75 +397,110 @@ fn body_content_pane(
         },
     )
     .otherwise(move || {
-        view()
-            .w_full()
-            .h(px(280.0))
-            .rounded(px(RADIUS_MD))
-            .border_1()
-            .border_color(border_subtle())
-            .bg(bg_code())
-            .overflow_hidden()
-            .child(ui_readonly_code_editor(
-                move || Some(SharedString::from(body_sig.get())),
-                move || lang_sig.get(),
-                CodeEditorOpts {
-                    read_only: true,
-                    line_numbers: false,
-                    folding: false,
-                    soft_wrap: true,
-                    font_size: 12.5,
-                    line_height: 18.0,
-                },
-            ))
+        when(
+            move || body_empty.get(),
+            move || {
+                mobile_section_card().child(
+                    text(move || {
+                        let lang = ui_lang(langs);
+                        match (side.get() == 0, lang) {
+                            (true, Lang::Zh) => SharedString::from("当前请求无请求正文"),
+                            (true, Lang::En) => SharedString::from("No request body"),
+                            (false, Lang::Zh) => SharedString::from("当前请求无响应正文"),
+                            (false, Lang::En) => SharedString::from("No response body"),
+                        }
+                    })
+                    .text_size(move || scaled_px(13.0))
+                    .text_color(fg_muted()),
+                )
+            },
+        )
+        .otherwise(move || {
+            view()
+                .w_full()
+                .h(px(280.0))
+                .rounded(px(RADIUS_MD))
+                .border_1()
+                .border_color(border_subtle())
+                .bg(bg_code())
+                .overflow_hidden()
+                .child(ui_readonly_code_editor(
+                    move || Some(SharedString::from(body_sig.get())),
+                    move || lang_sig.get(),
+                    CodeEditorOpts {
+                        read_only: true,
+                        line_numbers: false,
+                        folding: false,
+                        soft_wrap: true,
+                        font_size: 12.5,
+                        line_height: 18.0,
+                    },
+                ))
+        })
     })
 }
 
 fn messages_panel(state: MobileAppState) -> impl IntoElement {
     let flow_sig = state.detail_flow;
+    let langs = ui_langs();
     mobile_section_card()
         .child(section_title(tr(
             "WebSocket / SSE 消息帧",
             "WS / SSE Messages",
         )))
-        .child(each(
-            move || {
-                flow_sig.with(|opt| {
-                    opt.as_ref()
-                        .map(|snap| {
-                            snap.0
-                                .messages
-                                .iter()
-                                .cloned()
-                                .enumerate()
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default()
-                })
-            },
-            |(idx, m)| format!("{idx}:{}", m.kind),
-            move |entry, _| {
-                let (_, m) = entry.get_untracked();
-                mobile_kv_row(format!("{:?} · {}", m.direction, m.kind), m.text)
-            },
-        ))
+        .child(
+            when(
+                move || flow_sig.with(|opt| opt.as_ref().is_some_and(|s| !s.0.messages.is_empty())),
+                move || {
+                    ui_col().w_full().gap_1p5().child(each(
+                        move || {
+                            flow_sig.with(|opt| {
+                                opt.as_ref()
+                                    .map(|snap| {
+                                        snap.0
+                                            .messages
+                                            .iter()
+                                            .cloned()
+                                            .enumerate()
+                                            .collect::<Vec<_>>()
+                                    })
+                                    .unwrap_or_default()
+                            })
+                        },
+                        |(idx, m)| format!("{idx}:{}", m.kind),
+                        move |entry, _| {
+                            let (_, m) = entry.get_untracked();
+                            let dir = m.direction;
+                            let kind = m.kind;
+                            mobile_kv_row(
+                                move || {
+                                    let dir_lbl = match (dir, ui_lang(langs)) {
+                                        (Direction::Request, Lang::Zh) => "发送",
+                                        (Direction::Request, Lang::En) => "Out",
+                                        (Direction::Response, Lang::Zh) => "接收",
+                                        (Direction::Response, Lang::En) => "In",
+                                    };
+                                    SharedString::from(format!("{dir_lbl} · {kind}"))
+                                },
+                                m.text,
+                            )
+                        },
+                    ))
+                },
+            )
+            .otherwise(move || {
+                text(tr(
+                    "当前请求无 WebSocket 或 SSE 消息帧",
+                    "No WebSocket or SSE message frames in this flow",
+                ))
+                .text_size(move || scaled_px(13.0))
+                .text_color(fg_muted())
+            }),
+        )
 }
 
 fn llm_panel(state: MobileAppState) -> impl IntoElement {
-    let flow_sig = state.detail_flow;
-    let summary_sig = signal(None::<llm_stream::LlmStreamSummary>);
-
-    effect(move || {
-        flow_sig.with(|opt| {
-            let parsed = opt.as_ref().and_then(|snap| {
-                let f = &snap.0;
-                let ttfb = f.response_at.and_then(|t| t.duration_since(f.started).ok());
-                let total = f.finished_at.and_then(|t| t.duration_since(f.started).ok());
-                llm_stream::parse_llm_sse_body(&f.response_headers, &f.response_body, ttfb, total)
-            });
-            untracked(|| summary_sig.set(parsed));
-        });
-    });
-
+    let summary_sig = state.detail_derived.llm_summary;
     let copy_state = state;
     when(
         move || summary_sig.with(Option::is_some),
@@ -535,12 +508,11 @@ fn llm_panel(state: MobileAppState) -> impl IntoElement {
             let st = copy_state.clone();
             llm_stream_panel(summary_sig, move |kind: LlmCopyKind, text| {
                 set_clipboard(text);
-                let label = match kind {
-                    LlmCopyKind::Thinking => "Copied thinking",
-                    LlmCopyKind::Message => "Copied output",
-                    LlmCopyKind::ToolArgs => "Copied tool args",
-                };
-                st.notify_raw(label.to_string(), false);
+                match kind {
+                    LlmCopyKind::Thinking => st.notify("已复制思考过程", "Copied thinking", false),
+                    LlmCopyKind::Message => st.notify("已复制模型输出", "Copied output", false),
+                    LlmCopyKind::ToolArgs => st.notify("已复制工具参数", "Copied tool args", false),
+                }
             })
         },
     )
@@ -580,16 +552,7 @@ fn detail_bottom_actions(state: MobileAppState, langs: Signal<Option<Lang>>) -> 
                 .border_color(move || ui_pick(is_pinned(), accent_blue_border(), border_control()))
                 .bg(move || ui_pick(is_pinned(), accent_blue_soft(), bg_control()))
                 .on_press(move || {
-                    if let Some(id) = flow_sig.with_untracked(|o| o.as_ref().map(|snap| snap.0.id))
-                    {
-                        pin_state.store.borrow_mut().toggle_pin(id);
-                        pin_state.refresh_rows_from_store();
-                        if let Some(updated) = pin_state.store.borrow().flow_detail(id) {
-                            pin_state
-                                .detail_flow
-                                .set(Some(FlowDetailSnapshot(Arc::new(updated))));
-                        }
-                    }
+                    pin_state.toggle_selected_pin();
                 })
                 .child(glyph_px(
                     13.0,
@@ -631,180 +594,4 @@ fn detail_bottom_actions(state: MobileAppState, langs: Signal<Option<Lang>>) -> 
             .flex_1()
             .min_w(px(110.0)),
         )
-}
-
-fn replay_modal_overlay(state: MobileAppState) -> impl IntoElement {
-    let open = state.replay_open;
-    let send_state = state.clone();
-    let body_state = state;
-
-    ui_modal(
-        move || open.get(),
-        tr_opt("编辑并重放请求", "Edit & Resend Request"),
-        move || open.set(false),
-    )
-    .escape_when(nsh_core::keymap::When::Auto)
-    .width(320.0, 560.0)
-    .header(move || {
-        ui_modal_header(
-            tr("编辑并重放请求", "Edit & Resend"),
-            None,
-            move || open.set(false),
-        )
-        .into_element()
-    })
-    .footer(move || replay_modal_footer(send_state.clone(), open))
-    .render(move || replay_modal_body(body_state.clone()))
-}
-
-fn replay_modal_footer(state: MobileAppState, open: Signal<bool>) -> AnyElement {
-    let running = state.replay_running;
-    let langs = ui_langs();
-    ui_modal_footer(
-        Some(
-            text(tr("单条请求重放", "Single-flow replay"))
-                .text_size(move || scaled_px(12.0))
-                .text_color(fg_muted())
-                .into_element(),
-        ),
-        ui_row()
-            .gap_2()
-            .child(mobile_outline_button(tr("取消", "Cancel"), move || {
-                open.set(false);
-            }))
-            .child(mobile_primary_button(
-                move || {
-                    let lang = ui_lang(langs);
-                    match (running.get(), lang) {
-                        (true, Lang::Zh) => SharedString::from("发送中…"),
-                        (true, Lang::En) => SharedString::from("Sending…"),
-                        (false, Lang::Zh) => SharedString::from("发送请求"),
-                        (false, Lang::En) => SharedString::from("Send"),
-                    }
-                },
-                move || trigger_replay_send(state.clone()),
-            )),
-    )
-    .into_element()
-}
-
-fn replay_modal_body(state: MobileAppState) -> AnyElement {
-    let draft = state.replay_draft;
-    let result = state.replay_result;
-    ui_col()
-        .w_full()
-        .p_4()
-        .gap_3()
-        .child(
-            ui_row()
-                .w_full()
-                .gap_2()
-                .items_end()
-                .child(
-                    ui_col()
-                        .w(px(96.0))
-                        .gap_1()
-                        .flex_shrink_0()
-                        .child(ui_group_label(tr("方法", "Method")))
-                        .child(ui_text_input(
-                            move || draft.with(|d| d.method.clone()),
-                            tr("HTTP 方法", "Method"),
-                            "GET",
-                            move |next| draft.update(|d| d.method = next.to_string()),
-                        )),
-                )
-                .child(
-                    ui_col()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .gap_1()
-                        .child(ui_group_label(tr("请求 URL", "URL")))
-                        .child(ui_text_input(
-                            move || draft.with(|d| d.url.clone()),
-                            tr("请求 URL", "URL"),
-                            "https://api.vicanso.dev/...",
-                            move |next| draft.update(|d| d.url = next.to_string()),
-                        )),
-                ),
-        )
-        .child(
-            ui_col()
-                .w_full()
-                .gap_1()
-                .child(ui_group_label(tr(
-                    "请求头（每行 Key: Value）",
-                    "Headers (one per line)",
-                )))
-                .child(ui_text_input_sized(
-                    move || draft.with(|d| d.headers_text.clone()),
-                    tr("请求头", "Headers"),
-                    "Accept: application/json",
-                    84.0,
-                    true,
-                    move |next| draft.update(|d| d.headers_text = next.to_string()),
-                )),
-        )
-        .child(
-            ui_col()
-                .w_full()
-                .gap_1()
-                .child(ui_group_label(tr("请求正文", "Body")))
-                .child(ui_text_input_sized(
-                    move || draft.with(|d| d.body_text.clone()),
-                    tr("请求体", "Body"),
-                    "{}",
-                    96.0,
-                    true,
-                    move |next| draft.update(|d| d.body_text = next.to_string()),
-                )),
-        )
-        .child(when(
-            move || result.with(Option::is_some),
-            move || {
-                mobile_section_card().child(
-                    mono(move || {
-                        result.with(|opt| match opt {
-                            Some(Ok(ok)) => SharedString::from(format!(
-                                "HTTP {} {} ({}ms)\n{}",
-                                ok.status,
-                                ok.status_text,
-                                ok.elapsed_ms,
-                                ok.body_preview()
-                            )),
-                            Some(Err(err)) => SharedString::from(format!("Error: {err}")),
-                            None => SharedString::default(),
-                        })
-                    })
-                    .text_size(move || scaled_px(12.0))
-                    .text_color(fg_primary()),
-                )
-            },
-        ))
-        .into_element()
-}
-
-fn trigger_replay_send(state: MobileAppState) {
-    if state.replay_running.get_untracked() {
-        return;
-    }
-    let current = state.replay_draft.get_untracked();
-    state.replay_running.set(true);
-    state.replay_result.set(None);
-    spawn(async move {
-        let res = if current.url.trim().starts_with("http://") {
-            let hdrs = current.parsed_headers();
-            execute_http_direct(
-                &current.method,
-                &current.url,
-                &hdrs,
-                current.body_text.as_bytes(),
-                Duration::from_secs(10),
-            )
-            .await
-        } else {
-            execute_via_nsh_fetch(&current).await
-        };
-        state.replay_result.set(Some(res));
-        state.replay_running.set(false);
-    });
 }

@@ -8,14 +8,19 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
+use nsh_base::{ToastManager, ToastMotion, ToastOptions, ToastTransitionStatus};
 use nsh_core::prelude::*;
+use nsh_core::time::{Instant, now};
 use zniff_core::config::ThemeMode;
 use zniff_core::i18n::Lang;
-use zniff_core::rules;
-use zniff_core::session::{Flow, SessionFacets};
+use zniff_core::{llm_stream, present, rules};
 use zniff_ui::appearance::AppearancePrefs;
 use zniff_ui::context::ui_lang;
+use zniff_ui::filter_autocomplete::FilterSuggestionsCatalog;
+use zniff_ui::json_tree::{JsonBody, update_json_body_signal};
+use zniff_ui::primitives::HeaderLine;
 
 use crate::ca_manager::{CaStateSnapshot, load_ca_snapshot};
 use crate::host_bridge::{
@@ -27,7 +32,12 @@ use crate::replay::{ReplayDraft, ReplayOutcome};
 use crate::session_store::{MobileFlowRow, MobileSessionStore};
 use crate::sync_client::{IncrementalFlowPusher, PairedDesktop, SkippedRuleWarning};
 
+use zniff_core::session::{Flow, RuleHit, SessionFacets};
+
 pub const TABLET_SPLIT_MIN_WIDTH_PT: f32 = 768.0;
+pub const CLEAR_CONFIRM_TIMEOUT: Duration = Duration::from_millis(3500);
+pub const TOAST_INFO_TIMEOUT: Duration = Duration::from_millis(2800);
+pub const TOAST_ERR_TIMEOUT: Duration = Duration::from_millis(4200);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MobileTab {
@@ -105,6 +115,41 @@ pub struct MobileToastItem {
     pub id: u64,
     pub message: String,
     pub is_error: bool,
+    pub status: ToastTransitionStatus,
+}
+
+/// Signal bundle derived directly from `detail_flow` & `body_side` on state transitions (zero `effect`s).
+#[derive(Clone, Copy)]
+pub struct DetailDerivedSignals {
+    pub timing: Signal<present::TimingBreakdown>,
+    pub rule_hits: Signal<Vec<RuleHit>>,
+    pub rule_hit_summary: Signal<String>,
+    pub graphql_op: Signal<String>,
+    pub llm_summary: Signal<Option<llm_stream::LlmStreamSummary>>,
+    pub body_text: Signal<String>,
+    pub body_empty: Signal<bool>,
+    pub body_json: Signal<Option<JsonBody>>,
+    pub body_lang: Signal<Option<SharedString>>,
+    pub body_hex: Signal<Vec<u8>>,
+    pub body_form: Signal<Vec<HeaderLine>>,
+}
+
+impl DetailDerivedSignals {
+    fn new() -> Self {
+        Self {
+            timing: signal(present::TimingBreakdown::default()),
+            rule_hits: signal(Vec::new()),
+            rule_hit_summary: signal(String::new()),
+            graphql_op: signal(String::new()),
+            llm_summary: signal(None),
+            body_text: signal(String::new()),
+            body_empty: signal(true),
+            body_json: signal(None),
+            body_lang: signal(Some(SharedString::from("txt"))),
+            body_hex: signal(Vec::new()),
+            body_form: signal(Vec::new()),
+        }
+    }
 }
 
 /// Owned reactive state for the entire `zniff-mobile` shell.
@@ -132,9 +177,12 @@ pub struct MobileAppState {
     pub clear_confirm_armed: Signal<bool>,
 
     pub flows: Signal<Vec<MobileFlowRow>>,
+    pub total_flows: Signal<usize>,
+    pub filter_catalog: Signal<FilterSuggestionsCatalog>,
     pub facets: Signal<SessionFacets>,
     pub selected_flow_id: Signal<Option<u64>>,
     pub detail_flow: Signal<Option<FlowDetailSnapshot>>,
+    pub detail_derived: DetailDerivedSignals,
     pub detail_section: Signal<DetailSection>,
     pub body_side: Signal<u8>,
     pub body_search: Signal<String>,
@@ -162,6 +210,9 @@ pub struct MobileAppState {
 
     pub toasts: Signal<Vec<MobileToastItem>>,
     pub next_toast_id: Signal<u64>,
+    pub toast_expanded: Signal<bool>,
+    toast_manager: Rc<RefCell<ToastManager<u64, (String, bool)>>>,
+    clear_confirm_deadline: Rc<RefCell<Option<Instant>>>,
 }
 
 impl MobileAppState {
@@ -171,10 +222,13 @@ impl MobileAppState {
         host: Arc<dyn HostBridge>,
         langs: Signal<Option<Lang>>,
         appearance: AppearancePrefs,
+        filter_catalog: Signal<FilterSuggestionsCatalog>,
     ) -> Self {
         let store = MobileSessionStore::open(&ring_dir);
         let rows = store.matching_rows("");
+        let total = store.total_flow_count();
         let facets = store.facets("");
+        filter_catalog.set(store.filter_catalog());
         let ca_state = load_ca_snapshot(&ca_dir);
 
         Self {
@@ -196,9 +250,12 @@ impl MobileAppState {
             filter_sheet_open: signal(false),
             clear_confirm_armed: signal(false),
             flows: signal(rows),
+            total_flows: signal(total),
+            filter_catalog,
             facets: signal(facets),
             selected_flow_id: signal(None),
             detail_flow: signal(None),
+            detail_derived: DetailDerivedSignals::new(),
             detail_section: signal(DetailSection::Overview),
             body_side: signal(1),
             body_search: signal(String::new()),
@@ -221,6 +278,9 @@ impl MobileAppState {
             p12_password: signal(String::new()),
             toasts: signal(Vec::new()),
             next_toast_id: signal(1),
+            toast_expanded: signal(false),
+            toast_manager: Rc::new(RefCell::new(ToastManager::new(ToastMotion::sonner()))),
+            clear_confirm_deadline: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -243,50 +303,212 @@ impl MobileAppState {
         self.notify_raw(msg, is_error);
     }
 
+    fn sync_visible_toasts(&self) {
+        let next: Vec<MobileToastItem> = self
+            .toast_manager
+            .borrow()
+            .visible(3)
+            .map(|(id, (message, is_error), status)| MobileToastItem {
+                id: *id,
+                message: message.clone(),
+                is_error: *is_error,
+                status,
+            })
+            .collect();
+        self.toasts.set(next);
+    }
+
     pub fn notify_raw(&self, message: String, is_error: bool) {
         let id = self.next_toast_id.get_untracked();
         self.next_toast_id.set(id + 1);
-        self.toasts.update(|list| {
-            list.push(MobileToastItem {
+        let timeout = if is_error {
+            TOAST_ERR_TIMEOUT
+        } else {
+            TOAST_INFO_TIMEOUT
+        };
+        let t = now();
+        {
+            let mut mgr = self.toast_manager.borrow_mut();
+            mgr.push(
                 id,
-                message,
-                is_error,
-            });
-            if list.len() > 3 {
-                list.remove(0);
+                (message, is_error),
+                ToastOptions::timeout(Some(timeout)),
+                t,
+            );
+            let active_ids: Vec<u64> = mgr
+                .iter()
+                .filter(|(_, _, status)| *status != ToastTransitionStatus::Ending)
+                .map(|(eid, _, _)| *eid)
+                .collect();
+            if active_ids.len() > 3 {
+                for old_id in &active_ids[..active_ids.len() - 3] {
+                    mgr.dismiss(old_id, t);
+                }
             }
-        });
+        }
+        self.sync_visible_toasts();
     }
 
     pub fn dismiss_top_toast(&self) -> bool {
-        let mut removed = false;
-        self.toasts.update(|list| {
-            if !list.is_empty() {
-                list.pop();
-                removed = true;
-            }
-        });
-        removed
+        let top_id = self
+            .toast_manager
+            .borrow()
+            .iter()
+            .rfind(|(_, _, status)| *status != ToastTransitionStatus::Ending)
+            .map(|(id, _, _)| *id);
+        let Some(id) = top_id else {
+            return false;
+        };
+        self.dismiss_toast(id)
     }
 
     pub fn dismiss_toast(&self, id: u64) -> bool {
-        let mut removed = false;
-        self.toasts.update(|list| {
-            if let Some(pos) = list.iter().position(|item| item.id == id) {
-                list.remove(pos);
-                removed = true;
-            }
-        });
-        removed
+        let changed = self.toast_manager.borrow_mut().dismiss(&id, now());
+        if changed {
+            self.sync_visible_toasts();
+        }
+        changed
+    }
+
+    /// Disarms any pending two-step clear confirmation window cleanly.
+    pub fn disarm_clear_confirm(&self) {
+        *self.clear_confirm_deadline.borrow_mut() = None;
+        if self.clear_confirm_armed.get_untracked() {
+            self.clear_confirm_armed.set(false);
+        }
+    }
+
+    /// Periodic UI timer tick advancing clear confirmation reset and toast lifecycle.
+    pub fn tick_timers(&self) {
+        self.advance_timers_at(now());
+    }
+
+    /// Deterministic timer progression entry point shared by the interval loop and headless tests.
+    pub fn advance_timers_at(&self, at: Instant) {
+        let expired = self
+            .clear_confirm_deadline
+            .borrow()
+            .is_some_and(|deadline| at >= deadline);
+        if expired {
+            self.disarm_clear_confirm();
+        }
+        if self.toast_manager.borrow().is_empty() {
+            return;
+        }
+        let paused = self.toast_expanded.get_untracked();
+        let changed = self.toast_manager.borrow_mut().advance(at, paused).changed;
+        if changed {
+            self.sync_visible_toasts();
+        }
     }
 
     /// Switches primary tabs and closes transient overlays / confirmation arms.
     pub fn switch_tab(&self, next: MobileTab) {
         self.filter_sheet_open.set(false);
-        self.clear_confirm_armed.set(false);
+        self.disarm_clear_confirm();
         if self.active_tab.get_untracked() != next {
             self.active_tab.set(next);
         }
+    }
+
+    fn set_detail_flow(&self, next: Option<FlowDetailSnapshot>) {
+        self.detail_flow.set(next);
+        self.sync_detail_inspector();
+        self.sync_detail_body();
+    }
+
+    /// Synchronizes overview & LLM derived signals directly from `detail_flow` (zero `effect`).
+    pub fn sync_detail_inspector(&self) {
+        let d = self.detail_derived;
+        let (timing, hits, summary, gql, llm) = self.detail_flow.with_untracked(|opt| match opt {
+            Some(snap) => {
+                let f = &snap.0;
+                let ttfb = f.response_at.and_then(|t| t.duration_since(f.started).ok());
+                let total = f.finished_at.and_then(|t| t.duration_since(f.started).ok());
+                (
+                    present::flow_timing_breakdown(f),
+                    f.rule_hits.clone(),
+                    f.rule_hit.clone(),
+                    present::graphql_operation_label(&f.path, &f.request_body).unwrap_or_default(),
+                    llm_stream::parse_llm_sse_body(
+                        &f.response_headers,
+                        &f.response_body,
+                        ttfb,
+                        total,
+                    ),
+                )
+            }
+            None => (
+                present::TimingBreakdown::default(),
+                Vec::new(),
+                String::new(),
+                String::new(),
+                None,
+            ),
+        });
+        d.timing.set(timing);
+        d.rule_hits.set(hits);
+        d.rule_hit_summary.set(summary);
+        d.graphql_op.set(gql);
+        d.llm_summary.set(llm);
+    }
+
+    /// Synchronizes body editor / JSON tree derived signals directly from `detail_flow` & `body_side`.
+    pub fn sync_detail_body(&self) {
+        let d = self.detail_derived;
+        let is_res = self.body_side.get_untracked() != 0;
+        self.detail_flow.with_untracked(|opt| {
+            let Some(snap) = opt else {
+                d.body_empty.set(true);
+                d.body_lang.set(Some(SharedString::from("txt")));
+                d.body_text.set(String::new());
+                d.body_hex.set(Vec::new());
+                d.body_form.set(Vec::new());
+                d.body_json.set(None);
+                return;
+            };
+            let f = &snap.0;
+            let (raw, headers) = if is_res {
+                (&f.response_body, &f.response_headers)
+            } else {
+                (&f.request_body, &f.request_headers)
+            };
+            let ct = present::content_type(headers);
+            let txt = String::from_utf8_lossy(raw);
+            let pretty = present::pretty_body(ct, &txt);
+            let empty = raw.is_empty() && pretty.trim().is_empty();
+            let lang = present::editor_language(ct, &pretty).unwrap_or("txt");
+            d.body_empty.set(empty);
+            d.body_lang.set(Some(SharedString::from(lang)));
+            d.body_text.set(pretty);
+            d.body_hex.set(Vec::new());
+            d.body_form.set(Vec::new());
+            update_json_body_signal(d.body_json, f.id, ct, raw, false);
+        });
+    }
+
+    /// Updates `body_side` (`0` = Request, `1` = Response) and refreshes derived body signals.
+    pub fn set_body_side(&self, side: u8) {
+        self.body_side.set(side);
+        self.sync_detail_body();
+    }
+
+    /// Toggles pin status on the selected flow and refreshes both list and inspector snapshots.
+    pub fn toggle_selected_pin(&self) {
+        let Some(id) = self
+            .detail_flow
+            .with_untracked(|o| o.as_ref().map(|snap| snap.0.id))
+        else {
+            return;
+        };
+        self.store.borrow_mut().toggle_pin(id);
+        self.refresh_rows_from_store();
+        let updated = self
+            .store
+            .borrow()
+            .flow_detail(id)
+            .map(|f| FlowDetailSnapshot(Arc::new(f)));
+        self.set_detail_flow(updated);
     }
 
     /// Single state transition for selecting a flow (`A -> B` reset vs `A -> A'` refresh).
@@ -298,16 +520,17 @@ impl MobileAppState {
             .flow_detail(flow_id)
             .map(|f| FlowDetailSnapshot(Arc::new(f)));
         self.selected_flow_id.set(Some(flow_id));
-        self.detail_flow.set(hydrated);
 
         if prev_id != Some(flow_id) {
             // Reset per-flow ephemeral inspector state on A -> B switch.
             self.detail_section.set(DetailSection::Overview);
+            self.body_side.set(1);
             self.body_search.set(String::new());
             self.replay_open.set(false);
             self.replay_result.set(None);
             self.replay_running.set(false);
         }
+        self.set_detail_flow(hydrated);
 
         if push_route_on_phone && !self.is_tablet_split() {
             self.routes.update(|stack| {
@@ -334,7 +557,7 @@ impl MobileAppState {
     /// Opens the filter sheet with a synchronized draft matching the live filter.
     pub fn open_filter_sheet(&self) {
         self.filter_draft.set(self.filter.get_untracked());
-        self.clear_confirm_armed.set(false);
+        self.disarm_clear_confirm();
         self.filter_sheet_open.set(true);
     }
 
@@ -359,13 +582,14 @@ impl MobileAppState {
         let summary = self.store.borrow_mut().poll();
         if summary.frames_applied > 0 || summary.epoch_reset {
             self.refresh_rows_from_store();
+            let catalog = self.store.borrow().filter_catalog();
+            self.filter_catalog.set(catalog);
             if let Some(sel) = self.selected_flow_id.get_untracked() {
                 if let Some(updated) = self.store.borrow().flow_detail(sel) {
-                    self.detail_flow
-                        .set(Some(FlowDetailSnapshot(Arc::new(updated))));
+                    self.set_detail_flow(Some(FlowDetailSnapshot(Arc::new(updated))));
                 } else if summary.epoch_reset {
                     self.selected_flow_id.set(None);
-                    self.detail_flow.set(None);
+                    self.set_detail_flow(None);
                     self.pop_detail_route();
                 }
             }
@@ -376,25 +600,30 @@ impl MobileAppState {
         let query = self.filter.get_untracked();
         let store = self.store.borrow();
         let rows = store.matching_rows(&query);
+        let total = store.total_flow_count();
         let facets = store.facets(&query);
         self.flows.set(rows);
+        self.total_flows.set(total);
         self.facets.set(facets);
     }
 
-    /// Arms or executes two-step clear session + host ring reset.
+    /// Arms (with 3.5s auto-reset deadline) or executes two-step clear session + host ring reset.
     pub fn trigger_clear_session(&self) {
         if !self.clear_confirm_armed.get_untracked() {
             self.clear_confirm_armed.set(true);
+            *self.clear_confirm_deadline.borrow_mut() = now().checked_add(CLEAR_CONFIRM_TIMEOUT);
             return;
         }
-        self.clear_confirm_armed.set(false);
+        self.disarm_clear_confirm();
         self.store.borrow_mut().clear();
         self.pusher.borrow_mut().reset();
         self.selected_flow_id.set(None);
-        self.detail_flow.set(None);
+        self.set_detail_flow(None);
         self.replay_open.set(false);
         self.pop_detail_route();
         self.refresh_rows_from_store();
+        let catalog = self.store.borrow().filter_catalog();
+        self.filter_catalog.set(catalog);
         self.host
             .post(HostCommand::VpnClearRing(VpnClearRingPayload {
                 ring_dir: self.ring_dir.to_string_lossy().into_owned(),

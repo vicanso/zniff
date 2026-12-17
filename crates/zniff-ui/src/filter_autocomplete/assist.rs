@@ -16,7 +16,7 @@ fn filter_syntax_error_text(first_error: Memo<Option<FilterSyntaxError>>) -> Tex
             .into()
     })
     .number_of_lines(1)
-    .text_size(px(TEXT_XS))
+    .text_size(move || scaled_px(TEXT_XS))
     .text_color(status_err_fg())
 }
 
@@ -245,7 +245,7 @@ fn filter_autocomplete_popup(
                                 .min_w(px(0.0))
                                 .number_of_lines(1)
                                 .text_overflow(EllipsizeMode::Tail)
-                                .text_size(px(TEXT_SM))
+                                .text_size(move || scaled_px(TEXT_SM))
                                 .text_color(move || {
                                     if is_selected() {
                                         accent_blue_text()
@@ -258,7 +258,7 @@ fn filter_autocomplete_popup(
                             text(item.hint)
                                 .flex_shrink_0()
                                 .number_of_lines(1)
-                                .text_size(px(TEXT_XS))
+                                .text_size(move || scaled_px(TEXT_XS))
                                 .text_color(fg_muted()),
                         ),
                 );

@@ -238,6 +238,7 @@ pub fn ui_modal_shell(
             dialog()
                 .animation(nsh_core::ModalAnimation::None)
                 .close_on_escape(false)
+                .auto_focus(move || !super::tokens::current_density().is_touch())
                 .optional_label(a11y_label.clone())
                 .on_cancel(cancel_dlg)
                 .child(

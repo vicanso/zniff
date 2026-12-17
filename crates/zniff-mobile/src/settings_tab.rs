@@ -11,21 +11,22 @@ use zniff_ui::context::{set_clipboard, tr, tr_opt, ui_lang, ui_langs};
 use zniff_ui::font::mono;
 use zniff_ui::kit::{
     BadgeTone, ButtonVariant, ControlSize, RADIUS_MD, ui_button, ui_col, ui_confirm_danger_button,
-    ui_modal, ui_modal_footer, ui_modal_header, ui_row, ui_row_between, ui_switch_row,
-    ui_tone_badge, ui_validated_input,
+    ui_group_label, ui_modal, ui_modal_footer, ui_modal_header, ui_row, ui_row_between,
+    ui_switch_row, ui_text_input, ui_tone_badge, ui_validated_input,
 };
 use zniff_ui::primitives::section_title;
 use zniff_ui::theme::{
-    accent_blue_text, bg_code, border_subtle, fg_muted, fg_primary, status_ok_fg,
+    accent_blue_text, bg_code, border_subtle, fg_muted, fg_primary, status_err_fg, status_ok_fg,
 };
 
 use crate::ca_manager::{
-    CaStatusKind, TlsProbeState, build_export_p12_command, build_install_command,
-    import_p12_into_dir, load_ca_snapshot, request_host_p12_import, run_tls_probe,
+    CaStatusKind, TlsProbeState, build_export_p12_command_in, build_install_command,
+    import_p12_into_dir_in, load_ca_snapshot, request_host_p12_import, run_tls_probe,
     trust_guidance_in,
 };
 use crate::host_bridge::decode_base64;
 use crate::state::MobileAppState;
+use crate::toast_host::mobile_modal_toast_host;
 use crate::ui_helpers::{
     mobile_kv_row, mobile_outline_button, mobile_primary_button, mobile_section_card,
     mobile_tab_scroll_body,
@@ -53,13 +54,14 @@ pub fn settings_tab_view(state: MobileAppState) -> impl IntoElement {
 
 fn ca_trust_card(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl IntoElement {
     let ca_sig = state.ca_state;
+    let fp_state = state.clone();
 
     mobile_section_card()
         .child(ca_trust_header(ca_sig, langs))
         .child(mobile_kv_row(tr("证书名称", "CA Name"), move || {
             SharedString::from(ca_sig.with(|c| c.ca_name.clone()))
         }))
-        .child(ca_fingerprint_block(ca_sig, langs))
+        .child(ca_fingerprint_block(fp_state, ca_sig, langs))
         .child(mobile_kv_row(
             tr("本地 TLS 探针", "TLS Probe"),
             move || {
@@ -96,11 +98,18 @@ fn format_sha256_two_lines(raw: &str) -> String {
 }
 
 fn ca_fingerprint_block(
+    state: MobileAppState,
     ca_sig: Signal<crate::ca_manager::CaStateSnapshot>,
     langs: Signal<Option<Lang>>,
 ) -> impl IntoElement {
     let done = signal(false);
-    let timer = stored(None::<Spawned<()>>);
+    let timer = std::rc::Rc::new(std::cell::RefCell::new(None::<Spawned<()>>));
+    let timer_cleanup = std::rc::Rc::clone(&timer);
+    cleanup(move || {
+        if let Some(prev) = timer_cleanup.borrow_mut().take() {
+            prev.cancel();
+        }
+    });
     ui_col()
         .w_full()
         .gap_1p5()
@@ -114,21 +123,36 @@ fn ca_fingerprint_block(
                         .text_color(fg_muted()),
                 )
                 .child(
-                    ui_button(ButtonVariant::Ghost, ControlSize::Xs)
-                        .style_with(|s| s.px_1p5())
-                        .accessibility_label(tr_opt(
-                            "复制 SHA-256 指纹",
-                            "Copy SHA-256 Fingerprint",
-                        ))
+                    ui_button(ButtonVariant::Outline, ControlSize::Xs)
+                        .style_with(|s| s.px_2p5())
+                        .accessibility_label(move || {
+                            let lang = ui_lang(langs);
+                            let label = match (done.get(), lang) {
+                                (true, Lang::Zh) => "✓ 已复制",
+                                (true, Lang::En) => "✓ Copied",
+                                (false, Lang::Zh) => "复制 SHA-256 指纹",
+                                (false, Lang::En) => "Copy SHA-256 Fingerprint",
+                            };
+                            Some(SharedString::from(label))
+                        })
                         .on_press(move || {
                             let fp = ca_sig.with_untracked(|c| c.fingerprint_sha256.clone());
                             if !fp.is_empty() {
                                 set_clipboard(fp);
-                                done.set(true);
-                                timer.replace(Some(set_timeout(
+                                let _ = done.try_set(true);
+                                if let Some(prev) = timer.borrow_mut().replace(set_timeout(
                                     Duration::from_millis(1800),
-                                    move || done.set(false),
-                                )));
+                                    move || {
+                                        let _ = done.try_set(false);
+                                    },
+                                )) {
+                                    prev.cancel();
+                                }
+                                state.notify(
+                                    "已复制 SHA-256 指纹",
+                                    "Copied SHA-256 fingerprint",
+                                    false,
+                                );
                             }
                         })
                         .child(
@@ -294,14 +318,14 @@ fn p12_modal_overlay(state: MobileAppState) -> impl IntoElement {
 
     ui_modal(
         move || open.get(),
-        tr_opt("CA PKCS#12 (.p12)", "CA PKCS#12 (.p12)"),
+        tr_opt("CA PKCS#12（.p12）", "CA PKCS#12 (.p12)"),
         move || open.set(false),
     )
-    .escape_when(nsh_core::keymap::When::Auto)
+    .escape_when(nsh_core::keymap::When::Always)
     .width(300.0, 480.0)
     .header(move || {
         ui_modal_header(
-            tr("导入或导出 CA (.p12)", "Import or Export CA (.p12)"),
+            tr("导入或导出 CA（.p12）", "Import or Export CA (.p12)"),
             None,
             move || open.set(false),
         )
@@ -310,7 +334,7 @@ fn p12_modal_overlay(state: MobileAppState) -> impl IntoElement {
     .footer(move || {
         ui_modal_footer(
             None,
-            mobile_outline_button(tr("关闭", "Close"), move || open.set(false)),
+            mobile_outline_button(tr("完成", "Done"), move || open.set(false)),
         )
         .into_element()
     })
@@ -318,27 +342,59 @@ fn p12_modal_overlay(state: MobileAppState) -> impl IntoElement {
 }
 
 fn p12_modal_body(state: MobileAppState) -> AnyElement {
+    let open = state.p12_sheet_open;
     let pwd = state.p12_password;
     let export_s = state.clone();
     let host_s = state.clone();
     let paste_b64 = signal(String::new());
-    let paste_s = state;
+    let paste_s = state.clone();
+    let toast_state = state;
 
     ui_col()
         .w_full()
         .p_4()
         .gap_3()
-        .child(ui_validated_input(
-            move || pwd.get(),
-            tr(".p12 保护密码", "PKCS#12 Password"),
-            tr("输入口令（至少 6 位）", "Password (>= 6 chars)"),
-            move || {
-                let cur = pwd.get();
-                !cur.is_empty() && cur.chars().count() < MIN_P12_EXPORT_PASSWORD_LEN
-            },
-            || true,
-            move |next| pwd.set(next.to_string()),
-        ))
+        .child(
+            ui_col()
+                .w_full()
+                .gap_1()
+                .child(ui_group_label(tr(
+                    ".p12 保护口令（至少 6 位）",
+                    "PKCS#12 Password (>= 6 chars)",
+                )))
+                .child(
+                    ui_validated_input(
+                        move || pwd.get(),
+                        tr(".p12 保护密码", "PKCS#12 Password"),
+                        tr("输入口令（至少 6 位）", "Password (>= 6 chars)"),
+                        move || {
+                            let cur = pwd.get();
+                            !cur.is_empty() && cur.chars().count() < MIN_P12_EXPORT_PASSWORD_LEN
+                        },
+                        || true,
+                        move |next| pwd.set(next.to_string()),
+                    )
+                    .on_key_press(move |key: &str| {
+                        if key == "Escape" {
+                            open.set(false);
+                        }
+                    }),
+                )
+                .child(when(
+                    move || {
+                        let cur = pwd.get();
+                        !cur.is_empty() && cur.chars().count() < MIN_P12_EXPORT_PASSWORD_LEN
+                    },
+                    move || {
+                        text(tr(
+                            "口令至少需要 6 个字符",
+                            "Password must be at least 6 characters",
+                        ))
+                        .text_size(move || scaled_px(11.5))
+                        .text_color(status_err_fg())
+                    },
+                )),
+        )
         .child(
             ui_row()
                 .flex_wrap()
@@ -347,7 +403,8 @@ fn p12_modal_body(state: MobileAppState) -> AnyElement {
                     tr("导出 .p12", "Export .p12"),
                     move || {
                         let pass = export_s.p12_password.get_untracked();
-                        match build_export_p12_command(&export_s.ca_dir, &pass) {
+                        match build_export_p12_command_in(&export_s.ca_dir, &pass, export_s.lang())
+                        {
                             Ok(cmd) => {
                                 export_s.host.post(cmd);
                                 export_s.notify(
@@ -369,19 +426,27 @@ fn p12_modal_body(state: MobileAppState) -> AnyElement {
                 )),
         )
         .child(
-            text(tr(
-                "Base64 .p12 内容（可选粘贴）",
-                "Base64 .p12 (optional paste)",
-            ))
-            .text_size(move || scaled_px(11.5))
-            .text_color(fg_muted()),
+            ui_col()
+                .w_full()
+                .gap_1()
+                .child(ui_group_label(tr(
+                    "Base64 .p12 内容（可选粘贴）",
+                    "Base64 .p12 (optional paste)",
+                )))
+                .child(
+                    ui_text_input(
+                        move || paste_b64.get(),
+                        tr("Base64 .p12 内容", "Base64 .p12 payload"),
+                        "MII...",
+                        move |next| paste_b64.set(next.to_string()),
+                    )
+                    .on_key_press(move |key: &str| {
+                        if key == "Escape" {
+                            open.set(false);
+                        }
+                    }),
+                ),
         )
-        .child(zniff_ui::kit::ui_text_input(
-            move || paste_b64.get(),
-            tr("Base64 .p12 内容", "Base64 .p12 payload"),
-            "MII...",
-            move |next| paste_b64.set(next.to_string()),
-        ))
         .child(mobile_outline_button(
             tr("应用 Base64 导入", "Import Base64 .p12"),
             move || {
@@ -391,7 +456,7 @@ fn p12_modal_body(state: MobileAppState) -> AnyElement {
                     paste_s.notify("Base64 解码失败", "Invalid base64 .p12 data", true);
                     return;
                 };
-                match import_p12_into_dir(&paste_s.ca_dir, &bytes, &pass) {
+                match import_p12_into_dir_in(&paste_s.ca_dir, &bytes, &pass, paste_s.lang()) {
                     Ok(snap) => {
                         paste_s.ca_state.set(snap);
                         paste_s.p12_sheet_open.set(false);
@@ -401,6 +466,7 @@ fn p12_modal_body(state: MobileAppState) -> AnyElement {
                 }
             },
         ))
+        .child(mobile_modal_toast_host(toast_state, move || open.get()))
         .into_element()
 }
 

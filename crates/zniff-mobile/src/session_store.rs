@@ -165,6 +165,18 @@ impl MobileSessionStore {
         rows
     }
 
+    /// Returns the total count of non-marker flows currently held in the mirrored session.
+    pub fn total_flow_count(&self) -> usize {
+        self.session.non_marker_len()
+    }
+
+    /// Computes filter autocomplete suggestions from all live flows & facets in the session.
+    pub fn filter_catalog(&self) -> zniff_ui::filter_autocomplete::FilterSuggestionsCatalog {
+        let facets = self.session.facets_matching("");
+        let flows = self.session.flows();
+        zniff_ui::filter_autocomplete::FilterSuggestionsCatalog::from_flows(flows.iter(), &facets)
+    }
+
     /// Computes live host/app/protocol/status facets for the mobile Filter sheet.
     pub fn facets(&self, filter: &str) -> SessionFacets {
         self.session.facets_matching(filter)

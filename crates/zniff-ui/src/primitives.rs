@@ -6,7 +6,9 @@ use crate::kit::{
     ButtonVariant, ControlSize, TEXT_SM, TRACKING_HEADING, UI_WEIGHT_MEDIUM, control_height_px,
     current_density, ui_button, ui_pick,
 };
-use crate::theme::{accent_blue_text, bg_control, border_control, fg_muted, fg_secondary};
+use crate::theme::{
+    accent_blue_text, bg_control, border_control, fg_muted, fg_primary, fg_secondary,
+};
 
 #[allow(unused_imports)]
 pub use crate::detail_cards::*;
@@ -114,14 +116,28 @@ pub fn detail_button(
 
 pub fn section_title(label: impl IntoReactive<SharedString>) -> Text {
     text(label)
-        .text_size(px(TEXT_SM))
+        .text_size(move || {
+            scaled_px(if current_density().is_touch() {
+                13.5
+            } else {
+                TEXT_SM
+            })
+        })
         .letter_spacing(px(TRACKING_HEADING))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(fg_secondary())
+        .text_color(move || {
+            if current_density().is_touch() {
+                fg_primary()
+            } else {
+                fg_secondary()
+            }
+        })
 }
 
 pub fn muted_line(label: impl IntoReactive<SharedString>) -> Text {
-    text(label).text_size(px(TEXT_SM)).text_color(fg_muted())
+    text(label)
+        .text_size(move || scaled_px(TEXT_SM))
+        .text_color(fg_muted())
 }
 
 pub fn label_tip(zh: &'static str, en: &'static str) -> impl IntoTooltip {

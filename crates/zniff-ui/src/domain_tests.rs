@@ -454,4 +454,14 @@ fn headless_toast_roles_theme_mode_and_filter_chip_density() {
         tree.abs_frame(chip_id_touch).size.height.0 >= TOUCH_TARGET_MIN_PT,
         "filter_chip should satisfy 44pt minimum touch height"
     );
+    for mode_label in ["System", "Light", "Dark"] {
+        let id = tree.node_id_by_label(mode_label);
+        let frame = tree.abs_frame(id);
+        assert!(
+            frame.size.width.0 >= TOUCH_TARGET_MIN_PT && frame.size.height.0 >= TOUCH_TARGET_MIN_PT,
+            "theme radio `{mode_label}` must satisfy 44x44pt touch target, got {}x{}",
+            frame.size.width.0,
+            frame.size.height.0
+        );
+    }
 }

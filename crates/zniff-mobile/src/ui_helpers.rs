@@ -43,7 +43,7 @@ pub fn status_badge_label(row: &MobileFlowRow) -> String {
 
 /// Renders a compact 2-row flow list card enforcing mobile touch height (`>= 56pt`) and ellipsis.
 pub fn mobile_flow_row_card(
-    row: ReadSignal<MobileFlowRow>,
+    row: Memo<MobileFlowRow>,
     selected: impl Fn() -> bool + Copy + 'static,
     on_select: impl Fn(u64) + Clone + 'static,
 ) -> impl IntoElement {
@@ -94,10 +94,7 @@ pub fn mobile_flow_row_card(
         .child(flow_row_line_two(row, langs))
 }
 
-fn flow_row_line_one(
-    row: ReadSignal<MobileFlowRow>,
-    langs: Signal<Option<Lang>>,
-) -> impl IntoElement {
+fn flow_row_line_one(row: Memo<MobileFlowRow>, langs: Signal<Option<Lang>>) -> impl IntoElement {
     ui_row_between()
         .w_full()
         .gap_2()
@@ -167,10 +164,7 @@ fn flow_row_line_one(
         )
 }
 
-fn flow_row_line_two(
-    row: ReadSignal<MobileFlowRow>,
-    _langs: Signal<Option<Lang>>,
-) -> impl IntoElement {
+fn flow_row_line_two(row: Memo<MobileFlowRow>, _langs: Signal<Option<Lang>>) -> impl IntoElement {
     ui_row_between()
         .w_full()
         .gap_2()

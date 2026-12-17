@@ -88,30 +88,89 @@ pub fn cert_sha256_fingerprint(cert_der: &[u8]) -> String {
     out
 }
 
-/// Validates password strength rules for exporting a `.p12` CA bundle.
+/// Validation failure reasons for password-protected `.p12` export.
 #[allow(dead_code)]
-pub fn validate_p12_export_password(password: &str) -> Result<()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum P12PasswordError {
+    EmptyOrWhitespace,
+    ContainsNul,
+    TooShort { min: usize },
+}
+
+impl P12PasswordError {
+    #[allow(dead_code)]
+    pub fn message_in(self, lang: Lang) -> String {
+        match (self, lang) {
+            (Self::EmptyOrWhitespace, Lang::Zh) => {
+                "导出 .p12 口令不能为空或仅包含空白字符".to_string()
+            }
+            (Self::EmptyOrWhitespace, Lang::En) => {
+                "Export .p12 password cannot be empty or whitespace".to_string()
+            }
+            (Self::ContainsNul, Lang::Zh) => "导出 .p12 口令不能包含空字符".to_string(),
+            (Self::ContainsNul, Lang::En) => {
+                "Export .p12 password cannot contain NUL characters".to_string()
+            }
+            (Self::TooShort { min }, Lang::Zh) => {
+                format!("导出 .p12 口令长度至少需要 {min} 个字符")
+            }
+            (Self::TooShort { min }, Lang::En) => {
+                format!("Export .p12 password must be at least {min} characters")
+            }
+        }
+    }
+}
+
+/// Checks password strength rules for exporting a `.p12` CA bundle without language formatting.
+#[allow(dead_code)]
+pub fn check_p12_export_password(password: &str) -> std::result::Result<(), P12PasswordError> {
     if password.trim().is_empty() {
-        bail!("导出 .p12 口令不能为空或仅包含空白字符");
+        return Err(P12PasswordError::EmptyOrWhitespace);
     }
     if password.contains('\0') {
-        bail!("导出 .p12 口令不能包含空字符");
+        return Err(P12PasswordError::ContainsNul);
     }
     if password.chars().count() < MIN_P12_EXPORT_PASSWORD_LEN {
-        bail!("导出 .p12 口令长度至少需要 {MIN_P12_EXPORT_PASSWORD_LEN} 个字符");
+        return Err(P12PasswordError::TooShort {
+            min: MIN_P12_EXPORT_PASSWORD_LEN,
+        });
     }
     Ok(())
 }
 
-/// Exports the active CA certificate and private key as a password-protected PKCS#12 (`.p12`) bundle.
+/// Validates password strength rules for exporting a `.p12` CA bundle in `lang`.
 #[allow(dead_code)]
-pub fn export_p12(ca: &Ca, password: &str) -> Result<Vec<u8>> {
-    validate_p12_export_password(password)?;
+pub fn validate_p12_export_password_in(password: &str, lang: Lang) -> Result<()> {
+    check_p12_export_password(password).map_err(|err| anyhow::anyhow!(err.message_in(lang)))
+}
+
+/// Validates password strength rules for exporting a `.p12` CA bundle.
+#[allow(dead_code)]
+pub fn validate_p12_export_password(password: &str) -> Result<()> {
+    validate_p12_export_password_in(password, Lang::Zh)
+}
+
+/// Exports the active CA certificate and private key as a password-protected `.p12` bundle in `lang`.
+#[allow(dead_code)]
+pub fn export_p12_in(ca: &Ca, password: &str, lang: Lang) -> Result<Vec<u8>> {
+    validate_p12_export_password_in(password, lang)?;
     let (ca_name, ca_der, key_pkcs8_der) = ca.export_materials();
-    let (_, _, is_ca) =
-        parse_x509_ca_validity_and_is_ca(ca_der.as_ref()).context("校验待导出根证书 X.509 结构")?;
+    let (_, _, is_ca) = parse_x509_ca_validity_and_is_ca(ca_der.as_ref()).with_context(|| {
+        t(
+            lang,
+            "校验待导出根证书 X.509 结构",
+            "Failed to inspect root CA X.509 certificate",
+        )
+    })?;
     if !is_ca {
-        bail!("当前证书不是 CA 根证书，无法导出");
+        bail!(
+            "{}",
+            t(
+                lang,
+                "当前证书不是 CA 根证书，无法导出",
+                "Current certificate is not a CA root and cannot be exported",
+            )
+        );
     }
     let rng = SystemRandom::new();
     let attrs = encode_bag_attributes(&ca_name, &cert_sha256_bytes(ca_der.as_ref())[..20]);
@@ -126,21 +185,49 @@ pub fn export_p12(ca: &Ca, password: &str) -> Result<Vec<u8>> {
     Ok(der_seq(&[&der_integer_u64(3), &auth_safe_ci, &mac]))
 }
 
+/// Exports the active CA certificate and private key as a password-protected PKCS#12 (`.p12`) bundle.
+#[allow(dead_code)]
+pub fn export_p12(ca: &Ca, password: &str) -> Result<Vec<u8>> {
+    export_p12_in(ca, password, Lang::Zh)
+}
+
+/// Validates and previews a password-protected `.p12` CA bundle in `lang` without mutating disk.
+#[allow(dead_code)]
+pub fn preview_p12_in(p12_bytes: &[u8], password: &str, lang: Lang) -> Result<P12Preview> {
+    Ok(parse_and_verify_p12_in(p12_bytes, password, now_unix_secs(), lang)?.0)
+}
+
 /// Validates and previews a password-protected `.p12` CA bundle without touching the filesystem.
 #[allow(dead_code)]
 pub fn preview_p12(p12_bytes: &[u8], password: &str) -> Result<P12Preview> {
-    Ok(parse_and_verify_p12(p12_bytes, password, now_unix_secs())?.0)
+    preview_p12_in(p12_bytes, password, Lang::Zh)
+}
+
+/// Imports a password-protected `.p12` CA bundle into `dir`, localizing validation errors to `lang`.
+#[allow(dead_code)]
+pub fn import_p12_in(dir: &Path, p12_bytes: &[u8], password: &str, lang: Lang) -> Result<Ca> {
+    import_p12_at_in(dir, p12_bytes, password, now_unix_secs(), lang)
 }
 
 /// Imports a password-protected `.p12` CA bundle into `dir`, atomically writing `ca.crt` and `ca.key`
 /// (`0600` on Unix) only after all password, MAC, CA constraint, and key-match checks pass.
 #[allow(dead_code)]
 pub fn import_p12(dir: &Path, p12_bytes: &[u8], password: &str) -> Result<Ca> {
-    import_p12_at(dir, p12_bytes, password, now_unix_secs())
+    import_p12_in(dir, p12_bytes, password, Lang::Zh)
 }
 
 pub fn import_p12_at(dir: &Path, p12_bytes: &[u8], password: &str, now_unix: i64) -> Result<Ca> {
-    let (preview, key_pair) = parse_and_verify_p12(p12_bytes, password, now_unix)?;
+    import_p12_at_in(dir, p12_bytes, password, now_unix, Lang::Zh)
+}
+
+fn import_p12_at_in(
+    dir: &Path,
+    p12_bytes: &[u8],
+    password: &str,
+    now_unix: i64,
+    lang: Lang,
+) -> Result<Ca> {
+    let (preview, key_pair) = parse_and_verify_p12_in(p12_bytes, password, now_unix, lang)?;
     let cert_pem = format!(
         "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
         wrap_base64_lines(&base64_encode(&preview.cert_der), 64, "")
@@ -218,44 +305,127 @@ fn now_unix_secs() -> i64 {
         .unwrap_or(0)
 }
 
-fn parse_and_verify_p12(
+fn localize_p12_err(err: anyhow::Error, lang: Lang) -> anyhow::Error {
+    if lang == Lang::Zh {
+        return err;
+    }
+    let msg = err.to_string();
+    let mapped = if msg.contains("口令错误") || msg.contains("完整性校验") {
+        "Invalid PKCS#12 password or MAC integrity check failed"
+    } else if msg.contains("不支持") {
+        "Unsupported PKCS#12 cipher or digest algorithm"
+    } else {
+        "Invalid PKCS#12 data"
+    };
+    anyhow::anyhow!("{mapped}")
+}
+
+fn parse_and_verify_p12_in(
     p12_bytes: &[u8],
     password: &str,
     now_unix: i64,
+    lang: Lang,
 ) -> Result<(P12Preview, KeyPair)> {
     if password.is_empty() || password.contains('\0') {
-        bail!("请输入有效的非空 .p12 导入口令");
+        bail!(
+            "{}",
+            t(
+                lang,
+                "请输入有效的非空 .p12 导入口令",
+                "Enter a valid non-empty .p12 import password",
+            )
+        );
     }
     if p12_bytes.is_empty() || p12_bytes.len() > MAX_P12_BYTES {
-        bail!("PKCS#12 文件大小无效（允许 1..={MAX_P12_BYTES} 字节）");
+        match lang {
+            Lang::Zh => bail!("PKCS#12 文件大小无效（允许 1..={MAX_P12_BYTES} 字节）"),
+            Lang::En => bail!("Invalid PKCS#12 size (allowed 1..={MAX_P12_BYTES} bytes)"),
+        }
     }
-    let (auth_safe_bytes, mac_bytes) = parse_pfx_envelope(p12_bytes)?;
-    verify_mac_data(mac_bytes, password, auth_safe_bytes)?;
+    let (auth_safe_bytes, mac_bytes) =
+        parse_pfx_envelope(p12_bytes).map_err(|e| localize_p12_err(e, lang))?;
+    verify_mac_data(mac_bytes, password, auth_safe_bytes).map_err(|e| localize_p12_err(e, lang))?;
 
-    let bags = collect_p12_bags(auth_safe_bytes, password)?;
+    let bags =
+        collect_p12_bags(auth_safe_bytes, password).map_err(|e| localize_p12_err(e, lang))?;
     if bags.keys.is_empty() || bags.certs.is_empty() {
-        bail!("PKCS#12 中缺少私钥或 X.509 证书");
+        bail!(
+            "{}",
+            t(
+                lang,
+                "PKCS#12 中缺少私钥或 X.509 证书",
+                "PKCS#12 bundle is missing a private key or X.509 certificate",
+            )
+        );
     }
     if !bags.keys.iter().any(|k| k.encrypted) {
-        bail!("PKCS#12 私钥未加密保护，拒绝导入");
+        bail!(
+            "{}",
+            t(
+                lang,
+                "PKCS#12 私钥未加密保护，拒绝导入",
+                "Refusing to import PKCS#12 with unencrypted private key",
+            )
+        );
     }
-    let (key_pair, matched_cert) = match_key_and_cert(&bags.keys, &bags.certs)?;
+    let (key_pair, matched_cert) = match_key_and_cert(&bags.keys, &bags.certs, lang)?;
+    verify_matched_ca_cert_in(key_pair, matched_cert, now_unix, lang)
+}
+
+fn verify_matched_ca_cert_in(
+    key_pair: KeyPair,
+    matched_cert: &ParsedCert,
+    now_unix: i64,
+    lang: Lang,
+) -> Result<(P12Preview, KeyPair)> {
     let (not_before, not_after, is_ca) = parse_x509_ca_validity_and_is_ca(&matched_cert.der)
-        .context("解析 PKCS#12 证书 X.509 结构失败")?;
+        .with_context(|| {
+            t(
+                lang,
+                "解析 PKCS#12 证书 X.509 结构失败",
+                "Failed to parse PKCS#12 X.509 certificate",
+            )
+        })?;
     if !is_ca {
-        bail!("PKCS#12 证书不是 CA 根证书（BasicConstraints cA != true）");
+        bail!(
+            "{}",
+            t(
+                lang,
+                "PKCS#12 证书不是 CA 根证书（BasicConstraints cA != true）",
+                "PKCS#12 certificate is not a CA root (BasicConstraints cA != true)",
+            )
+        );
     }
     if now_unix < not_before || now_unix > not_after {
-        bail!("PKCS#12 根证书已过期或尚未生效");
+        bail!(
+            "{}",
+            t(
+                lang,
+                "PKCS#12 根证书已过期或尚未生效",
+                "PKCS#12 root CA certificate is expired or not yet valid",
+            )
+        );
     }
     let cert_der_ref = CertificateDer::from(matched_cert.der.clone());
     let ca_name = extract_ca_common_name(&cert_der_ref)
         .or_else(|| matched_cert.friendly_name.clone())
         .unwrap_or_else(|| "zniff CA".to_string());
-    let spki = extract_spki_der(&matched_cert.der).context("读取证书 SPKI 失败")?;
-    let probe_key = KeyPair::try_from(key_pair.serialize_der()).context("克隆 CA 私钥失败")?;
-    let _ = Issuer::from_ca_cert_der(&cert_der_ref, probe_key)
-        .context("证书与私钥无法构成有效 CA 签发器")?;
+    let spki = extract_spki_der(&matched_cert.der).with_context(|| {
+        t(
+            lang,
+            "读取证书 SPKI 失败",
+            "Failed to read certificate SPKI",
+        )
+    })?;
+    let probe_key = KeyPair::try_from(key_pair.serialize_der())
+        .with_context(|| t(lang, "克隆 CA 私钥失败", "Failed to clone CA private key"))?;
+    let _ = Issuer::from_ca_cert_der(&cert_der_ref, probe_key).with_context(|| {
+        t(
+            lang,
+            "证书与私钥无法构成有效 CA 签发器",
+            "Certificate and private key cannot form a valid CA issuer",
+        )
+    })?;
 
     Ok((
         P12Preview {
@@ -438,6 +608,7 @@ fn parse_bag_attributes(rest: &[u8]) -> Result<(Option<Vec<u8>>, Option<String>)
 fn match_key_and_cert<'a>(
     keys: &[ParsedKey],
     certs: &'a [ParsedCert],
+    lang: Lang,
 ) -> Result<(KeyPair, &'a ParsedCert)> {
     for key in keys.iter().filter(|k| k.encrypted) {
         let Ok(key_pair) = key_pair_from_der_bytes(&key.der) else {
@@ -469,9 +640,23 @@ fn match_key_and_cert<'a>(
         .iter()
         .any(|k| k.encrypted && key_pair_from_der_bytes(&k.der).is_ok())
     {
-        bail!("PKCS#12 中的证书与私钥公钥不匹配");
+        bail!(
+            "{}",
+            t(
+                lang,
+                "PKCS#12 中的证书与私钥公钥不匹配",
+                "Certificate and private key in PKCS#12 do not match",
+            )
+        );
     }
-    bail!("无法解析 PKCS#12 解密后的私钥（口令错误或密钥格式不受支持）")
+    bail!(
+        "{}",
+        t(
+            lang,
+            "无法解析 PKCS#12 解密后的私钥（口令错误或密钥格式不受支持）",
+            "Unable to decode decrypted PKCS#12 private key (wrong password or unsupported format)",
+        )
+    )
 }
 
 fn extract_ec_spki_bits(spki: &[u8]) -> Option<&[u8]> {

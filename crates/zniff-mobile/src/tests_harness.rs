@@ -14,7 +14,7 @@ use zniff_core::config::ThemeMode;
 use zniff_core::i18n::Lang;
 
 use crate::host_bridge::MockHostBridge;
-use crate::state::{DetailSection, MobileAppState};
+use crate::state::{DetailSection, MobileAppState, MobileTab};
 use crate::{MobileLaunchConfig, register_components};
 
 pub(crate) struct UiTempDir(pub(crate) PathBuf);
@@ -43,6 +43,7 @@ pub(crate) type TestAction = Box<dyn FnOnce(&MobileAppState)>;
 #[derive(Clone, Default)]
 pub(crate) struct ObservedSnapshot {
     pub(crate) split: bool,
+    pub(crate) active_tab: MobileTab,
     pub(crate) filter_sheet_open: bool,
     pub(crate) selected_id: Option<u64>,
     pub(crate) detail_section: DetailSection,
@@ -274,6 +275,7 @@ fn TestMobileRoot() -> impl IntoElement {
     effect(move || {
         let snap = ObservedSnapshot {
             split: st_effect.is_tablet_split(),
+            active_tab: st_effect.active_tab.get(),
             filter_sheet_open: st_effect.filter_sheet_open.get(),
             selected_id: st_effect.selected_flow_id.get(),
             detail_section: st_effect.detail_section.get(),

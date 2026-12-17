@@ -14,7 +14,7 @@ CARGO_FLAGS := --manifest-path $(MANIFEST)
 CRATES_CARGO_FLAGS := --manifest-path $(CRATES_MANIFEST)
 VERSION := $(shell sed -n 's/^version = "\([^"]*\)"/\1/p' $(MANIFEST) | head -1)
 
-.PHONY: all help build dev dev-app dev-cargo dev-ios dev-mobile debug run web web-ui fmt lint test test-app test-ui test-ui-ios test-ui-mobile bench check check-crates check-wasm \
+.PHONY: all help build dev dev-app dev-cargo catalyst dev-catalyst run-catalyst dev-ios dev-mobile debug run web web-ui fmt lint test test-app test-ui test-ui-catalyst test-ui-ios test-ui-mobile bench check check-crates check-wasm \
 	verify-ios-shell verify-android-shell check-mobile-deps verify-mobile build-ios-rust build-android-rust \
 	build-app build-linux-ebpf package-macos package-macos-universal package-macos-signed release release-cli bundle bundle-signed \
 	clean bloat udeps version sync-version version-patch version-minor version-major tag nightly changelog
@@ -28,7 +28,8 @@ help:
 		'build                  compile the debug binary' \
 		'dev-app | dev | run    run desktop app via nsh $(NSH_VERSION) (`ZNIFF_DEV=1`)' \
 		'dev-cargo              bacon: rebuild and open the window directly via cargo' \
-		'dev-ios | dev-mobile   preview iOS UI on macOS via Mac Catalyst (`nsh run --target catalyst`)' \
+		'catalyst | dev-catalyst | run-catalyst | dev-ios | dev-mobile' \
+		'                       launch mobile UI on macOS via Mac Catalyst (`nsh run --target catalyst`)' \
 		'debug                  dev with RUST_LOG=debug' \
 		'web                    shared UI at http://127.0.0.1:8080, capture stays closed' \
 		'web-ui                 rebuild the shared page with nsh $(NSH_VERSION)' \
@@ -40,7 +41,8 @@ help:
 		'test                   run app/ and crates/ unit/integration tests' \
 		'test-app               run fmt/lint/test + nsh check && nsh test in app/' \
 		'test-ui                run real desktop UI interaction tests in an isolated temp data dir' \
-		'test-ui-ios | test-ui-mobile  run iOS UI interaction tests via Mac Catalyst (or --target ios/headless)' \
+		'test-ui-catalyst | test-ui-ios | test-ui-mobile' \
+		'                       run iOS UI interaction tests via Mac Catalyst (or --target ios/headless)' \
 		'verify-ios-shell       macOS: validate ios/ plists, Swift 5/6, and C-ABI/HostBridge contracts' \
 		'verify-android-shell   validate android/ XMLs, flavors, and JNI/HostBridge contracts' \
 		'verify-mobile          run mobile shell checks and crates/ dependency hygiene checks' \
@@ -79,8 +81,15 @@ dev-app:
 dev: dev-app
 
 # Mac Catalyst preview of the mobile iOS/iPadOS UI on macOS using isolated demo storage.
-dev-ios: dev-mobile
-dev-mobile:
+dev-catalyst: catalyst
+run-catalyst: catalyst
+dev-ios: catalyst
+dev-mobile: catalyst
+catalyst:
+	@case "$$(uname -s)" in \
+	  Darwin) ;; \
+	  *) echo "Mac Catalyst 仅支持在 macOS (Darwin) 运行; 当前系统为 $$(uname -s)" >&2; exit 1 ;; \
+	esac
 	@test -n "$(NSH_BIN)" || { echo "需要 nsh $(NSH_VERSION) 才能运行 iOS Catalyst 预览"; exit 1; }
 	@case "$$($(NSH_BIN) --version 2>/dev/null)" in \
 		*$(NSH_VERSION)*) ;; \
@@ -88,9 +97,14 @@ dev-mobile:
 	esac
 	@rustup target list --installed | grep -qx 'aarch64-apple-ios-macabi' || { \
 		echo "缺少 Rust target 'aarch64-apple-ios-macabi'，请先执行: rustup target add aarch64-apple-ios-macabi" >&2; exit 1; }
-	@tmp_dir="$$(mktemp -d "$${TMPDIR:-/tmp}/zniff-mobile-preview.XXXXXX")"; \
-	trap 'rm -rf "$$tmp_dir"' EXIT INT TERM; \
-	cd crates/zniff-mobile && ZNIFF_MOBILE_DATA_DIR="$$tmp_dir" $(NSH_BIN) run --target catalyst $(ARGS)
+	@tmp_dir=""; data_dir="$${ZNIFF_MOBILE_DATA_DIR:-}"; \
+	trap '[ -z "$$tmp_dir" ] || rm -rf "$$tmp_dir"' EXIT INT TERM; \
+	if [ -z "$$data_dir" ]; then \
+		tmp_dir="$$(mktemp -d "$${TMPDIR:-/tmp}/zniff-mobile-preview.XXXXXX")"; \
+		data_dir="$$tmp_dir"; \
+	fi; \
+	mkdir -p "$$data_dir"; \
+	cd crates/zniff-mobile && ZNIFF_MOBILE_DATA_DIR="$$data_dir" $(NSH_BIN) run --target catalyst $(ARGS)
 
 # Direct Cargo debug build + launch with bacon keeping console attached.
 dev-cargo:
@@ -221,6 +235,9 @@ test-app: fmt lint test
 
 test-ui:
 	scripts/test-ui-desktop.sh $(ARGS)
+
+test-ui-catalyst:
+	scripts/test-ui-mobile.sh --target catalyst $(ARGS)
 
 test-ui-ios: test-ui-mobile
 test-ui-mobile:

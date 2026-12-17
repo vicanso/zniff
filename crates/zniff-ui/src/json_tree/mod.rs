@@ -4,9 +4,10 @@ mod builder;
 pub use self::builder::*;
 
 use crate::prelude::*;
+use nsh_core::element::{LinkedSignal, linked_signal};
 
 const TREE_ROW_H: f32 = 22.0;
-const TREE_ROW_TOUCH_H: f32 = 30.0;
+const TREE_ROW_TOUCH_H: f32 = TOUCH_TARGET_MIN_PT;
 const TREE_CHROME: f32 = 12.0;
 const TREE_BAR_H: f32 = 26.0;
 const TREE_BAR_TOUCH_H: f32 = 52.0;
@@ -40,9 +41,9 @@ struct TreeState {
     langs: Signal<Option<Lang>>,
     json: Signal<Option<JsonBody>>,
     search: Signal<String>,
-    user_expanded: Signal<Vec<SharedString>>,
-    search_expanded: Signal<Option<(String, Vec<SharedString>)>>,
-    selected_node: Signal<Option<SharedString>>,
+    user_expanded: LinkedSignal<Vec<SharedString>>,
+    search_expanded: LinkedSignal<Option<(String, Vec<SharedString>)>>,
+    selected_node: LinkedSignal<Option<SharedString>>,
     tree_view: Memo<TreeViewArc>,
     is_empty: Memo<bool>,
     effective_expanded: Memo<Vec<SharedString>>,
@@ -54,7 +55,7 @@ pub fn tree_box_height(visible_rows: usize) -> f32 {
 
 fn tree_panel_box_height(visible_rows: usize) -> f32 {
     if current_density().is_touch() {
-        (visible_rows.clamp(1, MAX_TREE_ROWS) as f32 * TREE_ROW_TOUCH_H + TREE_CHROME).min(360.0)
+        (visible_rows.clamp(1, MAX_TREE_ROWS) as f32 * TREE_ROW_TOUCH_H + TREE_CHROME).min(420.0)
             + tree_bar_height()
     } else {
         tree_box_height(visible_rows) + TREE_BAR_H
@@ -193,23 +194,19 @@ fn render_node_row(
 }
 
 fn build_tree_state(json: Signal<Option<JsonBody>>, search: Signal<String>) -> TreeState {
-    let (langs, user_expanded, search_expanded, selected_node) = (
-        ui_langs(),
-        signal(vec![SharedString::from(JSON_ROOT_ID)]),
-        signal(None::<(String, Vec<SharedString>)>),
-        signal(None::<SharedString>),
-    );
-    let last_flow_id = stored(None::<u64>);
-    effect(move || {
-        let now_flow = json.with(|jb| jb.as_ref().map(|b| b.flow_id));
-        untracked(|| {
-            if last_flow_id.get() != now_flow {
-                last_flow_id.replace(now_flow);
-                user_expanded.set(vec![SharedString::from(JSON_ROOT_ID)]);
-                search_expanded.set(None);
-                selected_node.set(None);
-            }
-        });
+    let langs = ui_langs();
+    let flow_id = computed(move || json.with(|jb| jb.as_ref().map(|b| b.flow_id)));
+    let user_expanded = linked_signal(move || {
+        let _ = flow_id.get();
+        vec![SharedString::from(JSON_ROOT_ID)]
+    });
+    let search_expanded = linked_signal(move || {
+        let _ = flow_id.get();
+        None::<(String, Vec<SharedString>)>
+    });
+    let selected_node = linked_signal(move || {
+        let _ = flow_id.get();
+        None::<SharedString>
     });
     let tree_view = computed(move || {
         let q = search.get();
@@ -410,7 +407,7 @@ pub fn json_tree_panel(
                     .justify_center()
                     .child(
                         text(tr("无匹配节点", "No matching nodes"))
-                            .text_size(px(TEXT_SM))
+                            .text_size(move || scaled_px(TEXT_SM))
                             .text_color(fg_muted()),
                     )
                     .into_element()

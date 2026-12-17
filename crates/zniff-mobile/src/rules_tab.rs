@@ -210,6 +210,7 @@ fn rule_editor_card(state: MobileAppState) -> impl IntoElement {
 
 fn rule_groups_card(state: MobileAppState) -> impl IntoElement {
     let groups_sig = state.rule_groups;
+    let langs = ui_langs();
     mobile_section_card()
         .child(section_title(tr("规则分组开关", "Rule Groups")))
         .child(each(
@@ -218,9 +219,18 @@ fn rule_groups_card(state: MobileAppState) -> impl IntoElement {
             move |entry, _| {
                 let (idx, initial) = entry.get_untracked();
                 let st = state.clone();
-                let label = format!("{} ({})", initial.name, initial.rules);
+                let raw_name = initial.name;
+                let raw_rules = initial.rules;
                 ui_switch_row(
-                    label,
+                    move || {
+                        let lang = ui_lang(langs);
+                        let title = match (raw_name.as_str(), lang) {
+                            ("CORS Headers", Lang::Zh) => "跨域响应头",
+                            ("No Cache", Lang::Zh) => "禁用缓存",
+                            _ => raw_name.as_str(),
+                        };
+                        SharedString::from(format!("{title} ({raw_rules})"))
+                    },
                     move || groups_sig.with(|gs| gs.get(idx).is_some_and(|g| g.enabled)),
                     move |next| {
                         groups_sig.update(|gs| {

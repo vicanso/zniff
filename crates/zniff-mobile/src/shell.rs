@@ -7,24 +7,16 @@
 //! - Master-Detail layout shift (`< 768pt` <-> `>= 768pt`): reactive branch preserving signal-owned selection & drafts.
 //! - Modals (Replay / .p12): 110ms interruptible fade/scale via `zniff_ui::kit::ui_modal`.
 
-use nsh_base::{
-    ColumnVisibility, SplitColumnWidth, ToastTransitionStatus, nav_page, nav_stack, split_view,
-    tab, tabs, toast_stack,
-};
+use nsh_base::{ColumnVisibility, SplitColumnWidth, nav_page, nav_stack, split_view, tab, tabs};
 use nsh_core::geometry::Axis;
 use nsh_core::mobile::{TabBarItem, tab_bar};
 use nsh_core::prelude::*;
 use zniff_core::i18n::Lang;
 use zniff_ui::appearance::scaled_px;
 use zniff_ui::context::{tr, ui_lang, ui_langs};
-use zniff_ui::icon::{Glyph, glyph_px};
-use zniff_ui::kit::{
-    MOTION_PRESS_MS, RADIUS_MD, TOUCH_TARGET_MIN_PT, motion_ms, ui_col, ui_pick, ui_row,
-    ui_toast_card,
-};
+use zniff_ui::kit::{MOTION_PRESS_MS, RADIUS_MD, TOUCH_TARGET_MIN_PT, motion_ms, ui_col};
 use zniff_ui::theme::{
-    accent_blue_soft, accent_blue_text, bg_canvas, bg_chrome, border_strong, fg_muted, fg_primary,
-    status_err_fg, status_ok_fg,
+    accent_blue_soft, accent_blue_text, bg_canvas, bg_chrome, border_strong, fg_muted,
 };
 
 use crate::capture_tab::capture_tab_view;
@@ -33,6 +25,7 @@ use crate::rules_tab::rules_tab_view;
 use crate::settings_tab::settings_tab_view;
 use crate::state::{MobileAppState, MobileRoute, MobileTab};
 use crate::sync_tab::sync_tab_view;
+use crate::toast_host::mobile_root_toast_host;
 use crate::ui_helpers::mobile_nav_header;
 
 /// Adaptive root view choosing between Phone Tab+NavStack (`< 768pt` or `SizeClass::Compact`)
@@ -60,7 +53,7 @@ pub fn mobile_root_shell(state: MobileAppState) -> impl IntoElement {
                 phone_navigation_shell(state.clone()).into_element()
             }
         }))
-        .child(toast_overlay(toast_state))
+        .child(mobile_root_toast_host(toast_state))
 }
 
 fn tablet_split_shell(state: MobileAppState) -> impl IntoElement {
@@ -151,10 +144,15 @@ fn phone_detail_page(state: MobileAppState, flow_id: u64) -> NavPage {
         pop_state.pop_detail_route();
     });
     let title_state = state.clone();
+    let langs = ui_langs();
     let title = move || {
+        let lang = ui_lang(langs);
         title_state.detail_flow.with(|opt| match opt {
             Some(snap) if !snap.0.host.is_empty() => format!("{} {}", snap.0.method, snap.0.host),
-            _ => format!("Flow #{flow_id}"),
+            _ => match lang {
+                Lang::Zh => format!("请求 #{flow_id}"),
+                Lang::En => format!("Flow #{flow_id}"),
+            },
         })
     };
     nav_page()
@@ -323,56 +321,6 @@ fn mobile_tab_strip(
                 }),
         )
     }))
-}
-
-fn toast_overlay(state: MobileAppState) -> impl IntoElement {
-    let toasts = state.toasts;
-    let cancel_state = state.clone();
-    toast_stack()
-        .w(px(320.0))
-        .on_cancel(move || {
-            cancel_state.dismiss_top_toast();
-        })
-        .child(each(
-            move || toasts.get(),
-            |item| item.id,
-            move |entry, _| {
-                let item = entry.get_untracked();
-                let toast_id = item.id;
-                let is_err = item.is_error;
-                let dismiss_state = state.clone();
-                ui_toast_card(
-                    move || is_err,
-                    move || {
-                        dismiss_state.dismiss_toast(toast_id);
-                    },
-                )
-                .transition_status(ToastTransitionStatus::Present)
-                .accessibility_label(Some(SharedString::from(item.message.clone())))
-                .child(
-                    ui_row()
-                        .px_3p5()
-                        .py_2p5()
-                        .gap_2p5()
-                        .child(glyph_px(
-                            16.0,
-                            move || ui_pick(is_err, Glyph::Alert, Glyph::Check),
-                            move || color(ui_pick(is_err, status_err_fg(), status_ok_fg())),
-                        ))
-                        .child(
-                            text(item.message)
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .text_size(move || scaled_px(13.0))
-                                .text_color(if is_err {
-                                    status_err_fg()
-                                } else {
-                                    fg_primary()
-                                }),
-                        ),
-                )
-            },
-        ))
 }
 
 fn tab_title_string(tab: MobileTab, lang: Lang) -> String {

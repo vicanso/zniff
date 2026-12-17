@@ -66,6 +66,7 @@ test("filter bottom sheet applies and resets query", async () => {
   await app.waitFor("Filter & Facets", { state: "gone" });
 
   await app.waitFor("checkout.vicanso.dev");
+  await app.waitFor("2 / 6 flows");
   expect(app.shows("api.vicanso.dev")).toBe(false);
 
   await app.press("Filter: status:4xx|5xx|err");
@@ -94,7 +95,7 @@ test("flow detail navigation, body/LLM tabs, and replay modal", async () => {
   await app.waitFor("Single-flow replay");
   await app.wait(200);
   await maybeShot(app, "06-mobile-replay-modal-dark.png");
-  await app.press("Cancel");
+  await app.keyboard.press("Escape");
   await app.waitFor("Single-flow replay", { state: "gone" });
 
   await app.back();
