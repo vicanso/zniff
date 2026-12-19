@@ -29,6 +29,7 @@ use crate::host_bridge::{
     VpnReloadRulesPayload, VpnSetModePayload, VpnStartPayload,
 };
 use crate::mobile_prefs::{MobilePrefs, RuleGroupSheetSignals, load_mobile_prefs};
+use crate::pin_pair_sheet::PinPairSheetSignals;
 use crate::replay::{ReplayDraft, ReplayOutcome};
 use crate::session_store::{MobileFlowRow, MobileSessionStore};
 use crate::sync_client::{IncrementalFlowPusher, PairedDesktop, SkippedRuleWarning};
@@ -236,6 +237,7 @@ pub struct MobileAppState {
 
     pub pair_input: Signal<String>,
     pub paired: Signal<Option<PairedDesktop>>,
+    pub pin_pair_sheet: PinPairSheetSignals,
     pub discovered_peers: Signal<Vec<DiscoveredDesktop>>,
     pub sync_warnings: Signal<Vec<SkippedRuleWarning>>,
     pub sync_busy: Signal<bool>,
@@ -291,6 +293,8 @@ impl MobileAppState {
     ) -> Self {
         let prefs = prefs.sanitized();
         let store = MobileSessionStore::open(&ring_dir);
+        let mut pusher = IncrementalFlowPusher::default();
+        pusher.seed_baseline(&store.all_flows());
         let rows = store.matching_rows(&prefs.filter);
         let total = store.total_flow_count();
         let facets = store.facets(&prefs.filter);
@@ -309,7 +313,7 @@ impl MobileAppState {
             ca_dir,
             host,
             store: Rc::new(RefCell::new(store)),
-            pusher: Rc::new(RefCell::new(IncrementalFlowPusher::default())),
+            pusher: Rc::new(RefCell::new(pusher)),
             langs,
             appearance,
             window_width: signal(390.0),
@@ -348,6 +352,7 @@ impl MobileAppState {
             allow_hosts_locked: signal(false),
             pair_input: signal(String::new()),
             paired: signal(prefs.paired.clone()),
+            pin_pair_sheet: PinPairSheetSignals::new(),
             discovered_peers: signal(Vec::new()),
             sync_warnings: signal(Vec::new()),
             sync_busy: signal(false),
@@ -516,6 +521,7 @@ impl MobileAppState {
         self.filter_sheet_open.set(false);
         self.rule_group_sheet.open.set(false);
         self.rule_group_sheet.examples_open.set(false);
+        self.close_pin_pair_sheet();
         if self.active_tab.get_untracked() != next {
             self.active_tab.set(next);
         }
@@ -1067,6 +1073,10 @@ impl MobileAppState {
         }
         if self.pending_menu_sheet.with_untracked(Option::is_some) {
             self.pending_menu_sheet.set(None);
+            return true;
+        }
+        if self.pin_pair_sheet.open.get_untracked() {
+            self.close_pin_pair_sheet();
             return true;
         }
         if self.p12_sheet_open.get_untracked() {

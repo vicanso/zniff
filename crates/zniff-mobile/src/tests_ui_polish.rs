@@ -7,7 +7,7 @@ use zniff_core::ring_log::{
 };
 use zniff_core::session::{Direction, FlowDraft, Protocol};
 
-use crate::host_bridge::HostEvent;
+use crate::host_bridge::{DiscoveredDesktop, HostEvent};
 use crate::state::{DetailSection, MobileTab};
 use crate::tests::write_sample_ring_flow;
 use crate::tests_harness::{MountedMobile, UiTempDir, phone_env, tablet_env};
@@ -358,4 +358,96 @@ fn rules_native_input_keeps_constant_bounds_across_valid_and_invalid_states() {
     app.run_on_state(|st| st.rules_text.set(String::new()));
     assert!(app.tree.has_text("One rule per line"));
     assert_eq!(app.tree.input_frame_for_label("Rules"), Some(initial));
+}
+
+#[test]
+fn search_network_pin_pair_sheet_state_transitions_a_to_b_and_esc_reset() {
+    let dir = UiTempDir::new("polish-pin-pair-sheet");
+    let mut app = MountedMobile::mount(
+        &dir,
+        phone_env(Size {
+            width: px(390.0),
+            height: px(844.0),
+        }),
+    );
+
+    let peer_a = DiscoveredDesktop {
+        id: "desk-a".into(),
+        name: "MacBook Pro A".into(),
+        host: "192.168.1.41".into(),
+        port: 8877,
+        pair_uri: None,
+    };
+    let peer_b = DiscoveredDesktop {
+        id: "desk-b".into(),
+        name: "Mac Studio B".into(),
+        host: "192.168.1.99".into(),
+        port: 8888,
+        pair_uri: None,
+    };
+    let peers = vec![peer_a.clone(), peer_b.clone()];
+    app.run_on_state(move |st| {
+        st.switch_tab(MobileTab::Sync);
+        st.apply_host_event(HostEvent::MdnsDiscovered { peers });
+    });
+
+    assert!(app.tree.has_text("MacBook Pro A"));
+    assert!(app.tree.has_text("Mac Studio B"));
+    assert!(app.tree.has_text("Pair"));
+    assert!(!app.snap().pin_pair_open);
+
+    // Open peer A via real row press and dirty draft + inline error state.
+    assert!(app.tree.press_text(&mut app.core, "MacBook Pro A"));
+    assert!(app.snap().pin_pair_open);
+    assert!(app.tree.has_text("Enter 6-Digit PIN"));
+    assert!(app.tree.has_text("192.168.1.41:8877"));
+
+    app.run_on_state(|st| {
+        st.set_pin_pair_draft("12a3");
+        st.pin_pair_sheet
+            .error
+            .set(Some("Incorrect PIN".to_string()));
+    });
+    assert_eq!(app.snap().pin_pair_draft, "123");
+    assert!(app.tree.has_text("Incorrect PIN"));
+
+    // Same-peer A -> A' refresh must preserve typed PIN draft and sheet open state.
+    let peer_a_refresh = peer_a.clone();
+    let peers_refresh = vec![peer_a_refresh.clone(), peer_b.clone()];
+    app.run_on_state(move |st| {
+        st.apply_host_event(HostEvent::MdnsDiscovered {
+            peers: peers_refresh,
+        });
+        st.open_pin_pair_sheet(peer_a_refresh);
+    });
+    assert!(app.snap().pin_pair_open);
+    assert_eq!(app.snap().pin_pair_draft, "123");
+    assert!(app.tree.has_text("Incorrect PIN"));
+
+    // Switching A -> B resets dirty draft and stale error while showing B's details.
+    let peer_b_switch = peer_b.clone();
+    app.run_on_state(move |st| st.open_pin_pair_sheet(peer_b_switch));
+    assert!(app.snap().pin_pair_open);
+    assert_eq!(app.snap().pin_pair_draft, "");
+    assert!(!app.tree.has_text("Incorrect PIN"));
+    assert!(app.tree.has_text("192.168.1.99:8888"));
+
+    // Cancel UI action closes sheet and wipes partial draft.
+    app.run_on_state(|st| st.set_pin_pair_draft("45"));
+    assert_eq!(app.snap().pin_pair_draft, "45");
+    assert!(app.tree.press_text(&mut app.core, "Cancel"));
+    assert!(!app.snap().pin_pair_open);
+    assert_eq!(app.snap().pin_pair_draft, "");
+    assert!(!app.tree.has_text("Enter 6-Digit PIN"));
+
+    // Re-open B via real row press, dirty draft again, and dismiss via back/Esc transition.
+    assert!(app.tree.press_text(&mut app.core, "Mac Studio B"));
+    assert!(app.snap().pin_pair_open);
+    app.run_on_state(|st| {
+        st.set_pin_pair_draft("89");
+        assert!(st.handle_back_action());
+    });
+    assert!(!app.snap().pin_pair_open);
+    assert_eq!(app.snap().pin_pair_draft, "");
+    assert!(!app.tree.has_text("Enter 6-Digit PIN"));
 }

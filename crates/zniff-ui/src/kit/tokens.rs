@@ -409,7 +409,7 @@ impl ControlSize {
     }
 }
 
-fn safe_scaled_px(base: f32) -> Points {
+pub(crate) fn safe_scaled_px(base: f32) -> Points {
     if nsh_core::prelude::try_os().is_some() {
         crate::appearance::scaled_px(base)
     } else {

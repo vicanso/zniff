@@ -435,6 +435,7 @@ async fn incremental_flow_push_ndjson_body_callback_and_relay_delta() {
                 pair_token: pair.pair_token,
                 device_name: "iPhone 16".into(),
                 platform: "ios".into(),
+                ..Default::default()
             },
             &ca,
             proxy_addr.port(),
@@ -717,6 +718,7 @@ delay slow.vicanso.dev 40ms";
                 pair_token: pair.pair_token,
                 device_name: "iPad Pro".into(),
                 platform: "ios".into(),
+                ..Default::default()
             },
             &ca,
             proxy_addr.port(),
@@ -820,6 +822,7 @@ async fn vpn_desktop_bridge_enforces_token_allow_hosts_rules_and_tags_flows() {
                 pair_token: pair.pair_token,
                 device_name: "iPhone 16".into(),
                 platform: "ios".into(),
+                ..Default::default()
             },
             &ca,
             proxy_addr.port(),
@@ -1024,6 +1027,7 @@ async fn vpn_desktop_bridge_triggers_desktop_breakpoint() {
                 pair_token: pair.pair_token,
                 device_name: "iPhone 16".into(),
                 platform: "ios".into(),
+                ..Default::default()
             },
             &ca,
             proxy_addr.port(),
@@ -1081,4 +1085,242 @@ async fn vpn_desktop_bridge_triggers_desktop_breakpoint() {
         hdrs.iter()
             .any(|(k, v)| k.eq_ignore_ascii_case("x-resumed") && v == "mobile-bridge")
     );
+}
+
+#[tokio::test]
+async fn pair_exchange_via_six_digit_pin_lockout_and_single_use() {
+    let (_dir, ca, hub, proxy_addr) = setup_hub_and_proxy("pair-pin").await;
+    let sync = hub.mobile_sync();
+
+    let pair = sync.begin_pairing(
+        vec!["127.0.0.1".into()],
+        proxy_addr.port(),
+        proxy_addr.port(),
+        &ca,
+        Duration::from_secs(300),
+    );
+    assert_eq!(pair.pair_code.len(), 6);
+    assert!(pair.pair_code.bytes().all(|b| b.is_ascii_digit()));
+    assert_eq!(pair.formatted_pair_code().len(), 7);
+
+    // Non-6-digit PIN -> 400 bad_request without burning attempts.
+    let bad_fmt_body = br#"{"pair_code":"12ab","device_name":"iPhone 16e","platform":"ios"}"#;
+    let (st, bad_fmt) = http_json_call(
+        proxy_addr,
+        "POST",
+        "/api/pair/exchange",
+        &[("Content-Type", "application/json")],
+        bad_fmt_body,
+    )
+    .await;
+    assert_eq!(st, 400, "{bad_fmt}");
+    assert_eq!(bad_fmt["code"], "bad_request");
+
+    // Exhaust MAX_PAIR_CODE_ATTEMPTS (5) wrong tries -> burns the pending slot.
+    let wrong_pin = if pair.pair_code == "000000" {
+        "999999"
+    } else {
+        "000000"
+    };
+    let wrong_payload = serde_json::to_vec(&json!({
+        "pair_code": wrong_pin,
+        "device_name": "iPhone 16e",
+        "platform": "ios",
+    }))
+    .unwrap();
+    for attempt in 1..=5 {
+        let (st, err) = http_json_call(
+            proxy_addr,
+            "POST",
+            "/api/pair/exchange",
+            &[("Content-Type", "application/json")],
+            &wrong_payload,
+        )
+        .await;
+        assert_eq!(st, 401, "attempt {attempt}: {err}");
+        assert_eq!(err["code"], "invalid");
+    }
+    assert!(
+        sync.active_pairing().is_none(),
+        "locked pairing should clear active_pairing"
+    );
+
+    // Even the original valid PIN must now fail after brute-force lockout.
+    let original_req = serde_json::to_vec(&json!({
+        "pair_code": pair.pair_code,
+        "device_name": "iPhone 16e",
+        "platform": "ios",
+    }))
+    .unwrap();
+    let (st, locked_err) = http_json_call(
+        proxy_addr,
+        "POST",
+        "/api/pair/exchange",
+        &[("Content-Type", "application/json")],
+        &original_req,
+    )
+    .await;
+    assert_eq!(st, 401, "{locked_err}");
+    assert_eq!(locked_err["code"], "invalid");
+
+    // Fresh pairing succeeds using space-formatted PIN ("XXX YYY") and is single-use.
+    let fresh = sync.begin_pairing(
+        vec!["127.0.0.1".into()],
+        proxy_addr.port(),
+        proxy_addr.port(),
+        &ca,
+        Duration::from_secs(300),
+    );
+    let spaced_pin_req = serde_json::to_vec(&json!({
+        "pair_code": fresh.formatted_pair_code(),
+        "device_name": "iPhone 16e",
+        "platform": "ios",
+    }))
+    .unwrap();
+    let (st, ok) = http_json_call(
+        proxy_addr,
+        "POST",
+        "/api/pair/exchange",
+        &[("Content-Type", "application/json")],
+        &spaced_pin_req,
+    )
+    .await;
+    assert_eq!(st, 200, "{ok}");
+    assert_eq!(ok["ok"], true);
+    assert!(
+        ok["device_token"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("znf_dev_"))
+    );
+
+    // Reusing the same PIN fails as `used`.
+    let (st, used_err) = http_json_call(
+        proxy_addr,
+        "POST",
+        "/api/pair/exchange",
+        &[("Content-Type", "application/json")],
+        &spaced_pin_req,
+    )
+    .await;
+    assert_eq!(st, 401, "{used_err}");
+    assert_eq!(used_err["code"], "used");
+}
+
+#[tokio::test]
+async fn sync_flows_preserves_historical_timestamps_and_classifies_memory_pressure_notice() {
+    let (_dir, ca, hub, proxy_addr) = setup_hub_and_proxy("sync-ts-notice").await;
+    let sync = hub.mobile_sync();
+    let pair = sync.begin_pairing(
+        vec!["127.0.0.1".into()],
+        proxy_addr.port(),
+        proxy_addr.port(),
+        &ca,
+        Duration::from_secs(60),
+    );
+    let device = sync
+        .exchange_pairing(
+            crate::mobile_sync::PairExchangeRequest {
+                pair_token: pair.pair_token,
+                device_name: "iPhone 16e".into(),
+                platform: "ios".into(),
+                ..Default::default()
+            },
+            &ca,
+            proxy_addr.port(),
+            proxy_addr.port(),
+        )
+        .unwrap();
+
+    let started_ms = 1_700_000_000_000_u64;
+    let response_ms = started_ms + 35;
+    let finished_ms = started_ms + 140;
+    let body_bytes = br#"{"service":"vicanso.dev","ok":true}"#;
+    let batch_json = serde_json::to_vec(&json!({
+        "flows": [
+            {
+                "remote_id": 101,
+                "rev": 1,
+                "protocol": "HTTPS",
+                "method": "GET",
+                "host": "api.vicanso.dev",
+                "path": "/v1/health",
+                "url": "https://api.vicanso.dev/v1/health",
+                "status": 200,
+                "request_headers": [["accept", "application/json"]],
+                "response_headers": [["content-type", "application/json"]],
+                "response_body_b64": base64_encode(body_bytes),
+                "request_bytes": 64,
+                "response_bytes": body_bytes.len(),
+                "started_ms": started_ms,
+                "response_ms": response_ms,
+                "finished_ms": finished_ms,
+                "finished": true,
+                "device_label": "iPhone 16e",
+                "rule_hit": "",
+                "comment": ""
+            },
+            {
+                "remote_id": 102,
+                "rev": 1,
+                "protocol": "Tunnel",
+                "method": "CONNECT",
+                "host": "stream.vicanso.dev:443",
+                "path": "",
+                "url": "stream.vicanso.dev:443",
+                "error": "内存压力降级，已改为隧道",
+                "request_bytes": 1024,
+                "response_bytes": 2048,
+                "started_ms": started_ms + 500,
+                "finished_ms": started_ms + 750,
+                "finished": true,
+                "device_label": "iPhone 16e",
+                "rule_hit": "",
+                "comment": ""
+            }
+        ]
+    }))
+    .unwrap();
+
+    let auth = format!("Bearer {}", device.device_token);
+    let (st, ack) = http_json_call(
+        proxy_addr,
+        "POST",
+        "/sync/flows",
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", auth.as_str()),
+        ],
+        &batch_json,
+    )
+    .await;
+    assert_eq!(st, 200, "{ack}");
+    assert_eq!(ack["accepted"], 2);
+
+    hub.with_session(|session| {
+        let flows = session.flows();
+        let http_flow = flows
+            .iter()
+            .find(|f| f.host == "api.vicanso.dev")
+            .expect("synced http flow");
+        assert_eq!(
+            http_flow.started,
+            UNIX_EPOCH + Duration::from_millis(started_ms)
+        );
+        assert_eq!(
+            http_flow.response_at,
+            Some(UNIX_EPOCH + Duration::from_millis(response_ms))
+        );
+        assert_eq!(
+            http_flow.finished_at,
+            Some(UNIX_EPOCH + Duration::from_millis(finished_ms))
+        );
+        assert_eq!(http_flow.response_body, body_bytes);
+
+        let notice_flow = flows
+            .iter()
+            .find(|f| f.host == "stream.vicanso.dev:443")
+            .expect("synced memory pressure flow");
+        assert!(notice_flow.is_tunnel_passthrough());
+        assert!(!notice_flow.is_failed());
+    });
 }

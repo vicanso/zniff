@@ -5,12 +5,15 @@
 //! credential isolation (`pair_token` -> revocable `device_token`).
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use zniff_core::i18n::{Lang, t};
 pub use zniff_core::rules_portable::SkippedRuleWarning;
-use zniff_core::session::Flow;
+use zniff_core::session::{Flow, base64_encode};
+
+pub const INLINE_SYNC_BODY_CAP: usize = 32 * 1024;
+pub const SYNC_PUSH_CHUNK_SIZE: usize = 24;
 
 use crate::host_bridge::{
     BridgeRuleGroup, DesktopBridgeTarget, DiscoveredDesktop, MobileCaptureMode,
@@ -168,11 +171,22 @@ fn format_http_origin(host: &str, port: u16) -> String {
 }
 
 /// Request payload sent to `POST /api/pair/exchange`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairExchangeRequest {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pair_token: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pair_code: String,
     pub device_name: String,
     pub platform: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PairErrorPayload {
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    code: String,
 }
 
 /// Response returned by `POST /api/pair/exchange` (aligned with Step 3A `PairExchangeResponse`).
@@ -266,6 +280,23 @@ impl PairedDesktop {
     }
 }
 
+/// Subset of [`zniff_core::session::ConnInfo`] serialized in `SyncFlowPushItem`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncConnInfoPush {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_ms: Option<u64>,
+    #[serde(default)]
+    pub reused: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub server_addr: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tls_version: String,
+}
+
 /// Incremental flow payload pushed to `POST /sync/flows`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncFlowPushItem {
@@ -278,15 +309,75 @@ pub struct SyncFlowPushItem {
     pub url: String,
     pub status: Option<u16>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub request_headers: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub response_headers: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_body_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_body_b64: Option<String>,
+    #[serde(default)]
+    pub request_body_deferred: bool,
+    #[serde(default)]
+    pub response_body_deferred: bool,
     pub request_bytes: u64,
     pub response_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conn_info: Option<SyncConnInfoPush>,
     pub device_label: String,
     pub rule_hit: String,
     pub comment: String,
 }
 
+fn system_time_ms(ts: SystemTime) -> Option<u64> {
+    ts.duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+}
+
+fn encode_sync_body_slice(body: &[u8], spilled: bool) -> (Option<String>, bool) {
+    if spilled || body.len() > INLINE_SYNC_BODY_CAP {
+        (None, true)
+    } else if !body.is_empty() {
+        (Some(base64_encode(body)), false)
+    } else {
+        (None, false)
+    }
+}
+
+fn build_conn_info_push(flow: &Flow) -> Option<SyncConnInfoPush> {
+    let ci = &flow.conn_info;
+    let populated = ci.dns_ms.is_some()
+        || ci.tcp_ms.is_some()
+        || ci.tls_ms.is_some()
+        || ci.reused
+        || !ci.server_addr.is_empty()
+        || !ci.tls_version.is_empty();
+    populated.then(|| SyncConnInfoPush {
+        dns_ms: ci.dns_ms,
+        tcp_ms: ci.tcp_ms,
+        tls_ms: ci.tls_ms,
+        reused: ci.reused,
+        server_addr: ci.server_addr.clone(),
+        tls_version: ci.tls_version.clone(),
+    })
+}
+
 impl SyncFlowPushItem {
     pub fn from_flow(flow: &Flow, device_label: &str) -> Self {
+        let (request_body_b64, request_body_deferred) =
+            encode_sync_body_slice(&flow.request_body, flow.request_spill.is_some());
+        let (response_body_b64, response_body_deferred) =
+            encode_sync_body_slice(&flow.response_body, flow.response_spill.is_some());
         Self {
             remote_id: flow.id,
             rev: flow.rev,
@@ -297,8 +388,19 @@ impl SyncFlowPushItem {
             url: flow.url.clone(),
             status: flow.status,
             error: flow.error.clone(),
+            request_headers: flow.request_headers.clone(),
+            response_headers: flow.response_headers.clone(),
+            request_body_b64,
+            response_body_b64,
+            request_body_deferred,
+            response_body_deferred,
             request_bytes: flow.request_bytes,
             response_bytes: flow.response_bytes,
+            started_ms: system_time_ms(flow.started),
+            response_ms: flow.response_at.and_then(system_time_ms),
+            finished_ms: flow.finished_at.and_then(system_time_ms),
+            finished: flow.finished_at.map(|_| true),
+            conn_info: build_conn_info_push(flow),
             device_label: device_label.to_string(),
             rule_hit: flow.rule_hit.clone(),
             comment: flow.comment.clone(),
@@ -324,26 +426,62 @@ pub struct SyncRulesDocument {
     pub skipped_rules: Vec<SkippedRuleWarning>,
 }
 
-/// Exchanges a one-time `pair_token` against candidate desktop URLs via `POST /api/pair/exchange`.
-pub async fn exchange_pair_token(
-    uri: &PairingUri,
-    device_name: &str,
-    platform: &str,
+struct PairEndpoint<'a> {
+    hosts: &'a [String],
+    control_port: u16,
+    proxy_port: u16,
+    desktop_id: &'a str,
+    desktop_name: &'a str,
+    ca_fingerprint: &'a str,
+}
+
+/// Validates and normalizes a 6-digit numeric pairing PIN (`"123 456"` / `"123-456"` -> `"123456"`).
+pub fn normalize_six_digit_code(raw: &str) -> Option<String> {
+    let digits: String = raw
+        .chars()
+        .filter(|ch| !ch.is_ascii_whitespace() && *ch != '-')
+        .collect();
+    if digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_digit()) {
+        Some(digits)
+    } else {
+        None
+    }
+}
+
+fn parse_pair_error_response(resp: &ReplayOutcome) -> String {
+    if let Ok(parsed) = serde_json::from_slice::<PairErrorPayload>(&resp.body) {
+        if parsed.error.contains("too many failed") {
+            return "pin locked".to_string();
+        }
+        if parsed.error.contains("pair_code") {
+            match parsed.code.as_str() {
+                "invalid" => return "invalid pin".to_string(),
+                "expired" => return "pin expired".to_string(),
+                "used" => return "pin used".to_string(),
+                "bad_request" => return "pin bad_request".to_string(),
+                _ => {}
+            }
+        }
+        if !parsed.error.is_empty() {
+            return format!("HTTP {}: {}", resp.status, parsed.error);
+        }
+    }
+    format!("HTTP {}: {}", resp.status, resp.body_preview())
+}
+
+async fn exchange_pair_payload(
+    endpoint: PairEndpoint<'_>,
+    req: &PairExchangeRequest,
 ) -> Result<PairedDesktop, String> {
-    let body = serde_json::to_vec(&PairExchangeRequest {
-        pair_token: uri.pair_token.clone(),
-        device_name: device_name.to_string(),
-        platform: platform.to_string(),
-    })
-    .map_err(|e| e.to_string())?;
+    let body = serde_json::to_vec(req).map_err(|e| e.to_string())?;
     let headers = vec![("Content-Type".to_string(), "application/json".to_string())];
-    let hosts = zniff_core::lan_addrs::order_usb_first_hosts(&uri.hosts);
+    let hosts = zniff_core::lan_addrs::order_usb_first_hosts(endpoint.hosts);
     if hosts.is_empty() {
         return Err("no candidate host reached".to_string());
     }
     let (host, stream) =
-        connect_happy_eyeballs(&hosts, uri.control_port, Duration::from_secs(4)).await?;
-    let base_url = format_http_origin(&host, uri.control_port);
+        connect_happy_eyeballs(&hosts, endpoint.control_port, Duration::from_secs(4)).await?;
+    let base_url = format_http_origin(&host, endpoint.control_port);
     let url = format!("{base_url}/api/pair/exchange");
     let resp = execute_http_on_stream(
         stream,
@@ -355,24 +493,24 @@ pub async fn exchange_pair_token(
     )
     .await?;
     if !(200..300).contains(&resp.status) {
-        return Err(format!("HTTP {}: {}", resp.status, resp.body_preview()));
+        return Err(parse_pair_error_response(&resp));
     }
     let parsed: PairExchangeResponse =
         serde_json::from_slice(&resp.body).map_err(|e| format!("bad JSON: {e}"))?;
-    let control_port = parsed.control_port.unwrap_or(uri.control_port);
-    let proxy_port = parsed.proxy_port.unwrap_or(uri.proxy_port);
+    let control_port = parsed.control_port.unwrap_or(endpoint.control_port);
+    let proxy_port = parsed.proxy_port.unwrap_or(endpoint.proxy_port);
     let mut merged_raw = vec![host.clone()];
     merged_raw.extend(parsed.candidate_hosts);
     merged_raw.extend(hosts);
     let candidate_hosts = zniff_core::lan_addrs::order_usb_first_hosts(&merged_raw);
     Ok(PairedDesktop {
         desktop_id: if parsed.desktop_id.is_empty() {
-            uri.desktop_id.clone()
+            endpoint.desktop_id.to_string()
         } else {
             parsed.desktop_id
         },
         desktop_name: if parsed.desktop_name.is_empty() {
-            uri.desktop_name.clone()
+            endpoint.desktop_name.to_string()
         } else {
             parsed.desktop_name
         },
@@ -383,7 +521,7 @@ pub async fn exchange_pair_token(
         device_id: parsed.device_id,
         device_token: parsed.device_token,
         ca_fingerprint: if parsed.ca_fingerprint.is_empty() {
-            uri.ca_fingerprint.clone()
+            endpoint.ca_fingerprint.to_string()
         } else {
             parsed.ca_fingerprint
         },
@@ -392,17 +530,79 @@ pub async fn exchange_pair_token(
     })
 }
 
+/// Exchanges a one-time `pair_token` against candidate desktop URLs via `POST /api/pair/exchange`.
+pub async fn exchange_pair_token(
+    uri: &PairingUri,
+    device_name: &str,
+    platform: &str,
+) -> Result<PairedDesktop, String> {
+    let req = PairExchangeRequest {
+        pair_token: uri.pair_token.clone(),
+        pair_code: String::new(),
+        device_name: device_name.to_string(),
+        platform: platform.to_string(),
+    };
+    let endpoint = PairEndpoint {
+        hosts: &uri.hosts,
+        control_port: uri.control_port,
+        proxy_port: uri.proxy_port,
+        desktop_id: &uri.desktop_id,
+        desktop_name: &uri.desktop_name,
+        ca_fingerprint: &uri.ca_fingerprint,
+    };
+    exchange_pair_payload(endpoint, &req).await
+}
+
+/// Exchanges a desktop's 6-digit PIN directly against a mDNS-discovered peer (`POST /api/pair/exchange`).
+pub async fn exchange_pair_code_with_peer(
+    peer: &DiscoveredDesktop,
+    pair_code: &str,
+    device_name: &str,
+    platform: &str,
+) -> Result<PairedDesktop, String> {
+    let Some(pin) = normalize_six_digit_code(pair_code) else {
+        return Err("pin bad_request".to_string());
+    };
+    let hosts = [peer.host.clone()];
+    let req = PairExchangeRequest {
+        pair_token: String::new(),
+        pair_code: pin,
+        device_name: device_name.to_string(),
+        platform: platform.to_string(),
+    };
+    let endpoint = PairEndpoint {
+        hosts: &hosts,
+        control_port: peer.port,
+        proxy_port: peer.port,
+        desktop_id: &peer.id,
+        desktop_name: &peer.name,
+        ca_fingerprint: "",
+    };
+    exchange_pair_payload(endpoint, &req).await
+}
+
 /// Tracks which flow revisions have been pushed so `POST /sync/flows` only sends diffs.
 #[derive(Debug, Default)]
 pub struct IncrementalFlowPusher {
     sent_revs: HashMap<u64, u64>,
+    baseline_revs: HashMap<u64, u64>,
 }
 
 impl IncrementalFlowPusher {
-    pub fn pending_batch(
+    /// Seeds existing startup ring entries so auto-push skips historical flows unless modified or manually pushed.
+    pub fn seed_baseline(&mut self, flows: &[Flow]) {
+        for flow in flows {
+            if !flow.is_marker() {
+                self.baseline_revs.insert(flow.id, flow.rev);
+            }
+        }
+    }
+
+    fn collect_pending(
         &self,
         flows: &[Flow],
         device_label: &str,
+        skip_baseline: bool,
     ) -> Vec<(u64, u64, SyncFlowPushItem)> {
         let mut batch = Vec::new();
         for flow in flows {
@@ -412,6 +612,9 @@ impl IncrementalFlowPusher {
             if self.sent_revs.get(&flow.id).copied() == Some(flow.rev) {
                 continue;
             }
+            if skip_baseline && self.baseline_revs.get(&flow.id).copied() == Some(flow.rev) {
+                continue;
+            }
             batch.push((
                 flow.id,
                 flow.rev,
@@ -419,6 +622,22 @@ impl IncrementalFlowPusher {
             ));
         }
         batch
+    }
+
+    pub fn pending_batch(
+        &self,
+        flows: &[Flow],
+        device_label: &str,
+    ) -> Vec<(u64, u64, SyncFlowPushItem)> {
+        self.collect_pending(flows, device_label, false)
+    }
+
+    pub fn pending_auto_batch(
+        &self,
+        flows: &[Flow],
+        device_label: &str,
+    ) -> Vec<(u64, u64, SyncFlowPushItem)> {
+        self.collect_pending(flows, device_label, true)
     }
 
     pub fn mark_sent(&mut self, items: &[(u64, u64, SyncFlowPushItem)]) {
@@ -482,8 +701,9 @@ pub async fn send_flow_batch_smart(
     if batch.is_empty() {
         return Ok((0, None));
     }
-    let body =
-        serde_json::to_vec(&serde_json::json!({ "flows": batch })).map_err(|e| e.to_string())?;
+    let mut active = paired.clone();
+    let mut latest_promoted = None;
+    let mut total_sent = 0usize;
     let headers = vec![
         ("Content-Type".to_string(), "application/json".to_string()),
         (
@@ -491,19 +711,28 @@ pub async fn send_flow_batch_smart(
             format!("Bearer {}", paired.device_token),
         ),
     ];
-    let (resp, promoted) = execute_paired_http(
-        paired,
-        "POST",
-        "/sync/flows",
-        &headers,
-        &body,
-        Duration::from_secs(5),
-    )
-    .await?;
-    if !(200..300).contains(&resp.status) {
-        return Err(format!("push failed HTTP {}", resp.status));
+    for chunk in batch.chunks(SYNC_PUSH_CHUNK_SIZE) {
+        let body = serde_json::to_vec(&serde_json::json!({ "flows": chunk }))
+            .map_err(|e| e.to_string())?;
+        let (resp, promoted) = execute_paired_http(
+            &active,
+            "POST",
+            "/sync/flows",
+            &headers,
+            &body,
+            Duration::from_secs(5),
+        )
+        .await?;
+        if let Some(updated) = promoted {
+            active = updated.clone();
+            latest_promoted = Some(updated);
+        }
+        if !(200..300).contains(&resp.status) {
+            return Err(format!("push failed HTTP {}", resp.status));
+        }
+        total_sent += chunk.len();
     }
-    Ok((batch.len(), promoted))
+    Ok((total_sent, latest_promoted))
 }
 
 /// Pushes an explicit batch of incremental flow items to `POST /sync/flows`.
@@ -679,6 +908,27 @@ pub fn dedup_discovered_peers(peers: Vec<DiscoveredDesktop>) -> Vec<DiscoveredDe
 
 /// Formats low-level desktop sync error messages cleanly for the active UI language.
 pub fn localize_sync_error(err: &str, lang: Lang) -> String {
+    match (err, lang) {
+        ("invalid pin", Lang::Zh) => return "配对码错误，请核对桌面端显示的 6 位数字".to_string(),
+        ("invalid pin", Lang::En) => {
+            return "Incorrect PIN — check the 6-digit code shown on desktop".to_string();
+        }
+        ("pin expired", Lang::Zh) => return "配对码已过期，请在桌面端刷新配对码".to_string(),
+        ("pin expired", Lang::En) => {
+            return "PIN expired — refresh the pairing code on desktop".to_string();
+        }
+        ("pin used", Lang::Zh) => return "配对码已被使用，请在桌面端刷新配对码".to_string(),
+        ("pin used", Lang::En) => {
+            return "PIN already used — refresh the pairing code on desktop".to_string();
+        }
+        ("pin locked", Lang::Zh) => return "尝试次数过多，请先在桌面端刷新配对码".to_string(),
+        ("pin locked", Lang::En) => {
+            return "Too many wrong attempts — refresh the pairing code on desktop".to_string();
+        }
+        ("pin bad_request", Lang::Zh) => return "请输入 6 位数字配对码".to_string(),
+        ("pin bad_request", Lang::En) => return "Enter a 6-digit numeric PIN".to_string(),
+        _ => {}
+    }
     if lang == Lang::En {
         return err.to_string();
     }

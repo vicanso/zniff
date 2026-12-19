@@ -9,6 +9,7 @@ final class LocalProfileServer {
     private let logger = Logger(subsystem: "dev.zniff.app", category: "LocalProfileServer")
     private var activeRunner: ListenerRunner?
     private var shutdownWorkItem: DispatchWorkItem?
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
 
     /// Starts (or refreshes) the `127.0.0.1` loopback HTTP server and returns the `.mobileconfig` URL.
     func startAndBuildURL(
@@ -46,6 +47,7 @@ final class LocalProfileServer {
                             )))
                             return
                         }
+                        self.beginBackgroundKeepAlive()
                         self.scheduleAutoShutdown()
                         completion(.success(url))
                     case .failure(let error):
@@ -72,6 +74,24 @@ final class LocalProfileServer {
         shutdownWorkItem = nil
         activeRunner?.stop()
         activeRunner = nil
+        endBackgroundKeepAlive()
+    }
+
+    private func beginBackgroundKeepAlive() {
+        endBackgroundKeepAlive()
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(
+            withName: "dev.zniff.ca-profile-download"
+        ) { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.endBackgroundKeepAlive()
+            }
+        }
+    }
+
+    private func endBackgroundKeepAlive() {
+        guard backgroundTaskID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTaskID)
+        backgroundTaskID = .invalid
     }
 
     private func scheduleAutoShutdown() {

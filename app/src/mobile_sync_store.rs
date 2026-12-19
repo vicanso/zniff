@@ -232,6 +232,37 @@ pub(crate) fn random_hex(num_bytes: usize) -> String {
     hex_encode(&bytes)
 }
 
+/// Generates a 6-digit numeric pairing PIN using cryptographic randomness without modulo bias.
+pub(crate) fn random_six_digit_code() -> String {
+    let rng = SystemRandom::new();
+    let mut buf = [0_u8; 4];
+    for _ in 0..64 {
+        if rng.fill(&mut buf).is_ok() {
+            let val = u32::from_le_bytes(buf);
+            if val < 4_294_000_000 {
+                return format!("{:06}", val % 1_000_000);
+            }
+        }
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    format!("{:06}", (nanos ^ (nanos >> 17)) % 1_000_000)
+}
+
+pub(crate) fn normalize_six_digit_pin(raw: &str) -> Option<String> {
+    let digits: String = raw
+        .chars()
+        .filter(|ch| !ch.is_ascii_whitespace() && *ch != '-')
+        .collect();
+    if digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_digit()) {
+        Some(digits)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn new_uuid_v4() -> String {
     let mut b = [0_u8; 16];
     let _ = SystemRandom::new().fill(&mut b);

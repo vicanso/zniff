@@ -10,6 +10,7 @@ pub mod flow_row;
 pub mod header_actions;
 pub mod host_bridge;
 pub mod mobile_prefs;
+pub mod pin_pair_sheet;
 pub mod preview;
 pub mod replay;
 pub mod replay_modal;
@@ -91,6 +92,7 @@ pub fn register_components(registry: &mut Registry) {
     nsh_base::parts::diff(registry);
     nsh_base::parts::text_view(registry);
     nsh_base::parts::tree(registry);
+    nsh_base::parts::fields(registry);
     nsh_base::parts::toast(registry);
     nsh_base::parts::dock(registry);
 }

@@ -494,7 +494,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         let ipv4 = NEIPv4Settings(addresses: ["10.0.0.2"], subnetMasks: ["255.255.255.0"])
         ipv4.includedRoutes = [NEIPv4Route.default()]
         var excludedV4: [NEIPv4Route] = [
-            NEIPv4Route(destinationAddress: "127.0.0.0", subnetMask: "255.0.0.0"),
             NEIPv4Route(destinationAddress: "169.254.0.0", subnetMask: "255.255.0.0"),
             NEIPv4Route(destinationAddress: "172.20.10.0", subnetMask: "255.255.255.240"),
             NEIPv4Route(destinationAddress: "192.168.2.0", subnetMask: "255.255.255.0"),
@@ -511,7 +510,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         let ipv6 = NEIPv6Settings(addresses: ["fd7a:115c:a1e0::2"], networkPrefixLengths: [64])
         ipv6.includedRoutes = [NEIPv6Route.default()]
         var excludedV6: [NEIPv6Route] = [
-            NEIPv6Route(destinationAddress: "::1", networkPrefixLength: 128),
             NEIPv6Route(destinationAddress: "fe80::", networkPrefixLength: 10),
             NEIPv6Route(destinationAddress: "ff00::", networkPrefixLength: 8),
         ]

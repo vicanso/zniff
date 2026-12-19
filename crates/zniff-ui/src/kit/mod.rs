@@ -2,6 +2,7 @@ mod button;
 mod controls;
 mod material;
 mod modal;
+mod otp;
 mod popup;
 mod segmented;
 mod surface;
@@ -18,6 +19,8 @@ pub use self::controls::*;
 pub use self::material::*;
 #[allow(unused_imports)]
 pub use self::modal::*;
+#[allow(unused_imports)]
+pub use self::otp::*;
 #[allow(unused_imports)]
 pub use self::popup::*;
 #[allow(unused_imports)]

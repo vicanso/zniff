@@ -5,11 +5,12 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use crate::host_bridge::{BridgeRuleGroup, MobileCaptureMode};
+use crate::host_bridge::{BridgeRuleGroup, DiscoveredDesktop, MobileCaptureMode};
 use crate::mobile_prefs::{MobilePrefs, load_mobile_prefs, save_mobile_prefs};
 use crate::sync_client::{
-    PairExchangeResponse, PairedDesktop, PairingUri, SyncRulesDocument, exchange_pair_token,
-    pull_rules, pull_rules_smart, push_rules,
+    INLINE_SYNC_BODY_CAP, IncrementalFlowPusher, PairExchangeResponse, PairedDesktop, PairingUri,
+    SyncFlowPushItem, SyncRulesDocument, exchange_pair_code_with_peer, exchange_pair_token,
+    localize_sync_error, normalize_six_digit_code, pull_rules, pull_rules_smart, push_rules,
 };
 
 #[test]
@@ -268,6 +269,234 @@ fn pull_rules_smart_failover_updates_active_host_and_prefs_persist_roundtrip() {
         assert_eq!(loaded.mode, MobileCaptureMode::LocalMitm);
         let _ = std::fs::remove_dir_all(&dir);
 
+        server.await.expect("server join");
+    });
+}
+
+#[test]
+fn sync_flow_push_item_includes_timestamps_headers_inline_and_deferred_bodies() {
+    use std::time::UNIX_EPOCH;
+    use zniff_core::session::{ConnInfo, FlowDraft, Protocol, Session, base64_encode};
+
+    let mut session = Session::default();
+    let started_ms = 1_700_000_123_456_u64;
+    let started = UNIX_EPOCH + Duration::from_millis(started_ms);
+    let response_at = started + Duration::from_millis(42);
+    let finished_at = started + Duration::from_millis(128);
+
+    let id_small = session.open(FlowDraft {
+        protocol: Protocol::Http2,
+        method: "POST".into(),
+        host: "api.vicanso.dev".into(),
+        path: "/v1/items".into(),
+        url: "https://api.vicanso.dev/v1/items".into(),
+        request_headers: vec![("content-type".into(), "application/json".into())],
+    });
+    session.set_started(id_small, started);
+    session.replace_request(
+        id_small,
+        vec![("content-type".into(), "application/json".into())],
+        b"{\"q\":1}".to_vec(),
+    );
+    session.set_response(
+        id_small,
+        201,
+        vec![("content-type".into(), "application/json".into())],
+        None,
+    );
+    session.replace_response(
+        id_small,
+        201,
+        vec![("content-type".into(), "application/json".into())],
+        b"{\"created\":true}".to_vec(),
+    );
+    session.set_conn_info(
+        id_small,
+        ConnInfo {
+            dns_ms: Some(4),
+            tcp_ms: Some(9),
+            tls_ms: Some(15),
+            reused: false,
+            server_addr: "198.51.100.10:443".into(),
+            tls_version: "TLSv1.3".into(),
+            ..Default::default()
+        },
+    );
+    session.restore_imported(
+        id_small,
+        Some(response_at),
+        Some(finished_at),
+        Some(64),
+        Some(128),
+    );
+
+    let flow_small = session.get(id_small).expect("small flow");
+    let item_small = SyncFlowPushItem::from_flow(flow_small, "iPhone");
+    assert_eq!(item_small.started_ms, Some(started_ms));
+    assert_eq!(item_small.response_ms, Some(started_ms + 42));
+    assert_eq!(item_small.finished_ms, Some(started_ms + 128));
+    assert_eq!(item_small.finished, Some(true));
+    assert_eq!(
+        item_small.request_body_b64.as_deref(),
+        Some(base64_encode(b"{\"q\":1}").as_str())
+    );
+    assert_eq!(
+        item_small.response_body_b64.as_deref(),
+        Some(base64_encode(b"{\"created\":true}").as_str())
+    );
+    assert!(!item_small.request_body_deferred);
+    assert!(!item_small.response_body_deferred);
+    assert_eq!(item_small.request_headers.len(), 1);
+    assert_eq!(item_small.response_headers.len(), 1);
+    assert_eq!(
+        item_small.conn_info.as_ref().and_then(|ci| ci.tls_ms),
+        Some(15)
+    );
+
+    let id_large = session.open(FlowDraft {
+        protocol: Protocol::Http2,
+        method: "GET".into(),
+        host: "cdn.vicanso.dev".into(),
+        path: "/blob.bin".into(),
+        url: "https://cdn.vicanso.dev/blob.bin".into(),
+        request_headers: vec![],
+    });
+    let oversized = vec![b'x'; INLINE_SYNC_BODY_CAP + 1];
+    session.replace_response(id_large, 200, vec![], oversized);
+    let flow_large = session.get(id_large).expect("large flow");
+    let item_large = SyncFlowPushItem::from_flow(flow_large, "iPhone");
+    assert!(item_large.response_body_b64.is_none());
+    assert!(item_large.response_body_deferred);
+}
+
+#[test]
+fn incremental_flow_pusher_seed_baseline_skips_history_for_auto_push_only() {
+    use zniff_core::session::{FlowDraft, Protocol, Session};
+
+    let mut session = Session::default();
+    let id_old = session.open(FlowDraft {
+        protocol: Protocol::Http2,
+        method: "GET".into(),
+        host: "old.vicanso.dev".into(),
+        path: "/".into(),
+        url: "https://old.vicanso.dev/".into(),
+        request_headers: vec![],
+    });
+    let mut pusher = IncrementalFlowPusher::default();
+    let initial = session.flows();
+    pusher.seed_baseline(&initial);
+
+    // Auto-push skips historical baseline flows, while manual Push Flows can still push them.
+    assert!(pusher.pending_auto_batch(&initial, "iPhone").is_empty());
+    assert_eq!(pusher.pending_batch(&initial, "iPhone").len(), 1);
+
+    // Updating the historical flow or capturing a new flow makes it eligible for auto-push.
+    session.set_response(id_old, 200, vec![], None);
+    let id_new = session.open(FlowDraft {
+        protocol: Protocol::Http2,
+        method: "GET".into(),
+        host: "api.vicanso.dev".into(),
+        path: "/live".into(),
+        url: "https://api.vicanso.dev/live".into(),
+        request_headers: vec![],
+    });
+    let updated = session.flows();
+    let auto_batch = pusher.pending_auto_batch(&updated, "iPhone");
+    assert_eq!(auto_batch.len(), 2);
+    assert!(auto_batch.iter().any(|(id, _, _)| *id == id_old));
+    assert!(auto_batch.iter().any(|(id, _, _)| *id == id_new));
+}
+
+#[test]
+fn exchange_pair_code_with_peer_roundtrips_and_localizes_lockout() {
+    use zniff_core::i18n::Lang;
+
+    assert_eq!(
+        normalize_six_digit_code("123 456").as_deref(),
+        Some("123456")
+    );
+    assert_eq!(
+        normalize_six_digit_code("123-456").as_deref(),
+        Some("123456")
+    );
+    assert_eq!(normalize_six_digit_code("12a456"), None);
+    assert_eq!(
+        localize_sync_error("pin locked", Lang::Zh),
+        "尝试次数过多，请先在桌面端刷新配对码"
+    );
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio rt");
+    rt.block_on(async move {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let captured_req = Arc::new(std::sync::Mutex::new(String::new()));
+        let req_copy = Arc::clone(&captured_req);
+        let server = tokio::spawn(async move {
+            for attempt in 0..2 {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                let mut buf = [0_u8; 4096];
+                let n = sock.read(&mut buf).await.expect("read");
+                let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                if attempt == 0 {
+                    *req_copy.lock().expect("lock") = raw;
+                    let body = serde_json::to_string(&PairExchangeResponse {
+                        ok: true,
+                        device_id: "dev-pin-1".into(),
+                        device_name: "iPhone 16e".into(),
+                        device_label: "iPhone 16e".into(),
+                        device_token: "znf_dev_pin_tok".into(),
+                        desktop_id: "desk-pin-1".into(),
+                        desktop_name: "MacBook Pro".into(),
+                        proxy_port: Some(port),
+                        sync_port: Some(port),
+                        control_port: Some(port),
+                        ca_fingerprint: "FP123".into(),
+                        candidate_hosts: vec!["127.0.0.1".into()],
+                    })
+                    .unwrap();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    sock.write_all(resp.as_bytes()).await.unwrap();
+                } else {
+                    let body = r#"{"ok":false,"error":"too many failed pair_code attempts; refresh pairing code","code":"invalid"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    sock.write_all(resp.as_bytes()).await.unwrap();
+                }
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let peer = DiscoveredDesktop {
+            id: "desk-pin-1".into(),
+            name: "MacBook Pro".into(),
+            host: "127.0.0.1".into(),
+            port,
+            pair_uri: None,
+        };
+        let paired = exchange_pair_code_with_peer(&peer, "123 456", "iPhone 16e", "ios")
+            .await
+            .expect("pin exchange ok");
+        assert_eq!(paired.device_token, "znf_dev_pin_tok");
+        assert_eq!(paired.desktop_id, "desk-pin-1");
+        assert!(
+            captured_req
+                .lock()
+                .expect("lock")
+                .contains("\"pair_code\":\"123456\"")
+        );
+
+        let err = exchange_pair_code_with_peer(&peer, "000000", "iPhone 16e", "ios")
+            .await
+            .expect_err("locked attempt should fail");
+        assert_eq!(err, "pin locked");
         server.await.expect("server join");
     });
 }

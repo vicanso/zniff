@@ -16,8 +16,9 @@ use crate::mobile_sync_flows::{
 use crate::mobile_sync_rules::{apply_rules_state, export_rules_state};
 use crate::mobile_sync_store::{
     PairedDeviceRecord, PersistedSyncStore, constant_time_str, default_candidate_ips,
-    load_or_init_store, new_uuid_v4, pct_decode, pct_encode, random_hex, sanitize_device_name,
-    sanitize_platform, save_store, sha256_hex, store_path_for, unix_secs,
+    load_or_init_store, new_uuid_v4, normalize_six_digit_pin, pct_decode, pct_encode, random_hex,
+    random_six_digit_code, sanitize_device_name, sanitize_platform, save_store, sha256_hex,
+    store_path_for, unix_secs,
 };
 
 pub use crate::mobile_sync_flows::{
@@ -36,6 +37,7 @@ pub use crate::mobile_sync_store::{
 pub const PAIR_TOKEN_TTL: Duration = Duration::from_secs(300);
 pub const MAX_PAIRED_DEVICES: usize = 32;
 pub const MAX_PENDING_PAIR_TOKENS: usize = 4;
+pub const MAX_PAIR_CODE_ATTEMPTS: u8 = 5;
 
 pub type BodyRequestCallback = Arc<dyn Fn(&str, u64) + Send + Sync>;
 
@@ -48,15 +50,26 @@ pub struct PairingPayload {
     pub proxy_port: u16,
     pub control_port: u16,
     pub pair_token: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pair_code: String,
     pub ca_fingerprint: String,
     pub expires_at: u64,
 }
 
 impl PairingPayload {
+    /// Returns the 6-digit PIN grouped as `XXX YYY` for desktop display.
+    pub fn formatted_pair_code(&self) -> String {
+        if self.pair_code.len() == 6 {
+            format!("{} {}", &self.pair_code[..3], &self.pair_code[3..])
+        } else {
+            self.pair_code.clone()
+        }
+    }
+
     /// Encodes this pairing payload as a compact `zniff://pair?...` URI for QR codes.
     pub fn to_uri(&self) -> String {
         let ips = self.ips.join(",");
-        format!(
+        let mut uri = format!(
             "zniff://pair?v={}&id={}&name={}&ips={}&port={}&ctrl={}&token={}&fp={}&exp={}",
             self.v,
             pct_encode(&self.instance_id),
@@ -67,7 +80,12 @@ impl PairingPayload {
             pct_encode(&self.pair_token),
             pct_encode(&self.ca_fingerprint),
             self.expires_at,
-        )
+        );
+        if !self.pair_code.is_empty() {
+            uri.push_str("&code=");
+            uri.push_str(&pct_encode(&self.pair_code));
+        }
+        uri
     }
 
     /// Parses a `zniff://pair?...` URI back into a [`PairingPayload`].
@@ -81,6 +99,7 @@ impl PairingPayload {
         let mut proxy_port = 0_u16;
         let mut control_port = 0_u16;
         let mut pair_token = String::new();
+        let mut pair_code = String::new();
         let mut ca_fingerprint = String::new();
         let mut expires_at = 0_u64;
         for pair in rest.split('&').filter(|p| !p.is_empty()) {
@@ -101,6 +120,7 @@ impl PairingPayload {
                 "port" => proxy_port = decoded.parse().unwrap_or(0),
                 "ctrl" => control_port = decoded.parse().unwrap_or(0),
                 "token" => pair_token = decoded,
+                "code" => pair_code = normalize_six_digit_pin(&decoded).unwrap_or_default(),
                 "fp" => ca_fingerprint = decoded,
                 "exp" => expires_at = decoded.parse().unwrap_or(0),
                 _ => {}
@@ -120,6 +140,7 @@ impl PairingPayload {
             proxy_port,
             control_port,
             pair_token,
+            pair_code,
             ca_fingerprint,
             expires_at,
         })
@@ -140,14 +161,18 @@ pub struct PairedDevicePublic {
 #[derive(Debug, Clone)]
 struct PendingPairToken {
     token: String,
+    code: String,
     expires_at: SystemTime,
     used: bool,
+    failed_attempts: u8,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct PairExchangeRequest {
     #[serde(default, alias = "token")]
     pub pair_token: String,
+    #[serde(default, alias = "code")]
+    pub pair_code: String,
     #[serde(default, alias = "name")]
     pub device_name: String,
     #[serde(default)]
@@ -278,7 +303,7 @@ impl MobileSyncManager {
         let token = format!("znf_pair_{}", random_hex(16));
         let expires_at = now + ttl;
         let exp_secs = unix_secs(expires_at);
-        {
+        let pair_code = {
             let mut pending = self
                 .pending_tokens
                 .lock()
@@ -287,12 +312,22 @@ impl MobileSyncManager {
             while pending.len() >= MAX_PENDING_PAIR_TOKENS {
                 pending.remove(0);
             }
+            let mut candidate = random_six_digit_code();
+            for _ in 0..8 {
+                if !pending.iter().any(|item| item.code == candidate) {
+                    break;
+                }
+                candidate = random_six_digit_code();
+            }
             pending.push(PendingPairToken {
                 token: token.clone(),
+                code: candidate.clone(),
                 expires_at,
                 used: false,
+                failed_attempts: 0,
             });
-        }
+            candidate
+        };
         let clean_ips: Vec<String> = ips
             .into_iter()
             .map(|s| s.trim().to_string())
@@ -314,6 +349,7 @@ impl MobileSyncManager {
                 control_port
             },
             pair_token: token,
+            pair_code,
             ca_fingerprint: ca_fingerprint_hex(ca),
             expires_at: exp_secs,
         };
@@ -380,6 +416,88 @@ impl MobileSyncManager {
         Ok(())
     }
 
+    fn consume_pair_code(
+        &self,
+        presented_code: &str,
+        now: SystemTime,
+    ) -> Result<String, PairError> {
+        let mut pending = self
+            .pending_tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut matched_idx = None;
+        for (idx, item) in pending.iter().enumerate() {
+            if !item.used && now < item.expires_at && constant_time_str(&item.code, presented_code)
+            {
+                matched_idx = Some(idx);
+                break;
+            }
+        }
+        if let Some(idx) = matched_idx {
+            let slot = &mut pending[idx];
+            if slot.failed_attempts >= MAX_PAIR_CODE_ATTEMPTS {
+                slot.used = true;
+                return Err(PairError {
+                    kind: PairErrorKind::Invalid,
+                    message: "too many failed pair_code attempts; refresh pairing code",
+                });
+            }
+            slot.used = true;
+            return Ok(slot.token.clone());
+        }
+
+        let mut active_count = 0usize;
+        let mut locked_now = false;
+        for item in pending.iter_mut() {
+            if !item.used && now < item.expires_at {
+                active_count += 1;
+                item.failed_attempts = item.failed_attempts.saturating_add(1);
+                if item.failed_attempts >= MAX_PAIR_CODE_ATTEMPTS {
+                    item.used = true;
+                    locked_now = true;
+                }
+            }
+        }
+        if active_count > 0 {
+            return Err(PairError {
+                kind: PairErrorKind::Invalid,
+                message: if locked_now {
+                    "too many failed pair_code attempts; refresh pairing code"
+                } else {
+                    "invalid pair_code"
+                },
+            });
+        }
+        if let Some(hist) = pending
+            .iter()
+            .rev()
+            .find(|item| constant_time_str(&item.code, presented_code))
+        {
+            if hist.failed_attempts >= MAX_PAIR_CODE_ATTEMPTS {
+                return Err(PairError {
+                    kind: PairErrorKind::Invalid,
+                    message: "too many failed pair_code attempts; refresh pairing code",
+                });
+            }
+            if hist.used {
+                return Err(PairError {
+                    kind: PairErrorKind::Used,
+                    message: "pair_code already used",
+                });
+            }
+            if now >= hist.expires_at {
+                return Err(PairError {
+                    kind: PairErrorKind::Expired,
+                    message: "pair_code expired",
+                });
+            }
+        }
+        Err(PairError {
+            kind: PairErrorKind::Invalid,
+            message: "invalid pair_code",
+        })
+    }
+
     pub fn exchange_pairing(
         &self,
         req: PairExchangeRequest,
@@ -387,15 +505,26 @@ impl MobileSyncManager {
         proxy_port: u16,
         control_port: u16,
     ) -> Result<PairExchangeResponse, PairError> {
-        let presented = req.pair_token.trim();
-        if presented.is_empty() {
+        let now = SystemTime::now();
+        let token_raw = req.pair_token.trim();
+        let code_raw = req.pair_code.trim();
+        let consumed_token = if !token_raw.is_empty() {
+            self.consume_pair_token(token_raw, now)?;
+            token_raw.to_string()
+        } else if !code_raw.is_empty() {
+            let Some(pin) = normalize_six_digit_pin(code_raw) else {
+                return Err(PairError {
+                    kind: PairErrorKind::BadRequest,
+                    message: "pair_code must be 6 digits",
+                });
+            };
+            self.consume_pair_code(&pin, now)?
+        } else {
             return Err(PairError {
                 kind: PairErrorKind::BadRequest,
-                message: "pair_token is required",
+                message: "pair_token or pair_code is required",
             });
-        }
-        let now = SystemTime::now();
-        self.consume_pair_token(presented, now)?;
+        };
 
         let device_name = sanitize_device_name(&req.device_name);
         let platform = sanitize_platform(&req.platform);
@@ -425,7 +554,7 @@ impl MobileSyncManager {
             .unwrap_or_else(|e| e.into_inner());
         if active
             .as_ref()
-            .is_some_and(|p| constant_time_str(&p.pair_token, presented))
+            .is_some_and(|p| constant_time_str(&p.pair_token, &consumed_token))
         {
             *active = None;
         }

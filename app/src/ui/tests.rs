@@ -5606,27 +5606,35 @@ fn mobile_qr_mode_switcher_transitions_between_cert_and_pair_views() {
     assert!(tree.has_text("QR_MODE:1"));
     assert!(tree.has_text("Mobile Sync Pairing"));
     assert!(tree.has_text("Refresh Code"));
+    assert!(tree.has_text("6-Digit Pair PIN"));
     assert!(tree.has_text("Pair URI"));
     assert!(tree.has_text("CA SHA-256 Fingerprint"));
     assert!(tree.has_text_containing("zniff://pair?"));
     assert!(tree.has_text("No paired devices yet. Scan this QR with the zniff mobile app."));
 
-    let first_token = controls
+    let first_payload = controls
         .hub
         .mobile_sync()
         .active_pairing()
-        .expect("pair payload populated")
-        .pair_token;
+        .expect("pair payload populated");
+    let first_token = first_payload.pair_token.clone();
+    assert_eq!(first_payload.pair_code.len(), 6);
+    assert!(
+        tree.has_text(&first_payload.formatted_pair_code()),
+        "formatted 6-digit PIN should appear in Pair Device panel"
+    );
     assert!(tree.has_text_containing(&first_token));
 
     assert!(tree.press_text(&mut core, "Refresh Code"));
-    let refreshed_token = controls
+    let refreshed_payload = controls
         .hub
         .mobile_sync()
         .active_pairing()
-        .expect("refreshed payload populated")
-        .pair_token;
+        .expect("refreshed payload populated");
+    let refreshed_token = refreshed_payload.pair_token.clone();
     assert_ne!(refreshed_token, first_token);
+    assert_eq!(refreshed_payload.pair_code.len(), 6);
+    assert!(tree.has_text(&refreshed_payload.formatted_pair_code()));
     assert!(tree.has_text_containing(&refreshed_token));
 
     assert!(tree.press_text(&mut core, "Cert Install"));
@@ -5750,6 +5758,7 @@ fn connect_hub_pairing_trigger_and_two_step_device_revoke() {
                 pair_token: payload.pair_token,
                 device_name: "iPhone 16".to_string(),
                 platform: "ios".to_string(),
+                ..Default::default()
             },
             &controls.hub.ca,
             8877,

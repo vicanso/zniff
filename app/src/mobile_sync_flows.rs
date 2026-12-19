@@ -563,7 +563,11 @@ fn apply_flow_headers_and_bodies(session: &mut Session, id: u64, delta: &SyncFlo
 
 fn apply_flow_metadata(session: &mut Session, id: u64, started: SystemTime, delta: SyncFlowDelta) {
     if let Some(err) = delta.error.filter(|s| !s.is_empty()) {
-        session.set_error(id, err);
+        if zniff_core::session::is_tunnel_notice(&err) {
+            session.set_tunnel_notice(id, err);
+        } else {
+            session.set_error(id, err);
+        }
     }
     if let Some(ci) = delta.conn_info {
         session.set_conn_info(

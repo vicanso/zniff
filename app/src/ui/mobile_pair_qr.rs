@@ -311,6 +311,7 @@ fn qr_pair_details_column(qr: &QrPopoverProps, pair_ui: MobilePairUi) -> impl In
                     ui_badge(tr("USB 直连", "USB Direct"), BadgeTone::Ok).flex_shrink_0()
                 })),
         )
+        .child(qr_pair_pin_card(pair_ui))
         .child(qr_pair_copy_card(
             "配对 URI",
             "Pair URI",
@@ -324,6 +325,49 @@ fn qr_pair_details_column(qr: &QrPopoverProps, pair_ui: MobilePairUi) -> impl In
             border_subtle(),
             fg_secondary(),
             move || fp_for_copy.clone(),
+        ))
+}
+
+fn qr_pair_pin_card(pair_ui: MobilePairUi) -> impl IntoElement {
+    let raw_pin = move || -> String {
+        pair_ui
+            .payload
+            .with(|p| p.as_ref().map(|v| v.pair_code.clone()).unwrap_or_default())
+    };
+    let display_pin = move || -> SharedString {
+        pair_ui
+            .payload
+            .with(|p| match p.as_ref() {
+                Some(v) if !v.pair_code.is_empty() => v.formatted_pair_code(),
+                _ => "------".to_string(),
+            })
+            .into()
+    };
+    ui_col()
+        .w_full()
+        .p_2()
+        .gap_1()
+        .rounded(px(RADIUS_MD))
+        .bg(bg_code())
+        .border_1()
+        .border_color(border_strong())
+        .child(
+            ui_row_between()
+                .child(ui_muted_xs(tr("6 位配对码", "6-Digit Pair PIN")))
+                .child(ui_timed_copy_button(
+                    ControlSize::Xs,
+                    ButtonVariant::Ghost,
+                    "复制",
+                    "Copy",
+                    raw_pin,
+                )),
+        )
+        .child(ui_selectable_text(
+            mono(display_pin)
+                .font_weight(FontWeight::BOLD)
+                .tabular_nums()
+                .text_size(move || scaled_px(20.0))
+                .text_color(fg_primary()),
         ))
 }
 

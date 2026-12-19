@@ -613,6 +613,8 @@ pub fn is_tunnel_notice(error: &str) -> bool {
         "non-http alpn",
         "非 http tls 载荷",
         "non-http tls payload",
+        "内存压力降级",
+        "memory pressure",
     ];
     TUNNEL_HINTS
         .iter()
@@ -6331,6 +6333,8 @@ mod tests {
             TUNNEL_NOTICE_SERVER_FIRST
         ));
         assert!(is_tunnel_notice("非 HTTP ALPN（mqtt），已改为隧道"));
+        assert!(is_tunnel_notice("内存压力降级，已改为隧道"));
+        assert!(is_tunnel_notice("Downgraded to tunnel on memory pressure"));
 
         assert_eq!(s.ids_matching("method:TCP"), vec![tcp]);
         assert_eq!(s.ids_matching("method:TLS"), vec![tls_decoded]);
@@ -6353,6 +6357,23 @@ mod tests {
                 .map(|entry| (entry.count, entry.error_count)),
             Some((1, 0))
         );
+    }
+
+    #[test]
+    fn memory_pressure_notice_is_classified_as_tunnel_passthrough() {
+        let mut s = Session::default();
+        let mem_downgrade = s.open(FlowDraft {
+            protocol: Protocol::Tunnel,
+            method: "CONNECT".into(),
+            host: "stream.vicanso.dev".into(),
+            path: "stream.vicanso.dev:443".into(),
+            url: "stream.vicanso.dev:443".into(),
+            request_headers: vec![],
+        });
+        s.set_tunnel_notice(mem_downgrade, "内存压力降级，已改为隧道");
+        let mem_flow = s.get(mem_downgrade).expect("memory pressure flow");
+        assert!(mem_flow.is_tunnel_passthrough());
+        assert!(!mem_flow.is_failed());
     }
 
     #[test]

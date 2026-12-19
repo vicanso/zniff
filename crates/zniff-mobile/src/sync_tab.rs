@@ -30,10 +30,11 @@ use zniff_ui::theme::{
 
 use crate::header_actions::confirm_destructive;
 use crate::host_bridge::{DiscoveredDesktop, HostCommand, MobileCaptureMode};
+use crate::pin_pair_sheet::pin_pair_sheet_overlay;
 use crate::state::MobileAppState;
 use crate::sync_client::{
-    PairingUri, exchange_pair_token, localize_sync_error, pull_rules_smart, push_rules_smart,
-    send_flow_batch_smart,
+    PairingUri, SYNC_PUSH_CHUNK_SIZE, exchange_pair_token, localize_sync_error, pull_rules_smart,
+    push_rules_smart, send_flow_batch_smart,
 };
 use crate::ui_helpers::{mobile_cta_icon_button, mobile_tab_scroll_body};
 
@@ -45,35 +46,43 @@ pub fn sync_tab_view(state: MobileAppState) -> impl IntoElement {
     let paired_state = state.clone();
     let allow_reset_state = state.clone();
     let allow_add_state = state.clone();
+    let denied_summary = state.denied_summary;
+    let allow_hosts_locked = state.allow_hosts_locked;
 
-    mobile_tab_scroll_body(
-        move || split_state.is_tablet_split(),
-        ui_grouped_page_column()
-            .child(when(
-                move || paired.with(Option::is_none),
-                move || unpaired_sections(unpaired_state.clone()),
-            ))
-            .child(when(
-                move || paired.with(Option::is_some),
-                move || paired_sections(paired_state.clone(), langs),
-            ))
-            .child(allow_denied_summary_view(
-                state.denied_summary,
-                state.allow_hosts_locked,
-                move || {
-                    allow_reset_state
-                        .denied_summary
-                        .set(allow_hosts::AllowDeniedSummary::default());
-                },
-                move |host| {
-                    allow_add_state.allow_hosts_text.update(|prev| {
-                        *prev = allow_hosts::append_allow_host(prev, &host);
-                    });
-                    allow_add_state.persist_prefs();
-                    allow_add_state.notify("已加入 Allow Hosts", "Added to Allow Hosts", false);
-                },
-            )),
-    )
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
+        .flex_col()
+        .child(mobile_tab_scroll_body(
+            move || split_state.is_tablet_split(),
+            ui_grouped_page_column()
+                .child(when(
+                    move || paired.with(Option::is_none),
+                    move || unpaired_sections(unpaired_state.clone()),
+                ))
+                .child(when(
+                    move || paired.with(Option::is_some),
+                    move || paired_sections(paired_state.clone(), langs),
+                ))
+                .child(allow_denied_summary_view(
+                    denied_summary,
+                    allow_hosts_locked,
+                    move || {
+                        allow_reset_state
+                            .denied_summary
+                            .set(allow_hosts::AllowDeniedSummary::default());
+                    },
+                    move |host| {
+                        allow_add_state.allow_hosts_text.update(|prev| {
+                            *prev = allow_hosts::append_allow_host(prev, &host);
+                        });
+                        allow_add_state.persist_prefs();
+                        allow_add_state.notify("已加入 Allow Hosts", "Added to Allow Hosts", false);
+                    },
+                )),
+        ))
+        .child(pin_pair_sheet_overlay(state))
 }
 
 fn unpaired_sections(state: MobileAppState) -> impl IntoElement {
@@ -178,12 +187,8 @@ fn discovered_peer_row(state: MobileAppState, peer: DiscoveredDesktop) -> impl I
     let endpoint = format!("{}:{}", peer.host, peer.port);
     let pair_uri = peer.pair_uri.clone();
     let has_pair_uri = pair_uri.is_some();
-    let peer_id = peer.id.clone();
-    let peer_name = peer.name.clone();
-    let peer_host = peer.host.clone();
-    let peer_port = peer.port;
-    let is_usb = zniff_core::lan_addrs::is_usb_tether_host(&peer_host);
-    let uri_host = peer_host.clone();
+    let peer_for_sheet = peer.clone();
+    let is_usb = zniff_core::lan_addrs::is_usb_tether_host(&peer.host);
 
     nsh_base::button()
         .w_full()
@@ -203,14 +208,7 @@ fn discovered_peer_row(state: MobileAppState, peer: DiscoveredDesktop) -> impl I
                 state.pair_input.set(uri.clone());
                 trigger_pair_exchange(state.clone());
             } else {
-                state.pair_input.set(format!(
-                    "zniff://pair?v=1&hosts={uri_host}&port={peer_port}&id={peer_id}&name={peer_name}"
-                ));
-                state.notify(
-                    "已填入地址，请扫码或粘贴含令牌的完整链接",
-                    "Address filled in — scan the QR code or paste the full link with its token",
-                    false,
-                );
+                state.open_pin_pair_sheet(peer_for_sheet.clone());
             }
         })
         .child(
@@ -246,7 +244,7 @@ fn discovered_peer_row(state: MobileAppState, peer: DiscoveredDesktop) -> impl I
                             SharedString::from(if has_pair_uri {
                                 t(ui_lang(langs), "连接", "Connect")
                             } else {
-                                t(ui_lang(langs), "填入", "Use")
+                                t(ui_lang(langs), "配对", "Pair")
                             })
                         }),
                         TypeRole::Label,
@@ -582,12 +580,12 @@ pub(crate) fn spawn_auto_push_if_needed(state: &MobileAppState) {
         return;
     }
     let flows = state.store.borrow().all_flows();
-    let all_pending = state.pusher.borrow().pending_batch(&flows, "Mobile");
+    let all_pending = state.pusher.borrow().pending_auto_batch(&flows, "Mobile");
     if all_pending.is_empty() {
         return;
     }
-    let has_more = all_pending.len() > 128;
-    let batch: Vec<_> = all_pending.into_iter().take(128).collect();
+    let has_more = all_pending.len() > SYNC_PUSH_CHUNK_SIZE;
+    let batch: Vec<_> = all_pending.into_iter().take(SYNC_PUSH_CHUNK_SIZE).collect();
     let items: Vec<_> = batch.iter().map(|(_, _, item)| item.clone()).collect();
     state.auto_push_in_flight.set(true);
     let st = state.clone();
@@ -604,7 +602,7 @@ pub(crate) fn spawn_auto_push_if_needed(state: &MobileAppState) {
                     || !st
                         .pusher
                         .borrow()
-                        .pending_batch(&st.store.borrow().all_flows(), "Mobile")
+                        .pending_auto_batch(&st.store.borrow().all_flows(), "Mobile")
                         .is_empty()
                 {
                     st.schedule_auto_push(std::time::Duration::from_millis(500));

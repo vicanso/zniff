@@ -57,6 +57,8 @@ pub(crate) struct ObservedSnapshot {
     pub(crate) rules_text: String,
     pub(crate) rules_dirty: bool,
     pub(crate) pair_input: String,
+    pub(crate) pin_pair_open: bool,
+    pub(crate) pin_pair_draft: String,
 }
 
 struct PendingTestHarness {
@@ -387,6 +389,8 @@ fn TestMobileRoot() -> impl IntoElement {
             rules_text: st_effect.rules_text.get(),
             rules_dirty: st_effect.rules_dirty.get(),
             pair_input: st_effect.pair_input.get(),
+            pin_pair_open: st_effect.pin_pair_sheet.open.get(),
+            pin_pair_draft: st_effect.pin_pair_sheet.draft.get(),
         };
         *obs_effect.lock().expect("obs lock") = snap;
     });
