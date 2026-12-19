@@ -21,6 +21,7 @@
   - `docs/adr/0001-script-roles-and-declarative-matching.md`：TSX 脚本角色模型与规则解耦架构决策
   - `docs/adr/0002-apple-design-ui-architecture.md`：Apple 设计语言材质分层、防叠加与三区导航 UI 架构决策
   - `docs/adr/0003-mobile-ios-android-clients.md`：iOS / Android 移动客户端架构、TUN/环形日志、桌面协同与跨端 UI 复用决策
+  - `docs/design/mobile-ui-modernization.md`：移动端（iOS / Android / Mac Catalyst）UI 现代化改造规格（触控绘制尺寸与命中区分离、分组列表、原生导航栏动作、逐屏规格与验收）
   - `docs/product-spec.md`：完整界面交互、列/过滤语法、详情视图、规则引擎、脚本工作区、分享/中继、`--web` 与自动更新规格明细
   - `docs/known-issues.md`：已接受的能力缺口（新发现的已接受缺口补于此处）
   - `docs/open-questions.md`：产品或架构取舍待决项（记录于此，不因未定而阻塞当前开发）

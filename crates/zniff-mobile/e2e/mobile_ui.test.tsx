@@ -16,7 +16,7 @@ async function openMobile(opts?: {
     colorScheme,
     locale,
   });
-  await app.waitFor(locale.startsWith("zh") ? "开始抓包" : "Start VPN");
+  await app.waitFor(locale.startsWith("zh") ? "开始抓包" : "Start");
   return app;
 }
 
@@ -40,49 +40,50 @@ async function maybeShot(app: MobileApp, filename: string): Promise<void> {
 test("capture tab, VPN toggle, and demo flows (dark)", async () => {
   const app = await openMobile({ colorScheme: "dark" });
 
-  await app.waitFor("6 flows");
+  await app.waitFor("text:/6 flows/");
   await app.waitFor("api.vicanso.dev");
   await app.waitFor("checkout.vicanso.dev");
 
-  await app.press("Start VPN");
-  await app.waitFor("Stop VPN");
+  await app.press("Start");
+  await app.waitFor("Stop");
   await maybeShot(app, "01-mobile-capture-dark.png");
 
-  await app.press("Stop VPN");
-  await app.waitFor("Start VPN");
+  await app.press("Stop");
+  await app.waitFor("Start");
 });
 
 test("filter bottom sheet applies and resets query", async () => {
   const app = await openMobile({ colorScheme: "dark" });
 
   await app.waitFor("api.vicanso.dev");
-  await app.press("Filter flows… (host: / status: / body:)");
-  await app.waitFor("Filter & Facets");
+  await app.press("Filter flows");
+  await app.waitFor("Filter");
   await app.wait(250);
 
   await app.press("Errors");
   await maybeShot(app, "02-mobile-filter-sheet-dark.png");
   await app.press("Apply");
-  await app.waitFor("Filter & Facets", { state: "gone" });
+  await app.waitFor("Filter", { state: "gone" });
 
   await app.waitFor("checkout.vicanso.dev");
-  await app.waitFor("2 / 6 flows");
+  await app.waitFor("text:/2 \\/ 6 flows/");
   expect(app.shows("api.vicanso.dev")).toBe(false);
 
-  await app.press("Filter: status:4xx|5xx|err");
-  await app.waitFor("Filter & Facets");
+  await app.press("text:status:4xx|5xx|err");
+  await app.waitFor("Filter");
   await app.press("Reset");
+  await app.press("Apply");
   await app.waitFor("api.vicanso.dev");
 });
 
-test("flow detail navigation, body/LLM tabs, and replay modal", async () => {
+test("flow detail navigation, body/LLM tabs, and replay sheet", async () => {
   const app = await openMobile({ colorScheme: "dark" });
 
   await app.press("api.vicanso.dev >> nth=0");
   await app.waitFor("Overview");
   await app.waitFor("Headers");
   await app.waitFor("Body");
-  await app.waitFor("LLM");
+  expect(app.shows("LLM")).toBe(false);
   await app.wait(200);
   await maybeShot(app, "03-mobile-detail-overview-dark.png");
 
@@ -92,14 +93,14 @@ test("flow detail navigation, body/LLM tabs, and replay modal", async () => {
   await maybeShot(app, "04-mobile-detail-body-dark.png");
 
   await app.press("Edit & Resend");
-  await app.waitFor("Single-flow replay");
+  await app.waitFor("Send");
   await app.wait(200);
   await maybeShot(app, "06-mobile-replay-modal-dark.png");
   await app.keyboard.press("Escape");
-  await app.waitFor("Single-flow replay", { state: "gone" });
+  await app.waitFor("Send", { state: "gone" });
 
   await app.back();
-  await app.waitFor("Start VPN");
+  await app.waitFor("Start");
 
   await app.press("llm.vicanso.dev");
   await app.waitFor("LLM");
@@ -113,19 +114,20 @@ test("tabs switcher (rules, sync, settings) and light theme", async () => {
   const app = await openMobile({ colorScheme: "dark" });
 
   await app.press("Rules");
-  await app.waitFor("Rewrite & Filter Rules");
+  await app.waitFor("Rule Groups");
   await app.wait(150);
   await maybeShot(app, "07-mobile-rules-dark.png");
 
   await app.press("Sync");
-  await app.waitFor("Pair With Desktop");
-  await app.press("Discover LAN");
-  await app.waitFor("zniff-mac.local (192.168.1.42:8877)");
+  await app.waitFor("Connect to zniff Desktop");
+  await app.press("Search Network");
+  await app.waitFor("zniff-mac.local");
+  await app.waitFor("192.168.1.42:8877");
   await app.wait(150);
   await maybeShot(app, "08-mobile-sync-dark.png");
 
   await app.press("Settings");
-  await app.waitFor("HTTPS Root CA & Trust");
+  await app.waitFor("HTTPS Certificate");
   await app.waitFor("text:/^zniff CA/");
   await app.press("Light");
   await app.wait(200);

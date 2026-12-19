@@ -122,6 +122,7 @@ fn unix_hostname() -> Option<String> {
 pub(crate) fn default_candidate_ips() -> Vec<String> {
     let mut ips: Vec<String> = crate::lan_addrs::lan_addrs()
         .into_iter()
+        .filter(|a| crate::lan_addrs::lan_rank(a) < 9)
         .map(|a| a.ip.to_string())
         .collect();
     if ips.is_empty() {

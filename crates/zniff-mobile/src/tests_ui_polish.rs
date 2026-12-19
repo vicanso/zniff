@@ -1,13 +1,16 @@
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use nsh_core::prelude::*;
 use zniff_core::i18n::Lang;
-use zniff_core::ring_log::{RingLogConfig, RingLogSink};
+use zniff_core::ring_log::{
+    RingFlowCreated, RingFlowUpdate, RingLogConfig, RingLogSink, RingResponseHead,
+};
+use zniff_core::session::{Direction, FlowDraft, Protocol};
 
 use crate::host_bridge::HostEvent;
 use crate::state::{DetailSection, MobileTab};
 use crate::tests::write_sample_ring_flow;
-use crate::tests_harness::{MountedMobile, UiTempDir, phone_env};
+use crate::tests_harness::{MountedMobile, UiTempDir, phone_env, tablet_env};
 
 fn advance_toast_to_removal(app: &mut MountedMobile) {
     let base = nsh_core::time::now();
@@ -17,8 +20,44 @@ fn advance_toast_to_removal(app: &mut MountedMobile) {
     }
 }
 
+fn write_sample_llm_flow(sink: &RingLogSink, host: &str) -> u64 {
+    let id = sink
+        .append_flow_created(
+            None,
+            &RingFlowCreated::from_draft(
+                FlowDraft {
+                    protocol: Protocol::Http2,
+                    method: "POST".to_string(),
+                    host: host.to_string(),
+                    path: "/v1/responses".to_string(),
+                    url: format!("https://{host}/v1/responses"),
+                    request_headers: vec![("content-type".into(), "application/json".into())],
+                },
+                None,
+                SystemTime::now(),
+            ),
+        )
+        .expect("create llm flow");
+    let sse = b"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"model\":\"o4-mini\"}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n";
+    let _ = sink.append_flow_updated(
+        id,
+        &RingFlowUpdate {
+            response: Some(RingResponseHead {
+                status: 200,
+                response_at: SystemTime::now(),
+                headers: vec![("content-type".into(), "text/event-stream".into())],
+                protocol: Some(Protocol::Http2),
+            }),
+            finished_at: Some(SystemTime::now()),
+            ..Default::default()
+        },
+    );
+    let _ = sink.append_body_chunk(id, Direction::Response, sse.len() as u64, sse, 65536, true);
+    id
+}
+
 #[test]
-fn dirty_flow_switch_resets_body_side_shows_empty_cards_and_pops_rule_jump() {
+fn dirty_flow_switch_resets_body_side_hides_inapplicable_tabs_and_phone_clears_row_highlight() {
     let dir = UiTempDir::new("polish-flow-switch");
     let ring_cfg = RingLogConfig::new(dir.0.join("ring"));
     let sink = RingLogSink::open(ring_cfg).expect("open ring");
@@ -31,6 +70,7 @@ fn dirty_flow_switch_resets_body_side_shows_empty_cards_and_pops_rule_jump() {
         br#"{"status":"ok"}"#,
     );
     let id_b = write_sample_ring_flow(&sink, "shop.vicanso.dev", "/", 200, b"", b"<html>hi</html>");
+    let id_llm = write_sample_llm_flow(&sink, "llm.vicanso.dev");
 
     let mut app = MountedMobile::mount(
         &dir,
@@ -40,8 +80,9 @@ fn dirty_flow_switch_resets_body_side_shows_empty_cards_and_pops_rule_jump() {
         }),
     );
 
-    // Flow A: navigate to Body -> Request (side = 0), ensure A -> A' keeps body_side = 0.
+    // Dirty A -> B #3: tap Phone flow row -> push Detail -> pop back -> row is NOT highlighted.
     assert!(app.tree.press_text(&mut app.core, "api.vicanso.dev"));
+    assert_eq!(app.snap().routes_len, 2);
     assert!(app.tree.press_text(&mut app.core, "Body"));
     assert!(app.tree.press_text(&mut app.core, "Request"));
     assert_eq!(app.snap().body_side, 0);
@@ -50,23 +91,30 @@ fn dirty_flow_switch_resets_body_side_shows_empty_cards_and_pops_rule_jump() {
     app.run_on_state(|st| st.apply_host_event(HostEvent::RingUpdated { epoch: 1, rev: 77 }));
     assert_eq!(app.snap().body_side, 0);
 
-    // Switch A -> B: resets section to Overview and body_side to Response (1).
+    app.run_on_state(|st| st.pop_detail_route());
+    assert_eq!(app.snap().routes_len, 1);
+    assert!(
+        !app.tree.ancestor_has_selected("api.vicanso.dev"),
+        "Phone mode must not keep persistent row selection tint after popping Detail"
+    );
+
+    // Dirty A -> B #2: view LLM section -> switch to non-LLM flow -> resets to Overview and hides Messages/LLM tabs.
+    assert!(app.tree.press_text(&mut app.core, "llm.vicanso.dev"));
+    assert_eq!(app.tree.count_text("LLM"), 2);
+    assert!(app.tree.press_text(&mut app.core, "LLM"));
+    assert_eq!(app.snap().detail_section, DetailSection::Llm);
+
     app.run_on_state(move |st| st.select_flow(id_b, true));
     assert_eq!(app.snap().selected_id, Some(id_b));
     assert_eq!(app.snap().detail_section, DetailSection::Overview);
     assert_eq!(app.snap().body_side, 1);
+    assert!(!app.tree.has_text("Messages"));
+    assert_eq!(app.tree.count_text("LLM"), 1);
 
-    // Empty request body shows friendly card instead of a 280px blank code box.
+    // Empty request body shows friendly card instead of a blank code editor.
     assert!(app.tree.press_text(&mut app.core, "Body"));
     assert!(app.tree.press_text(&mut app.core, "Request"));
     assert!(app.tree.has_text("No request body"));
-
-    // Empty WebSocket / SSE messages tab renders fallback text.
-    assert!(app.tree.press_text(&mut app.core, "Messages"));
-    assert!(
-        app.tree
-            .has_text("No WebSocket or SSE message frames in this flow")
-    );
 
     // Rule badge click pops phone detail route and jumps to Rules tab.
     app.run_on_state(move |st| st.select_flow(id_a, true));
@@ -74,10 +122,20 @@ fn dirty_flow_switch_resets_body_side_shows_empty_cards_and_pops_rule_jump() {
     assert!(app.tree.press_label(&mut app.core, "[mobile] header #1"));
     assert_eq!(app.snap().routes_len, 1);
     assert_eq!(app.snap().active_tab, MobileTab::Rules);
+
+    // Switching to Tablet SplitView DOES keep row selection highlight.
+    app.run_on_state(|st| st.switch_tab(MobileTab::Capture));
+    app.core.set_environment(tablet_env(Size {
+        width: px(1024.0),
+        height: px(768.0),
+    }));
+    app.tree.pump(&mut app.core);
+    app.run_on_state(move |st| st.select_flow(id_llm, false));
+    assert!(app.tree.ancestor_has_selected("llm.vicanso.dev"));
 }
 
 #[test]
-fn timed_clear_auto_resets_toast_expires_and_filter_empty_recovers() {
+fn mdns_spinner_expires_clear_cancel_preserves_flows_and_filter_empty_recovers() {
     let dir = UiTempDir::new("polish-timers-filter");
     let ring_cfg = RingLogConfig::new(dir.0.join("ring"));
     let sink = RingLogSink::open(ring_cfg).expect("open ring");
@@ -118,23 +176,21 @@ fn timed_clear_auto_resets_toast_expires_and_filter_empty_recovers() {
     assert_eq!(app.snap().flows_len, 1);
     assert!(app.tree.has_text("api.vicanso.dev"));
 
-    // Clear button disarms automatically after 3.5s without clearing flows.
-    assert!(app.tree.press_text(&mut app.core, "Clear"));
-    assert!(app.snap().clear_armed);
-    app.run_on_state(|st| {
-        st.advance_timers_at(nsh_core::time::now() + Duration::from_secs(4));
-    });
-    assert!(!app.snap().clear_armed);
+    // Settings Clear Session… -> Cancel preserves all flows cleanly.
+    app.run_on_state(|st| st.switch_tab(MobileTab::Settings));
+    assert!(app.tree.press_text(&mut app.core, "Clear Session…"));
+    assert!(app.tree.has_text("Clear this session?"));
+    assert!(app.tree.press_text(&mut app.core, "Cancel"));
     assert_eq!(app.snap().flows_len, 1);
 
-    // Settings clear confirmation also disarms after 3.5s.
-    app.run_on_state(|st| st.switch_tab(MobileTab::Settings));
-    assert!(app.tree.press_text(&mut app.core, "Clear Session & Ring"));
-    assert!(app.snap().clear_armed);
+    // mDNS discovery spinner auto-expires deterministically when no peers arrive.
+    app.run_on_state(|st| st.switch_tab(MobileTab::Sync));
+    assert!(app.tree.press_text(&mut app.core, "Search Network"));
+    assert!(app.snap().mdns_discovering);
     app.run_on_state(|st| {
         st.advance_timers_at(nsh_core::time::now() + Duration::from_secs(4));
     });
-    assert!(!app.snap().clear_armed);
+    assert!(!app.snap().mdns_discovering);
 
     // Toast displays inside root host AND inside Filter Sheet modal host, and auto-expires.
     app.run_on_state(|st| st.switch_tab(MobileTab::Capture));
@@ -143,8 +199,10 @@ fn timed_clear_auto_resets_toast_expires_and_filter_empty_recovers() {
     advance_toast_to_removal(&mut app);
     assert!(!app.tree.has_text("Test toast notice"));
 
-    app.run_on_state(|st| st.open_filter_sheet());
-    assert!(app.tree.press_text(&mut app.core, "Export HAR"));
+    app.run_on_state(|st| {
+        st.open_filter_sheet();
+        st.export_har_via_host();
+    });
     assert!(app.tree.has_text("HAR export ready"));
     advance_toast_to_removal(&mut app);
     assert!(!app.tree.has_text("HAR export ready"));
@@ -161,42 +219,143 @@ fn bilingual_validation_fingerprint_copy_label_and_zh_sync_errors() {
         }),
     );
 
-    // EN mode: Fingerprint Copy updates accessible label to "✓ Copied" and emits English toast.
+    // EN mode: Fingerprint row tap updates accessible label to "✓ Copied" and emits English toast.
     app.run_on_state(|st| st.switch_tab(MobileTab::Settings));
     assert!(
         app.tree
             .press_label(&mut app.core, "Copy SHA-256 Fingerprint")
     );
-    assert!(app.tree.has_text("✓ Copied"));
     assert!(app.tree.has_text("Copied SHA-256 fingerprint"));
+    assert!(app.tree.has_label("✓ Copied"));
     advance_toast_to_removal(&mut app);
 
-    // EN mode: short .p12 password yields English error toast, not Chinese.
+    // EN mode: short .p12 password shows inline error & disables Export .p12; invalid Base64 shows English error toast.
+    let _ = app.mock.take_commands();
     assert!(app.tree.press_text(&mut app.core, "Import / Export .p12"));
     app.run_on_state(|st| st.p12_password.set("123".to_string()));
     assert!(app.tree.has_text("Password must be at least 6 characters"));
     assert!(app.tree.press_text(&mut app.core, "Export .p12"));
-    assert!(
-        app.tree
-            .has_text("Export .p12 password must be at least 6 characters")
-    );
+    assert!(app.mock.take_commands().is_empty());
+    app.run_on_state(|st| st.p12_paste_b64.set("@@@".to_string()));
+    assert!(app.tree.press_text(&mut app.core, "Import"));
+    assert!(app.tree.has_text("Invalid base64 .p12 data"));
     advance_toast_to_removal(&mut app);
-    assert!(app.tree.press_text(&mut app.core, "Done"));
+    assert!(app.tree.press_text(&mut app.core, "Cancel"));
 
-    // Switch to ZH: rule groups, active filter badge, and empty pair URI error localize cleanly.
+    // Switch to ZH: rule groups, active filter text, and invalid pair URI error localize cleanly.
     app.run_on_state(|st| st.langs.set(Some(Lang::Zh)));
     app.run_on_state(|st| st.switch_tab(MobileTab::Rules));
-    assert!(app.tree.has_text("跨域响应头 (cors *)"));
-    assert!(app.tree.has_text("禁用缓存 (no-cache *)"));
+    assert!(app.tree.has_text("跨域响应头"));
+    assert!(app.tree.has_text("禁用缓存"));
 
     app.run_on_state(|st| {
         st.switch_tab(MobileTab::Capture);
         st.filter_draft.set("status:5xx".to_string());
         st.apply_filter_draft();
     });
-    assert!(app.tree.has_text("过滤：status:5xx"));
+    assert!(app.tree.has_text("status:5xx"));
 
-    app.run_on_state(|st| st.switch_tab(MobileTab::Sync));
-    assert!(app.tree.press_text(&mut app.core, "连接配对"));
+    app.run_on_state(|st| {
+        st.switch_tab(MobileTab::Sync);
+        st.pair_input.set("https://bad".to_string());
+    });
+    assert!(app.tree.press_text(&mut app.core, "连接"));
     assert!(app.tree.has_text("配对链接必须以 zniff://pair? 开头"));
+}
+
+#[test]
+fn binary_hex_body_search_and_tunnel_replay_visibility() {
+    let dir = UiTempDir::new("polish-binary-tunnel");
+    let ring_cfg = RingLogConfig::new(dir.0.join("ring"));
+    let sink = RingLogSink::open(ring_cfg).expect("open ring");
+    let id_bin = write_sample_ring_flow(
+        &sink,
+        "bin.vicanso.dev",
+        "/blob.bin",
+        200,
+        b"",
+        &[0xff, 0x00, 0x41, 0x42],
+    );
+    let id_tunnel = sink
+        .append_flow_created(
+            None,
+            &RingFlowCreated::from_draft(
+                FlowDraft {
+                    protocol: Protocol::Tunnel,
+                    method: "TCP".to_string(),
+                    host: "tcp.vicanso.dev:9000".to_string(),
+                    path: String::new(),
+                    url: "tcp.vicanso.dev:9000".to_string(),
+                    request_headers: vec![],
+                },
+                None,
+                SystemTime::now(),
+            ),
+        )
+        .expect("create tunnel flow");
+
+    let mut app = MountedMobile::mount(
+        &dir,
+        phone_env(Size {
+            width: px(390.0),
+            height: px(844.0),
+        }),
+    );
+
+    // Binary response renders hex pane (not empty body) and obeys `body_search`.
+    app.run_on_state(move |st| st.select_flow(id_bin, true));
+    assert!(app.tree.has_text("Edit & Resend"));
+    assert!(app.tree.press_text(&mut app.core, "Body"));
+    app.run_on_state(|st| {
+        assert!(!st.detail_derived.body_empty.get_untracked());
+        assert_eq!(
+            st.detail_derived.body_hex.get_untracked(),
+            vec![0xff, 0x00, 0x41, 0x42]
+        );
+    });
+    assert!(!app.tree.has_text("No response body"));
+
+    app.run_on_state(|st| st.body_search.set("ff 00".to_string()));
+    assert!(!app.tree.has_text("No matching lines in body"));
+
+    app.run_on_state(|st| st.body_search.set("zzzz".to_string()));
+    assert!(app.tree.has_text("No matching lines in body"));
+    assert!(app.tree.press_text(&mut app.core, "Clear search"));
+    assert!(!app.tree.has_text("No matching lines in body"));
+
+    // Non-HTTP tunnel flow hides the Edit & Resend CTA bar.
+    app.run_on_state(move |st| st.select_flow(id_tunnel, true));
+    assert!(!app.tree.has_text("Edit & Resend"));
+}
+
+#[test]
+fn rules_native_input_keeps_constant_bounds_across_valid_and_invalid_states() {
+    let dir = UiTempDir::new("polish-rules-input-bounds");
+    let mut app = MountedMobile::mount(
+        &dir,
+        phone_env(Size {
+            width: px(390.0),
+            height: px(844.0),
+        }),
+    );
+
+    app.run_on_state(|st| st.switch_tab(MobileTab::Rules));
+    assert!(app.tree.has_text("One rule per line"));
+    let initial = app
+        .tree
+        .input_frame_for_label("Rules")
+        .expect("rules editor must mount as a native Input");
+
+    app.run_on_state(|st| st.rules_text.set("cors *.vicanso.dev".to_string()));
+    assert!(app.tree.has_text("✓ 1 rule"));
+    assert_eq!(app.tree.input_frame_for_label("Rules"), Some(initial));
+
+    // Deleting the last token transitions valid -> invalid; input bounds must stay identical.
+    app.run_on_state(|st| st.rules_text.set("cors ".to_string()));
+    assert!(app.tree.has_text("Line 1 not recognized"));
+    assert_eq!(app.tree.input_frame_for_label("Rules"), Some(initial));
+
+    app.run_on_state(|st| st.rules_text.set(String::new()));
+    assert!(app.tree.has_text("One rule per line"));
+    assert_eq!(app.tree.input_frame_for_label("Rules"), Some(initial));
 }

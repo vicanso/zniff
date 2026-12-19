@@ -85,10 +85,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                 drop_quic_on_fakedns: true
             ),
             memory: TunMemoryThresholdsPayload(
-                rss_high_bytes: 32 * 1024 * 1024,
-                rss_low_bytes: 24 * 1024 * 1024,
-                min_available_bytes: 15 * 1024 * 1024,
-                recover_available_bytes: 20 * 1024 * 1024,
+                rss_high_bytes: 36 * 1024 * 1024,
+                rss_low_bytes: 28 * 1024 * 1024,
+                min_available_bytes: 10 * 1024 * 1024,
+                recover_available_bytes: 15 * 1024 * 1024,
                 max_tcp_flows: 256,
                 max_udp_sessions: 256
             ),
@@ -257,6 +257,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             return jsonString.withCString { zniff_tun_set_mode(handle, $0) }
         }
         if rc == Int32(ZNIFF_TUN_OK.rawValue) {
+            let bridgeHostIP = extractBridgeHostIP(from: modePayload.endpoint)
+            let settings = buildNetworkSettings(mtu: 1500, bridgeHostIP: bridgeHostIP)
+            setTunnelNetworkSettings(settings) { [weak self] error in
+                if let error {
+                    self?.logger.warning(
+                        "Failed refreshing tunnel routes after set_mode: \(error.localizedDescription, privacy: .public)"
+                    )
+                }
+            }
             return ["ok": true, "mode": modePayload.mode]
         }
         return ["ok": false, "error": readLastEngineError(), "code": rc]
@@ -400,8 +409,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         }
         guard kerr == KERN_SUCCESS else { return 0 }
         let footprint = UInt64(max(0, info.phys_footprint))
-        let resident = UInt64(max(0, info.resident_size))
-        return max(footprint, resident)
+        if footprint > 0 {
+            return footprint
+        }
+        return UInt64(max(0, info.resident_size))
     }
 
     private func postRingUpdatedNotification() {
@@ -484,6 +495,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         ipv4.includedRoutes = [NEIPv4Route.default()]
         var excludedV4: [NEIPv4Route] = [
             NEIPv4Route(destinationAddress: "127.0.0.0", subnetMask: "255.0.0.0"),
+            NEIPv4Route(destinationAddress: "169.254.0.0", subnetMask: "255.255.0.0"),
+            NEIPv4Route(destinationAddress: "172.20.10.0", subnetMask: "255.255.255.240"),
+            NEIPv4Route(destinationAddress: "192.168.2.0", subnetMask: "255.255.255.0"),
+            NEIPv4Route(destinationAddress: "192.168.42.0", subnetMask: "255.255.255.0"),
+            NEIPv4Route(destinationAddress: "192.168.43.0", subnetMask: "255.255.255.0"),
+            NEIPv4Route(destinationAddress: "224.0.0.0", subnetMask: "240.0.0.0"),
         ]
         if let bridgeHostIP, !bridgeHostIP.contains(":") {
             excludedV4.append(NEIPv4Route(destinationAddress: bridgeHostIP, subnetMask: "255.255.255.255"))
@@ -495,6 +512,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         ipv6.includedRoutes = [NEIPv6Route.default()]
         var excludedV6: [NEIPv6Route] = [
             NEIPv6Route(destinationAddress: "::1", networkPrefixLength: 128),
+            NEIPv6Route(destinationAddress: "fe80::", networkPrefixLength: 10),
+            NEIPv6Route(destinationAddress: "ff00::", networkPrefixLength: 8),
         ]
         if let bridgeHostIP, bridgeHostIP.contains(":") {
             excludedV6.append(NEIPv6Route(destinationAddress: bridgeHostIP, networkPrefixLength: 128))

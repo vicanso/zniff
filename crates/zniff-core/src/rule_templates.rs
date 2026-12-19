@@ -135,13 +135,76 @@ pub const MOBILE_QUICK_RULE_TEMPLATES: &[RuleTemplate] = &[
         "cors *.vicanso.dev",
     ),
     rt(
-        "mobile-block",
+        "mobile-no-cache",
         false,
-        "拦截域名 403",
-        "Block 403",
-        "直接返回 403 状态阻断指定域名请求",
-        "Block matching host requests with HTTP 403",
-        "block ads.vicanso.dev 403",
+        "禁用缓存",
+        "No Cache",
+        "清除条件请求头并强制 no-cache",
+        "Strip conditional headers and force no-cache",
+        "no-cache *.vicanso.dev",
+    ),
+    rt(
+        "mobile-map-remote",
+        false,
+        "转发测试环境",
+        "Map Remote",
+        "将线上 API 前缀转发到测试环境域名",
+        "Forward API path prefix to a staging endpoint",
+        "map-remote api.vicanso.dev/v1 https://staging.vicanso.dev/v1",
+    ),
+    rt(
+        "mobile-force-500",
+        false,
+        "模拟 500 错误",
+        "Force 500",
+        "直接返回 HTTP 500 状态以联调容错逻辑",
+        "Return HTTP 500 directly for an endpoint",
+        "map-local api.vicanso.dev/v1 status=500",
+    ),
+    rt(
+        "mobile-replace",
+        false,
+        "替换响应文本",
+        "Replace Body",
+        "将响应正文中的指定文本替换为新内容",
+        "Replace matching text inside response bodies",
+        r#"replace api.vicanso.dev/v1 res "old" -> "new""#,
+    ),
+    rt(
+        "mobile-json-patch",
+        false,
+        "改写 JSON 字段",
+        "Patch JSON",
+        "按 JSON Pointer 路径直接写入字段值",
+        "Set a JSON field by pointer path in responses",
+        "json api.vicanso.dev/v1 res set /data/debug true",
+    ),
+    rt(
+        "mobile-header",
+        false,
+        "注入调试响应头",
+        "Debug Header",
+        "为响应自动写入 X-Mobile 调试标识头",
+        "Inject X-Mobile header into responses",
+        "header api.vicanso.dev res set X-Mobile 1",
+    ),
+    rt(
+        "mobile-hmac-header",
+        false,
+        "HMAC 签名头",
+        "HMAC Signature",
+        "按请求正文动态计算 HMAC-SHA256 请求头",
+        "Compute dynamic HMAC-SHA256 signature header",
+        r#"header api.vicanso.dev/v1 req set X-Signature {{hmac_sha256("dev-secret", req.body)}}"#,
+    ),
+    rt(
+        "mobile-query",
+        false,
+        "改写 URL 参数",
+        "Rewrite Query",
+        "为匹配请求的 URL 自动注入或覆盖查询参数",
+        "Inject or overwrite a query parameter on matching URLs",
+        "query api.vicanso.dev/v1 set debug=1",
     ),
     rt(
         "mobile-delay",
@@ -153,15 +216,75 @@ pub const MOBILE_QUICK_RULE_TEMPLATES: &[RuleTemplate] = &[
         "delay api.vicanso.dev 500ms",
     ),
     rt(
-        "mobile-header",
+        "mobile-throttle-3g",
         false,
-        "注入调试响应头",
-        "Debug Header",
-        "为响应自动写入 X-Mobile 调试标识头",
-        "Inject X-Mobile header into responses",
-        "header api.vicanso.dev res set X-Mobile 1",
+        "弱网限速（3G）",
+        "Throttle (3G)",
+        "按 3G 带宽上限模拟移动端弱网环境",
+        "Simulate slow mobile bandwidth using 3G limits",
+        "throttle *.vicanso.dev 3g",
+    ),
+    rt(
+        "mobile-block",
+        false,
+        "拦截域名 403",
+        "Block 403",
+        "直接返回 403 状态阻断指定域名请求",
+        "Block matching host requests with HTTP 403",
+        "block ads.vicanso.dev 403",
+    ),
+    rt(
+        "mobile-resolve",
+        false,
+        "自定义 DNS 指向",
+        "Custom Resolve",
+        "将域名直连指向指定的局域网 IP 与端口",
+        "Route a host directly to a specific IP and port",
+        "resolve api.vicanso.dev 192.168.1.10 8080",
     ),
 ];
+
+/// Categorized grouping of [`MOBILE_QUICK_RULE_TEMPLATES`] for the All Examples sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RuleTemplateGroup {
+    pub title_zh: &'static str,
+    pub title_en: &'static str,
+    pub template_ids: &'static [&'static str],
+}
+
+pub const MOBILE_RULE_TEMPLATE_GROUPS: &[RuleTemplateGroup] = &[
+    RuleTemplateGroup {
+        title_zh: "内容改写",
+        title_en: "Content Rewrite",
+        template_ids: &[
+            "mobile-cors",
+            "mobile-no-cache",
+            "mobile-replace",
+            "mobile-json-patch",
+            "mobile-header",
+            "mobile-hmac-header",
+            "mobile-query",
+        ],
+    },
+    RuleTemplateGroup {
+        title_zh: "映射与阻断",
+        title_en: "Map & Block",
+        template_ids: &["mobile-map-remote", "mobile-force-500", "mobile-block"],
+    },
+    RuleTemplateGroup {
+        title_zh: "弱网与解析",
+        title_en: "Network & DNS",
+        template_ids: &["mobile-delay", "mobile-throttle-3g", "mobile-resolve"],
+    },
+];
+
+/// Looks up a portable mobile rule template by its stable identifier.
+pub fn mobile_template_by_id(id: &str) -> Option<RuleTemplate> {
+    MOBILE_QUICK_RULE_TEMPLATES
+        .iter()
+        .copied()
+        .find(|tpl| tpl.id == id)
+}
 
 /// Returns a valid single-line example rule for the selected form kind (`0..=15`).
 pub fn quick_rule_example(kind: u8) -> &'static str {
@@ -227,6 +350,20 @@ mod tests {
 
     #[test]
     fn mobile_templates_are_all_portable() {
+        assert_eq!(MOBILE_QUICK_RULE_TEMPLATES.len(), 13);
+        let mut grouped_ids = BTreeSet::new();
+        for group in MOBILE_RULE_TEMPLATE_GROUPS {
+            assert!(!group.title_zh.is_empty() && !group.title_en.is_empty());
+            assert!(!group.template_ids.is_empty());
+            for id in group.template_ids {
+                assert!(grouped_ids.insert(*id), "duplicate grouped id `{id}`");
+                let tpl = mobile_template_by_id(id)
+                    .unwrap_or_else(|| panic!("missing template `{id}` referenced by group"));
+                assert_eq!(tpl.id, *id);
+            }
+        }
+        assert_eq!(grouped_ids.len(), MOBILE_QUICK_RULE_TEMPLATES.len());
+
         for tpl in MOBILE_QUICK_RULE_TEMPLATES {
             let (kept, skipped) = filter_portable_rules(tpl.rule_line, "mobile", None, false);
             assert!(

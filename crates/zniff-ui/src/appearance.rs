@@ -107,21 +107,61 @@ pub fn theme_mode_segmented_control(
         (config::ThemeMode::Dark, r_dark, "深色", "Dark"),
     ];
     let mut track = ui_segmented_radio_track(tr_opt("主题", "Theme"))
-        .child(ui_sliding_indicator(target_ref, SegmentedTone::Accent));
+        .style_with(|s| {
+            if current_density().is_touch() {
+                s.w_full()
+            } else {
+                s
+            }
+        })
+        .child(when(
+            || current_density().is_touch(),
+            move || ui_sliding_indicator(target_ref, SegmentedTone::Card),
+        ))
+        .child(when(
+            || !current_density().is_touch(),
+            move || ui_sliding_indicator(target_ref, SegmentedTone::Accent),
+        ));
     for (mode, r, zh, en) in modes {
         let on_sel = on_select.clone();
         let active = move || theme_mode.get() == mode;
-        track = track.child(ui_tracked_radio(
-            r,
-            active,
-            tr_opt(zh, en),
-            move || on_sel(mode),
-            compact_control_text(
-                tr(zh, en),
-                ui_pick(current_density().is_touch(), TEXT_SM, TEXT_XS),
+        track = track.child(
+            ui_tracked_radio(
+                r,
+                active,
+                tr_opt(zh, en),
+                move || on_sel(mode),
+                compact_control_text(
+                    tr(zh, en),
+                    ui_pick(current_density().is_touch(), 13.5, TEXT_XS),
+                )
+                .style_with(move |s| {
+                    if current_density().is_touch() {
+                        s.font_weight(if active() {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            UI_WEIGHT_MEDIUM
+                        })
+                    } else {
+                        s
+                    }
+                })
+                .text_color(move || {
+                    if current_density().is_touch() {
+                        ui_pick(active(), fg_primary(), fg_muted())
+                    } else {
+                        ui_pick(active(), accent_blue_text(), fg_secondary())
+                    }
+                }),
             )
-            .text_color(move || ui_pick(active(), accent_blue_text(), fg_secondary())),
-        ));
+            .style_with(|s| {
+                if current_density().is_touch() {
+                    s.flex_1().min_w(px(0.0)).items_stretch()
+                } else {
+                    s
+                }
+            }),
+        );
     }
     track
 }

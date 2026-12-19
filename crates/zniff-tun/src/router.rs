@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::time::timeout;
 use zniff_core::client_hello::{ReadHello, read_client_hello_with_timeout};
 use zniff_core::proxy::{Hub, read_header_block_with_timeout};
@@ -91,10 +90,13 @@ async fn handle_desktop_bridge(
         bail!("desktop bridge endpoint is empty");
     }
 
-    let mut upstream = timeout(BRIDGE_CONNECT_TIMEOUT, TcpStream::connect(&endpoint))
-        .await
-        .context("desktop bridge connect timeout")?
-        .with_context(|| format!("connect desktop bridge {endpoint}"))?;
+    let mut upstream = timeout(
+        BRIDGE_CONNECT_TIMEOUT,
+        zniff_core::direct_tcp::connect_tcp_addr_bypassing_tun(&endpoint),
+    )
+    .await
+    .context("desktop bridge connect timeout")?
+    .with_context(|| format!("connect desktop bridge {endpoint}"))?;
     upstream.set_nodelay(true).ok();
 
     let connect_req = build_bridge_connect_request(&authority, bridge);

@@ -172,3 +172,80 @@ pub(crate) fn png_gray(zlib_data: &[u8], width: u32, height: u32) -> Vec<u8> {
 pub(crate) fn format_bytes(bytes: usize) -> String {
     present::bytes(bytes)
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+pub(crate) struct LanHotplugSignals {
+    pub(crate) addrs: Signal<Vec<LanAddr>>,
+    pub(crate) choice: Signal<String>,
+    pub(crate) url: Signal<String>,
+    pub(crate) qr_path: Signal<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn poll_lan_hotplug_if_due(
+    last_probe: &mut std::time::SystemTime,
+    listen: &str,
+    qr_open: bool,
+    controls: &std::sync::Arc<super::Controls>,
+    signals: LanHotplugSignals,
+) -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    if crate::clock::elapsed(*last_probe) < std::time::Duration::from_secs(2) {
+        return false;
+    }
+    *last_probe = crate::clock::now();
+    let lan_active = is_listening_lan(listen);
+    if !lan_active && !qr_open {
+        return false;
+    }
+    let prev_addrs = signals.addrs.get_untracked();
+    let prev_choice = signals.choice.get_untracked();
+    let fresh_addrs = crate::lan_addrs::lan_addrs();
+    let choice_still_present =
+        !prev_choice.is_empty() && fresh_addrs.iter().any(|a| a.ip.to_string() == prev_choice);
+    let newly_attached_usb = fresh_addrs.iter().any(|a| {
+        crate::lan_addrs::is_usb_tether_addr(a) && !prev_addrs.iter().any(|p| p.ip == a.ip)
+    });
+    let active_phone_over_bridge = fresh_addrs
+        .iter()
+        .any(crate::lan_addrs::is_active_phone_tether_addr)
+        && prev_choice
+            .parse::<Ipv4Addr>()
+            .ok()
+            .and_then(|ip| fresh_addrs.iter().find(|a| a.ip == ip))
+            .is_some_and(|a| crate::lan_addrs::is_macos_usb_sharing_v4(&a.name, a.ip));
+    if fresh_addrs == prev_addrs
+        && choice_still_present
+        && !newly_attached_usb
+        && !active_phone_over_bridge
+    {
+        return false;
+    }
+    let hint_previous = if newly_attached_usb || active_phone_over_bridge {
+        String::new()
+    } else {
+        prev_choice
+    };
+    publish_lan(
+        listen,
+        &hint_previous,
+        signals.addrs,
+        signals.choice,
+        signals.url,
+        signals.qr_path,
+    );
+    if lan_active {
+        let ipv4s: Vec<Ipv4Addr> = signals
+            .addrs
+            .get_untracked()
+            .into_iter()
+            .filter(|a| crate::lan_addrs::lan_rank(a) < 9)
+            .map(|a| a.ip)
+            .collect();
+        controls.hub.ensure_mobile_mdns(listen, &ipv4s);
+    }
+    true
+}

@@ -14,6 +14,17 @@ macro_rules! rgb_tokens {
 
 rgb_tokens! {
     bg_canvas => (0xf5f5f7, 0x141416);
+    bg_plain => (0xffffff, 0x000000);
+    bg_grouped => (0xf2f2f7, 0x000000);
+    bg_grouped_cell => (0xffffff, 0x1c1c1e);
+    bg_cell_pressed => (0xd1d1d6, 0x2c2c2e);
+    bg_grouped_elevated => (0xf2f2f7, 0x1c1c1e);
+    bg_grouped_cell_elevated => (0xffffff, 0x2c2c2e);
+    bg_control_elevated => (0xe5e5ea, 0x3a3a3c);
+    bg_cell_pressed_elevated => (0xd1d1d6, 0x3a3a3c);
+    bg_segmented_track_touch => (0xe5e5ea, 0x1c1c1e);
+    bg_segmented_thumb_touch => (0xffffff, 0x3a3a3c);
+    separator_hairline => (0xc6c6c8, 0x38383a);
     bg_chrome => (0xffffff, 0x1c1c1e);
     bg_sidebar => (0xf2f2f7, 0x18181a);
     bg_list => (0xffffff, 0x141416);

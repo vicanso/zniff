@@ -2,13 +2,22 @@
 
 pub mod ca_manager;
 pub mod capture_tab;
+pub mod capture_toolbar;
 pub mod detail_page;
+pub mod detail_panels;
+pub mod filter_sheet;
+pub mod flow_row;
+pub mod header_actions;
 pub mod host_bridge;
+pub mod mobile_prefs;
 pub mod preview;
 pub mod replay;
 pub mod replay_modal;
+pub mod rule_group_sheet;
 pub mod rules_tab;
 pub mod session_store;
+pub mod settings_ca;
+pub mod settings_p12;
 pub mod settings_tab;
 pub mod shell;
 pub mod state;
@@ -21,6 +30,8 @@ pub mod ui_helpers;
 mod tests;
 #[cfg(test)]
 mod tests_harness;
+#[cfg(test)]
+mod tests_prefs;
 #[cfg(test)]
 mod tests_sync_contract;
 #[cfg(test)]
@@ -88,21 +99,30 @@ pub fn register_components(registry: &mut Registry) {
 pub fn mount_mobile_app_with(cfg: MobileLaunchConfig) -> impl IntoElement {
     ensure_highlighters_registered();
     provide_density(Some(Density::Touch));
+    let prefs = mobile_prefs::load_mobile_prefs(&cfg.ca_dir);
     let detected = lang_from_tag(locale().as_str());
-    let langs = signal(Some(cfg.lang.unwrap_or(detected)));
+    let initial_lang = cfg.lang.or_else(|| prefs.parsed_lang()).unwrap_or(detected);
+    let langs = signal(Some(initial_lang));
     provide_context(langs);
     provide_mono_font(false);
-    let appearance = provide_appearance_prefs(cfg.theme_mode, 100, false);
+    let initial_theme = if cfg.theme_mode != ThemeMode::System {
+        cfg.theme_mode
+    } else {
+        prefs.theme_mode
+    };
+    let appearance =
+        provide_appearance_prefs(initial_theme, prefs.ui_zoom, prefs.reduce_transparency);
     let filter_catalog = signal(FilterSuggestionsCatalog::default());
     provide_context(filter_catalog);
 
-    let state = MobileAppState::new(
+    let state = MobileAppState::new_with_prefs(
         cfg.ring_dir,
         cfg.ca_dir,
         cfg.host,
         langs,
         appearance,
         filter_catalog,
+        prefs,
     );
     provide_context(state.clone());
 

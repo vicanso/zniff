@@ -213,37 +213,39 @@ fn assert_compact_metrics(tree: &HeadlessTree) {
             .0,
         28.0
     );
+    let sw_id = node_id_by_text_parent(tree, "Notifications");
+    let track_size = tree.abs_frame(tree.children[&sw_id][0]).size;
+    assert_eq!((track_size.width.0, track_size.height.0), (28.0, 16.0));
 }
 
 fn assert_touch_targets(tree: &HeadlessTree) {
-    for label in [
-        "btn_xs",
-        "btn_sm",
-        "btn_md",
-        "icon_xs",
-        "toggle_sm",
-        "trigger_sm",
-        "Close",
-    ] {
-        let f = tree.abs_frame(node_id_by_label(tree, label)).size;
+    for label in ["icon_xs", "Close"] {
+        let effective = tree.effective_touch_size(node_id_by_label(tree, label));
         assert!(
-            f.height.0 >= TOUCH_TARGET_MIN_PT && f.width.0 >= TOUCH_TARGET_MIN_PT,
-            "touch target {label} must be >= 44x44pt, got {f:?}"
+            effective.height.0 >= TOUCH_TARGET_MIN_PT && effective.width.0 >= TOUCH_TARGET_MIN_PT,
+            "icon touch target {label} must have >= 44x44pt effective hitbox, got {effective:?}"
+        );
+    }
+    for label in ["btn_xs", "btn_sm", "btn_md", "toggle_sm", "trigger_sm"] {
+        let id = node_id_by_label(tree, label);
+        let drawn = tree.abs_frame(id).size;
+        let effective = tree.effective_touch_size(id);
+        assert!(
+            drawn.height.0 >= 28.0 && effective.height.0 >= TOUCH_TARGET_MIN_PT,
+            "touch target {label} must draw >= 28pt and hit >= 44pt, got drawn={drawn:?} effective={effective:?}"
         );
     }
     for label in ["input_sm", "row_btn", "input_sized"] {
         assert!(tree.abs_frame(node_id_by_label(tree, label)).size.height.0 >= TOUCH_TARGET_MIN_PT);
     }
     assert!(
-        tree.abs_frame(node_id_by_text_parent(tree, "Chip"))
-            .size
+        tree.effective_touch_size(node_id_by_text_parent(tree, "Chip"))
             .height
             .0
             >= TOUCH_TARGET_MIN_PT
     );
     assert!(
-        tree.abs_frame(node_id_by_text_parent(tree, "Opt"))
-            .size
+        tree.effective_touch_size(node_id_by_text_parent(tree, "Opt"))
             .height
             .0
             >= TOUCH_TARGET_MIN_PT
@@ -253,22 +255,51 @@ fn assert_touch_targets(tree: &HeadlessTree) {
             .size
             .height
             .0,
-        44.0
+        28.0
     );
     assert_eq!(
         tree.abs_frame(node_id_by_label(tree, "btn_sm"))
             .size
             .height
             .0,
-        48.0
+        34.0
     );
     assert_eq!(
         tree.abs_frame(node_id_by_label(tree, "btn_md"))
             .size
             .height
             .0,
-        52.0
+        44.0
     );
+    let sw_id = node_id_by_text_parent(tree, "Notifications");
+    assert!(tree.abs_frame(sw_id).size.height.0 >= TOUCH_TARGET_MIN_PT);
+    let track_size = tree.abs_frame(tree.children[&sw_id][0]).size;
+    assert_eq!((track_size.width.0, track_size.height.0), (51.0, 31.0));
+}
+
+#[test]
+fn switch_metrics_follow_density() {
+    let compact = switch_metrics(Density::Compact);
+    assert_eq!(
+        (
+            compact.track_w,
+            compact.track_h,
+            compact.thumb,
+            compact.travel
+        ),
+        (28.0, 16.0, 12.0, 12.0)
+    );
+
+    let touch = switch_metrics(Density::Touch);
+    assert_eq!(
+        (touch.track_w, touch.track_h, touch.thumb, touch.travel),
+        (51.0, 31.0, 27.0, 20.0)
+    );
+
+    for m in [compact, touch] {
+        assert_eq!(m.pad * 2.0 + m.thumb, m.track_h);
+        assert_eq!(m.travel, m.track_w - m.thumb - m.pad * 2.0);
+    }
 }
 
 #[test]
@@ -333,12 +364,32 @@ fn density_tokens_preserve_compact_and_enforce_touch_minimums() {
     assert_eq!(ControlSize::Sm.gap(), 4.0);
     assert_eq!(ControlSize::Md.gap(), 6.0);
 
+    // Compact ControlSize height snapshot (must never regress).
+    assert_eq!(
+        [
+            ControlSize::Xs.height_for(Density::Compact),
+            ControlSize::Sm.height_for(Density::Compact),
+            ControlSize::Md.height_for(Density::Compact),
+        ],
+        [22.0, 28.0, 32.0]
+    );
+
+    assert_eq!(
+        [
+            ControlSize::Xs.height_for(Density::Touch),
+            ControlSize::Sm.height_for(Density::Touch),
+            ControlSize::Md.height_for(Density::Touch),
+        ],
+        [28.0, 34.0, 44.0]
+    );
+
     for size in [ControlSize::Xs, ControlSize::Sm, ControlSize::Md] {
-        assert!(size.height_for(Density::Touch) >= TOUCH_TARGET_MIN_PT);
+        let drawn = control_height_for(size, Density::Touch).0;
+        let slop = touch_hit_slop_for(Density::Touch, drawn, None);
+        assert!(drawn + slop.top.0 + slop.bottom.0 >= TOUCH_TARGET_MIN_PT);
         assert!(size.padding_x_for(Density::Touch) > size.padding_x());
         assert!(size.icon_size_for(Density::Touch) > size.icon_size());
         assert!(size.text_size_for(Density::Touch) > size.text_size());
-        assert!(control_height_for(size, Density::Touch).0 >= TOUCH_TARGET_MIN_PT);
     }
 }
 
@@ -384,13 +435,12 @@ fn headless_density_adapts_compact_vs_touch_and_preserves_bound_style() {
     assert!(tree.press_label(&mut core, "btn_xs"));
     assert!(tree.has_text("DENSITY|Touch|1"));
 
-    // font_scale < 1.0 keeps >= 44pt minimum; font_scale > 1.0 scales up comfortably.
+    // font_scale < 1.0 keeps >= 44pt effective hitbox; font_scale > 1.0 scales up comfortably.
     env.font_scale = 0.8;
     core.set_environment(env);
     tree.pump(&mut core);
     assert!(
-        tree.abs_frame(node_id_by_label(&tree, "icon_xs"))
-            .size
+        tree.effective_touch_size(node_id_by_label(&tree, "icon_xs"))
             .height
             .0
             >= TOUCH_TARGET_MIN_PT
@@ -403,7 +453,7 @@ fn headless_density_adapts_compact_vs_touch_and_preserves_bound_style() {
             .size
             .height
             .0
-            > 48.0
+            > 34.0
     );
 
     // Context signal override (`provide_density`) flips Touch <-> Compact reactively.
@@ -426,7 +476,7 @@ fn headless_density_adapts_compact_vs_touch_and_preserves_bound_style() {
             .size
             .height
             .0,
-        48.0
+        34.0
     );
 }
 

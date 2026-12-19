@@ -12,8 +12,10 @@ use zniff_core::i18n::{Lang, t};
 pub use zniff_core::rules_portable::SkippedRuleWarning;
 use zniff_core::session::Flow;
 
-use crate::host_bridge::{BridgeRuleGroup, DesktopBridgeTarget, MobileCaptureMode};
-use crate::replay::execute_http_direct;
+use crate::host_bridge::{
+    BridgeRuleGroup, DesktopBridgeTarget, DiscoveredDesktop, MobileCaptureMode,
+};
+use crate::replay::{ReplayOutcome, connect_happy_eyeballs, execute_http_on_stream};
 
 /// Parsed fields from a `zniff://pair?...` desktop QR / deep-link URI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,6 +198,8 @@ pub struct PairExchangeResponse {
     pub control_port: Option<u16>,
     #[serde(default)]
     pub ca_fingerprint: String,
+    #[serde(default)]
+    pub candidate_hosts: Vec<String>,
 }
 
 /// Active paired desktop state held on mobile.
@@ -211,6 +215,8 @@ pub struct PairedDesktop {
     pub device_token: String,
     pub ca_fingerprint: String,
     pub mode: MobileCaptureMode,
+    #[serde(default)]
+    pub candidate_hosts: Vec<String>,
 }
 
 impl PairedDesktop {
@@ -218,6 +224,35 @@ impl PairedDesktop {
     /// when `--web` runs on e.g. `8080` while capture/bridge runs on `8877`).
     pub fn bridge_endpoint_url(&self) -> String {
         format_http_origin(&self.host, self.proxy_port)
+    }
+
+    pub fn is_usb_direct(&self) -> bool {
+        zniff_core::lan_addrs::is_usb_tether_host(&self.host)
+    }
+
+    pub fn candidate_order_for_request(&self) -> Vec<String> {
+        let mut raw = Vec::with_capacity(self.candidate_hosts.len() + 1);
+        if !self.host.is_empty() {
+            raw.push(self.host.clone());
+        }
+        raw.extend(self.candidate_hosts.iter().cloned());
+        zniff_core::lan_addrs::order_usb_first_hosts(&raw)
+    }
+
+    pub fn with_active_host(&self, host: &str) -> Self {
+        let clean = host.trim();
+        let mut raw = vec![clean.to_string()];
+        raw.extend(self.candidate_hosts.iter().cloned());
+        if !self.host.is_empty() {
+            raw.push(self.host.clone());
+        }
+        let candidate_hosts = zniff_core::lan_addrs::order_usb_first_hosts(&raw);
+        Self {
+            host: clean.to_string(),
+            base_url: format_http_origin(clean, self.control_port),
+            candidate_hosts,
+            ..self.clone()
+        }
     }
 
     pub fn to_bridge_target(&self) -> DesktopBridgeTarget {
@@ -302,51 +337,59 @@ pub async fn exchange_pair_token(
     })
     .map_err(|e| e.to_string())?;
     let headers = vec![("Content-Type".to_string(), "application/json".to_string())];
-    let mut last_err = "no candidate host reached".to_string();
-
-    for host in &uri.hosts {
-        let base_url = format_http_origin(host, uri.control_port);
-        let url = format!("{base_url}/api/pair/exchange");
-        match execute_http_direct("POST", &url, &headers, &body, Duration::from_secs(4)).await {
-            Ok(resp) if (200..300).contains(&resp.status) => {
-                let parsed: PairExchangeResponse =
-                    serde_json::from_slice(&resp.body).map_err(|e| format!("bad JSON: {e}"))?;
-                let control_port = parsed.control_port.unwrap_or(uri.control_port);
-                let proxy_port = parsed.proxy_port.unwrap_or(uri.proxy_port);
-                return Ok(PairedDesktop {
-                    desktop_id: if parsed.desktop_id.is_empty() {
-                        uri.desktop_id.clone()
-                    } else {
-                        parsed.desktop_id
-                    },
-                    desktop_name: if parsed.desktop_name.is_empty() {
-                        uri.desktop_name.clone()
-                    } else {
-                        parsed.desktop_name
-                    },
-                    host: host.clone(),
-                    control_port,
-                    base_url: format_http_origin(host, control_port),
-                    proxy_port,
-                    device_id: parsed.device_id,
-                    device_token: parsed.device_token,
-                    ca_fingerprint: if parsed.ca_fingerprint.is_empty() {
-                        uri.ca_fingerprint.clone()
-                    } else {
-                        parsed.ca_fingerprint
-                    },
-                    mode: MobileCaptureMode::LocalMitm,
-                });
-            }
-            Ok(resp) => {
-                last_err = format!("HTTP {}: {}", resp.status, resp.body_preview());
-            }
-            Err(err) => {
-                last_err = err;
-            }
-        }
+    let hosts = zniff_core::lan_addrs::order_usb_first_hosts(&uri.hosts);
+    if hosts.is_empty() {
+        return Err("no candidate host reached".to_string());
     }
-    Err(last_err)
+    let (host, stream) =
+        connect_happy_eyeballs(&hosts, uri.control_port, Duration::from_secs(4)).await?;
+    let base_url = format_http_origin(&host, uri.control_port);
+    let url = format!("{base_url}/api/pair/exchange");
+    let resp = execute_http_on_stream(
+        stream,
+        "POST",
+        &url,
+        &headers,
+        &body,
+        Duration::from_secs(4),
+    )
+    .await?;
+    if !(200..300).contains(&resp.status) {
+        return Err(format!("HTTP {}: {}", resp.status, resp.body_preview()));
+    }
+    let parsed: PairExchangeResponse =
+        serde_json::from_slice(&resp.body).map_err(|e| format!("bad JSON: {e}"))?;
+    let control_port = parsed.control_port.unwrap_or(uri.control_port);
+    let proxy_port = parsed.proxy_port.unwrap_or(uri.proxy_port);
+    let mut merged_raw = vec![host.clone()];
+    merged_raw.extend(parsed.candidate_hosts);
+    merged_raw.extend(hosts);
+    let candidate_hosts = zniff_core::lan_addrs::order_usb_first_hosts(&merged_raw);
+    Ok(PairedDesktop {
+        desktop_id: if parsed.desktop_id.is_empty() {
+            uri.desktop_id.clone()
+        } else {
+            parsed.desktop_id
+        },
+        desktop_name: if parsed.desktop_name.is_empty() {
+            uri.desktop_name.clone()
+        } else {
+            parsed.desktop_name
+        },
+        host: host.clone(),
+        control_port,
+        base_url: format_http_origin(&host, control_port),
+        proxy_port,
+        device_id: parsed.device_id,
+        device_token: parsed.device_token,
+        ca_fingerprint: if parsed.ca_fingerprint.is_empty() {
+            uri.ca_fingerprint.clone()
+        } else {
+            parsed.ca_fingerprint
+        },
+        mode: MobileCaptureMode::LocalMitm,
+        candidate_hosts,
+    })
 }
 
 /// Tracks which flow revisions have been pushed so `POST /sync/flows` only sends diffs.
@@ -406,13 +449,38 @@ impl IncrementalFlowPusher {
     }
 }
 
-/// Pushes an explicit batch of incremental flow items to `POST /sync/flows`.
-pub async fn send_flow_batch(
+async fn execute_paired_http(
+    paired: &PairedDesktop,
+    method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    timeout: Duration,
+) -> Result<(ReplayOutcome, Option<PairedDesktop>), String> {
+    let candidates = paired.candidate_order_for_request();
+    if candidates.is_empty() {
+        return Err("no candidate host reached".to_string());
+    }
+    let (winner, stream) =
+        connect_happy_eyeballs(&candidates, paired.control_port, timeout).await?;
+    let url = format!(
+        "{}{}",
+        format_http_origin(&winner, paired.control_port),
+        path
+    );
+    let resp = execute_http_on_stream(stream, method, &url, headers, body, timeout).await?;
+    let promoted = (winner != paired.host).then(|| paired.with_active_host(&winner));
+    Ok((resp, promoted))
+}
+
+/// Pushes an explicit batch of incremental flow items to `POST /sync/flows`, preferring USB Direct
+/// or failing over across candidate desktop hosts and returning an updated `PairedDesktop` if switched.
+pub async fn send_flow_batch_smart(
     paired: &PairedDesktop,
     batch: &[SyncFlowPushItem],
-) -> Result<usize, String> {
+) -> Result<(usize, Option<PairedDesktop>), String> {
     if batch.is_empty() {
-        return Ok(0);
+        return Ok((0, None));
     }
     let body =
         serde_json::to_vec(&serde_json::json!({ "flows": batch })).map_err(|e| e.to_string())?;
@@ -423,22 +491,48 @@ pub async fn send_flow_batch(
             format!("Bearer {}", paired.device_token),
         ),
     ];
-    let url = format!("{}/sync/flows", paired.base_url);
-    let resp = execute_http_direct("POST", &url, &headers, &body, Duration::from_secs(5)).await?;
+    let (resp, promoted) = execute_paired_http(
+        paired,
+        "POST",
+        "/sync/flows",
+        &headers,
+        &body,
+        Duration::from_secs(5),
+    )
+    .await?;
     if !(200..300).contains(&resp.status) {
         return Err(format!("push failed HTTP {}", resp.status));
     }
-    Ok(batch.len())
+    Ok((batch.len(), promoted))
 }
 
-/// Pulls desktop rules via `GET /sync/rules` and filters out desktop-only actions cleanly.
-pub async fn pull_rules(paired: &PairedDesktop) -> Result<SyncRulesDocument, String> {
-    let url = format!("{}/sync/rules", paired.base_url);
+/// Pushes an explicit batch of incremental flow items to `POST /sync/flows`.
+pub async fn send_flow_batch(
+    paired: &PairedDesktop,
+    batch: &[SyncFlowPushItem],
+) -> Result<usize, String> {
+    send_flow_batch_smart(paired, batch)
+        .await
+        .map(|(count, _)| count)
+}
+
+/// Pulls desktop rules via `GET /sync/rules` across candidate hosts and filters out desktop-only actions cleanly.
+pub async fn pull_rules_smart(
+    paired: &PairedDesktop,
+) -> Result<(SyncRulesDocument, Option<PairedDesktop>), String> {
     let headers = vec![(
         "Authorization".to_string(),
         format!("Bearer {}", paired.device_token),
     )];
-    let resp = execute_http_direct("GET", &url, &headers, &[], Duration::from_secs(5)).await?;
+    let (resp, promoted) = execute_paired_http(
+        paired,
+        "GET",
+        "/sync/rules",
+        &headers,
+        &[],
+        Duration::from_secs(5),
+    )
+    .await?;
     if !(200..300).contains(&resp.status) {
         return Err(format!("pull rules HTTP {}", resp.status));
     }
@@ -447,16 +541,20 @@ pub async fn pull_rules(paired: &PairedDesktop) -> Result<SyncRulesDocument, Str
     let (filtered, mut skipped) = filter_mobile_compatible_rules(&doc.rules);
     doc.rules = filtered;
     doc.skipped_rules.append(&mut skipped);
-    Ok(doc)
+    Ok((doc, promoted))
 }
 
-/// Pushes mobile rules cleanly via `PUT /sync/rules`.
-pub async fn push_rules(
+/// Pulls desktop rules via `GET /sync/rules` and filters out desktop-only actions cleanly.
+pub async fn pull_rules(paired: &PairedDesktop) -> Result<SyncRulesDocument, String> {
+    pull_rules_smart(paired).await.map(|(doc, _)| doc)
+}
+
+/// Pushes mobile rules cleanly via `PUT /sync/rules`, preferring USB Direct or failing over across candidate hosts.
+pub async fn push_rules_smart(
     paired: &PairedDesktop,
     rules_text: &str,
     groups: &[BridgeRuleGroup],
-) -> Result<SyncRulesDocument, String> {
-    let url = format!("{}/sync/rules", paired.base_url);
+) -> Result<(SyncRulesDocument, Option<PairedDesktop>), String> {
     let payload = serde_json::json!({
         "rules": rules_text,
         "rule_groups": groups,
@@ -469,11 +567,114 @@ pub async fn push_rules(
             format!("Bearer {}", paired.device_token),
         ),
     ];
-    let resp = execute_http_direct("PUT", &url, &headers, &body, Duration::from_secs(5)).await?;
+    let (resp, promoted) = execute_paired_http(
+        paired,
+        "PUT",
+        "/sync/rules",
+        &headers,
+        &body,
+        Duration::from_secs(5),
+    )
+    .await?;
     if !(200..300).contains(&resp.status) {
         return Err(format!("push rules HTTP {}", resp.status));
     }
-    serde_json::from_slice(&resp.body).map_err(|e| format!("bad rules JSON: {e}"))
+    let doc = serde_json::from_slice(&resp.body).map_err(|e| format!("bad rules JSON: {e}"))?;
+    Ok((doc, promoted))
+}
+
+/// Pushes mobile rules cleanly via `PUT /sync/rules`.
+pub async fn push_rules(
+    paired: &PairedDesktop,
+    rules_text: &str,
+    groups: &[BridgeRuleGroup],
+) -> Result<SyncRulesDocument, String> {
+    push_rules_smart(paired, rules_text, groups)
+        .await
+        .map(|(doc, _)| doc)
+}
+
+fn peer_quality_score(peer: &DiscoveredDesktop) -> (bool, bool, bool) {
+    let clean_id = peer.id.trim();
+    let clean_name = peer.name.trim();
+    (
+        peer.pair_uri.is_some(),
+        !clean_id.is_empty() && clean_id != clean_name,
+        !clean_name.is_empty(),
+    )
+}
+
+fn peer_host_rank(host: &str) -> u8 {
+    if let Ok(ip) = host.trim().parse::<std::net::Ipv4Addr>() {
+        if zniff_core::lan_addrs::is_active_phone_tether_v4("", ip) {
+            0
+        } else if zniff_core::lan_addrs::is_usb_tether_host(host) {
+            1
+        } else {
+            2
+        }
+    } else {
+        3
+    }
+}
+
+/// Deduplicates discovered desktop peers by `(host, port)` and `(desktop_id, port)`,
+/// preferring entries that carry the authoritative TXT desktop ID and active USB/Hotspot IP.
+pub fn dedup_discovered_peers(peers: Vec<DiscoveredDesktop>) -> Vec<DiscoveredDesktop> {
+    let mut by_host_port: HashMap<(String, u16), DiscoveredDesktop> = HashMap::new();
+    for peer in peers {
+        let clean_host = peer.host.trim();
+        if clean_host.is_empty() {
+            continue;
+        }
+        if let Ok(ip) = clean_host.parse::<std::net::Ipv4Addr>()
+            && zniff_core::lan_addrs::fake_ip(ip)
+        {
+            continue;
+        }
+        let key = (clean_host.to_ascii_lowercase(), peer.port);
+        match by_host_port.get(&key) {
+            Some(existing) if peer_quality_score(existing) >= peer_quality_score(&peer) => {}
+            _ => {
+                by_host_port.insert(key, peer);
+            }
+        }
+    }
+
+    let mut by_id_port: HashMap<(String, u16), DiscoveredDesktop> = HashMap::new();
+    let mut anonymous = Vec::new();
+    for peer in by_host_port.into_values() {
+        let clean_id = peer.id.trim();
+        let clean_name = peer.name.trim();
+        if clean_id.is_empty() || clean_id == clean_name {
+            anonymous.push(peer);
+            continue;
+        }
+        let key = (clean_id.to_string(), peer.port);
+        match by_id_port.get(&key) {
+            Some(existing)
+                if (
+                    peer_host_rank(&existing.host),
+                    std::cmp::Reverse(peer_quality_score(existing)),
+                ) <= (
+                    peer_host_rank(&peer.host),
+                    std::cmp::Reverse(peer_quality_score(&peer)),
+                ) => {}
+            _ => {
+                by_id_port.insert(key, peer);
+            }
+        }
+    }
+
+    let mut out: Vec<DiscoveredDesktop> = by_id_port.into_values().chain(anonymous).collect();
+    out.sort_by(|a, b| {
+        peer_host_rank(&a.host)
+            .cmp(&peer_host_rank(&b.host))
+            .then(a.name.cmp(&b.name))
+            .then(a.host.cmp(&b.host))
+            .then(a.port.cmp(&b.port))
+    });
+    out
 }
 
 /// Formats low-level desktop sync error messages cleanly for the active UI language.

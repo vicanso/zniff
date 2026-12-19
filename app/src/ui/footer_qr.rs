@@ -736,6 +736,10 @@ pub(crate) fn lan_choice_row(
         .text_size(px(TEXT_SM))
         .text_color(fg_primary()),
     )
+    .child(when(
+        move || addr.with(crate::lan_addrs::is_usb_tether_addr),
+        move || ui_badge(tr("USB 直连", "USB Direct"), BadgeTone::Ok).flex_shrink_0(),
+    ))
 }
 
 fn port_field_tooltip(

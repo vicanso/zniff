@@ -123,11 +123,14 @@ fn body_search_next_page_btn(
         .into()
     };
     view()
-        .tooltip(ui_tooltip_box(
-            ui_xs(tip)
-                .text_size(move || scaled_px(TEXT_SM))
-                .text_color(fg_primary()),
-        ))
+        .tooltip(
+            ui_tooltip_box(
+                ui_xs(tip)
+                    .text_size(move || scaled_px(TEXT_SM))
+                    .text_color(fg_primary()),
+            )
+            .disabled(|| current_density().is_touch()),
+        )
         .child(
             ui_button(ButtonVariant::Outline, ControlSize::Xs)
                 .px_1p5()
@@ -162,37 +165,99 @@ pub fn body_search_view(
 ) -> impl IntoElement {
     let search = signals.search;
     let pane_width = signals.pane_width;
-    ui_row()
-        .gap_1()
-        .child(
-            detail_search_input(search, tr("搜索正文", "Search body"))
-                .w(move || px(body_search_width(pane_width.get())))
-                .px_1p5(),
-        )
-        .child(when(
-            move || !search.get().trim().is_empty(),
-            move || {
-                let jump_cb = on_jump_next.clone();
-                ui_row()
-                    .gap_1()
-                    .child(when(is_paged, move || {
-                        body_search_next_page_btn(has_other_page, jump_cb.clone())
-                    }))
-                    .child(detail_search_clear_chip(
-                        move || search.set(String::new()),
-                        move || body_search_hit_count(signals, &search.get()),
-                    ))
-            },
-        ))
+    let touch_jump_cb = on_jump_next.clone();
+    when(
+        move || current_density().is_touch(),
+        move || {
+            let jump_cb = touch_jump_cb.clone();
+            ui_row()
+                .w_full()
+                .gap_2()
+                .items_center()
+                .child(
+                    ui_row()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .h(move || scaled_px(TOUCH_SEARCH_H))
+                        .px_3()
+                        .gap_2()
+                        .rounded_full()
+                        .bg(touch_control_bg)
+                        .items_center()
+                        .child(glyph_px(15.0, || Glyph::Search, || color(fg_muted())))
+                        .child(
+                            detail_search_input(search, tr("搜索正文", "Search body"))
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .h_full()
+                                .px_0()
+                                .rounded(px(0.0))
+                                .bg(AdaptiveColor::TRANSPARENT)
+                                .border(px(0.0))
+                                .focus(|s| s.border(px(0.0)))
+                                .text_size(move || scaled_px(15.0)),
+                        )
+                        .child(when(
+                            move || !search.get().trim().is_empty(),
+                            move || {
+                                detail_search_clear_chip(
+                                    move || search.set(String::new()),
+                                    move || body_search_hit_count(signals, &search.get()),
+                                )
+                            },
+                        )),
+                )
+                .child(when(
+                    move || !search.get().trim().is_empty() && is_paged(),
+                    move || body_search_next_page_btn(has_other_page, jump_cb.clone()),
+                ))
+        },
+    )
+    .otherwise(move || {
+        let jump_cb = on_jump_next.clone();
+        ui_row()
+            .gap_1()
+            .child(
+                detail_search_input(search, tr("搜索正文", "Search body"))
+                    .w(move || px(body_search_width(pane_width.get())))
+                    .px_1p5(),
+            )
+            .child(when(
+                move || !search.get().trim().is_empty(),
+                move || {
+                    let jump_cb = jump_cb.clone();
+                    ui_row()
+                        .gap_1()
+                        .child(when(is_paged, move || {
+                            body_search_next_page_btn(has_other_page, jump_cb.clone())
+                        }))
+                        .child(detail_search_clear_chip(
+                            move || search.set(String::new()),
+                            move || body_search_hit_count(signals, &search.get()),
+                        ))
+                },
+            ))
+    })
 }
 
 pub fn body_search_empty_state(search: Signal<String>) -> impl IntoElement {
     ui_row_between()
         .px_3p5()
         .py_3()
-        .bg(bg_code())
-        .border_t_1()
-        .border_t_color(border_subtle())
+        .bg(move || {
+            if current_density().is_touch() {
+                touch_grouped_cell_bg()
+            } else {
+                bg_code()
+            }
+        })
+        .style_with(|s| {
+            if current_density().is_touch() {
+                s.px_4().rounded(px(RADIUS_GROUP_TOUCH))
+            } else {
+                s.border_t_1().border_t_color(border_subtle())
+            }
+        })
         .child(muted_line(tr(
             "当前正文无匹配内容",
             "No matching lines in body",

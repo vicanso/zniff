@@ -351,25 +351,38 @@ pub fn detail_search_clear_chip(
         zniff_core::i18n::Lang::Zh => "点击清空搜索".to_string(),
         zniff_core::i18n::Lang::En => "Click to clear search".to_string(),
     };
-    view().tooltip(crate::kit::ui_tooltip(tip)).child(
-        ui_button(ButtonVariant::Outline, ControlSize::Xs)
-            .px_1p5()
-            .bg(accent_blue_soft())
-            .hover(|style| style.bg(accent_blue_soft_hover()))
-            .active(|style| style.bg(bg_control_active()))
-            .border_color(accent_blue_border())
-            .accessibility_label(tr_opt("清空搜索", "Clear search"))
-            .on_press(on_press)
-            .child(
-                crate::kit::ui_mono_xs(move || {
-                    format!(
-                        "{} ×",
-                        zniff_core::present::format_thousands(count_fn() as u64)
-                    )
-                })
-                .tabular_nums()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(accent_blue_text()),
-            ),
-    )
+    view()
+        .tooltip(crate::kit::ui_tooltip_disabled(
+            || crate::kit::current_density().is_touch(),
+            tip,
+        ))
+        .child(
+            ui_button(ButtonVariant::Outline, ControlSize::Xs)
+                .px_1p5()
+                .bg(accent_blue_soft())
+                .hover(|style| style.bg(accent_blue_soft_hover()))
+                .active(|style| style.bg(bg_control_active()))
+                .border_color(accent_blue_border())
+                .accessibility_label(tr_opt("清空搜索", "Clear search"))
+                .on_press(on_press)
+                .child(
+                    mono(move || {
+                        format!(
+                            "{} ×",
+                            zniff_core::present::format_thousands(count_fn() as u64)
+                        )
+                    })
+                    .number_of_lines(1)
+                    .text_size(move || {
+                        scaled_px(if crate::kit::current_density().is_touch() {
+                            12.5
+                        } else {
+                            TEXT_XS
+                        })
+                    })
+                    .tabular_nums()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(accent_blue_text()),
+                ),
+        )
 }

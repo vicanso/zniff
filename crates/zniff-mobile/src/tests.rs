@@ -452,3 +452,41 @@ fn preview_workspace_seeds_demo_flows_and_handles_bridge_commands() {
         HostEvent::VpnStateChanged { active: false, .. }
     ));
 }
+
+#[test]
+fn dedup_discovered_peers_collapses_mdns_duplicate_ids_and_prefers_hotspot_ip() {
+    let peers = vec![
+        DiscoveredDesktop {
+            id: "TreeXies-MacBook-Pro".into(),
+            name: "TreeXies-MacBook-Pro".into(),
+            host: "172.20.10.2".into(),
+            port: 8877,
+            pair_uri: None,
+        },
+        DiscoveredDesktop {
+            id: "de914c49-uuid".into(),
+            name: "TreeXies-MacBook-Pro".into(),
+            host: "192.168.64.1".into(),
+            port: 8877,
+            pair_uri: None,
+        },
+        DiscoveredDesktop {
+            id: "de914c49-uuid".into(),
+            name: "TreeXies-MacBook-Pro".into(),
+            host: "172.20.10.2".into(),
+            port: 8877,
+            pair_uri: None,
+        },
+        DiscoveredDesktop {
+            id: "de914c49-uuid".into(),
+            name: "TreeXies-MacBook-Pro".into(),
+            host: "198.18.0.1".into(),
+            port: 8877,
+            pair_uri: None,
+        },
+    ];
+    let deduped = crate::sync_client::dedup_discovered_peers(peers);
+    assert_eq!(deduped.len(), 1);
+    assert_eq!(deduped[0].id, "de914c49-uuid");
+    assert_eq!(deduped[0].host, "172.20.10.2");
+}

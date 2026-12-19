@@ -174,23 +174,117 @@ pub(crate) fn split_http_url(url: &str) -> Result<(bool, String, String, String)
     ))
 }
 
-/// Lightweight HTTP/1.1 direct executor over `tokio` for `http://` targets and tests.
-pub async fn execute_http_direct(
+/// Races TCP connects across `hosts` in USB-first order (RFC 8305 style 60ms stagger).
+/// Opens only a single socket when `hosts` resolves to one unique host.
+pub async fn connect_happy_eyeballs(
+    hosts: &[String],
+    port: u16,
+    timeout: Duration,
+) -> Result<(String, TcpStream), String> {
+    const STAGGER: Duration = Duration::from_millis(60);
+    let ordered = zniff_core::lan_addrs::order_usb_first_hosts(hosts);
+    if ordered.is_empty() {
+        return Err("no candidate host".to_string());
+    }
+    if ordered.len() == 1 {
+        let host = ordered.into_iter().next().unwrap_or_default();
+        let stream = tokio::time::timeout(
+            timeout,
+            zniff_core::direct_tcp::connect_tcp_bypassing_tun(&host, port),
+        )
+        .await
+        .map_err(|_| format!("connect {host}:{port} timed out"))?
+        .map_err(|e| format!("connect {host}:{port}: {e}"))?;
+        return Ok((host, stream));
+    }
+
+    let total = ordered.len();
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<(String, TcpStream), String>>(total);
+    let mut handles: Vec<tokio::task::JoinHandle<()>> = Vec::with_capacity(total);
+    let mut in_flight = 0usize;
+    let mut last_err: Option<String> = None;
+
+    let spawn_one = |host: String,
+                     tx: tokio::sync::mpsc::Sender<Result<(String, TcpStream), String>>,
+                     handles: &mut Vec<tokio::task::JoinHandle<()>>,
+                     in_flight: &mut usize| {
+        *in_flight += 1;
+        handles.push(tokio::spawn(async move {
+            let res = zniff_core::direct_tcp::connect_tcp_bypassing_tun(&host, port)
+                .await
+                .map(|stream| (host.clone(), stream))
+                .map_err(|e| format!("connect {host}:{port}: {e}"));
+            let _ = tx.send(res).await;
+        }));
+    };
+
+    spawn_one(ordered[0].clone(), tx.clone(), &mut handles, &mut in_flight);
+    let mut next_idx = 1usize;
+
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut next_stagger = tokio::time::Instant::now() + STAGGER;
+
+    let result = loop {
+        if in_flight == 0 && next_idx >= total {
+            break Err(last_err.unwrap_or_else(|| format!("connect :{port} failed")));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break Err(last_err.unwrap_or_else(|| format!("connect :{port} timed out")));
+        }
+        let wait_target = if next_idx < total {
+            next_stagger.min(deadline)
+        } else {
+            deadline
+        };
+        tokio::select! {
+            msg = rx.recv() => {
+                match msg {
+                    Some(Ok(won)) => break Ok(won),
+                    Some(Err(err)) => {
+                        in_flight = in_flight.saturating_sub(1);
+                        last_err = Some(err);
+                        if next_idx < total {
+                            spawn_one(ordered[next_idx].clone(), tx.clone(), &mut handles, &mut in_flight);
+                            next_idx += 1;
+                            next_stagger = tokio::time::Instant::now() + STAGGER;
+                        }
+                    }
+                    None => break Err(last_err.unwrap_or_else(|| format!("connect :{port} failed"))),
+                }
+            }
+            _ = tokio::time::sleep_until(wait_target) => {
+                if tokio::time::Instant::now() >= deadline {
+                    break Err(last_err.unwrap_or_else(|| format!("connect :{port} timed out")));
+                }
+                if next_idx < total {
+                    spawn_one(ordered[next_idx].clone(), tx.clone(), &mut handles, &mut in_flight);
+                    next_idx += 1;
+                    next_stagger = tokio::time::Instant::now() + STAGGER;
+                }
+            }
+        }
+    };
+
+    for handle in handles {
+        handle.abort();
+    }
+    result
+}
+
+/// Sends a single HTTP/1.1 request over an already-connected `TcpStream` and reads its response.
+pub async fn execute_http_on_stream(
+    mut stream: TcpStream,
     method: &str,
     url: &str,
     headers: &[(String, String)],
     body: &[u8],
     timeout: Duration,
 ) -> Result<ReplayOutcome, String> {
-    let (is_https, host_port, host_header, path) = split_http_url(url.trim())?;
+    let (is_https, _host_port, host_header, path) = split_http_url(url.trim())?;
     if is_https {
         return Err("direct HTTP helper handles http:// only; use nsh fetch for https://".into());
     }
     let started = Instant::now();
-    let mut stream = tokio::time::timeout(timeout, TcpStream::connect(&host_port))
-        .await
-        .map_err(|_| "connect timed out".to_string())?
-        .map_err(|e| format!("connect error: {e}"))?;
 
     let mut req = format!("{method} {path} HTTP/1.1\r\n");
     let has_host = headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host"));
@@ -223,6 +317,28 @@ pub async fn execute_http_direct(
         .map_err(|e| format!("read error: {e}"))?;
 
     parse_http1_response(&raw, started.elapsed().as_millis() as u64)
+}
+
+/// Lightweight HTTP/1.1 direct executor over `tokio` for `http://` targets and tests.
+pub async fn execute_http_direct(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    timeout: Duration,
+) -> Result<ReplayOutcome, String> {
+    let (is_https, host_port, _, _) = split_http_url(url.trim())?;
+    if is_https {
+        return Err("direct HTTP helper handles http:// only; use nsh fetch for https://".into());
+    }
+    let stream = tokio::time::timeout(
+        timeout,
+        zniff_core::direct_tcp::connect_tcp_addr_bypassing_tun(&host_port),
+    )
+    .await
+    .map_err(|_| "connect timed out".to_string())?
+    .map_err(|e| format!("connect error: {e}"))?;
+    execute_http_on_stream(stream, method, url, headers, body, timeout).await
 }
 
 fn parse_http1_response(raw: &[u8], elapsed_ms: u64) -> Result<ReplayOutcome, String> {

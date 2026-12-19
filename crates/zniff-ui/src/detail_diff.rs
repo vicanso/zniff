@@ -44,12 +44,19 @@ pub fn diff_ignore_ws_toggle(ignore_ws: Signal<bool>) -> impl IntoElement {
     toggle()
         .pressed(active)
         .h(move || control_height_px(ControlSize::Xs))
+        .hit_slop(|| touch_hit_slop(control_height_px(ControlSize::Xs).0, None))
         .px_2()
         .flex_shrink_0()
         .flex_row()
         .items_center()
         .rounded(px(RADIUS_MD))
-        .border_1()
+        .style_with(|s| {
+            if current_density().is_touch() {
+                s.rounded_full().border(px(0.0)).px_3()
+            } else {
+                s.border_1()
+            }
+        })
         .border_color(move || ui_pick(active(), accent_blue_border(), border_control()))
         .bg(move || ui_pick(active(), on_bg, rest_bg))
         .hover(move |s| s.bg(move || ui_pick(active(), hov_on, bg_control_hover())))

@@ -91,6 +91,16 @@ pub fn detail_button(
                 control_height_px(ControlSize::Sm)
             }
         })
+        .hit_slop(|| {
+            crate::kit::touch_hit_slop(
+                if current_density().is_touch() {
+                    control_height_px(ControlSize::Xs).0
+                } else {
+                    control_height_px(ControlSize::Sm).0
+                },
+                None,
+            )
+        })
         .style_with(|s| {
             if current_density().is_touch() {
                 s.px_2p5()
@@ -105,13 +115,23 @@ pub fn detail_button(
             }
         })
         .on_press(move |_: &()| on_press())
-        .child(control_text(label).text_color(move || {
-            if current_density().is_touch() {
-                accent_blue_text()
-            } else {
-                fg_secondary()
-            }
-        }))
+        .child(
+            control_text(label)
+                .text_size(move || {
+                    if current_density().is_touch() {
+                        crate::kit::control_text_px(ControlSize::Xs)
+                    } else {
+                        scaled_px(CONTROL_TEXT)
+                    }
+                })
+                .text_color(move || {
+                    if current_density().is_touch() {
+                        accent_blue_text()
+                    } else {
+                        fg_secondary()
+                    }
+                }),
+        )
 }
 
 pub fn section_title(label: impl IntoReactive<SharedString>) -> Text {

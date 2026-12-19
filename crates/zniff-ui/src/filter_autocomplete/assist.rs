@@ -16,7 +16,13 @@ fn filter_syntax_error_text(first_error: Memo<Option<FilterSyntaxError>>) -> Tex
             .into()
     })
     .number_of_lines(1)
-    .text_size(move || scaled_px(TEXT_XS))
+    .text_size(move || {
+        scaled_px(if current_density().is_touch() {
+            13.0
+        } else {
+            TEXT_XS
+        })
+    })
     .text_color(status_err_fg())
 }
 
@@ -170,12 +176,41 @@ pub fn filter_assist_input(
                 },
             )
             .element_ref(&focus_ref)
-            .h(move || scaled_px(height))
+            .h(move || {
+                if current_density().is_touch() {
+                    scaled_px(TOUCH_ROW_MIN_PT)
+                } else {
+                    scaled_px(height)
+                }
+            })
+            .text_size(move || {
+                if current_density().is_touch() {
+                    scaled_px(15.0)
+                } else {
+                    scaled_px(TEXT_SM)
+                }
+            })
+            .style_with(|s| {
+                if current_density().is_touch() {
+                    s.font_family(move || {
+                        theme().font_mono.clone().unwrap_or_else(|| "Menlo".into())
+                    })
+                } else {
+                    s
+                }
+            })
             .pr(move || {
                 px(if value.get().is_empty() {
-                    10.0
+                    14.0
                 } else {
                     pad_right_when_non_empty
+                })
+            })
+            .border(move || {
+                px(if !current_density().is_touch() || has_error.get() {
+                    1.0
+                } else {
+                    0.0
                 })
             })
             .border_color(move || {
@@ -186,9 +221,18 @@ pub fn filter_assist_input(
                 }
             })
             .focus(move |s| {
-                s.border_color(move || {
+                s.border(move || {
+                    px(if current_density().is_touch() && !has_error.get() {
+                        2.0
+                    } else {
+                        1.0
+                    })
+                })
+                .border_color(move || {
                     if has_error.get() {
                         status_err_fg()
+                    } else if current_density().is_touch() {
+                        focus_ring()
                     } else {
                         accent_blue()
                     }
@@ -216,7 +260,13 @@ fn filter_autocomplete_popup(
         .max_w(move || px((window().width.0 - 24.0).max(200.0)))
         .p_1()
         .rounded(px(RADIUS_LG))
-        .bg(bg_card())
+        .bg(move || {
+            if current_density().is_touch() {
+                touch_grouped_cell_bg()
+            } else {
+                bg_card()
+            }
+        })
         .border_1()
         .border_color(border_strong())
         .shadow_lg()
@@ -245,7 +295,13 @@ fn filter_autocomplete_popup(
                                 .min_w(px(0.0))
                                 .number_of_lines(1)
                                 .text_overflow(EllipsizeMode::Tail)
-                                .text_size(move || scaled_px(TEXT_SM))
+                                .text_size(move || {
+                                    scaled_px(if current_density().is_touch() {
+                                        14.0
+                                    } else {
+                                        TEXT_SM
+                                    })
+                                })
                                 .text_color(move || {
                                     if is_selected() {
                                         accent_blue_text()
@@ -258,7 +314,13 @@ fn filter_autocomplete_popup(
                             text(item.hint)
                                 .flex_shrink_0()
                                 .number_of_lines(1)
-                                .text_size(move || scaled_px(TEXT_XS))
+                                .text_size(move || {
+                                    scaled_px(if current_density().is_touch() {
+                                        12.5
+                                    } else {
+                                        TEXT_XS
+                                    })
+                                })
                                 .text_color(fg_muted()),
                         ),
                 );

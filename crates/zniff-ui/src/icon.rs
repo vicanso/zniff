@@ -11,6 +11,7 @@ pub enum Glyph {
     Chevron,
     ChevronUp,
     ChevronRight,
+    ChevronUpDown,
     Sliders,
     Download,
     Shield,
@@ -43,6 +44,11 @@ pub enum Glyph {
     Replay,
     Code,
     Search,
+    Copy,
+    Plus,
+    Minus,
+    Ellipsis,
+    Refresh,
 }
 
 pub fn glyph(
@@ -129,6 +135,9 @@ fn paint_glyph(painter: Painter, kind: Glyph) -> Painter {
         Glyph::Chevron => painter.stroke_svg("M4 6.2 L8 10.2 L12 6.2"),
         Glyph::ChevronUp => painter.stroke_svg("M4 9.8 L8 5.8 L12 9.8"),
         Glyph::ChevronRight => painter.stroke_svg("M6.2 4 L10.2 8 L6.2 12"),
+        Glyph::ChevronUpDown => painter
+            .stroke_svg("M5.2 6.2 L8 3.4 L10.8 6.2")
+            .stroke_svg("M5.2 9.8 L8 12.6 L10.8 9.8"),
         Glyph::Sliders => painter
             .stroke_svg("M2.2 4.4 H3.4")
             .stroke_svg("M7.8 4.4 H13.8")
@@ -248,5 +257,19 @@ fn paint_glyph(painter: Painter, kind: Glyph) -> Painter {
         Glyph::Search => painter
             .stroke_svg("M6.8 2.6 A4.2 4.2 0 1 0 6.8 11.0 A4.2 4.2 0 1 0 6.8 2.6 Z")
             .stroke_svg("M9.9 9.9 L13.4 13.4"),
+        Glyph::Copy => painter
+            .stroke_svg("M5.6 5.6 H13.0 V13.2 H5.6 Z")
+            .stroke_svg("M3.0 10.6 V3.0 H10.6"),
+        Glyph::Plus => painter
+            .stroke_svg("M8.0 3.2 V12.8")
+            .stroke_svg("M3.2 8.0 H12.8"),
+        Glyph::Minus => painter.stroke_svg("M3.2 8.0 H12.8"),
+        Glyph::Ellipsis => painter
+            .fill_svg("M3.6 8.0 m-1.15 0 a1.15 1.15 0 1 0 2.3 0 a1.15 1.15 0 1 0 -2.3 0")
+            .fill_svg("M8.0 8.0 m-1.15 0 a1.15 1.15 0 1 0 2.3 0 a1.15 1.15 0 1 0 -2.3 0")
+            .fill_svg("M12.4 8.0 m-1.15 0 a1.15 1.15 0 1 0 2.3 0 a1.15 1.15 0 1 0 -2.3 0"),
+        Glyph::Refresh => painter
+            .stroke_svg("M12.8 6.4 A5.0 5.0 0 1 0 13.0 9.4")
+            .stroke_svg("M13.0 3.0 V6.6 H9.4"),
     }
 }

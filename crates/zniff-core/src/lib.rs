@@ -16,6 +16,8 @@ pub mod copy_formats;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod decompress;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod direct_tcp;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod external_ca;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod har;

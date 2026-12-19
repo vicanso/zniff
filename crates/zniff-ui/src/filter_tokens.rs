@@ -59,9 +59,28 @@ fn filter_token_toggle(
     let is_active = computed(move || filter_has_token(&filter.get(), aliases));
     let base = toggle()
         .pressed(move || is_active.get())
-        .h(move || control_height_px(ui_pick(compact, ControlSize::Xs, ControlSize::Sm)))
+        .h(move || {
+            if compact || current_density().is_touch() {
+                control_height_px(ControlSize::Xs)
+            } else {
+                control_height_px(ControlSize::Sm)
+            }
+        })
+        .hit_slop(move || {
+            if compact {
+                EdgeInsets::default()
+            } else {
+                touch_hit_slop(control_height_px(ControlSize::Xs).0, None)
+            }
+        })
         .rounded(px(ui_pick(compact, RADIUS_SM, RADIUS_MD)))
-        .border_1()
+        .style_with(move |s| {
+            if !compact && current_density().is_touch() {
+                s.rounded_full().border(px(0.0))
+            } else {
+                s.border_1()
+            }
+        })
         .border_color(move || ui_pick(is_active.get(), accent_blue_border(), border_control()))
         .bg(move || ui_pick(is_active.get(), accent_blue_soft(), bg_control()))
         .hover(|style| {

@@ -43,6 +43,15 @@ fn timing_meta_pill(bg: AdaptiveColor, content: impl IntoElement) -> View {
         .px_1p5()
         .py(px(1.5))
         .rounded(px(RADIUS_SM))
+        .style_with(|s| {
+            if current_density().is_touch() {
+                s.h(scaled_px(20.0)).px_2().py_0().rounded_full()
+            } else {
+                s
+            }
+        })
+        .items_center()
+        .justify_center()
         .bg(bg)
         .child(content)
 }
@@ -52,7 +61,13 @@ fn timing_conn_pills(timing: Signal<present::TimingBreakdown>) -> impl IntoEleme
         .gap_1p5()
         .child(when(
             move || timing.with(|tb| tb.reused),
-            || ui_badge(tr("复用连接", "Reused"), BadgeTone::Ok),
+            || {
+                when(
+                    || current_density().is_touch(),
+                    || ui_tone_badge(tr("复用连接", "Reused"), || BadgeTone::Ok),
+                )
+                .otherwise(|| ui_badge(tr("复用连接", "Reused"), BadgeTone::Ok))
+            },
         ))
         .child(when(
             move || {
@@ -61,12 +76,25 @@ fn timing_conn_pills(timing: Signal<present::TimingBreakdown>) -> impl IntoEleme
                         && (tb.dns_ms.is_some() || tb.tcp_ms.is_some() || tb.tls_ms.is_some())
                 })
             },
-            || ui_badge(tr("新建连接", "New conn"), BadgeTone::Accent),
+            || {
+                when(
+                    || current_density().is_touch(),
+                    || ui_tone_badge(tr("新建连接", "New conn"), || BadgeTone::Accent),
+                )
+                .otherwise(|| ui_badge(tr("新建连接", "New conn"), BadgeTone::Accent))
+            },
         ))
 }
 
 fn timing_tls_and_peer_pills(timing: Signal<present::TimingBreakdown>) -> impl IntoElement {
     let langs = ui_langs();
+    let meta_size = || {
+        scaled_px(if current_density().is_touch() {
+            12.0
+        } else {
+            TEXT_XS
+        })
+    };
     ui_row()
         .flex_wrap()
         .gap_1p5()
@@ -75,7 +103,9 @@ fn timing_tls_and_peer_pills(timing: Signal<present::TimingBreakdown>) -> impl I
             move || {
                 timing_meta_pill(
                     bg_control(),
-                    ui_mono_xs(move || timing.with(|tb| tb.tls_version.clone()))
+                    mono(move || timing.with(|tb| tb.tls_version.clone()))
+                        .number_of_lines(1)
+                        .text_size(meta_size)
                         .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(fg_secondary()),
                 )
@@ -87,21 +117,26 @@ fn timing_tls_and_peer_pills(timing: Signal<present::TimingBreakdown>) -> impl I
                 timing_meta_pill(
                     accent_blue_soft(),
                     ui_selectable_text(
-                        ui_mono_xs(move || {
+                        mono(move || {
                             format!(
                                 "mTLS {}",
                                 cert_display_name(&timing.with(|tb| tb.client_cert.clone()))
                             )
                         })
+                        .number_of_lines(1)
+                        .text_size(meta_size)
                         .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(accent_blue_text()),
                     ),
                 )
-                .tooltip(ui_tooltip_box(
-                    mono(move || timing.with(|tb| tb.client_cert.clone()))
-                        .text_size(px(TEXT_SM))
-                        .text_color(fg_primary()),
-                ))
+                .tooltip(
+                    ui_tooltip_box(
+                        mono(move || timing.with(|tb| tb.client_cert.clone()))
+                            .text_size(px(TEXT_SM))
+                            .text_color(fg_primary()),
+                    )
+                    .disabled(|| current_density().is_touch()),
+                )
             },
         ))
         .child(when(
@@ -110,13 +145,15 @@ fn timing_tls_and_peer_pills(timing: Signal<present::TimingBreakdown>) -> impl I
                 timing_meta_pill(
                     bg_control(),
                     ui_selectable_text(
-                        ui_mono_xs(move || {
+                        mono(move || {
                             format!(
                                 "{} {}",
                                 t(ui_lang(langs), "远端", "Peer"),
                                 timing.with(|tb| tb.server_addr.clone())
                             )
                         })
+                        .number_of_lines(1)
+                        .text_size(meta_size)
                         .text_color(fg_muted()),
                     ),
                 )
@@ -139,13 +176,19 @@ pub fn summary_timing_bar(timing: Signal<present::TimingBreakdown>) -> impl Into
         }));
     }
     view()
-        .px_2p5()
-        .py_2()
-        .gap_1p5()
-        .rounded(px(RADIUS_MD))
-        .bg(bg_code())
-        .border_1()
-        .border_color(border_subtle())
+        .style_with(|s| {
+            if current_density().is_touch() {
+                s.px_4().py_3().gap_1p5()
+            } else {
+                s.px_2p5()
+                    .py_2()
+                    .gap_1p5()
+                    .rounded(px(RADIUS_MD))
+                    .bg(bg_code())
+                    .border_1()
+                    .border_color(border_subtle())
+            }
+        })
         .child(
             ui_col()
                 .w_full()
@@ -198,8 +241,16 @@ pub fn timing_phase_chip(
                 .gap_1()
                 .child(view().w(px(6.0)).h(px(6.0)).rounded_full().bg(color))
                 .child(
-                    ui_mono_xs(move || {
+                    mono(move || {
                         format!("{} {} ms", t(ui_lang(langs), zh, en), get_ms().unwrap_or(0))
+                    })
+                    .number_of_lines(1)
+                    .text_size(move || {
+                        scaled_px(if current_density().is_touch() {
+                            12.0
+                        } else {
+                            TEXT_XS
+                        })
                     })
                     .tabular_nums()
                     .text_color(fg_secondary()),

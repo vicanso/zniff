@@ -135,6 +135,47 @@ pub fn ui_modal_shell(
     top_padding: Option<f32>,
     render_card: impl Fn() -> View + 'static,
 ) -> impl IntoElement {
+    modal_shell_core(
+        open,
+        escape_when,
+        a11y_label,
+        on_close,
+        top_padding,
+        true,
+        render_card,
+    )
+}
+
+/// Alert-dialog variant of [`ui_modal_shell`] whose backdrop press does not dismiss the dialog,
+/// preserving iOS alert confirmation semantics alongside spring enter/exit transitions.
+pub fn ui_alert_modal_shell(
+    open: impl Fn() -> bool + Copy + 'static,
+    escape_when: nsh_core::keymap::When,
+    a11y_label: impl IntoReactive<Option<SharedString>> + Clone + 'static,
+    on_close: impl Fn() + Clone + 'static,
+    top_padding: Option<f32>,
+    render_card: impl Fn() -> View + 'static,
+) -> impl IntoElement {
+    modal_shell_core(
+        open,
+        escape_when,
+        a11y_label,
+        on_close,
+        top_padding,
+        false,
+        render_card,
+    )
+}
+
+fn modal_shell_core(
+    open: impl Fn() -> bool + Copy + 'static,
+    escape_when: nsh_core::keymap::When,
+    a11y_label: impl IntoReactive<Option<SharedString>> + Clone + 'static,
+    on_close: impl Fn() + Clone + 'static,
+    top_padding: Option<f32>,
+    close_on_backdrop: bool,
+    render_card: impl Fn() -> View + 'static,
+) -> impl IntoElement {
     let esc_close = on_close.clone();
     bind_escape_while(open, escape_when, esc_close);
     let dismiss = popover_dismiss_context();
@@ -206,7 +247,11 @@ pub fn ui_modal_shell(
             let cancel_dlg = on_close.clone();
             let cancel_ov = on_close.clone();
             let cancel_bg = on_close.clone();
-            let backdrop = ui_modal_backdrop_with(backdrop_motion, cancel_bg);
+            let backdrop = ui_modal_backdrop_with(backdrop_motion, move || {
+                if close_on_backdrop {
+                    cancel_bg();
+                }
+            });
             let host = if let Some(pt) = top_padding {
                 view()
                     .w_full()

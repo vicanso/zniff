@@ -1,10 +1,15 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use crate::host_bridge::BridgeRuleGroup;
+use crate::host_bridge::{BridgeRuleGroup, MobileCaptureMode};
+use crate::mobile_prefs::{MobilePrefs, load_mobile_prefs, save_mobile_prefs};
 use crate::sync_client::{
-    PairExchangeResponse, PairingUri, SyncRulesDocument, exchange_pair_token, pull_rules,
-    push_rules,
+    PairExchangeResponse, PairedDesktop, PairingUri, SyncRulesDocument, exchange_pair_token,
+    pull_rules, pull_rules_smart, push_rules,
 };
 
 #[test]
@@ -133,4 +138,136 @@ fn step3a_pair_exchange_sync_rules_and_bridge_port_separation_roundtrip() {
     assert_eq!(doc.skipped_rules[0].scope, "group");
     assert_eq!(doc.skipped_rules[0].group.as_deref(), Some("G1"));
     assert_eq!(doc.skipped_rules[0].line, 3);
+}
+
+#[test]
+fn happy_eyeballs_bypasses_blackhole_host_fast_and_sends_single_pair_token() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_srv = Arc::clone(&accepts);
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            accepts_srv.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(req.starts_with("POST /api/pair/exchange HTTP/1.1"));
+            assert!(req.contains("tok-single-use"));
+
+            let body = format!(
+                r#"{{"ok":true,"device_id":"dev-he","device_name":"iPhone Air","device_label":"iPhone Air","device_token":"tok-dev-he","instance_id":"desk-he","desktop_name":"MacBook","proxy_port":8877,"sync_port":{port},"control_port":{port},"ca_fingerprint":"DEADBEAF","candidate_hosts":["127.0.0.2","127.0.0.1"]}}"#
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+            let _ = sock.shutdown().await;
+        });
+
+        let raw = format!(
+            "zniff://pair?v=1&hosts=127.0.0.2,127.0.0.1&port=8877&ctrl={port}&id=desk-he&name=MacBook&token=tok-single-use&fp=DEADBEAF"
+        );
+        let uri = PairingUri::parse(&raw).expect("parse pair URI");
+        let started = Instant::now();
+        let paired = exchange_pair_token(&uri, "iPhone Air", "ios")
+            .await
+            .expect("Happy Eyeballs pairing should bypass unreachable loopback host");
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(800),
+            "expected <800ms Happy Eyeballs bypass, got {elapsed:?}"
+        );
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+        assert_eq!(paired.host, "127.0.0.1");
+        assert_eq!(paired.base_url, format!("http://127.0.0.1:{port}"));
+        assert_eq!(
+            paired.candidate_hosts,
+            vec!["127.0.0.1".to_string(), "127.0.0.2".to_string()]
+        );
+
+        server.await.expect("server join");
+    });
+}
+
+#[test]
+fn pull_rules_smart_failover_updates_active_host_and_prefs_persist_roundtrip() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(req.starts_with("GET /sync/rules HTTP/1.1"));
+            assert!(req.contains("Authorization: Bearer dev-tok-failover"));
+
+            let body = r#"{"ok":true,"rules_revision":7,"rules_enabled":true,"bypass_hosts":"","rules":"https://api.vicanso.dev -> block","rule_groups":[],"presets":[],"skipped_rules":[]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+            let _ = sock.shutdown().await;
+        });
+
+        let paired = PairedDesktop {
+            desktop_id: "desk-fo".into(),
+            desktop_name: "MacBook Pro".into(),
+            host: "127.0.0.2".into(),
+            control_port: port,
+            base_url: format!("http://127.0.0.2:{port}"),
+            proxy_port: 8877,
+            device_id: "dev-fo".into(),
+            device_token: "dev-tok-failover".into(),
+            ca_fingerprint: "FP".into(),
+            mode: MobileCaptureMode::DesktopBridge,
+            candidate_hosts: vec!["127.0.0.2".into(), "127.0.0.1".into()],
+        };
+
+        let started = Instant::now();
+        let (doc, promoted) = pull_rules_smart(&paired)
+            .await
+            .expect("pull_rules_smart failover should succeed via 127.0.0.1");
+        assert!(started.elapsed() < Duration::from_millis(800));
+        assert!(doc.rules.contains("api.vicanso.dev"));
+
+        let updated = promoted.expect("promoted host expected when failing over");
+        assert_eq!(updated.host, "127.0.0.1");
+        assert_eq!(updated.base_url, format!("http://127.0.0.1:{port}"));
+        assert_eq!(updated.mode, MobileCaptureMode::DesktopBridge);
+
+        let dir = std::env::temp_dir().join(format!(
+            "zniff-mobile-paired-prefs-{}-{}",
+            std::process::id(),
+            port
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let prefs = MobilePrefs {
+            paired: Some(updated),
+            ..Default::default()
+        };
+        save_mobile_prefs(&dir, &prefs).expect("save paired mobile prefs");
+        let reloaded = load_mobile_prefs(&dir);
+        let loaded = reloaded.paired.expect("paired desktop restored from prefs");
+        assert_eq!(loaded.host, "127.0.0.1");
+        assert_eq!(loaded.base_url, format!("http://127.0.0.1:{port}"));
+        assert_eq!(
+            loaded.candidate_hosts,
+            vec!["127.0.0.1".to_string(), "127.0.0.2".to_string()]
+        );
+        // Persisted capture mode normalizes back to LocalMitm on fresh launch.
+        assert_eq!(loaded.mode, MobileCaptureMode::LocalMitm);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        server.await.expect("server join");
+    });
 }

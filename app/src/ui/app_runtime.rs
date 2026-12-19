@@ -686,6 +686,8 @@ struct TickSync {
     seen_tab: u64,
     seen_live_count: usize,
     seen_listen: String,
+    #[cfg(not(target_arch = "wasm32"))]
+    lan_hotplug_at: SystemTime,
     #[cfg(target_arch = "wasm32")]
     seen_lan_rev: u64,
     seen_paused: Option<(u64, BreakSide)>,
@@ -781,6 +783,8 @@ fn init_tick_sync(
         seen_tab: snap.active_tab,
         seen_live_count: snap.live_count,
         seen_listen: String::new(),
+        #[cfg(not(target_arch = "wasm32"))]
+        lan_hotplug_at: clock::now(),
         #[cfg(target_arch = "wasm32")]
         seen_lan_rev: u64::MAX,
         seen_paused: None,
@@ -966,6 +970,19 @@ fn tick_debounced_saves(rt: &AppRuntime, ws: Ws, sync: &mut TickSync) {
             ws.profiles.history,
         );
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    poll_lan_hotplug_if_due(
+        &mut sync.lan_hotplug_at,
+        &rt.listen.get_untracked(),
+        ws.qr_open.get_untracked(),
+        &rt.controls,
+        LanHotplugSignals {
+            addrs: ws.lan_addrs,
+            choice: ws.lan_choice,
+            url: ws.lan_url,
+            qr_path: ws.qr_path,
+        },
+    );
     #[cfg(not(target_arch = "wasm32"))]
     let desktop_snap = {
         let st = nsh_core::element::desktop::window_state();

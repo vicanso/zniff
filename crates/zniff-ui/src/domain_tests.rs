@@ -88,9 +88,10 @@ fn headless_timing_bar_and_rule_badges_adapt_compact_vs_touch() {
 
     assert!(tree.has_text("DENSITY|Touch"));
     let badge_id = tree.node_id_by_label("[qa] break-req #2");
+    assert!(tree.abs_frame(badge_id).size.height.0 >= 28.0);
     assert!(
-        tree.abs_frame(badge_id).size.height.0 >= TOUCH_TARGET_MIN_PT,
-        "touch badge height should reach >= 44pt"
+        tree.effective_touch_size(badge_id).height.0 >= TOUCH_TARGET_MIN_PT,
+        "touch badge effective hitbox height should reach >= 44pt"
     );
 
     assert!(tree.press_label(&mut core, "[qa] break-req #2"));
@@ -161,13 +162,13 @@ fn headless_llm_panel_copy_targets_adapt_to_touch_and_emit_kinds() {
     assert!(tree.has_text("LLM|Touch"));
     let copy_btn = tree.node_id_by_text_parent("Copy text");
     assert!(
-        tree.abs_frame(copy_btn).size.height.0 >= TOUCH_TARGET_MIN_PT,
-        "touch Copy text height should be >= 44pt"
+        tree.effective_touch_size(copy_btn).height.0 >= TOUCH_TARGET_MIN_PT,
+        "touch Copy text effective hitbox height should be >= 44pt"
     );
     let copy_think_btn = tree.node_id_by_text_parent("Copy");
-    assert!(tree.abs_frame(copy_think_btn).size.height.0 >= TOUCH_TARGET_MIN_PT);
+    assert!(tree.effective_touch_size(copy_think_btn).height.0 >= TOUCH_TARGET_MIN_PT);
     let copy_args_btn = tree.node_id_by_text_parent("Copy args");
-    assert!(tree.abs_frame(copy_args_btn).size.height.0 >= TOUCH_TARGET_MIN_PT);
+    assert!(tree.effective_touch_size(copy_args_btn).height.0 >= TOUCH_TARGET_MIN_PT);
 
     assert!(tree.press_text(&mut core, "Copy"));
     assert!(tree.press_text(&mut core, "Copy text"));
@@ -253,9 +254,9 @@ fn headless_json_tree_and_body_search_respect_compact_and_touch() {
     assert!(tree.has_text("PANEL|Touch"));
 
     let clear_chip = tree.node_id_by_label("Clear search");
-    assert!(tree.abs_frame(clear_chip).size.height.0 >= TOUCH_TARGET_MIN_PT);
+    assert!(tree.effective_touch_size(clear_chip).height.0 >= TOUCH_TARGET_MIN_PT);
     let copy_val = tree.node_id_by_label("Copy value");
-    assert!(tree.abs_frame(copy_val).size.height.0 >= TOUCH_TARGET_MIN_PT);
+    assert!(tree.effective_touch_size(copy_val).height.0 >= TOUCH_TARGET_MIN_PT);
 
     assert!(tree.has_text("Page · Next"));
     assert!(tree.has_text("1 ×"));
@@ -367,8 +368,8 @@ fn headless_allow_denied_diff_and_filter_assist_touch_targets_and_actions() {
     ] {
         let id = tree.node_id_by_label(label);
         assert!(
-            tree.abs_frame(id).size.height.0 >= TOUCH_TARGET_MIN_PT,
-            "{label} should meet 44pt minimum touch target height"
+            tree.effective_touch_size(id).height.0 >= TOUCH_TARGET_MIN_PT,
+            "{label} should meet 44pt minimum effective touch target height"
         );
     }
 
@@ -450,18 +451,24 @@ fn headless_toast_roles_theme_mode_and_filter_chip_density() {
     core.set_environment(ios_phone_env(size));
     tree.pump(&mut core);
     let chip_id_touch = tree.node_id_by_label("Errors");
+    assert!(tree.abs_frame(chip_id_touch).size.height.0 >= 28.0);
     assert!(
-        tree.abs_frame(chip_id_touch).size.height.0 >= TOUCH_TARGET_MIN_PT,
-        "filter_chip should satisfy 44pt minimum touch height"
+        tree.effective_touch_size(chip_id_touch).height.0 >= TOUCH_TARGET_MIN_PT,
+        "filter_chip should satisfy 44pt minimum effective touch height"
     );
     for mode_label in ["System", "Light", "Dark"] {
         let id = tree.node_id_by_label(mode_label);
-        let frame = tree.abs_frame(id);
+        let drawn = tree.abs_frame(id).size;
+        let effective = tree.effective_touch_size(id);
         assert!(
-            frame.size.width.0 >= TOUCH_TARGET_MIN_PT && frame.size.height.0 >= TOUCH_TARGET_MIN_PT,
-            "theme radio `{mode_label}` must satisfy 44x44pt touch target, got {}x{}",
-            frame.size.width.0,
-            frame.size.height.0
+            drawn.height.0 >= 28.0
+                && effective.width.0 >= TOUCH_TARGET_MIN_PT
+                && effective.height.0 >= TOUCH_TARGET_MIN_PT,
+            "theme radio `{mode_label}` must satisfy 44x44pt effective touch target, got drawn={}x{} effective={}x{}",
+            drawn.width.0,
+            drawn.height.0,
+            effective.width.0,
+            effective.height.0,
         );
     }
 }

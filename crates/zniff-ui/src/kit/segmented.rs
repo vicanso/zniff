@@ -8,8 +8,8 @@ use nsh_core::LayoutTransition;
 use nsh_core::element::IntoProp;
 
 use super::tokens::{
-    ControlSize, MOTION_PRESS_MS, PRESS_SCALE, RADIUS_MD, RADIUS_SM, TOUCH_TARGET_MIN_PT,
-    apple_spring_snappy, control_height_px, current_density, motion_ms,
+    ControlSize, MOTION_PRESS_MS, PRESS_SCALE, RADIUS_MD, RADIUS_SM, apple_spring_snappy,
+    control_height_px, current_density, motion_ms, touch_hit_slop,
 };
 
 /// Visual tone for a [`ui_sliding_indicator`] selection highlight.
@@ -53,14 +53,31 @@ pub fn ui_sliding_indicator(
             .border_1()
             .border_color(border_control())
             .bg(bg_card())
-            .shadow_2xs(),
+            .shadow_2xs()
+            .style_with(|s| {
+                if current_density().is_touch() {
+                    s.rounded_full()
+                        .border(px(0.0))
+                        .bg(bg_segmented_thumb_touch())
+                        .shadow_xs()
+                } else {
+                    s
+                }
+            }),
         SegmentedTone::Accent => base
             .top(px(2.0))
             .bottom(px(2.0))
             .rounded(px(RADIUS_SM))
             .border_1()
             .border_color(accent_blue_border())
-            .bg(accent_blue_soft()),
+            .bg(accent_blue_soft())
+            .style_with(|s| {
+                if current_density().is_touch() {
+                    s.rounded_full().border(px(0.0))
+                } else {
+                    s
+                }
+            }),
         SegmentedTone::Nav => base
             .left(px(10.0))
             .right(px(10.0))
@@ -80,14 +97,32 @@ where
         .flex_row()
         .items_center()
         .flex_shrink_0()
-        .h(move || px(control_height_px(ControlSize::Xs).0 + 4.0))
+        .h(move || {
+            if current_density().is_touch() {
+                control_height_px(ControlSize::Sm)
+            } else {
+                px(control_height_px(ControlSize::Xs).0 + 4.0)
+            }
+        })
         .p(px(2.0))
         .gap(px(1.0))
-        .rounded(px(RADIUS_MD))
-        .border_1()
-        .border_color(border_subtle())
-        .bg(bg_control())
-        .overflow_hidden()
+        .bg(move || {
+            if current_density().is_touch() {
+                bg_segmented_track_touch()
+            } else {
+                bg_control()
+            }
+        })
+        .style_with(|s| {
+            if current_density().is_touch() {
+                s.rounded_full().border(px(0.0))
+            } else {
+                s.rounded(px(RADIUS_MD))
+                    .border_1()
+                    .border_color(border_subtle())
+                    .overflow_hidden()
+            }
+        })
 }
 
 /// Recessed segmented horizontal container built on `nsh_base::radio_group()`.
@@ -101,14 +136,40 @@ where
         .flex_row()
         .items_center()
         .flex_shrink_0()
-        .h(move || px(control_height_px(ControlSize::Xs).0 + 4.0))
+        .h(move || {
+            if current_density().is_touch() {
+                control_height_px(ControlSize::Sm)
+            } else {
+                px(control_height_px(ControlSize::Xs).0 + 4.0)
+            }
+        })
         .p(px(2.0))
         .gap(px(1.0))
-        .rounded(px(RADIUS_MD))
-        .border_1()
-        .border_color(border_subtle())
-        .bg(bg_control())
-        .overflow_hidden()
+        .bg(move || {
+            if current_density().is_touch() {
+                bg_segmented_track_touch()
+            } else {
+                bg_control()
+            }
+        })
+        .style_with(|s| {
+            if current_density().is_touch() {
+                s.rounded_full().border(px(0.0))
+            } else {
+                s.rounded(px(RADIUS_MD))
+                    .border_1()
+                    .border_color(border_subtle())
+                    .overflow_hidden()
+            }
+        })
+}
+
+fn segmented_item_height_pt() -> f32 {
+    if current_density().is_touch() {
+        (control_height_px(ControlSize::Sm).0 - 4.0).max(24.0)
+    } else {
+        scaled_px(ControlSize::Xs.height() - 2.0).0
+    }
 }
 
 /// Transparent foreground tab styled to float cleanly over [`ui_sliding_indicator`].
@@ -120,12 +181,20 @@ pub fn ui_tracked_tab(
 ) -> nsh_base::TabElement {
     tab()
         .selected(selected)
+        .hit_slop(|| touch_hit_slop((control_height_px(ControlSize::Sm).0 - 4.0).max(24.0), None))
         .flex_shrink_0()
         .rounded(px(RADIUS_SM))
+        .style_with(|s| {
+            if current_density().is_touch() {
+                s.rounded_full()
+            } else {
+                s
+            }
+        })
         .bg(AdaptiveColor::TRANSPARENT)
         .hover(move |s| {
             s.bg(move || {
-                if selected() {
+                if selected() || current_density().is_touch() {
                     AdaptiveColor::TRANSPARENT
                 } else {
                     bg_control_hover()
@@ -149,14 +218,14 @@ pub fn ui_tracked_tab(
         .child(
             view()
                 .element_ref(&item_ref)
-                .h(move || {
+                .h(move || px(segmented_item_height_pt()))
+                .style_with(|s| {
                     if current_density().is_touch() {
-                        control_height_px(ControlSize::Xs)
+                        s.px_3()
                     } else {
-                        scaled_px(ControlSize::Xs.height() - 2.0)
+                        s.px_1p5()
                     }
                 })
-                .px_1p5()
                 .flex_row()
                 .items_center()
                 .justify_center()
@@ -177,12 +246,20 @@ where
 {
     radio()
         .checked(checked)
+        .hit_slop(|| touch_hit_slop((control_height_px(ControlSize::Sm).0 - 4.0).max(24.0), None))
         .flex_shrink_0()
         .rounded(px(RADIUS_SM))
+        .style_with(|s| {
+            if current_density().is_touch() {
+                s.rounded_full()
+            } else {
+                s
+            }
+        })
         .bg(AdaptiveColor::TRANSPARENT)
         .hover(move |s| {
             s.bg(move || {
-                if checked() {
+                if checked() || current_density().is_touch() {
                     AdaptiveColor::TRANSPARENT
                 } else {
                     bg_control_hover()
@@ -211,16 +288,10 @@ where
         .child(
             view()
                 .element_ref(&item_ref)
-                .h(move || {
-                    if current_density().is_touch() {
-                        control_height_px(ControlSize::Xs)
-                    } else {
-                        scaled_px(ControlSize::Xs.height() - 2.0)
-                    }
-                })
+                .h(move || px(segmented_item_height_pt()))
                 .style_with(|s| {
                     if current_density().is_touch() {
-                        s.min_w(px(TOUCH_TARGET_MIN_PT)).px_2p5()
+                        s.px_3()
                     } else {
                         s.px_1p5()
                     }

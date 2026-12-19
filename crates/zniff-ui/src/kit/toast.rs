@@ -5,7 +5,7 @@
 use crate::prelude::*;
 
 use super::material::{MaterialTier, use_solid_surface};
-use super::tokens::{RADIUS_LG, apple_spring_momentum};
+use super::tokens::{RADIUS_LG, apple_spring_smooth};
 use crate::kit::ui_pick;
 
 /// Styled `nsh_base::toast()` shell shared across Desktop, Web (`wasm32`), and Mobile.
@@ -59,7 +59,7 @@ pub fn ui_toast_card(
         })
         .shadow_xl()
         .transition_all()
-        .ease_spring(apple_spring_momentum())
+        .ease_spring(apple_spring_smooth())
         .starting_class(enter_cls)
         .ending_class(exit_cls)
 }

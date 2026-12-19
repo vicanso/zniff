@@ -1,26 +1,35 @@
 //! Adaptive Phone + Tablet NSH 0.10 root shell (`NavStack`, `TabBar`, `SplitView`, `ToastStack`).
 //!
 //! ## Motion Inventory (Design Guides)
-//! - Tab switch & press feedback: `MOTION_PRESS_MS` (80ms) ease-out scale / opacity, `reduce_motion()` instant.
+//! - Tab switch & press feedback: `MOTION_PRESS_MS` (90ms) ease-out background/opacity, `ui_sliding_indicator` (`apple_spring_snappy`) on tablet split switcher; `reduce_motion()` instant.
 //! - Detail page push / pop: native `UINavigationController` / Android predictive-back inside `nav_stack()`.
-//! - Filter & action bottom sheet: native spring detent / swipe tracking via `nsh_base::sheet()`.
+//! - Filter, replay, .p12, and action bottom sheets: native spring detent / swipe tracking via `nsh_base::sheet()`.
 //! - Master-Detail layout shift (`< 768pt` <-> `>= 768pt`): reactive branch preserving signal-owned selection & drafts.
-//! - Modals (Replay / .p12): 110ms interruptible fade/scale via `zniff_ui::kit::ui_modal`.
+//! - Destructive alerts: 160ms `apple_spring_smooth()` enter / 110ms interruptible exit via `ui_alert_modal_shell`.
+//! - Toasts: `apple_spring_smooth()` critically damped enter/exit via `ui_toast_card`.
 
-use nsh_base::{ColumnVisibility, SplitColumnWidth, nav_page, nav_stack, split_view, tab, tabs};
-use nsh_core::geometry::Axis;
+use std::rc::Rc;
+
+use nsh_base::{ColumnVisibility, SplitColumnWidth, nav_page, nav_stack, split_view};
+use nsh_core::EllipsizeMode;
 use nsh_core::mobile::{TabBarItem, tab_bar};
 use nsh_core::prelude::*;
-use zniff_core::i18n::Lang;
+use zniff_core::i18n::{Lang, t};
 use zniff_ui::appearance::scaled_px;
-use zniff_ui::context::{tr, ui_lang, ui_langs};
-use zniff_ui::kit::{MOTION_PRESS_MS, RADIUS_MD, TOUCH_TARGET_MIN_PT, motion_ms, ui_col};
-use zniff_ui::theme::{
-    accent_blue_soft, accent_blue_text, bg_canvas, bg_chrome, border_strong, fg_muted,
+use zniff_ui::context::{tr, tr_opt, ui_lang, ui_langs};
+use zniff_ui::icon::{Glyph, glyph_px};
+use zniff_ui::kit::{
+    SegmentedTone, UI_WEIGHT_MEDIUM, ui_col, ui_pick, ui_row, ui_segmented_tabs_track,
+    ui_sliding_indicator, ui_tracked_tab,
 };
+use zniff_ui::theme::{bg_chrome, bg_grouped, bg_plain, fg_muted, fg_primary, separator_hairline};
 
 use crate::capture_tab::capture_tab_view;
 use crate::detail_page::detail_inspector_view;
+use crate::header_actions::{
+    MobileHeaderButton, MobileMenuEntry, confirm_destructive, fallback_header_buttons,
+    mobile_confirm_dialog_host, mobile_menu_sheet_host, native_header_items,
+};
 use crate::rules_tab::rules_tab_view;
 use crate::settings_tab::settings_tab_view;
 use crate::state::{MobileAppState, MobileRoute, MobileTab};
@@ -34,12 +43,21 @@ pub fn mobile_root_shell(state: MobileAppState) -> impl IntoElement {
     let back_state = state.clone();
     on_back_press(move || back_state.handle_back_action());
 
+    let bg_state = state.clone();
     let layout_state = state.clone();
+    let menu_sheet_state = state.clone();
+    let confirm_state = state.clone();
     let toast_state = state.clone();
 
     view()
         .size_full()
-        .bg(bg_canvas())
+        .bg(move || {
+            if bg_state.active_tab.get() == MobileTab::Capture {
+                bg_plain()
+            } else {
+                bg_grouped()
+            }
+        })
         .flex_col()
         .on_layout(move |bounds: &nsh_core::geometry::Bounds<Points>| {
             if (layout_state.window_width.get_untracked() - bounds.size.width.0).abs() > 0.5 {
@@ -53,19 +71,53 @@ pub fn mobile_root_shell(state: MobileAppState) -> impl IntoElement {
                 phone_navigation_shell(state.clone()).into_element()
             }
         }))
+        .child(mobile_menu_sheet_host(menu_sheet_state))
+        .child(mobile_confirm_dialog_host(confirm_state))
         .child(mobile_root_toast_host(toast_state))
 }
 
 fn tablet_split_shell(state: MobileAppState) -> impl IntoElement {
     let visibility = signal(ColumnVisibility::All);
     let langs = ui_langs();
+    let title_state = state.clone();
+    let hdr_state = state.clone();
+    let android_state = state.clone();
+    let fallback_state = state.clone();
+    let fallback_title_state = state.clone();
+    let hdr_bg_state = state.clone();
 
     let sidebar_page = nav_page()
-        .title(move || tab_title_string(state.active_tab.get(), ui_lang(langs)))
+        .header_shadow_visible(false)
+        .header_style_with(move |s| {
+            s.bg(if hdr_bg_state.active_tab.get() == MobileTab::Capture {
+                bg_plain()
+            } else {
+                bg_grouped()
+            })
+        })
+        .title(move || tab_title_string(title_state.active_tab.get(), ui_lang(langs)))
+        .header_right_items(move || {
+            native_header_items(&hdr_state, tab_header_buttons(&hdr_state, langs))
+        })
+        .header_right(when(
+            || !matches!(os(), nsh_core::platform::Os::Ios),
+            move || {
+                let s = android_state.clone();
+                fallback_header_buttons(move || tab_header_buttons(&s, langs))
+            },
+        ))
         .header(mobile_nav_header(
-            move || SharedString::from(tab_title_string(state.active_tab.get(), ui_lang(langs))),
+            move || {
+                SharedString::from(tab_title_string(
+                    fallback_title_state.active_tab.get(),
+                    ui_lang(langs),
+                ))
+            },
             None,
-            None,
+            Some(
+                fallback_header_buttons(move || tab_header_buttons(&fallback_state, langs))
+                    .into_element(),
+            ),
         ))
         .child(
             ui_col()
@@ -77,10 +129,44 @@ fn tablet_split_shell(state: MobileAppState) -> impl IntoElement {
         );
 
     let detail_state = state.clone();
+    let detail_native_state = state.clone();
+    let detail_android_state = state.clone();
+    let detail_fallback_state = state;
     let detail_page = nav_page()
+        .header_shadow_visible(false)
+        .header_style_with(|s| s.bg(bg_grouped()))
         .title(tr("请求详情", "Flow Detail"))
-        .header(mobile_nav_header(tr("请求详情", "Flow Detail"), None, None))
-        .child(detail_inspector_view(detail_state));
+        .header_right_items(move || {
+            native_header_items(
+                &detail_native_state,
+                detail_header_buttons(&detail_native_state, langs),
+            )
+        })
+        .header_right(when(
+            || !matches!(os(), nsh_core::platform::Os::Ios),
+            move || {
+                let s = detail_android_state.clone();
+                fallback_header_buttons(move || detail_header_buttons(&s, langs))
+            },
+        ))
+        .header(mobile_nav_header(
+            tr("请求详情", "Flow Detail"),
+            None,
+            Some(
+                fallback_header_buttons(move || {
+                    detail_header_buttons(&detail_fallback_state, langs)
+                })
+                .into_element(),
+            ),
+        ))
+        .child(
+            view()
+                .flex_1()
+                .w_full()
+                .min_h(px(0.0))
+                .bg(bg_grouped())
+                .child(detail_inspector_view(detail_state)),
+        );
 
     split_view()
         .flex_1()
@@ -127,23 +213,58 @@ fn phone_navigation_shell(state: MobileAppState) -> impl IntoElement {
 }
 
 fn phone_root_tab_page(state: MobileAppState, langs: Signal<Option<Lang>>) -> NavPage {
+    let title_state = state.clone();
+    let hdr_state = state.clone();
+    let android_state = state.clone();
+    let fallback_state = state.clone();
+    let fallback_title_state = state.clone();
+    let hdr_bg_state = state.clone();
     nav_page()
         .key("root")
-        .title(move || tab_title_string(state.active_tab.get(), ui_lang(langs)))
+        .header_shadow_visible(false)
+        .header_style_with(move |s| {
+            s.bg(if hdr_bg_state.active_tab.get() == MobileTab::Capture {
+                bg_plain()
+            } else {
+                bg_grouped()
+            })
+        })
+        .title(move || tab_title_string(title_state.active_tab.get(), ui_lang(langs)))
+        .header_right_items(move || {
+            native_header_items(&hdr_state, tab_header_buttons(&hdr_state, langs))
+        })
+        .header_right(when(
+            || !matches!(os(), nsh_core::platform::Os::Ios),
+            move || {
+                let s = android_state.clone();
+                fallback_header_buttons(move || tab_header_buttons(&s, langs))
+            },
+        ))
         .header(mobile_nav_header(
-            move || SharedString::from(tab_title_string(state.active_tab.get(), ui_lang(langs))),
+            move || {
+                SharedString::from(tab_title_string(
+                    fallback_title_state.active_tab.get(),
+                    ui_lang(langs),
+                ))
+            },
             None,
-            None,
+            Some(
+                fallback_header_buttons(move || tab_header_buttons(&fallback_state, langs))
+                    .into_element(),
+            ),
         ))
         .child(persistent_tab_panels(state))
 }
 
 fn phone_detail_page(state: MobileAppState, flow_id: u64) -> NavPage {
     let pop_state = state.clone();
-    let back_cb: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
+    let back_cb: Rc<dyn Fn()> = Rc::new(move || {
         pop_state.pop_detail_route();
     });
     let title_state = state.clone();
+    let hdr_state = state.clone();
+    let android_state = state.clone();
+    let fallback_state = state.clone();
     let langs = ui_langs();
     let title = move || {
         let lang = ui_lang(langs);
@@ -158,9 +279,204 @@ fn phone_detail_page(state: MobileAppState, flow_id: u64) -> NavPage {
     nav_page()
         .key(format!("flow-{flow_id}"))
         .hides_bottom_bar_when_pushed(true)
+        .header_shadow_visible(false)
+        .header_style_with(|s| s.bg(bg_grouped()))
         .title(title)
-        .header(mobile_nav_header(title, Some(back_cb), None))
-        .child(detail_inspector_view(state))
+        .header_right_items(move || {
+            native_header_items(&hdr_state, detail_header_buttons(&hdr_state, langs))
+        })
+        .header_right(when(
+            || !matches!(os(), nsh_core::platform::Os::Ios),
+            move || {
+                let s = android_state.clone();
+                fallback_header_buttons(move || detail_header_buttons(&s, langs))
+            },
+        ))
+        .header(mobile_nav_header(
+            title,
+            Some(back_cb),
+            Some(
+                fallback_header_buttons(move || detail_header_buttons(&fallback_state, langs))
+                    .into_element(),
+            ),
+        ))
+        .child(
+            view()
+                .flex_1()
+                .w_full()
+                .min_h(px(0.0))
+                .bg(bg_grouped())
+                .child(detail_inspector_view(state)),
+        )
+}
+
+fn tab_header_buttons(
+    state: &MobileAppState,
+    langs: Signal<Option<Lang>>,
+) -> Vec<MobileHeaderButton> {
+    let lang = ui_lang(langs);
+    match state.active_tab.get() {
+        MobileTab::Capture => {
+            let poll_st = state.clone();
+            let har_st = state.clone();
+            let clear_st = state.clone();
+            vec![MobileHeaderButton::Menu {
+                key: "capture-more",
+                sf_symbol: "ellipsis.circle",
+                glyph: Glyph::Ellipsis,
+                label: SharedString::from(t(lang, "更多操作", "More")),
+                items: vec![
+                    MobileMenuEntry::new(t(lang, "刷新", "Refresh"), move || poll_st.poll_ring())
+                        .symbol("arrow.clockwise", Glyph::Refresh),
+                    MobileMenuEntry::new(t(lang, "导出 HAR", "Export HAR"), move || {
+                        har_st.export_har_via_host()
+                    })
+                    .symbol("square.and.arrow.up", Glyph::Download),
+                    MobileMenuEntry::new(
+                        t(lang, "清空会话…", "Clear Session…"),
+                        move || {
+                            let st = clear_st.clone();
+                            let l = st.lang();
+                            confirm_destructive(
+                                &clear_st,
+                                t(l, "清空当前会话？", "Clear this session?"),
+                                t(
+                                    l,
+                                    "所有未星标的请求都会被删除，无法恢复。",
+                                    "All unpinned flows will be removed. This can't be undone.",
+                                ),
+                                t(l, "清空", "Clear"),
+                                move || st.trigger_clear_session(),
+                            );
+                        },
+                    )
+                    .symbol("trash", Glyph::Trash)
+                    .destructive(true),
+                ],
+            }]
+        }
+        MobileTab::Rules => {
+            let apply_st = state.clone();
+            let save_st = state.clone();
+            let new_st = state.clone();
+            let ex_st = state.clone();
+            let clear_st = state.clone();
+            let dirty = state.rules_dirty.get();
+            let has_workspace_rules = state.rules_text.with(|txt| !txt.trim().is_empty());
+            let mut items = Vec::new();
+            if has_workspace_rules {
+                items.push(
+                    MobileMenuEntry::new(
+                        t(lang, "保存为分组…", "Save as Group…"),
+                        move || save_st.open_save_workspace_as_group(),
+                    )
+                    .symbol("folder.badge.plus", Glyph::Plus),
+                );
+            }
+            items.push(
+                MobileMenuEntry::new(
+                    t(lang, "新建规则分组…", "New Rule Group…"),
+                    move || new_st.open_new_rule_group(),
+                )
+                .symbol("plus.circle", Glyph::Plus),
+            );
+            items.push(
+                MobileMenuEntry::new(
+                    t(lang, "全部规则示例…", "Browse Rule Examples…"),
+                    move || ex_st.rule_group_sheet.examples_open.set(true),
+                )
+                .symbol("list.bullet.rectangle", Glyph::List),
+            );
+            items.push(
+                MobileMenuEntry::new(t(lang, "清空规则…", "Clear Rules…"), move || {
+                    let st = clear_st.clone();
+                    let l = st.lang();
+                    confirm_destructive(
+                        &clear_st,
+                        t(l, "清空规则？", "Clear all rules?"),
+                        t(
+                            l,
+                            "当前工作区编辑的所有规则将被清空。",
+                            "All rules in the editor will be cleared.",
+                        ),
+                        t(l, "清空", "Clear"),
+                        move || st.clear_rules_workspace(),
+                    );
+                })
+                .symbol("trash", Glyph::Trash)
+                .destructive(true),
+            );
+            vec![
+                MobileHeaderButton::Menu {
+                    key: "rules-more",
+                    sf_symbol: "ellipsis.circle",
+                    glyph: Glyph::Ellipsis,
+                    label: SharedString::from(t(lang, "更多操作", "More")),
+                    items,
+                },
+                MobileHeaderButton::Text {
+                    key: "rules-apply",
+                    label: SharedString::from(t(lang, "应用", "Apply")),
+                    disabled: !dirty,
+                    on_press: Rc::new(move || apply_st.reload_rules_on_vpn()),
+                },
+            ]
+        }
+        MobileTab::Sync | MobileTab::Settings => Vec::new(),
+    }
+}
+
+fn detail_header_buttons(
+    state: &MobileAppState,
+    langs: Signal<Option<Lang>>,
+) -> Vec<MobileHeaderButton> {
+    let lang = ui_lang(langs);
+    let Some(snap) = state.detail_flow.get() else {
+        return Vec::new();
+    };
+    let pinned = snap.0.pinned;
+    let pin_st = state.clone();
+    let curl_st = state.clone();
+    let url_st = state.clone();
+    let har_st = state.clone();
+    vec![
+        MobileHeaderButton::Symbol {
+            key: "detail-pin",
+            sf_symbol: if pinned { "star.fill" } else { "star" },
+            glyph: if pinned {
+                Glyph::StarFilled
+            } else {
+                Glyph::Star
+            },
+            label: SharedString::from(if pinned {
+                t(lang, "取消星标", "Unpin")
+            } else {
+                t(lang, "星标", "Pin")
+            }),
+            active: pinned,
+            on_press: Rc::new(move || pin_st.toggle_selected_pin()),
+        },
+        MobileHeaderButton::Menu {
+            key: "detail-more",
+            sf_symbol: "ellipsis.circle",
+            glyph: Glyph::Ellipsis,
+            label: SharedString::from(t(lang, "更多操作", "More")),
+            items: vec![
+                MobileMenuEntry::new(t(lang, "复制 cURL", "Copy cURL"), move || {
+                    curl_st.copy_selected_curl()
+                })
+                .symbol("doc.on.doc", Glyph::Copy),
+                MobileMenuEntry::new(t(lang, "复制 URL", "Copy URL"), move || {
+                    url_st.copy_selected_url()
+                })
+                .symbol("link", Glyph::Copy),
+                MobileMenuEntry::new(t(lang, "导出 HAR", "Export HAR"), move || {
+                    har_st.export_har_via_host()
+                })
+                .symbol("square.and.arrow.up", Glyph::Download),
+            ],
+        },
+    ]
 }
 
 /// Mounts all 4 primary tabs simultaneously and hides inactive panels so draft text & scroll state survive switching.
@@ -175,6 +491,7 @@ fn persistent_tab_panels(state: MobileAppState) -> impl IntoElement {
                 .flex_1()
                 .min_h(px(0.0))
                 .w_full()
+                .bg(bg_plain())
                 .style_when(move || active.get() != MobileTab::Capture, |s| s.hidden())
                 .child(capture_tab_view(state.clone())),
         )
@@ -183,6 +500,7 @@ fn persistent_tab_panels(state: MobileAppState) -> impl IntoElement {
                 .flex_1()
                 .min_h(px(0.0))
                 .w_full()
+                .bg(bg_grouped())
                 .style_when(move || active.get() != MobileTab::Rules, |s| s.hidden())
                 .child(rules_tab_view(state.clone())),
         )
@@ -191,6 +509,7 @@ fn persistent_tab_panels(state: MobileAppState) -> impl IntoElement {
                 .flex_1()
                 .min_h(px(0.0))
                 .w_full()
+                .bg(bg_grouped())
                 .style_when(move || active.get() != MobileTab::Sync, |s| s.hidden())
                 .child(sync_tab_view(state.clone())),
         )
@@ -199,6 +518,7 @@ fn persistent_tab_panels(state: MobileAppState) -> impl IntoElement {
                 .flex_1()
                 .min_h(px(0.0))
                 .w_full()
+                .bg(bg_grouped())
                 .style_when(move || active.get() != MobileTab::Settings, |s| s.hidden())
                 .child(settings_tab_view(state)),
         )
@@ -253,6 +573,15 @@ fn tablet_sidebar_tab_switcher(
     mobile_tab_strip(state, langs, false)
 }
 
+fn tab_glyph(tab_kind: MobileTab) -> Glyph {
+    match tab_kind {
+        MobileTab::Capture => Glyph::Globe,
+        MobileTab::Rules => Glyph::RuleRewrite,
+        MobileTab::Sync => Glyph::Refresh,
+        MobileTab::Settings => Glyph::Sliders,
+    }
+}
+
 fn mobile_tab_strip(
     state: MobileAppState,
     langs: Signal<Option<Lang>>,
@@ -260,67 +589,82 @@ fn mobile_tab_strip(
 ) -> impl IntoElement {
     let active = state.active_tab;
     let insets = safe_area();
-    let row = tabs()
-        .orientation(Axis::Horizontal)
-        .w_full()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .bg(bg_chrome());
-    let row = if bottom_bar {
-        row.px_2()
-            .pt_1p5()
-            .pb(px(insets.bottom.0.max(8.0)))
-            .border_t_1()
-            .border_color(border_strong())
-    } else {
-        row.px_3().py_2().border_b_1().border_color(border_strong())
+    let (r_cap, r_rules, r_sync, r_set) =
+        (element_ref(), element_ref(), element_ref(), element_ref());
+    let target_ref = move || match active.get() {
+        MobileTab::Capture => Some(r_cap),
+        MobileTab::Rules => Some(r_rules),
+        MobileTab::Sync => Some(r_sync),
+        MobileTab::Settings => Some(r_set),
     };
     let all_tabs = [
-        MobileTab::Capture,
-        MobileTab::Rules,
-        MobileTab::Sync,
-        MobileTab::Settings,
+        (MobileTab::Capture, r_cap),
+        (MobileTab::Rules, r_rules),
+        (MobileTab::Sync, r_sync),
+        (MobileTab::Settings, r_set),
     ];
-    row.children(all_tabs.into_iter().map(move |tab_kind| {
+
+    let mut track = ui_segmented_tabs_track(tr_opt("主导航标签", "Primary Tabs"))
+        .w_full()
+        .child(ui_sliding_indicator(target_ref, SegmentedTone::Card));
+
+    for (tab_kind, item_ref) in all_tabs {
         let st = state.clone();
         let selected = move || active.get() == tab_kind;
-        let item = tab()
-            .selected(selected)
+        track = track.child(
+            ui_tracked_tab(
+                item_ref,
+                selected,
+                move || st.switch_tab(tab_kind),
+                ui_row()
+                    .gap_1p5()
+                    .items_center()
+                    .child(glyph_px(
+                        13.0,
+                        move || tab_glyph(tab_kind),
+                        move || color(ui_pick(selected(), fg_primary(), fg_muted())),
+                    ))
+                    .child(
+                        text(move || {
+                            SharedString::from(tab_title_string(tab_kind, ui_lang(langs)))
+                        })
+                        .text_size(move || scaled_px(13.0))
+                        .number_of_lines(1)
+                        .text_overflow(EllipsizeMode::Tail)
+                        .style_with(move |s| {
+                            s.font_weight(if selected() {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                UI_WEIGHT_MEDIUM
+                            })
+                        })
+                        .text_color(move || ui_pick(selected(), fg_primary(), fg_muted())),
+                    ),
+            )
             .flex_1()
-            .min_h(move || scaled_px(TOUCH_TARGET_MIN_PT))
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .rounded(px(RADIUS_MD))
-            .bg(move || {
-                if selected() {
-                    accent_blue_soft()
-                } else {
-                    AdaptiveColor::TRANSPARENT
-                }
-            })
-            .on_press(move |_: &()| st.switch_tab(tab_kind));
-        let item = if bottom_bar {
-            item.py_1p5()
-                .transition_colors()
-                .duration(move || motion_ms(MOTION_PRESS_MS))
-        } else {
-            item.px_2()
-        };
-        item.child(
-            text(move || SharedString::from(tab_title_string(tab_kind, ui_lang(langs))))
-                .text_size(move || scaled_px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || {
-                    if selected() {
-                        accent_blue_text()
-                    } else {
-                        fg_muted()
-                    }
-                }),
-        )
-    }))
+            .min_w(px(0.0))
+            .items_stretch(),
+        );
+    }
+
+    let padded = view().w_full().bg(bg_chrome()).child(track);
+    let strip = if bottom_bar {
+        padded.px_3().pt_2().pb(px(insets.bottom.0.max(8.0)))
+    } else {
+        padded.px_3().py_2()
+    };
+
+    if bottom_bar {
+        ui_col()
+            .w_full()
+            .child(view().w_full().h(px(0.5)).bg(separator_hairline()))
+            .child(strip)
+    } else {
+        ui_col()
+            .w_full()
+            .child(strip)
+            .child(view().w_full().h(px(0.5)).bg(separator_hairline()))
+    }
 }
 
 fn tab_title_string(tab: MobileTab, lang: Lang) -> String {

@@ -167,6 +167,8 @@ pub struct PairExchangeResponse {
     pub sync_port: u16,
     pub control_port: u16,
     pub ca_fingerprint: String,
+    #[serde(default)]
+    pub candidate_hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -427,6 +429,9 @@ impl MobileSyncManager {
         {
             *active = None;
         }
+        let candidate_hosts = crate::lan_addrs::order_usb_first_hosts(
+            &crate::mobile_sync_store::default_candidate_ips(),
+        );
         Ok(PairExchangeResponse {
             ok: true,
             device_id,
@@ -443,6 +448,7 @@ impl MobileSyncManager {
                 control_port
             },
             ca_fingerprint: ca_fingerprint_hex(ca),
+            candidate_hosts,
         })
     }
 

@@ -26,6 +26,7 @@ pub struct HeadlessTree {
     pub pressed: HashMap<NodeId, Option<nsh_core::Checked>>,
     pub roles: HashMap<NodeId, AccessibilityRole>,
     pub labels: HashMap<NodeId, Option<String>>,
+    pub hit_slops: HashMap<NodeId, EdgeInsets>,
     pub elements_hidden: HashMap<NodeId, bool>,
     pub events: HashMap<NodeId, nsh_core::EventMask>,
     pub keymap: Option<Arc<nsh_core::keymap::Keymap>>,
@@ -84,6 +85,7 @@ impl HeadlessTree {
                             self.pressed.remove(id);
                             self.roles.remove(id);
                             self.labels.remove(id);
+                            self.hit_slops.remove(id);
                             self.elements_hidden.remove(id);
                             self.events.remove(id);
                         }
@@ -103,6 +105,7 @@ impl HeadlessTree {
                                 *id,
                                 props.accessibility.label.as_deref().map(str::to_string),
                             );
+                            self.hit_slops.insert(*id, props.hit_slop);
                             self.elements_hidden.insert(*id, props.accessibility.hidden);
                         }
                         MountItem::Events { id, events } => {
@@ -166,6 +169,16 @@ impl HeadlessTree {
             cur = self.parent.get(&p).copied();
         }
         frame
+    }
+
+    /// Returns the laid-out bounds extended by any configured `hit_slop`.
+    pub fn effective_touch_size(&self, id: NodeId) -> Size<Points> {
+        let base = self.abs_frame(id).size;
+        let slop = self.hit_slops.get(&id).copied().unwrap_or_default();
+        Size::new(
+            Points(base.width.0 + slop.left.0 + slop.right.0),
+            Points(base.height.0 + slop.top.0 + slop.bottom.0),
+        )
     }
 
     pub fn has_text(&self, needle: &str) -> bool {

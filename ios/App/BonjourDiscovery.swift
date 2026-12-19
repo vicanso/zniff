@@ -41,6 +41,7 @@ private struct DiscoveredPeer: Sendable {
     let name: String
     let host: String
     let port: UInt16
+    let hasTxtID: Bool
 
     func toDictionary() -> [String: Any] {
         [
@@ -125,6 +126,7 @@ private final class DiscoverySession: @unchecked Sendable {
         }
 
         let txtID = txtFields["id"] ?? serviceName
+        let hasTxtID = txtFields["id"] != nil
         let txtName = txtFields["name"] ?? serviceName
         let txtPort = txtFields["port"].flatMap(UInt16.init) ?? 0
 
@@ -148,7 +150,8 @@ private final class DiscoverySession: @unchecked Sendable {
                             id: txtID,
                             name: txtName,
                             host: resolved.host,
-                            port: finalPort
+                            port: finalPort,
+                            hasTxtID: hasTxtID
                         )
                     }
                     connection.cancel()
@@ -194,11 +197,15 @@ private final class DiscoverySession: @unchecked Sendable {
         return host
     }
 
-    private func recordPeer(id: String, name: String, host: String, port: UInt16) {
-        let key = "\(id)|\(host)|\(port)"
-        let entry = DiscoveredPeer(id: id, name: name, host: host, port: port)
+    private func recordPeer(id: String, name: String, host: String, port: UInt16, hasTxtID: Bool) {
+        let normalizedHost = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let key = "\(normalizedHost)|\(port)"
+        let entry = DiscoveredPeer(id: id, name: name, host: host, port: port, hasTxtID: hasTxtID)
         lock.lock()
-        discoveredByKey[key] = entry
+        let existing = discoveredByKey[key]
+        if existing == nil || hasTxtID || existing?.hasTxtID == false {
+            discoveredByKey[key] = entry
+        }
         lock.unlock()
     }
 

@@ -97,3 +97,16 @@
 - **系统代理、更新与打包**：
   - 默认不改系统代理；仅 `use_system_proxy` 开启且主动抓包期间改动并在 `proxy-snapshot.toml` 留存现场，异常退出后启动时通过 `restore_if_dirty()` 恢复。
   - 自动更新每 2 天（`AUTO_CHECK_EVERY`）检查 Releases、强制校验 `SHA256SUMS` 并执行 macOS DMG / Linux tar.gz / Windows zip 原地替换重启；macOS 由 `sign_and_package_macos.sh --embed-sysext` 打包 Universal `.app`（含 `NETransparentProxyProvider` System Extension），CLI 由 `make release-cli` 构建。
+
+---
+
+## 6. iOS / Android 移动客户端（zniff-mobile）
+
+- **跨端架构与自适应壳层**：
+  - iOS / Android / Mac Catalyst 共用 `crates/zniff-mobile`（`MobileApp`）与 `crates/zniff-ui` `Density::Touch` 设计语言；`< 768pt` 手机/紧凑宽度走原生 `TabBar` + `NavStack`，`>= 768pt` 平板宽屏走 `SplitView` 双栏布局。
+  - Touch 控件绘制高度分层：`Xs 28pt` / `Sm 34pt` / `Md 44pt` 胶囊按钮与 `44pt` 输入框（`12pt` 圆角），小胶囊与分段控件经 `touch_hit_slop` 补足 `>= 44pt` 命中区；页面严格区分普通列表（纯白/纯黑 `bg_plain` 满宽行 + 缩进 `0.5pt` 分隔线）与分组设置（`bg_grouped` + `14pt` 无描边 `ui_inset_group`）。
+- **四大一级标签页与原生交互**：
+  - **抓包（Capture）**：顶部 36pt 搜索触发胶囊 + 34pt「开始抓包 / 停止」按钮与 `8pt` 脉动状态行；全宽两行流量列表（无卡片、无外描边、`2xx/3xx` 无底色纯色状态码、仅平板分栏保留选中底色）支持下拉刷新与状态感知空态；右上角 `…` 原生导航菜单收容「刷新」「导出 HAR」「清空会话…」（走系统 `confirm_destructive` 确认）；过滤使用系统 Grabber 底部 Sheet（`Medium` / `Large`），顶部「重置 / 过滤 / 应用」，正文为语法自动补全框、`Quick Presets` toggle group 胶囊与直接铺放的 `Hosts` chips。
+  - **请求详情（Detail）与重放（Edit & Resend）**：顶部分段按流能力动态隐藏不适用的「消息」或「LLM」（切到不含 LLM/消息的流时自动复位至「概览」）；`Overview` / `Headers` / `Body`（整宽 Req/Res 切换 + 36pt 搜索胶囊 + JSON 树/只读代码视图）/ `Messages` / `LLM` 全采用原生分组卡片；右上角导航栏放「星标」与 `…`（「复制 cURL」「复制 URL」「导出 HAR」），底栏仅保留单个整宽 `44pt`「编辑并重放」按钮，打开 `Large` 高度底部重放 Sheet（横向 HTTP 方法胶囊 + URL/Headers/Body 分组表单 + 右上「发送」）。
+  - **规则（Rules）**：移除重复说明卡与大按钮，聚焦「规则分组」开关列表、横向滚动 `Quick Insert`（带 `+` 图标胶囊）与内联语法提示的纯 Rust 规则编辑器；右上角原生导航「应用」按钮下发规则，`…` 菜单提供带确认的「清空规则…」。
+  - **协同（Sync）与设置（Settings）**：未配对时展示居中引导 Hero（「扫码配对」单一蓝底主按钮）+「局域网内的桌面」mDNS 发现列表 +「手动配对」卡片；已配对后切换为实例信息、「桌面桥接抓包」开关、双向同步行组与独立红色「解除配对」。设置页含「HTTPS 证书」（状态点、CA 名称、整行可点击复制的两行 SHA-256 指纹 + `Glyph::Check` 确认、探针与 4 项动作行及 `.p12` `Large` Sheet）、「会话」与「外观」（整宽主题切换、降低透明度、`Language` 弹出 Action Sheet、`-`/`+` 字体缩放）。

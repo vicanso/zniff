@@ -31,11 +31,62 @@ pub(crate) fn ensure_mobile_pairing(qr: &QrPopoverProps, pair_ui: MobilePairUi, 
         .filter(|&p| p > 0)
         .unwrap_or_else(|| lock_port(&qr.controls.listen_port));
 
+    let mut raw_ips = Vec::new();
+    if lan_active {
+        if !cfg!(test) {
+            let live_addrs: Vec<_> = crate::lan_addrs::lan_addrs()
+                .into_iter()
+                .filter(|addr| crate::lan_addrs::lan_rank(addr) < 9)
+                .collect();
+            if !chosen.is_empty() && live_addrs.iter().any(|a| a.ip.to_string() == chosen) {
+                raw_ips.push(chosen.clone());
+            }
+            for addr in qr
+                .lan_addrs
+                .get_untracked()
+                .into_iter()
+                .filter(|addr| crate::lan_addrs::lan_rank(addr) < 9)
+            {
+                if live_addrs.is_empty() || live_addrs.iter().any(|a| a.ip == addr.ip) {
+                    raw_ips.push(addr.ip.to_string());
+                }
+            }
+            for addr in live_addrs {
+                raw_ips.push(addr.ip.to_string());
+            }
+        } else {
+            if !chosen.is_empty() {
+                raw_ips.push(chosen.clone());
+            }
+            for addr in qr
+                .lan_addrs
+                .get_untracked()
+                .into_iter()
+                .filter(|addr| crate::lan_addrs::lan_rank(addr) < 9)
+            {
+                raw_ips.push(addr.ip.to_string());
+            }
+        }
+    }
+    if raw_ips.is_empty() {
+        raw_ips.push("127.0.0.1".to_string());
+    }
+    let ips = crate::lan_addrs::order_usb_first_hosts(&raw_ips);
+    let ipv4s: Vec<Ipv4Addr> = ips
+        .iter()
+        .filter_map(|s| s.parse::<Ipv4Addr>().ok())
+        .filter(|ip| usable_v4(*ip) && !crate::lan_addrs::fake_ip(*ip))
+        .collect();
+
     if !force_new && let Some(active) = sync.active_pairing() {
         let stale_loopback = lan_active && ips_are_loopback_only(&active.ips);
-        let nic_changed = lan_active && !chosen.is_empty() && !active.ips.contains(&chosen);
+        let nic_changed = lan_active
+            && !chosen.is_empty()
+            && ips.contains(&chosen)
+            && !active.ips.contains(&chosen);
+        let ips_changed = active.ips != ips;
         let port_changed = active.proxy_port != proxy_port;
-        if !stale_loopback && !nic_changed && !port_changed {
+        if !stale_loopback && !nic_changed && !ips_changed && !port_changed {
             let existing_empty = pair_ui.qr_path.with_untracked(String::is_empty);
             if existing_empty || pair_ui.payload.get_untracked().as_ref() != Some(&active) {
                 if let Some(path) = write_pair_qr_png(qr.controls.hub.ca.dir(), &active.to_uri()) {
@@ -47,26 +98,6 @@ pub(crate) fn ensure_mobile_pairing(qr: &QrPopoverProps, pair_ui: MobilePairUi, 
         }
     }
 
-    let mut ips = Vec::new();
-    let mut ipv4s = Vec::new();
-    if !chosen.is_empty() {
-        ips.push(chosen.clone());
-        if let Ok(ip) = chosen.parse::<Ipv4Addr>() {
-            ipv4s.push(ip);
-        }
-    }
-    for addr in qr.lan_addrs.get_untracked() {
-        let s = addr.ip.to_string();
-        if !ips.contains(&s) {
-            ips.push(s);
-        }
-        if !ipv4s.contains(&addr.ip) {
-            ipv4s.push(addr.ip);
-        }
-    }
-    if ips.is_empty() {
-        ips.push("127.0.0.1".to_string());
-    }
     if !cfg!(test) && lan_active {
         qr.controls.hub.ensure_mobile_mdns(&listen_str, &ipv4s);
     }
@@ -166,6 +197,7 @@ pub(crate) fn qr_pair_body(qr: QrPopoverProps, pair_ui: MobilePairUi) -> impl In
     effect(move || {
         let _ = effect_qr.listen.get();
         let _ = effect_qr.lan_choice.get();
+        let _ = effect_qr.lan_addrs.get();
         if effect_qr.qr_mode.get() == 1 {
             untracked(|| ensure_mobile_pairing(&effect_qr, pair_ui, false));
         }
@@ -232,28 +264,52 @@ fn qr_pair_details_column(qr: &QrPopoverProps, pair_ui: MobilePairUi) -> impl In
             .payload
             .with(|p| p.as_ref().map(|v| v.to_uri()).unwrap_or_default())
     };
+    let lan_addrs_sig = qr.lan_addrs;
+    let has_usb = move || {
+        let addr_usb =
+            lan_addrs_sig.with(|addrs| addrs.iter().any(crate::lan_addrs::is_usb_tether_addr));
+        let payload_usb = pair_ui.payload.with(|p| {
+            p.as_ref().is_some_and(|info| {
+                info.ips
+                    .iter()
+                    .any(|ip| crate::lan_addrs::is_usb_tether_host(ip))
+            })
+        });
+        addr_usb || payload_usb
+    };
     ui_col()
         .flex_1()
         .min_w(px(230.0))
         .gap_2()
         .child(
-            ui_xs(move || -> SharedString {
-                let lang = ui_lang(langs);
-                pair_ui.payload.with(|p| match p {
-                    Some(info) => format!(
-                        "{} · :{} · {}",
-                        info.device_name,
-                        info.proxy_port,
-                        crate::mobile_mdns::MDNS_SERVICE_TYPE
-                    )
-                    .into(),
-                    None => t(lang, "正在生成配对凭证…", "Generating pair payload…").into(),
-                })
-            })
-            .tabular_nums()
-            .number_of_lines(1)
-            .text_overflow(EllipsizeMode::Tail)
-            .text_color(fg_secondary()),
+            ui_row()
+                .w_full()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    ui_xs(move || -> SharedString {
+                        let lang = ui_lang(langs);
+                        pair_ui.payload.with(|p| match p {
+                            Some(info) => format!(
+                                "{} · :{} · {}",
+                                info.device_name,
+                                info.proxy_port,
+                                crate::mobile_mdns::MDNS_SERVICE_TYPE
+                            )
+                            .into(),
+                            None => t(lang, "正在生成配对凭证…", "Generating pair payload…").into(),
+                        })
+                    })
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .tabular_nums()
+                    .number_of_lines(1)
+                    .text_overflow(EllipsizeMode::Tail)
+                    .text_color(fg_secondary()),
+                )
+                .child(when(has_usb, move || {
+                    ui_badge(tr("USB 直连", "USB Direct"), BadgeTone::Ok).flex_shrink_0()
+                })),
         )
         .child(qr_pair_copy_card(
             "配对 URI",

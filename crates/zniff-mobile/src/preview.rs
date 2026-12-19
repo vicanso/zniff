@@ -136,7 +136,10 @@ impl PreviewHostBridge {
                     error: None,
                 });
             }
-            HostCommand::VpnClearRing(_) => {
+            HostCommand::VpnClearRing(p) => {
+                if let Ok(sink) = RingLogSink::open(RingLogConfig::new(&p.ring_dir)) {
+                    let _ = sink.clear();
+                }
                 let rev = {
                     let mut st = self.state.lock().expect("preview state lock");
                     st.rev = st.rev.saturating_add(1);

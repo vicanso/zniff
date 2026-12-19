@@ -2,15 +2,12 @@
 
 use nsh_core::EllipsizeMode;
 use nsh_core::prelude::*;
-use zniff_core::i18n::Lang;
-use zniff_core::present;
 use zniff_ui::appearance::scaled_px;
-use zniff_ui::context::{tr, ui_lang, ui_langs};
-use zniff_ui::font::mono;
+use zniff_ui::context::tr;
 use zniff_ui::icon::{Glyph, glyph_px};
 use zniff_ui::kit::{
-    ControlSize, MOTION_FAST_MS, RADIUS_MD, RADIUS_SM, TOUCH_TARGET_MIN_PT, TypeRole,
-    apply_type_role, motion_ms, ui_row, ui_row_between,
+    ButtonVariant, ControlSize, TypeRole, apply_type_role, touch_keyboard_bottom_pad, ui_col,
+    ui_row, ui_row_between,
 };
 pub use zniff_ui::kit::{
     ui_kv_text_row as mobile_kv_row, ui_section_card as mobile_section_card,
@@ -20,9 +17,8 @@ pub use zniff_ui::primitives::{
     http_status_badge_label, short_protocol_badge, uncull_nested_scroll,
 };
 use zniff_ui::theme::{
-    accent_blue, accent_blue_border, accent_blue_soft, accent_blue_text, bg_card, bg_chrome,
-    bg_control, border_strong, border_subtle, fg_muted, fg_on_accent, fg_primary,
-    http_status_pill_palette, method_bg, method_fg,
+    accent_blue, accent_blue_text, bg_control, bg_grouped, bg_plain, fg_on_accent, fg_primary,
+    http_status_pill_palette, separator_hairline,
 };
 
 use crate::session_store::MobileFlowRow;
@@ -41,177 +37,6 @@ pub fn status_badge_label(row: &MobileFlowRow) -> String {
     http_status_badge_label(row.status, row.error.is_some(), row.is_tunnel)
 }
 
-/// Renders a compact 2-row flow list card enforcing mobile touch height (`>= 56pt`) and ellipsis.
-pub fn mobile_flow_row_card(
-    row: Memo<MobileFlowRow>,
-    selected: impl Fn() -> bool + Copy + 'static,
-    on_select: impl Fn(u64) + Clone + 'static,
-) -> impl IntoElement {
-    let langs = ui_langs();
-    let click_cb = on_select.clone();
-    nsh_base::button()
-        .w_full()
-        .min_h(move || scaled_px(TOUCH_TARGET_MIN_PT + 12.0))
-        .px_3()
-        .py_2()
-        .gap_1()
-        .flex_col()
-        .items_stretch()
-        .justify_center()
-        .rounded(px(RADIUS_MD))
-        .border_1()
-        .border_color(move || {
-            if selected() {
-                accent_blue_border()
-            } else {
-                border_subtle()
-            }
-        })
-        .bg(move || {
-            if selected() {
-                accent_blue_soft()
-            } else {
-                bg_card()
-            }
-        })
-        .transition_colors()
-        .duration(move || motion_ms(MOTION_FAST_MS))
-        .accessibility_label(move || {
-            let r = row.get();
-            Some(SharedString::from(format!(
-                "{} {} {} {}",
-                r.method,
-                status_badge_label(&r),
-                r.host,
-                r.path
-            )))
-        })
-        .on_press(move || {
-            let id = row.with_untracked(|r| r.id);
-            click_cb(id);
-        })
-        .child(flow_row_line_one(row, langs))
-        .child(flow_row_line_two(row, langs))
-}
-
-fn flow_row_line_one(row: Memo<MobileFlowRow>, langs: Signal<Option<Lang>>) -> impl IntoElement {
-    ui_row_between()
-        .w_full()
-        .gap_2()
-        .child(
-            ui_row()
-                .flex_1()
-                .min_w(px(0.0))
-                .gap_2()
-                .child(
-                    view()
-                        .px_1p5()
-                        .py(px(1.5))
-                        .rounded(px(RADIUS_SM))
-                        .bg(move || row.with(|r| method_bg(&r.method)))
-                        .flex_shrink_0()
-                        .child(
-                            mono(move || SharedString::from(row.with(|r| r.method.clone())))
-                                .text_size(move || scaled_px(11.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(move || row.with(|r| method_fg(&r.method))),
-                        ),
-                )
-                .child(
-                    text(move || {
-                        SharedString::from(row.with(|r| {
-                            if r.host.is_empty() {
-                                r.protocol.label_in(ui_lang(langs)).to_string()
-                            } else {
-                                r.host.clone()
-                            }
-                        }))
-                    })
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .number_of_lines(1)
-                    .text_overflow(EllipsizeMode::Tail)
-                    .apply_type_role(TypeRole::Label)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(fg_primary()),
-                ),
-        )
-        .child(
-            ui_row()
-                .gap_1p5()
-                .flex_shrink_0()
-                .child(when(
-                    move || row.with(|r| r.pinned),
-                    move || glyph_px(12.0, || Glyph::StarFilled, || color(accent_blue_text())),
-                ))
-                .child(when(
-                    move || row.with(|r| r.has_llm),
-                    move || mobile_status_pill("LLM", accent_blue_text, accent_blue_soft),
-                ))
-                .child(when(
-                    move || row.with(|r| !r.rule_hit.is_empty()),
-                    move || glyph_px(12.0, || Glyph::RuleRewrite, || color(accent_blue_text())),
-                ))
-                .child(mobile_status_pill(
-                    move || SharedString::from(row.with(status_badge_label)),
-                    move || {
-                        row.with(|r| status_pill_colors(r.status, r.error.is_some(), r.is_tunnel).0)
-                    },
-                    move || {
-                        row.with(|r| status_pill_colors(r.status, r.error.is_some(), r.is_tunnel).1)
-                    },
-                )),
-        )
-}
-
-fn flow_row_line_two(row: Memo<MobileFlowRow>, _langs: Signal<Option<Lang>>) -> impl IntoElement {
-    ui_row_between()
-        .w_full()
-        .gap_2()
-        .child(
-            mono(move || {
-                SharedString::from(row.with(|r| {
-                    if r.path.is_empty() {
-                        "/".to_string()
-                    } else {
-                        r.path.clone()
-                    }
-                }))
-            })
-            .flex_1()
-            .min_w(px(0.0))
-            .number_of_lines(1)
-            .text_overflow(EllipsizeMode::Tail)
-            .text_size(move || scaled_px(11.5))
-            .text_color(fg_muted()),
-        )
-        .child(
-            mono(move || {
-                row.with(|r| {
-                    let size = present::bytes(r.total_bytes as usize);
-                    match r.elapsed_ms {
-                        Some(ms) => SharedString::from(format!("{ms}ms · {size}")),
-                        None => SharedString::from(size),
-                    }
-                })
-            })
-            .flex_shrink_0()
-            .tabular_nums()
-            .text_size(move || scaled_px(11.0))
-            .text_color(fg_muted()),
-        )
-}
-
-trait ApplyTypeRoleExt: Sized {
-    fn apply_type_role(self, role: TypeRole) -> Self;
-}
-
-impl ApplyTypeRoleExt for Text {
-    fn apply_type_role(self, role: TypeRole) -> Self {
-        apply_type_role(self, role)
-    }
-}
-
 /// Mobile desktop-preview header rendered by [`nsh_base::nav_page`]`::header(...)`
 /// (shown automatically on Desktop / Web / headless, skipped natively on iOS / Android).
 pub fn mobile_nav_header(
@@ -220,57 +45,56 @@ pub fn mobile_nav_header(
     right_slot: Option<AnyElement>,
 ) -> impl IntoElement {
     let insets = safe_area();
-    ui_row_between()
+    ui_col()
         .w_full()
-        .min_h(move || scaled_px(TOUCH_TARGET_MIN_PT + 8.0))
-        .pt(px(insets.top.0))
-        .px_3()
-        .gap_2()
-        .border_b_1()
-        .border_color(border_strong())
-        .bg(bg_chrome())
+        .bg(bg_plain())
         .child(
-            ui_row()
-                .flex_1()
-                .min_w(px(0.0))
+            ui_row_between()
+                .w_full()
+                .min_h(move || scaled_px(44.0))
+                .pt(px(insets.top.0))
+                .px_3()
                 .gap_2()
-                .child(when(
-                    {
-                        let has_back = on_back.is_some();
-                        move || has_back
-                    },
-                    move || {
-                        let back = on_back.clone();
-                        nsh_base::button()
-                            .min_w(move || scaled_px(TOUCH_TARGET_MIN_PT))
-                            .min_h(move || scaled_px(TOUCH_TARGET_MIN_PT))
-                            .px_2p5()
-                            .rounded(px(RADIUS_MD))
-                            .bg(bg_control())
-                            .on_press(move || {
-                                if let Some(cb) = &back {
-                                    cb();
-                                }
-                            })
-                            .child(
-                                text(tr("返回", "Back"))
-                                    .text_size(move || scaled_px(13.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(accent_blue_text()),
-                            )
-                    },
-                ))
-                .child(apply_type_role(
-                    text(title)
+                .child(
+                    ui_row()
                         .flex_1()
                         .min_w(px(0.0))
-                        .number_of_lines(1)
-                        .text_overflow(EllipsizeMode::Tail)
-                        .text_color(fg_primary()),
-                    TypeRole::Title,
-                )),
+                        .gap_1p5()
+                        .child(when(
+                            {
+                                let has_back = on_back.is_some();
+                                move || has_back
+                            },
+                            move || {
+                                let back = on_back.clone();
+                                zniff_ui::kit::ui_button(ButtonVariant::Ghost, ControlSize::Sm)
+                                    .on_press(move || {
+                                        if let Some(cb) = &back {
+                                            cb();
+                                        }
+                                    })
+                                    .child(
+                                        apply_type_role(
+                                            text(tr("‹ 返回", "‹ Back")),
+                                            TypeRole::Label,
+                                        )
+                                        .text_color(accent_blue_text()),
+                                    )
+                            },
+                        ))
+                        .child(apply_type_role(
+                            text(title)
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .number_of_lines(1)
+                                .text_overflow(EllipsizeMode::Tail)
+                                .text_color(fg_primary()),
+                            TypeRole::Title,
+                        )),
+                )
+                .children(right_slot),
         )
-        .children(right_slot)
+        .child(view().w_full().h(px(0.5)).bg(separator_hairline()))
 }
 
 /// Clearance added below root-tab scrollable content so the bottom-most item scrolls cleanly
@@ -286,47 +110,83 @@ pub fn mobile_tab_bottom_clearance(is_tablet_split: bool) -> f32 {
     }
 }
 
-/// Primary CTA touch button using `zniff_ui::kit::ui_button` (`Density::Touch` enforces `>= 44pt`).
+/// Medium primary CTA touch button (`ControlSize::Sm` = 34pt capsule drawn, >= 44pt hitbox).
 pub fn mobile_primary_button(
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
-    zniff_ui::kit::ui_button(zniff_ui::kit::ButtonVariant::Primary, ControlSize::Xs)
-        .style_with(|s| s.px_3p5())
+    zniff_ui::kit::ui_button(ButtonVariant::Primary, ControlSize::Sm)
         .on_press(on_press)
         .child(
-            text(label)
-                .text_size(move || scaled_px(13.5))
+            apply_type_role(text(label), TypeRole::Label)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(fg_on_accent()),
         )
 }
 
-/// Secondary outline touch button using `zniff_ui::kit::ui_button` (`Density::Touch` enforces `>= 44pt`).
+/// Secondary touch capsule button (`ControlSize::Sm` = 34pt capsule drawn, >= 44pt hitbox).
 pub fn mobile_outline_button(
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
 ) -> nsh_base::ButtonElement {
-    zniff_ui::kit::ui_button(zniff_ui::kit::ButtonVariant::Outline, ControlSize::Xs)
-        .style_with(|s| s.px_3())
+    zniff_ui::kit::ui_button(ButtonVariant::Secondary, ControlSize::Sm)
         .on_press(on_press)
         .child(
-            text(label)
-                .text_size(move || scaled_px(13.0))
+            apply_type_role(text(label), TypeRole::Label)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(fg_primary()),
         )
 }
 
-/// Helper creating a scrollable content column padded from horizontal safe area with unculled child scope.
+/// Full-width primary hero CTA button (`ControlSize::Md` = 44pt capsule).
+pub fn mobile_cta_button(
+    label: impl IntoReactive<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    zniff_ui::kit::ui_button(ButtonVariant::Primary, ControlSize::Md)
+        .w_full()
+        .on_press(on_press)
+        .child(
+            apply_type_role(text(label), TypeRole::Label)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(fg_on_accent()),
+        )
+}
+
+/// Full-width primary hero CTA button with leading glyph (`ControlSize::Md` = 44pt capsule).
+pub fn mobile_cta_icon_button(
+    glyph_kind: Glyph,
+    label: impl IntoReactive<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    zniff_ui::kit::ui_button(ButtonVariant::Primary, ControlSize::Md)
+        .w_full()
+        .on_press(on_press)
+        .child(glyph_px(18.0, move || glyph_kind, || color(fg_on_accent())))
+        .child(
+            apply_type_role(text(label), TypeRole::Label)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(fg_on_accent()),
+        )
+}
+
+/// Scrollable detail/subpage column padded on the inner node so full-width children aren't clipped.
 pub fn mobile_page_scroll_body(content: impl IntoElement) -> Scroll {
-    let insets = safe_area();
     scroll()
         .flex_1()
         .w_full()
-        .px(px(insets.left.0.max(insets.right.0).max(12.0)))
-        .py_3()
-        .child(uncull_nested_scroll(view().w_full().child(content)))
+        .bg(bg_grouped())
+        .child(uncull_nested_scroll(
+            view()
+                .w_full()
+                .px(move || {
+                    let insets = safe_area();
+                    px(insets.left.0.max(insets.right.0).max(16.0))
+                })
+                .pt_2()
+                .pb(move || touch_keyboard_bottom_pad(16.0))
+                .child(ui_col().w_full().child(content)),
+        ))
 }
 
 /// Root-tab scrollable body adding bottom clearance for the floating bottom `UITabBar` on phones.
@@ -334,17 +194,24 @@ pub fn mobile_tab_scroll_body(
     is_tablet_split: impl Fn() -> bool + 'static,
     content: impl IntoElement,
 ) -> Scroll {
-    let insets = safe_area();
     scroll()
         .flex_1()
         .w_full()
-        .px(px(insets.left.0.max(insets.right.0).max(12.0)))
+        .bg(bg_grouped())
         .child(uncull_nested_scroll(
             view()
                 .w_full()
-                .pt_3()
-                .pb(move || px(mobile_tab_bottom_clearance(is_tablet_split())))
-                .child(content),
+                .px(move || {
+                    let insets = safe_area();
+                    px(insets.left.0.max(insets.right.0).max(16.0))
+                })
+                .pt_1()
+                .pb(move || {
+                    let base = mobile_tab_bottom_clearance(is_tablet_split());
+                    let kb = keyboard_height().0;
+                    px(if kb > 0.0 { kb + 16.0 } else { base })
+                })
+                .child(ui_col().w_full().child(content)),
         ))
 }
 

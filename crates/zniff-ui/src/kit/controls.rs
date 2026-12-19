@@ -16,41 +16,133 @@ use crate::prelude::*;
 
 use nsh_core::element::IntoProp;
 
-use super::surface::{badge_tone_colors, style_compact_switch, ui_input_a11y, ui_rotating_chevron};
+use super::surface::{badge_tone_colors, style_switch_parts, ui_input_a11y, ui_rotating_chevron};
 use super::tokens::{
     BadgeTone, ControlSize, MOTION_INSTANT_MS, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_SM, TEXT_XS,
-    TOUCH_TARGET_MIN_PT, TRACKING_CAPTION, apply_touch_input_chrome, apply_touch_row_chrome,
-    control_height_px, control_text_px, current_density, motion_ms,
+    TOUCH_TARGET_MIN_PT, TRACKING_CAPTION, TypeRole, apply_touch_input_chrome,
+    apply_touch_row_chrome, apply_type_role, control_height_px, control_text_px, current_density,
+    motion_ms,
 };
 
 type EditorChangeCb = Box<dyn Fn(&SharedString)>;
 
-/// Standard single-line styled `nsh_base::Input` (`28px` on `Compact`, `>= 44px` on `Touch`).
-pub fn ui_text_input(
+fn text_input_core(
     value: impl IntoReactive<String> + 'static,
     a11y_label: impl IntoReactive<SharedString> + 'static,
     placeholder: impl IntoReactive<String> + 'static,
     on_change: impl Fn(&str) + 'static,
+    cell: bool,
 ) -> Input {
     ui_input_a11y(input(), a11y_label)
         .value(value)
         .placeholder(placeholder)
         .placeholder_color(move || color(fg_muted()))
         .w_full()
-        .h(move || control_height_px(ControlSize::Sm))
+        .h(move || {
+            if current_density().is_touch() {
+                control_height_px(ControlSize::Md)
+            } else {
+                control_height_px(ControlSize::Sm)
+            }
+        })
         .px_2p5()
         .rounded(px(RADIUS_MD))
-        .style_with(move |s| apply_touch_input_chrome(s, ControlSize::Sm))
-        .bg(bg_code())
-        .border_1()
+        .style_with(move |s| {
+            if cell && current_density().is_touch() {
+                s.px_4().rounded(px(0.0))
+            } else {
+                apply_touch_input_chrome(s, ControlSize::Sm)
+            }
+        })
+        .bg(move || {
+            if !current_density().is_touch() {
+                bg_code()
+            } else if cell {
+                AdaptiveColor::TRANSPARENT
+            } else {
+                super::touch_sheet::touch_control_bg()
+            }
+        })
+        .border(move || {
+            px(if current_density().is_touch() {
+                0.0
+            } else {
+                1.0
+            })
+        })
         .border_color(border_control())
-        .focus(|s| s.border_color(accent_blue()))
+        .focus(move |s| {
+            if cell && current_density().is_touch() {
+                s
+            } else {
+                s.border(move || {
+                    px(if current_density().is_touch() {
+                        2.0
+                    } else {
+                        1.0
+                    })
+                })
+                .border_color(move || {
+                    if current_density().is_touch() {
+                        focus_ring()
+                    } else {
+                        accent_blue()
+                    }
+                })
+            }
+        })
         .transition_colors()
         .duration(move || motion_ms(MOTION_INSTANT_MS))
         .ease_out()
-        .text_size(move || control_text_px(ControlSize::Sm))
+        .text_size(move || control_text_px(ControlSize::Md))
         .text_color(fg_primary())
         .on_change(on_change)
+}
+
+fn sized_text_input_core(
+    value: impl IntoReactive<String> + 'static,
+    a11y_label: impl IntoReactive<SharedString> + 'static,
+    placeholder: impl IntoReactive<String> + 'static,
+    height: f32,
+    multiline: bool,
+    on_change: impl Fn(&str) + 'static,
+    cell: bool,
+) -> Input {
+    let field = text_input_core(value, a11y_label, placeholder, on_change, cell)
+        .h(move || {
+            let base = scaled_px(height);
+            if !multiline && current_density().is_touch() {
+                px(base.0.max(TOUCH_TARGET_MIN_PT))
+            } else {
+                base
+            }
+        })
+        .multiline(multiline);
+    if multiline {
+        if cell { field.py_3() } else { field.py_2() }
+    } else {
+        field
+    }
+}
+
+/// Standard single-line styled `nsh_base::Input` (`28px` on `Compact`, `44px` borderless `RADIUS_LG` on `Touch`).
+pub fn ui_text_input(
+    value: impl IntoReactive<String> + 'static,
+    a11y_label: impl IntoReactive<SharedString> + 'static,
+    placeholder: impl IntoReactive<String> + 'static,
+    on_change: impl Fn(&str) + 'static,
+) -> Input {
+    text_input_core(value, a11y_label, placeholder, on_change, false)
+}
+
+/// Borderless, transparent grouped-cell `nsh_base::Input` aligned with `px_4` touch rows.
+pub fn ui_cell_text_input(
+    value: impl IntoReactive<String> + 'static,
+    a11y_label: impl IntoReactive<SharedString> + 'static,
+    placeholder: impl IntoReactive<String> + 'static,
+    on_change: impl Fn(&str) + 'static,
+) -> Input {
+    text_input_core(value, a11y_label, placeholder, on_change, true)
 }
 
 /// Height-customizable styled `Input` supporting single-line or multiline modes.
@@ -62,17 +154,35 @@ pub fn ui_text_input_sized(
     multiline: bool,
     on_change: impl Fn(&str) + 'static,
 ) -> Input {
-    let field = ui_text_input(value, a11y_label, placeholder, on_change)
-        .h(move || {
-            let base = scaled_px(height);
-            if !multiline && current_density().is_touch() {
-                px(base.0.max(TOUCH_TARGET_MIN_PT))
-            } else {
-                base
-            }
-        })
-        .multiline(multiline);
-    if multiline { field.py_2() } else { field }
+    sized_text_input_core(
+        value,
+        a11y_label,
+        placeholder,
+        height,
+        multiline,
+        on_change,
+        false,
+    )
+}
+
+/// Height-customizable grouped-cell `Input` aligned with `px_4` touch rows.
+pub fn ui_cell_text_input_sized(
+    value: impl IntoReactive<String> + 'static,
+    a11y_label: impl IntoReactive<SharedString> + 'static,
+    placeholder: impl IntoReactive<String> + 'static,
+    height: f32,
+    multiline: bool,
+    on_change: impl Fn(&str) + 'static,
+) -> Input {
+    sized_text_input_core(
+        value,
+        a11y_label,
+        placeholder,
+        height,
+        multiline,
+        on_change,
+        true,
+    )
 }
 
 /// Validated `Input` supporting dynamic invalid borders and optional password masking.
@@ -86,6 +196,13 @@ pub fn ui_validated_input(
 ) -> Input {
     ui_text_input(value, a11y_label, placeholder, on_change)
         .masked(masked)
+        .border(move || {
+            px(if !current_density().is_touch() || invalid() {
+                1.0
+            } else {
+                0.0
+            })
+        })
         .border_color(move || {
             if invalid() {
                 status_err_fg()
@@ -94,9 +211,18 @@ pub fn ui_validated_input(
             }
         })
         .focus(move |s| {
-            s.border_color(move || {
+            s.border(move || {
+                px(if current_density().is_touch() && !invalid() {
+                    2.0
+                } else {
+                    1.0
+                })
+            })
+            .border_color(move || {
                 if invalid() {
                     status_err_fg()
+                } else if current_density().is_touch() {
+                    focus_ring()
                 } else {
                     accent_blue()
                 }
@@ -212,19 +338,47 @@ pub fn ui_tone_badge(
     label: impl IntoReactive<SharedString>,
     tone: impl Fn() -> BadgeTone + Copy + 'static,
 ) -> View {
+    let weight = if current_density().is_touch() {
+        FontWeight::SEMIBOLD
+    } else {
+        UI_WEIGHT_MEDIUM
+    };
     view()
         .px_1p5()
         .py(px(1.0))
         .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .justify_center()
         .rounded(px(RADIUS_SM))
+        .style_with(|s| {
+            if current_density().is_touch() {
+                s.h(scaled_px(20.0)).px_2().py_0().rounded_full()
+            } else {
+                s
+            }
+        })
         .bg(move || badge_tone_colors(tone()).0)
         .child(
             text(label)
                 .number_of_lines(1)
-                .text_size(move || scaled_px(TEXT_XS))
-                .font_weight(UI_WEIGHT_MEDIUM)
+                .text_size(move || {
+                    scaled_px(if current_density().is_touch() {
+                        12.0
+                    } else {
+                        TEXT_XS
+                    })
+                })
+                .font_weight(weight)
                 .text_color(move || badge_tone_colors(tone()).1),
         )
+}
+
+/// Touch/mobile grouped list header (`Caption` 13pt, `SEMIBOLD`, `fg_muted()`, non-uppercase).
+pub fn ui_group_header(title: impl IntoReactive<SharedString>) -> Text {
+    apply_type_role(text(title), TypeRole::Caption)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(fg_muted())
 }
 
 /// Compact muted group heading (`TEXT_XS`, `SEMIBOLD`).
@@ -364,7 +518,7 @@ pub fn ui_compact_switch(
     a11y_label: impl Fn() -> Option<SharedString> + Copy + 'static,
     on_toggle: impl Fn(bool) + 'static,
 ) -> nsh_base::SwitchElement {
-    style_compact_switch(
+    style_switch_parts(
         switch()
             .flex_shrink_0()
             .p_0p5()
@@ -373,6 +527,7 @@ pub fn ui_compact_switch(
             .accessibility_label(a11y_label)
             .checked(checked)
             .on_change(move |next: &bool| on_toggle(*next)),
+        false,
     )
 }
 

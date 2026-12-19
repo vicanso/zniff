@@ -25,11 +25,26 @@ pub fn allow_denied_summary_view(
                 .border_1()
                 .border_color(status_warn_fg())
                 .bg(status_warn_bg())
+                .style_with(|s| {
+                    if current_density().is_touch() {
+                        s.p_3().rounded(px(RADIUS_GROUP_TOUCH)).border(px(0.0))
+                    } else {
+                        s
+                    }
+                })
                 .child(denied_summary_header(denied, reset_cb))
                 .child(denied_hosts_list(denied, allow_hosts_locked, allow_cb))
                 .child(denied_overflow_note(denied))
         },
     )
+}
+
+fn adaptive_xs_size() -> Points {
+    if current_density().is_touch() {
+        scaled_px(13.0)
+    } else {
+        px(TEXT_XS)
+    }
 }
 
 fn denied_summary_header(
@@ -58,7 +73,7 @@ fn denied_summary_header(
                         }
                     })
                     .tabular_nums()
-                    .text_size(px(TEXT_XS))
+                    .text_size(adaptive_xs_size)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(status_warn_fg()),
                 ),
@@ -72,6 +87,7 @@ fn denied_summary_header(
                         px(20.0)
                     }
                 })
+                .hit_slop(|| touch_hit_slop(control_height_px(ControlSize::Xs).0, None))
                 .px(move || {
                     if current_density().is_touch() {
                         px(ControlSize::Xs.padding_x_for(Density::Touch))
@@ -80,9 +96,28 @@ fn denied_summary_header(
                     }
                 })
                 .rounded(px(RADIUS_SM))
-                .border_1()
+                .border(move || {
+                    px(if current_density().is_touch() {
+                        0.0
+                    } else {
+                        1.0
+                    })
+                })
                 .border_color(border_control())
-                .bg(bg_card())
+                .bg(move || {
+                    if current_density().is_touch() {
+                        touch_grouped_cell_bg()
+                    } else {
+                        bg_card()
+                    }
+                })
+                .style_with(|s| {
+                    if current_density().is_touch() {
+                        s.rounded_full()
+                    } else {
+                        s
+                    }
+                })
                 .hover(|s| s.bg(bg_control_hover()))
                 .active(|s| s.bg(bg_control_active()))
                 .transition_colors()
@@ -95,7 +130,7 @@ fn denied_summary_header(
                 .on_press(move |_: &()| on_reset())
                 .child(
                     text(tr("清零", "Reset"))
-                        .text_size(px(TEXT_XS))
+                        .text_size(adaptive_xs_size)
                         .font_weight(UI_WEIGHT_MEDIUM)
                         .text_color(fg_secondary()),
                 ),
@@ -130,11 +165,30 @@ fn denied_host_row(
 ) -> impl IntoElement {
     view()
         .w_full()
-        .min_h(move || control_height_px(ControlSize::Xs))
+        .min_h(move || {
+            if current_density().is_touch() {
+                scaled_px(TOUCH_ROW_MIN_PT)
+            } else {
+                control_height_px(ControlSize::Xs)
+            }
+        })
         .px_1p5()
         .py_0p5()
         .rounded(px(RADIUS_SM))
-        .bg(bg_card())
+        .bg(move || {
+            if current_density().is_touch() {
+                touch_grouped_cell_bg()
+            } else {
+                bg_card()
+            }
+        })
+        .style_with(|s| {
+            if current_density().is_touch() {
+                s.px_3().py_1p5().rounded(px(RADIUS_MD))
+            } else {
+                s
+            }
+        })
         .flex_row()
         .items_center()
         .gap_1p5()
@@ -144,7 +198,7 @@ fn denied_host_row(
                 .min_w(px(0.0))
                 .number_of_lines(1)
                 .text_overflow(EllipsizeMode::Middle)
-                .text_size(px(TEXT_XS))
+                .text_size(adaptive_xs_size)
                 .text_color(fg_primary()),
         )
         .child(
@@ -153,7 +207,7 @@ fn denied_host_row(
             })
             .flex_shrink_0()
             .tabular_nums()
-            .text_size(px(TEXT_XS))
+            .text_size(adaptive_xs_size)
             .text_color(fg_muted()),
         )
         .child(when(
@@ -169,6 +223,7 @@ fn denied_host_row(
                             px(18.0)
                         }
                     })
+                    .hit_slop(|| touch_hit_slop(control_height_px(ControlSize::Xs).0, None))
                     .px(move || {
                         if current_density().is_touch() {
                             px(ControlSize::Xs.padding_x_for(Density::Touch))
@@ -178,7 +233,20 @@ fn denied_host_row(
                     })
                     .flex_shrink_0()
                     .rounded(px(RADIUS_SM))
-                    .border_1()
+                    .border(move || {
+                        px(if current_density().is_touch() {
+                            0.0
+                        } else {
+                            1.0
+                        })
+                    })
+                    .style_with(|s| {
+                        if current_density().is_touch() {
+                            s.rounded_full()
+                        } else {
+                            s
+                        }
+                    })
                     .border_color(accent_blue_border())
                     .bg(accent_blue_soft())
                     .hover(|s| s.bg(accent_blue_soft_hover()))
@@ -203,7 +271,7 @@ fn denied_host_row(
                     .child(
                         text(tr("+ 允许", "+ Allow"))
                             .number_of_lines(1)
-                            .text_size(px(TEXT_XS))
+                            .text_size(adaptive_xs_size)
                             .font_weight(UI_WEIGHT_MEDIUM)
                             .text_color(accent_blue_text()),
                     )
@@ -225,7 +293,7 @@ fn denied_overflow_note(denied: Signal<allow_hosts::AllowDeniedSummary>) -> impl
                     Lang::En => format!("+{extra} more denied hosts").into(),
                 }
             })
-            .text_size(px(TEXT_XS))
+            .text_size(adaptive_xs_size)
             .text_color(fg_muted())
         },
     )

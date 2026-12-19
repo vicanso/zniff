@@ -17,8 +17,20 @@ pub fn llm_stream_panel(
     let tools_copy = on_copy;
     ui_col()
         .w_full()
-        .p_3p5()
-        .gap_2p5()
+        .p(move || {
+            px(if current_density().is_touch() {
+                0.0
+            } else {
+                14.0
+            })
+        })
+        .gap(move || {
+            px(if current_density().is_touch() {
+                16.0
+            } else {
+                10.0
+            })
+        })
         .child(llm_meta_strip(summary))
         .child(when(
             move || summary.with(|opt| opt.as_ref().is_some_and(|s| !s.thinking.trim().is_empty())),
@@ -33,18 +45,43 @@ pub fn llm_stream_panel(
 
 fn llm_provider_chip(summary: Signal<Option<llm_stream::LlmStreamSummary>>) -> impl IntoElement {
     ui_row()
-        .h(px(22.0))
+        .h(move || {
+            if current_density().is_touch() {
+                scaled_px(26.0)
+            } else {
+                px(22.0)
+            }
+        })
         .px_2()
         .flex_shrink_0()
-        .rounded(px(RADIUS_SM))
-        .border_1()
+        .rounded(move || {
+            px(if current_density().is_touch() {
+                9999.0
+            } else {
+                RADIUS_SM
+            })
+        })
+        .border(move || {
+            px(if current_density().is_touch() {
+                0.0
+            } else {
+                1.0
+            })
+        })
         .border_color(accent_blue_border())
         .bg(accent_blue_soft())
         .child(
-            ui_xs(move || -> SharedString {
+            text(move || -> SharedString {
                 summary
                     .with(|opt| opt.as_ref().map(|s| s.provider.label()).unwrap_or("LLM"))
                     .into()
+            })
+            .text_size(move || {
+                scaled_px(if current_density().is_touch() {
+                    12.5
+                } else {
+                    TEXT_XS
+                })
             })
             .number_of_lines(1)
             .font_weight(FontWeight::SEMIBOLD)
@@ -120,16 +157,48 @@ fn llm_meta_strip(summary: Signal<Option<llm_stream::LlmStreamSummary>>) -> impl
 
 fn llm_badge(label: impl Fn() -> String + 'static) -> impl IntoElement {
     ui_row()
-        .h(px(22.0))
+        .h(move || {
+            if current_density().is_touch() {
+                scaled_px(26.0)
+            } else {
+                px(22.0)
+            }
+        })
         .px_2()
         .min_w(px(0.0))
         .flex_shrink_0()
-        .rounded(px(RADIUS_SM))
-        .border_1()
+        .rounded(move || {
+            px(if current_density().is_touch() {
+                9999.0
+            } else {
+                RADIUS_SM
+            })
+        })
+        .border(move || {
+            px(if current_density().is_touch() {
+                0.0
+            } else {
+                1.0
+            })
+        })
         .border_color(border_control())
-        .bg(bg_code())
+        .bg(move || {
+            if current_density().is_touch() {
+                touch_control_bg()
+            } else {
+                bg_code()
+            }
+        })
         .child(
-            ui_mono_xs(move || -> SharedString { label().into() })
+            mono(move || -> SharedString { label().into() })
+                .number_of_lines(1)
+                .text_size(move || {
+                    scaled_px(if current_density().is_touch() {
+                        12.5
+                    } else {
+                        TEXT_XS
+                    })
+                })
                 .text_overflow(EllipsizeMode::Tail)
                 .text_color(fg_secondary()),
         )
@@ -193,11 +262,42 @@ fn format_metrics_summary(s: &llm_stream::LlmStreamSummary, lang: Lang) -> Strin
     format_metrics_chips(s, lang).join(" · ")
 }
 
+fn llm_card_divider() -> View {
+    view()
+        .w_full()
+        .h(move || {
+            px(if current_density().is_touch() {
+                0.5
+            } else {
+                1.0
+            })
+        })
+        .bg(move || {
+            if current_density().is_touch() {
+                separator_hairline()
+            } else {
+                border_subtle()
+            }
+        })
+}
+
 fn llm_card_frame() -> View {
     ui_col()
         .w_full()
-        .rounded(px(RADIUS_MD))
-        .bg(bg_code())
+        .rounded(move || {
+            px(if current_density().is_touch() {
+                RADIUS_GROUP_TOUCH
+            } else {
+                RADIUS_MD
+            })
+        })
+        .bg(move || {
+            if current_density().is_touch() {
+                touch_grouped_cell_bg()
+            } else {
+                bg_code()
+            }
+        })
         .overflow_hidden()
 }
 
@@ -205,14 +305,33 @@ fn llm_card_body(
     body_text: impl Fn() -> SharedString + 'static,
     text_col: impl Fn() -> AdaptiveColor + 'static,
 ) -> View {
-    ui_col().w_full().child(ui_divider()).child(
+    ui_col().w_full().child(llm_card_divider()).child(
         guard_culled_pointer_events(view()).w_full().child(
             scroll().w_full().max_h(px(260.0)).child(
-                ui_selectable_area(view().w_full().p_2p5()).child(
+                ui_selectable_area(view().w_full().style_with(|s| {
+                    if current_density().is_touch() {
+                        s.px_4().py_3()
+                    } else {
+                        s.p_2p5()
+                    }
+                }))
+                .child(
                     mono(body_text)
                         .select_text()
-                        .text_size(move || scaled_px(12.0))
-                        .line_height(move || scaled_px(18.0))
+                        .text_size(move || {
+                            scaled_px(if current_density().is_touch() {
+                                13.0
+                            } else {
+                                12.0
+                            })
+                        })
+                        .line_height(move || {
+                            scaled_px(if current_density().is_touch() {
+                                19.0
+                            } else {
+                                18.0
+                            })
+                        })
                         .text_color(text_col),
                 ),
             ),
@@ -226,13 +345,14 @@ fn llm_thinking_toggle(
 ) -> impl IntoElement {
     let langs = ui_langs();
     button()
-        .min_h(move || {
+        .h(move || {
             if current_density().is_touch() {
-                px(TOUCH_TARGET_MIN_PT)
+                control_height_px(ControlSize::Xs)
             } else {
-                px(0.0)
+                px(20.0)
             }
         })
+        .hit_slop(|| touch_hit_slop(control_height_px(ControlSize::Xs).0, None))
         .px_1()
         .py_0p5()
         .rounded(px(RADIUS_SM))
@@ -253,13 +373,20 @@ fn llm_thinking_toggle(
             || color(fg_secondary()),
         ))
         .child(
-            ui_xs(move || -> SharedString {
+            text(move || -> SharedString {
                 let count =
                     summary.with(|opt| opt.as_ref().map_or(0, |s| s.thinking.chars().count()));
                 match ui_lang(langs) {
                     Lang::Zh => format!("思考过程（{count} 字）").into(),
                     Lang::En => format!("Thinking ({count} chars)").into(),
                 }
+            })
+            .text_size(move || {
+                scaled_px(if current_density().is_touch() {
+                    13.0
+                } else {
+                    TEXT_XS
+                })
             })
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(fg_secondary()),
@@ -275,8 +402,20 @@ fn llm_thinking_card(
         .open(move || open.get())
         .reveal(true)
         .w_full()
-        .rounded(px(RADIUS_MD))
-        .bg(bg_code())
+        .rounded(move || {
+            px(if current_density().is_touch() {
+                RADIUS_GROUP_TOUCH
+            } else {
+                RADIUS_MD
+            })
+        })
+        .bg(move || {
+            if current_density().is_touch() {
+                touch_grouped_cell_bg()
+            } else {
+                bg_code()
+            }
+        })
         .overflow_hidden()
         .content(llm_card_body(
             move || -> SharedString {
@@ -288,8 +427,13 @@ fn llm_thinking_card(
         ))
         .child(
             ui_row_between()
-                .px_2p5()
-                .py_1p5()
+                .style_with(|s| {
+                    if current_density().is_touch() {
+                        s.min_h(scaled_px(TOUCH_ROW_MIN_PT)).px_4().py_2()
+                    } else {
+                        s.px_2p5().py_1p5()
+                    }
+                })
                 .child(llm_thinking_toggle(summary, open))
                 .child(detail_button(tr("复制思考", "Copy"), move || {
                     let text = summary.with_untracked(|opt| {
@@ -315,13 +459,20 @@ fn llm_markdown_body(summary: Signal<Option<llm_stream::LlmStreamSummary>>) -> i
             Some(md_stream.borrow_mut().update(body))
         }
     });
-    ui_col().w_full().child(ui_divider()).child(
+    ui_col().w_full().child(llm_card_divider()).child(
         guard_culled_pointer_events(view()).w_full().child(
             scroll().w_full().max_h(px(320.0)).child(
                 when(
                     move || md_doc.with(Option::is_some),
                     move || {
-                        dismiss_keyboard_on_touch(view().w_full().p_2p5()).child(
+                        dismiss_keyboard_on_touch(view().w_full().style_with(|s| {
+                            if current_density().is_touch() {
+                                s.px_4().py_3()
+                            } else {
+                                s.p_2p5()
+                            }
+                        }))
+                        .child(
                             nsh_base::text_view::text_view()
                                 .document(move || md_doc.get())
                                 .selectable(true)
@@ -342,14 +493,35 @@ fn llm_markdown_body(summary: Signal<Option<llm_stream::LlmStreamSummary>>) -> i
                     },
                 )
                 .otherwise(move || {
-                    view().w_full().p_2p5().child(
-                        mono(move || -> SharedString {
-                            t(ui_lang(langs), "（无文本输出）", "(empty text output)").into()
+                    view()
+                        .w_full()
+                        .style_with(|s| {
+                            if current_density().is_touch() {
+                                s.px_4().py_3()
+                            } else {
+                                s.p_2p5()
+                            }
                         })
-                        .text_size(move || scaled_px(12.0))
-                        .line_height(move || scaled_px(18.0))
-                        .text_color(fg_muted()),
-                    )
+                        .child(
+                            mono(move || -> SharedString {
+                                t(ui_lang(langs), "（无文本输出）", "(empty text output)").into()
+                            })
+                            .text_size(move || {
+                                scaled_px(if current_density().is_touch() {
+                                    13.0
+                                } else {
+                                    12.0
+                                })
+                            })
+                            .line_height(move || {
+                                scaled_px(if current_density().is_touch() {
+                                    19.0
+                                } else {
+                                    18.0
+                                })
+                            })
+                            .text_color(fg_muted()),
+                        )
                 }),
             ),
         ),
@@ -363,10 +535,22 @@ fn llm_output_card(
     llm_card_frame()
         .child(
             ui_row_between()
-                .px_2p5()
-                .py_1p5()
+                .style_with(|s| {
+                    if current_density().is_touch() {
+                        s.min_h(scaled_px(TOUCH_ROW_MIN_PT)).px_4().py_2()
+                    } else {
+                        s.px_2p5().py_1p5()
+                    }
+                })
                 .child(
-                    ui_xs(tr("模型输出", "Assistant Output"))
+                    text(tr("模型输出", "Assistant Output"))
+                        .text_size(move || {
+                            scaled_px(if current_density().is_touch() {
+                                13.0
+                            } else {
+                                TEXT_XS
+                            })
+                        })
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(fg_secondary()),
                 )
@@ -404,8 +588,13 @@ fn llm_tool_call_card(
     llm_card_frame()
         .child(
             ui_row_between()
-                .px_2p5()
-                .py_1p5()
+                .style_with(|s| {
+                    if current_density().is_touch() {
+                        s.min_h(scaled_px(TOUCH_ROW_MIN_PT)).px_4().py_2()
+                    } else {
+                        s.px_2p5().py_1p5()
+                    }
+                })
                 .child(
                     mono(move || -> SharedString {
                         tc.with(|(_, item)| {
@@ -417,7 +606,17 @@ fn llm_tool_call_card(
                         })
                         .into()
                     })
-                    .text_size(px(TEXT_SM))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .number_of_lines(1)
+                    .text_overflow(EllipsizeMode::Tail)
+                    .text_size(move || {
+                        scaled_px(if current_density().is_touch() {
+                            13.0
+                        } else {
+                            TEXT_SM
+                        })
+                    })
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(accent_blue_text()),
                 )
@@ -447,17 +646,41 @@ fn llm_tool_calls_card(
         .w_full()
         .gap_1p5()
         .child(
-            ui_xs(move || -> SharedString {
-                let n = items().len();
-                let langs = ui_langs();
-                match ui_lang(langs) {
-                    Lang::Zh => format!("工具调用（{n}）"),
-                    Lang::En => format!("Tool Calls ({n})"),
-                }
-                .into()
-            })
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(fg_secondary()),
+            view()
+                .w_full()
+                .style_with(|s| {
+                    if current_density().is_touch() {
+                        s.px_4()
+                    } else {
+                        s
+                    }
+                })
+                .child(
+                    text(move || -> SharedString {
+                        let n = items().len();
+                        let langs = ui_langs();
+                        match ui_lang(langs) {
+                            Lang::Zh => format!("工具调用（{n}）"),
+                            Lang::En => format!("Tool Calls ({n})"),
+                        }
+                        .into()
+                    })
+                    .text_size(move || {
+                        scaled_px(if current_density().is_touch() {
+                            13.0
+                        } else {
+                            TEXT_XS
+                        })
+                    })
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(move || {
+                        if current_density().is_touch() {
+                            fg_muted()
+                        } else {
+                            fg_secondary()
+                        }
+                    }),
+                ),
         )
         .child(each(items, tool_call_item_key, move |tc, _| {
             llm_tool_call_card(tc, on_copy.clone())

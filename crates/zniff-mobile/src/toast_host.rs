@@ -2,10 +2,12 @@
 
 use nsh_base::{Anchor, ToastTransitionStatus, toast_stack};
 use nsh_core::prelude::*;
-use zniff_ui::appearance::scaled_px;
 use zniff_ui::context::tr_opt;
 use zniff_ui::icon::{Glyph, glyph_px};
-use zniff_ui::kit::{ButtonVariant, ControlSize, ui_icon_button, ui_pick, ui_row, ui_toast_card};
+use zniff_ui::kit::{
+    ButtonVariant, ControlSize, TypeRole, apply_type_role, ui_icon_button, ui_pick, ui_row,
+    ui_toast_card,
+};
 use zniff_ui::theme::{fg_muted, fg_primary, status_err_fg, status_ok_fg};
 
 use crate::state::MobileAppState;
@@ -16,6 +18,8 @@ pub fn mobile_root_toast_host(state: MobileAppState) -> impl IntoElement {
     let filter_open = state.filter_sheet_open;
     let replay_open = state.replay_open;
     let p12_open = state.p12_sheet_open;
+    let group_open = state.rule_group_sheet.open;
+    let examples_open = state.rule_group_sheet.examples_open;
     let top_inset = safe_area().top.0;
     toast_host_layer(
         state,
@@ -23,6 +27,8 @@ pub fn mobile_root_toast_host(state: MobileAppState) -> impl IntoElement {
             !filter_open.get()
                 && !replay_open.get()
                 && !p12_open.get()
+                && !group_open.get()
+                && !examples_open.get()
                 && !toasts.with(Vec::is_empty)
         },
         top_inset + 52.0,
@@ -120,11 +126,10 @@ fn toast_item_card(
                 move || color(ui_pick(is_err, status_err_fg(), status_ok_fg())),
             ))
             .child(
-                text(item.message)
+                apply_type_role(text(item.message), TypeRole::Label)
                     .flex_1()
                     .min_w(px(0.0))
                     .number_of_lines(3)
-                    .text_size(move || scaled_px(13.0))
                     .text_color(if is_err {
                         status_err_fg()
                     } else {

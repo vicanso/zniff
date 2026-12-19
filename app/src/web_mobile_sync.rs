@@ -70,11 +70,19 @@ pub(crate) fn candidate_pairing_ips(capture_ip: IpAddr, host_header: Option<&str
     if capture_ip.is_loopback() {
         return vec!["127.0.0.1".to_string()];
     }
+    let usable_addrs: Vec<_> = crate::lan_addrs::lan_addrs()
+        .into_iter()
+        .filter(|addr| crate::lan_addrs::lan_rank(addr) < 9)
+        .collect();
     let mut ips = Vec::new();
-    if let Some(ip) = crate::lan_addrs::routed_v4().map(|ip| ip.to_string()) {
+    if let Some(ip) = crate::lan_addrs::routed_v4()
+        .filter(|ip| !crate::lan_addrs::fake_ip(*ip))
+        .filter(|ip| usable_addrs.is_empty() || usable_addrs.iter().any(|a| a.ip == *ip))
+        .map(|ip| ip.to_string())
+    {
         ips.push(ip);
     }
-    for addr in crate::lan_addrs::lan_addrs() {
+    for addr in usable_addrs {
         let s = addr.ip.to_string();
         if !ips.contains(&s) {
             ips.push(s);
@@ -100,7 +108,7 @@ pub(crate) fn candidate_pairing_ips(capture_ip: IpAddr, host_header: Option<&str
     if ips.is_empty() {
         ips.push("127.0.0.1".to_string());
     }
-    ips
+    crate::lan_addrs::order_usb_first_hosts(&ips)
 }
 
 pub(crate) fn begin_pairing_payload(

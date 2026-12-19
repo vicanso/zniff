@@ -14,6 +14,13 @@ pub const RADIUS_SM: f32 = 5.0;
 pub const RADIUS_MD: f32 = 8.0;
 pub const RADIUS_LG: f32 = 12.0;
 pub const RADIUS_XL: f32 = 14.0;
+pub const RADIUS_GROUP_TOUCH: f32 = 14.0;
+pub const RADIUS_HERO_TOUCH: f32 = 24.0;
+pub const RADIUS_SHEET_TOUCH: f32 = 16.0;
+pub const TOUCH_SEARCH_H: f32 = 36.0;
+pub const TOUCH_ROW_MIN_PT: f32 = 44.0;
+pub const FLOW_ROW_MIN_PT: f32 = 60.0;
+pub const TOUCH_MICRO_PT: f32 = 12.0;
 
 /// Optical typography weight for medium UI labels (`Label` / `Caption` / controls).
 ///
@@ -76,20 +83,83 @@ impl TypeRole {
             Self::Label | Self::Caption => UI_WEIGHT_MEDIUM,
         }
     }
+
+    pub const fn touch_font_size_pt(self) -> f32 {
+        match self {
+            Self::Title => 20.0,
+            Self::Heading => 17.0,
+            Self::Body => 16.0,
+            Self::Label => 15.0,
+            Self::Caption | Self::Mono => 13.0,
+        }
+    }
+
+    pub const fn touch_line_height_pt(self) -> f32 {
+        match self {
+            Self::Title => 25.0,
+            Self::Heading => 22.0,
+            Self::Body => 21.0,
+            Self::Label => 20.0,
+            Self::Caption | Self::Mono => 18.0,
+        }
+    }
+
+    pub const fn touch_weight(self) -> nsh_core::prelude::FontWeight {
+        match self {
+            Self::Title | Self::Heading => nsh_core::prelude::FontWeight::SEMIBOLD,
+            Self::Label => UI_WEIGHT_MEDIUM,
+            Self::Body | Self::Caption | Self::Mono => nsh_core::prelude::FontWeight::NORMAL,
+        }
+    }
 }
 
 /// Applies reactive optical size, leading, tracking, and weight for a [`TypeRole`].
 pub fn apply_type_role(t: nsh_core::prelude::Text, role: TypeRole) -> nsh_core::prelude::Text {
+    let weight = if current_density().is_touch() {
+        role.touch_weight()
+    } else {
+        role.weight()
+    };
     let t = t
-        .text_size(move || crate::appearance::scaled_px(role.font_size_pt()))
-        .line_height(move || crate::appearance::scaled_px(role.line_height_pt()))
-        .font_weight(role.weight());
+        .text_size(move || {
+            let pt = if current_density().is_touch() {
+                role.touch_font_size_pt()
+            } else {
+                role.font_size_pt()
+            };
+            crate::appearance::scaled_px(pt)
+        })
+        .line_height(move || {
+            let pt = if current_density().is_touch() {
+                role.touch_line_height_pt()
+            } else {
+                role.line_height_pt()
+            };
+            crate::appearance::scaled_px(pt)
+        })
+        .font_weight(weight);
     let tracking = role.tracking_pt();
+    let touch_tracking = match role {
+        TypeRole::Title | TypeRole::Heading => tracking,
+        _ => 0.0,
+    };
     if tracking != 0.0 {
-        t.letter_spacing(nsh_core::prelude::px(tracking))
+        t.letter_spacing(move || {
+            px(if current_density().is_touch() {
+                touch_tracking
+            } else {
+                tracking
+            })
+        })
     } else {
         t
     }
+}
+
+/// Applies compact 12pt Touch micro monospace/numeric typography (`12pt / 16pt`).
+pub fn apply_touch_micro(t: nsh_core::prelude::Text) -> nsh_core::prelude::Text {
+    t.text_size(move || safe_scaled_px(TOUCH_MICRO_PT))
+        .line_height(move || safe_scaled_px(16.0))
 }
 
 pub const MOTION_PRESS_MS: f32 = 90.0;
@@ -256,9 +326,9 @@ impl ControlSize {
             (Density::Compact, Self::Xs) => 22.0,
             (Density::Compact, Self::Sm) => 28.0,
             (Density::Compact, Self::Md) => 32.0,
-            (Density::Touch, Self::Xs) => TOUCH_TARGET_MIN_PT,
-            (Density::Touch, Self::Sm) => 48.0,
-            (Density::Touch, Self::Md) => 52.0,
+            (Density::Touch, Self::Xs) => 28.0,
+            (Density::Touch, Self::Sm) => 34.0,
+            (Density::Touch, Self::Md) => 44.0,
         }
     }
 
@@ -268,7 +338,7 @@ impl ControlSize {
             (Density::Compact, Self::Sm) => 10.0,
             (Density::Compact, Self::Md) => 12.0,
             (Density::Touch, Self::Xs) => 12.0,
-            (Density::Touch, Self::Sm) => 16.0,
+            (Density::Touch, Self::Sm) => 14.0,
             (Density::Touch, Self::Md) => 20.0,
         }
     }
@@ -277,9 +347,9 @@ impl ControlSize {
         match (density, self) {
             (Density::Compact, Self::Xs) => TEXT_XS,
             (Density::Compact, Self::Sm | Self::Md) => TEXT_SM,
-            (Density::Touch, Self::Xs) => TEXT_MD,
-            (Density::Touch, Self::Sm) => 14.0,
-            (Density::Touch, Self::Md) => TEXT_LG,
+            (Density::Touch, Self::Xs) => 13.0,
+            (Density::Touch, Self::Sm) => 15.0,
+            (Density::Touch, Self::Md) => 16.0,
         }
     }
 
@@ -288,9 +358,9 @@ impl ControlSize {
             (Density::Compact, Self::Xs) => 12.0,
             (Density::Compact, Self::Sm) => 14.0,
             (Density::Compact, Self::Md) => 16.0,
-            (Density::Touch, Self::Xs) => 16.0,
-            (Density::Touch, Self::Sm) => 18.0,
-            (Density::Touch, Self::Md) => 20.0,
+            (Density::Touch, Self::Xs) => 14.0,
+            (Density::Touch, Self::Sm) => 16.0,
+            (Density::Touch, Self::Md) => 18.0,
         }
     }
 
@@ -298,8 +368,9 @@ impl ControlSize {
         match (density, self) {
             (Density::Compact, Self::Xs) => RADIUS_SM,
             (Density::Compact, Self::Sm | Self::Md) => RADIUS_MD,
-            (Density::Touch, Self::Xs) => RADIUS_MD,
-            (Density::Touch, Self::Sm | Self::Md) => RADIUS_LG,
+            (Density::Touch, Self::Xs) => 14.0,
+            (Density::Touch, Self::Sm) => 17.0,
+            (Density::Touch, Self::Md) => 22.0,
         }
     }
 
@@ -307,8 +378,9 @@ impl ControlSize {
         match (density, self) {
             (Density::Compact, Self::Xs | Self::Sm) => 4.0,
             (Density::Compact, Self::Md) => 6.0,
-            (Density::Touch, Self::Xs) => 6.0,
-            (Density::Touch, Self::Sm | Self::Md) => 8.0,
+            (Density::Touch, Self::Xs) => 4.0,
+            (Density::Touch, Self::Sm) => 6.0,
+            (Density::Touch, Self::Md) => 8.0,
         }
     }
 
@@ -353,14 +425,35 @@ fn safe_scaled_chrome_px(base: f32) -> Points {
     }
 }
 
-/// Computes scaled control height for `size` under `density`, enforcing `>= 44.0 pt` on touch.
+/// Computes scaled control height for `size` under `density`.
 pub fn control_height_for(size: ControlSize, density: Density) -> Points {
-    let scaled = safe_scaled_px(size.height_for(density));
-    if density.is_touch() {
-        px(scaled.0.max(TOUCH_TARGET_MIN_PT))
-    } else {
-        scaled
+    safe_scaled_px(size.height_for(density))
+}
+
+/// Computes `EdgeInsets` padding expanding a drawn control to at least `44x44pt` on [`Density::Touch`].
+pub fn touch_hit_slop_for(
+    density: Density,
+    drawn_h: f32,
+    drawn_w: Option<f32>,
+) -> nsh_core::EdgeInsets {
+    if !density.is_touch() {
+        return nsh_core::EdgeInsets::default();
     }
+    let v = (TOUCH_TARGET_MIN_PT - drawn_h).max(0.0) * 0.5;
+    let h = drawn_w
+        .map(|w| (TOUCH_TARGET_MIN_PT - w).max(0.0) * 0.5)
+        .unwrap_or(0.0);
+    nsh_core::EdgeInsets {
+        top: px(v),
+        right: px(h),
+        bottom: px(v),
+        left: px(h),
+    }
+}
+
+/// Reactive `EdgeInsets` expanding drawn touch targets to `>= 44pt` (`EdgeInsets::default()` on `Compact`).
+pub fn touch_hit_slop(drawn_h: f32, drawn_w: Option<f32>) -> nsh_core::EdgeInsets {
+    touch_hit_slop_for(current_density(), drawn_h, drawn_w)
 }
 
 /// Reactive control height reading [`current_density()`] and `ui_zoom` / `font_scale()`.
@@ -368,7 +461,7 @@ pub fn control_height_px(size: ControlSize) -> Points {
     control_height_for(size, current_density())
 }
 
-/// Reactive chrome-capped control height on desktop, or touch-minimum height on touch platforms.
+/// Reactive chrome-capped control height on desktop, or touch height on touch platforms.
 pub fn control_height_chrome_px(size: ControlSize) -> Points {
     let density = current_density();
     if density.is_touch() {
@@ -383,34 +476,27 @@ pub fn control_text_px(size: ControlSize) -> Points {
     safe_scaled_px(size.text_size_for(current_density()))
 }
 
-/// Applies `Touch` padding, gap, radius, and optional `>= 44pt` min width; leaves `Compact` untouched.
+/// Applies `Touch` capsule padding, gap, and full-pill radius; leaves `Compact` untouched.
 pub fn apply_touch_control_chrome(
     s: StyleRefinement,
     size: ControlSize,
-    enforce_min_w: bool,
+    _enforce_min_w: bool,
 ) -> StyleRefinement {
     let density = current_density();
     if !density.is_touch() {
         return s;
     }
-    let s = s
-        .px(px(size.padding_x_for(density)))
+    s.px(px(size.padding_x_for(density)))
         .gap(px(size.gap_for(density)))
-        .rounded(px(size.radius_for(density)));
-    if enforce_min_w {
-        s.min_w(px(TOUCH_TARGET_MIN_PT))
-    } else {
-        s
-    }
+        .rounded_full()
 }
 
-/// Applies `Touch` corner radius for square icon buttons; leaves `Compact` untouched.
-pub fn apply_touch_icon_chrome(s: StyleRefinement, size: ControlSize) -> StyleRefinement {
-    let density = current_density();
-    if !density.is_touch() {
+/// Applies `Touch` full-circle corner radius for square icon buttons; leaves `Compact` untouched.
+pub fn apply_touch_icon_chrome(s: StyleRefinement, _size: ControlSize) -> StyleRefinement {
+    if !current_density().is_touch() {
         return s;
     }
-    s.rounded(px(size.radius_for(density)))
+    s.rounded_full()
 }
 
 /// Applies `Touch` minimum hit height and comfortable padding for rows/headers; leaves `Compact` untouched.
@@ -421,14 +507,13 @@ pub fn apply_touch_row_chrome(s: StyleRefinement) -> StyleRefinement {
     s.min_h(px(TOUCH_TARGET_MIN_PT)).px_3().py_2()
 }
 
-/// Applies `Touch` padding and corner radius for text inputs; leaves `Compact` untouched.
+/// Applies `Touch` padding and corner radius (`RADIUS_LG` = 12pt) for text inputs; leaves `Compact` untouched.
 pub fn apply_touch_input_chrome(s: StyleRefinement, size: ControlSize) -> StyleRefinement {
     let density = current_density();
     if !density.is_touch() {
         return s;
     }
-    s.px(px(size.padding_x_for(density)))
-        .rounded(px(size.radius_for(density)))
+    s.px(px(size.padding_x_for(density))).rounded(px(RADIUS_LG))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

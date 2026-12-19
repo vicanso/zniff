@@ -9,10 +9,11 @@ use super::material::{
     InsideModalSurface, MaterialTier, apply_floating_surface, style_floating_material,
 };
 use super::tokens::{
-    BadgeTone, ControlSize, MOTION_EXIT_MS, MOTION_FAST_MS, MOTION_INSTANT_MS, MOTION_PRESS_MS,
-    PRESS_SCALE_ICON, RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL, TEXT_SM, TEXT_XS,
-    TOUCH_TARGET_MIN_PT, TypeRole, apple_spring_layout, apple_spring_smooth, apple_spring_snappy,
-    apply_type_role, control_height_px, current_density, motion_ms,
+    BadgeTone, ControlSize, Density, MOTION_EXIT_MS, MOTION_FAST_MS, MOTION_INSTANT_MS,
+    MOTION_PRESS_MS, PRESS_SCALE_ICON, RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL, TEXT_SM,
+    TEXT_XS, TOUCH_ROW_MIN_PT, TypeRole, apple_spring_layout, apple_spring_smooth,
+    apple_spring_snappy, apply_type_role, control_height_px, current_density, motion_ms,
+    touch_hit_slop,
 };
 
 fn apple_ease_timing(duration_ms: f32) -> KeyframeTiming {
@@ -119,11 +120,11 @@ pub fn ui_modal_card() -> View {
     )
 }
 
-/// Shared accessible icon close button for modal dialog headers (`24pt` compact, `>= 44pt` touch).
+/// Shared accessible icon close button for modal dialog headers (`24pt` compact, `28pt` drawn + `44pt` hit-slop touch).
 pub fn ui_modal_close_button(on_close: impl Fn() + 'static) -> impl IntoElement {
     let close_size = || {
         if current_density().is_touch() {
-            px(TOUCH_TARGET_MIN_PT)
+            control_height_px(ControlSize::Xs)
         } else {
             px(24.0)
         }
@@ -131,7 +132,18 @@ pub fn ui_modal_close_button(on_close: impl Fn() + 'static) -> impl IntoElement 
     button()
         .w(close_size)
         .h(close_size)
+        .hit_slop(|| {
+            let h = control_height_px(ControlSize::Xs).0;
+            touch_hit_slop(h, Some(h))
+        })
         .rounded(px(RADIUS_MD))
+        .style_with(|s| {
+            if current_density().is_touch() {
+                s.rounded_full().bg(bg_control())
+            } else {
+                s
+            }
+        })
         .flex_shrink_0()
         .flex_row()
         .items_center()
@@ -157,22 +169,69 @@ pub fn ui_modal_close_button(on_close: impl Fn() + 'static) -> impl IntoElement 
         .child(glyph_px(12.0, || Glyph::Close, || color(fg_muted())))
 }
 
-/// Shared `28x16` compact track and `12x12` animated thumb styling for `nsh_base::switch()`.
-pub(super) fn style_compact_switch(sw: nsh_base::SwitchElement) -> nsh_base::SwitchElement {
-    let thumb = |s: StyleRefinement| {
-        s.w(px(12.0))
-            .h(px(12.0))
+/// Drawn geometry metrics for [`nsh_base::switch()`] track and thumb across [`Density`] tiers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SwitchMetrics {
+    pub track_w: f32,
+    pub track_h: f32,
+    pub thumb: f32,
+    pub pad: f32,
+    pub travel: f32,
+}
+
+/// Returns switch track/thumb/travel dimensions in points (`28×16` Compact, `51×31` Touch UISwitch).
+pub(crate) const fn switch_metrics(density: Density) -> SwitchMetrics {
+    match density {
+        Density::Compact => SwitchMetrics {
+            track_w: 28.0,
+            track_h: 16.0,
+            thumb: 12.0,
+            pad: 2.0,
+            travel: 12.0,
+        },
+        Density::Touch => SwitchMetrics {
+            track_w: 51.0,
+            track_h: 31.0,
+            thumb: 27.0,
+            pad: 2.0,
+            travel: 20.0,
+        },
+    }
+}
+
+/// Shared track and animated thumb styling for `nsh_base::switch()`.
+///
+/// When `touch_aware` is `true`, dimensions adapt reactively to [`current_density()`] (`51×31` on
+/// Touch, `28×16` on Compact); otherwise stays locked to `28×16` Compact geometry.
+pub(super) fn style_switch_parts(
+    sw: nsh_base::SwitchElement,
+    touch_aware: bool,
+) -> nsh_base::SwitchElement {
+    let metrics = move || {
+        switch_metrics(if touch_aware {
+            current_density()
+        } else {
+            Density::Compact
+        })
+    };
+    let thumb = move |s: StyleRefinement| {
+        s.w(move || px(metrics().thumb))
+            .h(move || px(metrics().thumb))
             .rounded_full()
             .bg(switch_thumb())
             .shadow_xs()
-            .checked(|c| c.translate_x(px(12.0)))
+            .checked(move |c| {
+                c.translate_x(move || -> nsh_core::geometry::DefiniteLength {
+                    px(metrics().travel).into()
+                })
+            })
             .transition_transform()
             .ease_spring(apple_spring_snappy())
     };
-    sw.track_style(|s| {
-        s.w(px(28.0))
-            .h(px(16.0))
-            .p(px(2.0))
+    sw.track_style(move |s| {
+        s.w(move || px(metrics().track_w))
+            .h(move || px(metrics().track_h))
+            .p(move || px(metrics().pad))
             .flex_shrink_0()
             .flex_row()
             .items_center()
@@ -186,6 +245,61 @@ pub(super) fn style_compact_switch(sw: nsh_base::SwitchElement) -> nsh_base::Swi
     .thumb_style(thumb)
 }
 
+fn switch_row_base(
+    checked: impl Fn() -> bool + 'static,
+    on_toggle: impl Fn(bool) + 'static,
+) -> nsh_base::SwitchElement {
+    style_switch_parts(
+        switch()
+            .w_full()
+            .min_h(move || {
+                if current_density().is_touch() {
+                    scaled_px(TOUCH_ROW_MIN_PT)
+                } else {
+                    control_height_px(ControlSize::Md)
+                }
+            })
+            .gap_2p5()
+            .items_center()
+            .style_with(|s| {
+                if current_density().is_touch() {
+                    s.flex_row_reverse()
+                        .justify_between()
+                        .px_4()
+                        .py_2p5()
+                        .rounded(px(0.0))
+                } else {
+                    s.flex_row().px_2p5().py_1().rounded(px(RADIUS_MD))
+                }
+            })
+            .hover(|s| {
+                s.bg(move || {
+                    if current_density().is_touch() {
+                        AdaptiveColor::TRANSPARENT
+                    } else {
+                        bg_control_hover()
+                    }
+                })
+            })
+            .active(|s| {
+                s.bg(move || {
+                    if current_density().is_touch() {
+                        bg_cell_pressed()
+                    } else {
+                        bg_control_active()
+                    }
+                })
+            })
+            .transition_colors()
+            .duration(move || motion_ms(MOTION_INSTANT_MS))
+            .ease_bezier(0.22, 1.0, 0.36, 1.0)
+            .focus_visible(apply_focus_ring)
+            .checked(checked)
+            .on_change(move |next: &bool| on_toggle(*next)),
+        true,
+    )
+}
+
 /// Full-width semantic toggle switch row built on `nsh_base::switch()`.
 pub fn ui_switch_row(
     label: impl IntoReactive<SharedString>,
@@ -193,54 +307,41 @@ pub fn ui_switch_row(
     on_toggle: impl Fn(bool) + 'static,
 ) -> impl IntoElement {
     let checked_text = checked.clone();
-    style_compact_switch(
-        switch()
-            .w_full()
-            .min_h(move || {
-                if current_density().is_touch() {
-                    control_height_px(ControlSize::Xs)
-                } else {
-                    control_height_px(ControlSize::Md)
-                }
-            })
-            .py_1()
-            .gap_2p5()
-            .rounded(px(RADIUS_MD))
-            .items_center()
-            .style_with(|s| {
-                if current_density().is_touch() {
-                    s.flex_row_reverse().justify_between().px_0()
-                } else {
-                    s.flex_row().px_2p5()
-                }
-            })
-            .hover(|s| s.bg(bg_control_hover()))
-            .active(|s| s.bg(bg_control_active()))
-            .transition_colors()
-            .duration(move || motion_ms(MOTION_INSTANT_MS))
-            .ease_bezier(0.22, 1.0, 0.36, 1.0)
-            .focus_visible(apply_focus_ring)
-            .checked(checked)
-            .on_change(move |next: &bool| on_toggle(*next)),
-    )
-    .child(
-        text(label)
+    switch_row_base(checked, on_toggle).child(
+        apply_type_role(text(label), TypeRole::Body)
             .flex_1()
             .min_w(px(0.0))
-            .text_size(move || {
-                if current_density().is_touch() {
-                    scaled_px(13.0)
-                } else {
-                    scaled_px(TEXT_SM)
-                }
-            })
             .text_color(move || {
-                if checked_text() {
+                if current_density().is_touch() || checked_text() {
                     fg_primary()
                 } else {
                     fg_secondary()
                 }
             }),
+    )
+}
+
+/// Full-width toggle switch row with a muted secondary or monospace subtitle line.
+pub fn ui_switch_row_subtitle(
+    label: impl IntoReactive<SharedString>,
+    subtitle: impl IntoReactive<SharedString>,
+    mono_subtitle: bool,
+    checked: impl Fn() -> bool + 'static + Clone,
+    on_toggle: impl Fn(bool) + 'static,
+) -> impl IntoElement {
+    let sub = if mono_subtitle {
+        apply_type_role(crate::font::mono(subtitle), TypeRole::Mono)
+    } else {
+        apply_type_role(text(subtitle), TypeRole::Caption)
+    }
+    .text_color(fg_muted());
+    switch_row_base(checked, on_toggle).child(
+        ui_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .gap_0p5()
+            .child(apply_type_role(text(label), TypeRole::Body).text_color(fg_primary()))
+            .child(sub),
     )
 }
 

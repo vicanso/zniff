@@ -4,7 +4,7 @@
 //! selecting flows, opening/closing sheets, pairing, clearing sessions) so stale drafts or
 //! detail selections cannot leak across contexts.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -17,7 +17,7 @@ use zniff_core::config::ThemeMode;
 use zniff_core::i18n::Lang;
 use zniff_core::{llm_stream, present, rules};
 use zniff_ui::appearance::AppearancePrefs;
-use zniff_ui::context::ui_lang;
+use zniff_ui::context::{set_clipboard, ui_lang};
 use zniff_ui::filter_autocomplete::FilterSuggestionsCatalog;
 use zniff_ui::json_tree::{JsonBody, update_json_body_signal};
 use zniff_ui::primitives::HeaderLine;
@@ -28,6 +28,7 @@ use crate::host_bridge::{
     MobileCaptureMode, MobileDnsMode, ShareExportHarPayload, VpnClearRingPayload,
     VpnReloadRulesPayload, VpnSetModePayload, VpnStartPayload,
 };
+use crate::mobile_prefs::{MobilePrefs, RuleGroupSheetSignals, load_mobile_prefs};
 use crate::replay::{ReplayDraft, ReplayOutcome};
 use crate::session_store::{MobileFlowRow, MobileSessionStore};
 use crate::sync_client::{IncrementalFlowPusher, PairedDesktop, SkippedRuleWarning};
@@ -35,9 +36,10 @@ use crate::sync_client::{IncrementalFlowPusher, PairedDesktop, SkippedRuleWarnin
 use zniff_core::session::{Flow, RuleHit, SessionFacets};
 
 pub const TABLET_SPLIT_MIN_WIDTH_PT: f32 = 768.0;
-pub const CLEAR_CONFIRM_TIMEOUT: Duration = Duration::from_millis(3500);
+pub const MDNS_DISCOVERY_TIMEOUT: Duration = Duration::from_millis(2800);
 pub const TOAST_INFO_TIMEOUT: Duration = Duration::from_millis(2800);
 pub const TOAST_ERR_TIMEOUT: Duration = Duration::from_millis(4200);
+pub const SHEET_TO_CONFIRM_DELAY: Duration = Duration::from_millis(380);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MobileTab {
@@ -118,6 +120,35 @@ pub struct MobileToastItem {
     pub status: ToastTransitionStatus,
 }
 
+#[derive(Clone)]
+pub struct PendingConfirm {
+    pub title: SharedString,
+    pub message: SharedString,
+    pub action_label: SharedString,
+    pub on_confirm: Rc<dyn Fn()>,
+}
+
+impl PartialEq for PendingConfirm {
+    fn eq(&self, other: &Self) -> bool {
+        self.title == other.title
+            && self.message == other.message
+            && self.action_label == other.action_label
+    }
+}
+
+#[derive(Clone)]
+pub struct PendingMenuSheet {
+    pub tag: Rc<()>,
+    pub title: SharedString,
+    pub items: Vec<crate::header_actions::MobileMenuEntry>,
+}
+
+impl PartialEq for PendingMenuSheet {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.tag, &other.tag)
+    }
+}
+
 /// Signal bundle derived directly from `detail_flow` & `body_side` on state transitions (zero `effect`s).
 #[derive(Clone, Copy)]
 pub struct DetailDerivedSignals {
@@ -174,7 +205,9 @@ pub struct MobileAppState {
     pub filter: Signal<String>,
     pub filter_draft: Signal<String>,
     pub filter_sheet_open: Signal<bool>,
-    pub clear_confirm_armed: Signal<bool>,
+    pub saved_filters: Signal<Vec<String>>,
+    pub filter_saved_editing: Signal<bool>,
+    pub mdns_discovering: Signal<bool>,
 
     pub flows: Signal<Vec<MobileFlowRow>>,
     pub total_flows: Signal<usize>,
@@ -193,7 +226,10 @@ pub struct MobileAppState {
     pub replay_result: Signal<Option<Result<ReplayOutcome, String>>>,
 
     pub rules_text: Signal<String>,
+    pub applied_rules_text: Signal<String>,
+    pub rules_dirty: Memo<bool>,
     pub rule_groups: Signal<Vec<BridgeRuleGroup>>,
+    pub rule_group_sheet: RuleGroupSheetSignals,
     pub allow_hosts_text: Signal<String>,
     pub denied_summary: Signal<zniff_core::allow_hosts::AllowDeniedSummary>,
     pub allow_hosts_locked: Signal<bool>,
@@ -203,16 +239,24 @@ pub struct MobileAppState {
     pub discovered_peers: Signal<Vec<DiscoveredDesktop>>,
     pub sync_warnings: Signal<Vec<SkippedRuleWarning>>,
     pub sync_busy: Signal<bool>,
+    pub auto_push_flows: Signal<bool>,
 
     pub ca_state: Signal<CaStateSnapshot>,
     pub p12_sheet_open: Signal<bool>,
     pub p12_password: Signal<String>,
+    pub p12_paste_b64: Signal<String>,
+    pub pending_confirm: Signal<Option<PendingConfirm>>,
+    pub pending_menu_sheet: Signal<Option<PendingMenuSheet>>,
 
     pub toasts: Signal<Vec<MobileToastItem>>,
     pub next_toast_id: Signal<u64>,
     pub toast_expanded: Signal<bool>,
     toast_manager: Rc<RefCell<ToastManager<u64, (String, bool)>>>,
-    clear_confirm_deadline: Rc<RefCell<Option<Instant>>>,
+    mdns_deadline: Rc<RefCell<Option<Instant>>>,
+    deferred_confirm: Rc<RefCell<Option<(Instant, PendingConfirm)>>>,
+    pub(crate) prefs_dirty_deadline: Rc<Cell<Option<Instant>>>,
+    pub(crate) auto_push_in_flight: Rc<Cell<bool>>,
+    pub(crate) next_auto_push_at: Rc<Cell<Option<Instant>>>,
 }
 
 impl MobileAppState {
@@ -224,12 +268,41 @@ impl MobileAppState {
         appearance: AppearancePrefs,
         filter_catalog: Signal<FilterSuggestionsCatalog>,
     ) -> Self {
+        let prefs = load_mobile_prefs(&ca_dir);
+        Self::new_with_prefs(
+            ring_dir,
+            ca_dir,
+            host,
+            langs,
+            appearance,
+            filter_catalog,
+            prefs,
+        )
+    }
+
+    pub fn new_with_prefs(
+        ring_dir: PathBuf,
+        ca_dir: PathBuf,
+        host: Arc<dyn HostBridge>,
+        langs: Signal<Option<Lang>>,
+        appearance: AppearancePrefs,
+        filter_catalog: Signal<FilterSuggestionsCatalog>,
+        prefs: MobilePrefs,
+    ) -> Self {
+        let prefs = prefs.sanitized();
         let store = MobileSessionStore::open(&ring_dir);
-        let rows = store.matching_rows("");
+        let rows = store.matching_rows(&prefs.filter);
         let total = store.total_flow_count();
-        let facets = store.facets("");
+        let facets = store.facets(&prefs.filter);
         filter_catalog.set(store.filter_catalog());
         let ca_state = load_ca_snapshot(&ca_dir);
+
+        let applied_rules = prefs.resolved_applied_rules();
+        let initial_groups = prefs.resolved_rule_groups();
+        let rules_text = signal(prefs.rules_text);
+        let applied_rules_text = signal(applied_rules);
+        let rules_dirty =
+            computed(move || rules_text.with(|a| applied_rules_text.with(|b| a != b)));
 
         Self {
             ring_dir,
@@ -244,11 +317,13 @@ impl MobileAppState {
             routes: signal(vec![MobileRoute::Root]),
             capturing: signal(false),
             capture_mode: signal(MobileCaptureMode::LocalMitm),
-            dns_mode: signal(MobileDnsMode::FakeDns),
-            filter: signal(String::new()),
-            filter_draft: signal(String::new()),
+            dns_mode: signal(prefs.dns_mode),
+            filter: signal(prefs.filter.clone()),
+            filter_draft: signal(prefs.filter),
             filter_sheet_open: signal(false),
-            clear_confirm_armed: signal(false),
+            saved_filters: signal(prefs.saved_filters),
+            filter_saved_editing: signal(false),
+            mdns_discovering: signal(false),
             flows: signal(rows),
             total_flows: signal(total),
             filter_catalog,
@@ -263,24 +338,35 @@ impl MobileAppState {
             replay_draft: signal(ReplayDraft::default()),
             replay_running: signal(false),
             replay_result: signal(None),
-            rules_text: signal(String::new()),
-            rule_groups: signal(default_mobile_rule_groups()),
-            allow_hosts_text: signal(String::new()),
+            rules_text,
+            applied_rules_text,
+            rules_dirty,
+            rule_groups: signal(initial_groups),
+            rule_group_sheet: RuleGroupSheetSignals::new(),
+            allow_hosts_text: signal(prefs.allow_hosts_text),
             denied_summary: signal(zniff_core::allow_hosts::AllowDeniedSummary::default()),
             allow_hosts_locked: signal(false),
             pair_input: signal(String::new()),
-            paired: signal(None),
+            paired: signal(prefs.paired.clone()),
             discovered_peers: signal(Vec::new()),
             sync_warnings: signal(Vec::new()),
             sync_busy: signal(false),
+            auto_push_flows: signal(prefs.auto_push_flows),
             ca_state: signal(ca_state),
             p12_sheet_open: signal(false),
             p12_password: signal(String::new()),
+            p12_paste_b64: signal(String::new()),
+            pending_confirm: signal(None),
+            pending_menu_sheet: signal(None),
             toasts: signal(Vec::new()),
             next_toast_id: signal(1),
             toast_expanded: signal(false),
             toast_manager: Rc::new(RefCell::new(ToastManager::new(ToastMotion::sonner()))),
-            clear_confirm_deadline: Rc::new(RefCell::new(None)),
+            mdns_deadline: Rc::new(RefCell::new(None)),
+            deferred_confirm: Rc::new(RefCell::new(None)),
+            prefs_dirty_deadline: Rc::new(Cell::new(None)),
+            auto_push_in_flight: Rc::new(Cell::new(false)),
+            next_auto_push_at: Rc::new(Cell::new(None)),
         }
     }
 
@@ -370,27 +456,50 @@ impl MobileAppState {
         changed
     }
 
-    /// Disarms any pending two-step clear confirmation window cleanly.
-    pub fn disarm_clear_confirm(&self) {
-        *self.clear_confirm_deadline.borrow_mut() = None;
-        if self.clear_confirm_armed.get_untracked() {
-            self.clear_confirm_armed.set(false);
-        }
-    }
-
-    /// Periodic UI timer tick advancing clear confirmation reset and toast lifecycle.
+    /// Periodic UI timer tick advancing discovery timeout and toast lifecycle.
     pub fn tick_timers(&self) {
         self.advance_timers_at(now());
     }
 
+    /// Opens a destructive confirmation dialog immediately, or queues it right after
+    /// an active `pending_menu_sheet` finishes its UIKit dismissal transition.
+    pub fn request_confirm(&self, pending: PendingConfirm) {
+        if self.pending_menu_sheet.with_untracked(Option::is_some) {
+            self.pending_menu_sheet.set(None);
+            *self.deferred_confirm.borrow_mut() = Some((now() + SHEET_TO_CONFIRM_DELAY, pending));
+        } else {
+            *self.deferred_confirm.borrow_mut() = None;
+            self.pending_confirm.set(Some(pending));
+        }
+    }
+
     /// Deterministic timer progression entry point shared by the interval loop and headless tests.
     pub fn advance_timers_at(&self, at: Instant) {
-        let expired = self
-            .clear_confirm_deadline
+        let due_confirm = self
+            .deferred_confirm
+            .borrow()
+            .as_ref()
+            .is_some_and(|(deadline, _)| at >= *deadline);
+        if due_confirm && let Some((_, pending)) = self.deferred_confirm.borrow_mut().take() {
+            self.pending_confirm.set(Some(pending));
+        }
+        let mdns_expired = self
+            .mdns_deadline
             .borrow()
             .is_some_and(|deadline| at >= deadline);
-        if expired {
-            self.disarm_clear_confirm();
+        if mdns_expired {
+            *self.mdns_deadline.borrow_mut() = None;
+            if self.mdns_discovering.get_untracked() {
+                self.mdns_discovering.set(false);
+            }
+        }
+        self.flush_scheduled_prefs(at);
+        if let Some(deadline) = self.next_auto_push_at.get()
+            && at >= deadline
+        {
+            self.next_auto_push_at.set(None);
+            #[cfg(not(test))]
+            crate::sync_tab::spawn_auto_push_if_needed(self);
         }
         if self.toast_manager.borrow().is_empty() {
             return;
@@ -402,19 +511,33 @@ impl MobileAppState {
         }
     }
 
-    /// Switches primary tabs and closes transient overlays / confirmation arms.
+    /// Switches primary tabs and closes transient overlays.
     pub fn switch_tab(&self, next: MobileTab) {
         self.filter_sheet_open.set(false);
-        self.disarm_clear_confirm();
+        self.rule_group_sheet.open.set(false);
+        self.rule_group_sheet.examples_open.set(false);
         if self.active_tab.get_untracked() != next {
             self.active_tab.set(next);
         }
     }
 
     fn set_detail_flow(&self, next: Option<FlowDetailSnapshot>) {
+        let has_messages = next
+            .as_ref()
+            .is_some_and(|snap| !snap.0.messages.is_empty());
         self.detail_flow.set(next);
         self.sync_detail_inspector();
         self.sync_detail_body();
+        let has_llm = self
+            .detail_derived
+            .llm_summary
+            .with_untracked(Option::is_some);
+        let cur_sec = self.detail_section.get_untracked();
+        if (cur_sec == DetailSection::Messages && !has_messages)
+            || (cur_sec == DetailSection::Llm && !has_llm)
+        {
+            self.detail_section.set(DetailSection::Overview);
+        }
     }
 
     /// Synchronizes overview & LLM derived signals directly from `detail_flow` (zero `effect`).
@@ -474,14 +597,31 @@ impl MobileAppState {
                 (&f.request_body, &f.request_headers)
             };
             let ct = present::content_type(headers);
-            let txt = String::from_utf8_lossy(raw);
-            let pretty = present::pretty_body(ct, &txt);
-            let empty = raw.is_empty() && pretty.trim().is_empty();
-            let lang = present::editor_language(ct, &pretty).unwrap_or("txt");
-            d.body_empty.set(empty);
-            d.body_lang.set(Some(SharedString::from(lang)));
-            d.body_text.set(pretty);
-            d.body_hex.set(Vec::new());
+            match std::str::from_utf8(raw) {
+                Ok(txt) => {
+                    let pretty = present::pretty_body(ct, txt);
+                    let empty = raw.is_empty() && pretty.trim().is_empty();
+                    let lang = present::editor_language(ct, &pretty).unwrap_or("txt");
+                    d.body_empty.set(empty);
+                    d.body_lang.set(Some(SharedString::from(lang)));
+                    d.body_text.set(pretty);
+                    d.body_hex.set(Vec::new());
+                }
+                Err(_) => {
+                    if let Some(decoded) = present::pretty_binary_body(ct, raw) {
+                        let lang = present::editor_language(ct, &decoded).unwrap_or("json");
+                        d.body_empty.set(false);
+                        d.body_lang.set(Some(SharedString::from(lang)));
+                        d.body_text.set(decoded);
+                        d.body_hex.set(Vec::new());
+                    } else {
+                        d.body_empty.set(raw.is_empty());
+                        d.body_lang.set(Some(SharedString::from("txt")));
+                        d.body_text.set(String::new());
+                        d.body_hex.set(raw[..raw.len().min(65_536)].to_vec());
+                    }
+                }
+            }
             d.body_form.set(Vec::new());
             update_json_body_signal(d.body_json, f.id, ct, raw, false);
         });
@@ -556,25 +696,57 @@ impl MobileAppState {
 
     /// Opens the filter sheet with a synchronized draft matching the live filter.
     pub fn open_filter_sheet(&self) {
+        self.filter_saved_editing.set(false);
         self.filter_draft.set(self.filter.get_untracked());
-        self.disarm_clear_confirm();
         self.filter_sheet_open.set(true);
     }
 
-    /// Applies `filter_draft`, refreshes matching flows, and dismisses the filter sheet.
+    /// Clears only `filter_draft` while keeping the filter sheet open.
+    pub fn reset_filter_draft(&self) {
+        self.filter_draft.set(String::new());
+    }
+
+    /// Applies `filter_draft`, refreshes matching flows, dismisses the filter sheet, and persists prefs.
     pub fn apply_filter_draft(&self) {
         let next = self.filter_draft.get_untracked();
         self.filter.set(next);
         self.refresh_rows_from_store();
+        self.filter_saved_editing.set(false);
         self.filter_sheet_open.set(false);
+        self.persist_prefs();
     }
 
-    /// Resets filter string and closes the sheet cleanly.
+    /// Resets filter string, closes the sheet cleanly, and persists prefs.
     pub fn clear_filter_and_close_sheet(&self) {
         self.filter_draft.set(String::new());
         self.filter.set(String::new());
         self.refresh_rows_from_store();
+        self.filter_saved_editing.set(false);
         self.filter_sheet_open.set(false);
+        self.persist_prefs();
+    }
+
+    /// Copies the currently selected flow's cURL command to clipboard.
+    pub fn copy_selected_curl(&self) {
+        if let Some(id) = self
+            .detail_flow
+            .with_untracked(|o| o.as_ref().map(|s| s.0.id))
+            && let Some(cmd) = self.store.borrow().curl_command(id)
+        {
+            set_clipboard(cmd);
+            self.notify("已复制 cURL", "Copied cURL", false);
+        }
+    }
+
+    /// Copies the currently selected flow's URL to clipboard.
+    pub fn copy_selected_url(&self) {
+        if let Some(url) = self
+            .detail_flow
+            .with_untracked(|o| o.as_ref().map(|s| s.0.url.clone()))
+        {
+            set_clipboard(url);
+            self.notify("已复制 URL", "Copied URL", false);
+        }
     }
 
     /// Polls [`MobileSessionStore`] incrementally and updates reactive list + selected detail (`A -> A'`).
@@ -593,6 +765,9 @@ impl MobileAppState {
                     self.pop_detail_route();
                 }
             }
+            if summary.frames_applied > 0 {
+                self.schedule_auto_push(Duration::from_millis(600));
+            }
         }
     }
 
@@ -607,14 +782,8 @@ impl MobileAppState {
         self.facets.set(facets);
     }
 
-    /// Arms (with 3.5s auto-reset deadline) or executes two-step clear session + host ring reset.
+    /// Clears the active session and resets the host ring buffer immediately.
     pub fn trigger_clear_session(&self) {
-        if !self.clear_confirm_armed.get_untracked() {
-            self.clear_confirm_armed.set(true);
-            *self.clear_confirm_deadline.borrow_mut() = now().checked_add(CLEAR_CONFIRM_TIMEOUT);
-            return;
-        }
-        self.disarm_clear_confirm();
         self.store.borrow_mut().clear();
         self.pusher.borrow_mut().reset();
         self.selected_flow_id.set(None);
@@ -652,10 +821,11 @@ impl MobileAppState {
                 );
                 return;
             }
-            let effective_rules = combine_mobile_rules(
-                &self.rules_text.get_untracked(),
-                &self.rule_groups.get_untracked(),
-            );
+            let raw_rules = self.rules_text.get_untracked();
+            let effective_rules =
+                combine_mobile_rules(&raw_rules, &self.rule_groups.get_untracked());
+            self.applied_rules_text.set(raw_rules);
+            self.persist_prefs();
             self.host.post(HostCommand::VpnStart(VpnStartPayload {
                 mode,
                 ring_dir: self.ring_dir.to_string_lossy().into_owned(),
@@ -698,21 +868,68 @@ impl MobileAppState {
         }));
     }
 
+    pub fn update_paired_desktop(&self, mut next: Option<PairedDesktop>) {
+        let prev = self.paired.get_untracked();
+        let endpoint_changed = prev
+            .as_ref()
+            .map(|p| (&p.host, p.control_port, p.proxy_port))
+            != next
+                .as_ref()
+                .map(|p| (&p.host, p.control_port, p.proxy_port));
+        let bridge_active = self.capture_mode.get_untracked() == MobileCaptureMode::DesktopBridge;
+        if bridge_active && let Some(ref mut p) = next {
+            p.mode = MobileCaptureMode::DesktopBridge;
+        }
+        self.paired.set(next.clone());
+        self.persist_prefs();
+        if bridge_active {
+            if let Some(p) = next.as_ref() {
+                if endpoint_changed {
+                    self.host.post(HostCommand::VpnSetMode(VpnSetModePayload {
+                        mode: MobileCaptureMode::DesktopBridge,
+                        bridge: Some(p.to_bridge_target()),
+                    }));
+                }
+            } else {
+                self.switch_capture_mode(MobileCaptureMode::LocalMitm);
+            }
+        }
+        if self.paired.with_untracked(Option::is_some) {
+            self.schedule_auto_push(Duration::from_millis(300));
+        } else {
+            self.next_auto_push_at.set(None);
+        }
+    }
+
+    pub fn schedule_auto_push(&self, delay: Duration) {
+        if self.auto_push_flows.get_untracked() && self.paired.with_untracked(Option::is_some) {
+            self.next_auto_push_at.set(now().checked_add(delay));
+        }
+    }
+
+    pub fn set_auto_push_flows(&self, enabled: bool) {
+        self.auto_push_flows.set(enabled);
+        self.persist_prefs();
+        if enabled {
+            self.schedule_auto_push(Duration::from_millis(200));
+        } else {
+            self.next_auto_push_at.set(None);
+        }
+    }
+
     pub fn reload_rules_on_vpn(&self) {
         let rules_text = self.rules_text.get_untracked();
         let groups = self.rule_groups.get_untracked();
         let bad = rules::invalid_rule_lines(&rules_text);
+        self.applied_rules_text.set(rules_text.clone());
+        self.persist_prefs();
         self.host
             .post(HostCommand::VpnReloadRules(VpnReloadRulesPayload {
                 rules_text,
                 groups,
             }));
         if bad.is_empty() {
-            self.notify(
-                "规则已下发至抓包内核",
-                "Rules synced to capture engine",
-                false,
-            );
+            self.notify("已应用规则", "Rules applied", false);
         } else {
             self.notify(
                 "规则已下发，注意存在未识别行",
@@ -720,6 +937,11 @@ impl MobileAppState {
                 true,
             );
         }
+    }
+
+    pub fn clear_rules_workspace(&self) {
+        self.rules_text.set(String::new());
+        self.reload_rules_on_vpn();
     }
 
     pub fn export_har_via_host(&self) {
@@ -742,6 +964,8 @@ impl MobileAppState {
     }
 
     pub fn request_mdns_discovery(&self) {
+        self.mdns_discovering.set(true);
+        *self.mdns_deadline.borrow_mut() = now().checked_add(MDNS_DISCOVERY_TIMEOUT);
         self.host
             .post(HostCommand::SyncMdnsDiscover(MdnsDiscoverPayload {
                 timeout_ms: 2500,
@@ -776,8 +1000,24 @@ impl MobileAppState {
                     }
                 });
             }
-            HostEvent::QrScanned { uri } => self.pair_input.set(uri),
-            HostEvent::MdnsDiscovered { peers } => self.discovered_peers.set(peers),
+            HostEvent::QrScanned { uri } => {
+                let should_auto = !self.sync_busy.get_untracked()
+                    && uri.trim().starts_with("zniff://pair")
+                    && !uri.contains("id=mac-preview&name=zniff-mac.local&token=preview");
+                self.pair_input.set(uri);
+                #[cfg(not(test))]
+                if should_auto {
+                    crate::sync_tab::trigger_pair_exchange(self.clone());
+                }
+                #[cfg(test)]
+                let _ = should_auto;
+            }
+            HostEvent::MdnsDiscovered { peers } => {
+                *self.mdns_deadline.borrow_mut() = None;
+                self.mdns_discovering.set(false);
+                self.discovered_peers
+                    .set(crate::sync_client::dedup_discovered_peers(peers));
+            }
             HostEvent::BridgeDisconnected { reason } => {
                 self.capture_mode.set(MobileCaptureMode::LocalMitm);
                 self.notify_raw(reason, true);
@@ -787,6 +1027,7 @@ impl MobileAppState {
 
     pub fn set_theme_mode(&self, mode: ThemeMode) {
         self.appearance.theme_mode.set(mode);
+        self.persist_prefs();
     }
 
     pub fn cycle_theme_mode(&self) {
@@ -798,18 +1039,46 @@ impl MobileAppState {
         self.set_theme_mode(next);
     }
 
+    pub fn set_language(&self, next: Lang) {
+        if self.lang() != next {
+            self.langs.set(Some(next));
+            self.persist_prefs();
+        }
+    }
+
     pub fn toggle_language(&self) {
         let next = match self.lang() {
             Lang::Zh => Lang::En,
             Lang::En => Lang::Zh,
         };
         self.langs.set(Some(next));
+        self.persist_prefs();
     }
 
-    /// Handles Android hardware back / Esc priority: modals -> sheet -> phone detail stack.
+    /// Handles Android hardware back / Esc priority: confirm -> menu sheet -> modals -> sheet -> phone detail stack.
     pub fn handle_back_action(&self) -> bool {
+        if self.pending_confirm.with_untracked(Option::is_some) {
+            self.pending_confirm.set(None);
+            return true;
+        }
+        if self.deferred_confirm.borrow().is_some() {
+            *self.deferred_confirm.borrow_mut() = None;
+            return true;
+        }
+        if self.pending_menu_sheet.with_untracked(Option::is_some) {
+            self.pending_menu_sheet.set(None);
+            return true;
+        }
         if self.p12_sheet_open.get_untracked() {
             self.p12_sheet_open.set(false);
+            return true;
+        }
+        if self.rule_group_sheet.examples_open.get_untracked() {
+            self.rule_group_sheet.examples_open.set(false);
+            return true;
+        }
+        if self.rule_group_sheet.open.get_untracked() {
+            self.rule_group_sheet.open.set(false);
             return true;
         }
         if self.replay_open.get_untracked() {
@@ -817,6 +1086,7 @@ impl MobileAppState {
             return true;
         }
         if self.filter_sheet_open.get_untracked() {
+            self.filter_saved_editing.set(false);
             self.filter_sheet_open.set(false);
             return true;
         }
@@ -828,7 +1098,7 @@ impl MobileAppState {
     }
 }
 
-fn default_mobile_rule_groups() -> Vec<BridgeRuleGroup> {
+pub(crate) fn default_mobile_rule_groups() -> Vec<BridgeRuleGroup> {
     vec![
         BridgeRuleGroup {
             name: "CORS Headers".to_string(),

@@ -53,8 +53,9 @@ pub(crate) struct ObservedSnapshot {
     pub(crate) replay_open: bool,
     pub(crate) routes_len: usize,
     pub(crate) flows_len: usize,
-    pub(crate) clear_armed: bool,
+    pub(crate) mdns_discovering: bool,
     pub(crate) rules_text: String,
+    pub(crate) rules_dirty: bool,
     pub(crate) pair_input: String,
 }
 
@@ -76,6 +77,10 @@ pub(crate) struct MobileTree {
     frames: HashMap<NodeId, Bounds<Points>>,
     texts: HashMap<NodeId, String>,
     labels: HashMap<NodeId, Option<String>>,
+    hit_slops: HashMap<NodeId, EdgeInsets>,
+    test_ids: HashMap<NodeId, Option<String>>,
+    selected: HashMap<NodeId, bool>,
+    disabled: HashMap<NodeId, bool>,
     kinds: HashMap<NodeId, ViewKind>,
 }
 
@@ -83,6 +88,7 @@ impl MobileTree {
     pub(crate) fn pump(&mut self, core: &mut Core<ApproxTextEngine>) {
         let mut evs = Vec::new();
         for _ in 0..16 {
+            core.run_component_tasks();
             let batch = core.commit();
             if let Some(b) = &batch {
                 for item in &b.items {
@@ -124,6 +130,10 @@ impl MobileTree {
                             self.frames.remove(id);
                             self.texts.remove(id);
                             self.labels.remove(id);
+                            self.hit_slops.remove(id);
+                            self.test_ids.remove(id);
+                            self.selected.remove(id);
+                            self.disabled.remove(id);
                             self.kinds.remove(id);
                         }
                         MountItem::Frame { id, frame } => {
@@ -137,6 +147,17 @@ impl MobileTree {
                                 *id,
                                 props.accessibility.label.as_deref().map(str::to_string),
                             );
+                            self.hit_slops.insert(*id, props.hit_slop);
+                            self.test_ids
+                                .insert(*id, props.test_id.as_deref().map(str::to_string));
+                            self.selected
+                                .insert(*id, props.accessibility.state.selected);
+                            self.disabled
+                                .insert(*id, props.accessibility.state.disabled);
+                        }
+                        MountItem::AccessibilityLabel { id, label } => {
+                            self.labels
+                                .insert(*id, label.as_deref().map(str::to_string));
                         }
                         _ => {}
                     }
@@ -150,7 +171,7 @@ impl MobileTree {
                     any |= core.component_event(id, kind, &payload);
                 }
             }
-            if batch.is_none() && !any {
+            if batch.is_none() && !any && !core.has_due_answers() {
                 break;
             }
         }
@@ -181,14 +202,28 @@ impl MobileTree {
         self.live_texts().iter().any(|t| t == needle)
     }
 
+    pub(crate) fn count_text(&self, needle: &str) -> usize {
+        self.live_texts()
+            .iter()
+            .filter(|t| t.as_str() == needle)
+            .count()
+    }
+
     pub(crate) fn has_text_containing(&self, needle: &str) -> bool {
         self.live_texts().iter().any(|t| t.contains(needle))
+    }
+
+    pub(crate) fn has_label(&self, exact: &str) -> bool {
+        self.live_ids()
+            .into_iter()
+            .any(|id| self.labels.get(&id).and_then(|l| l.as_deref()) == Some(exact))
     }
 
     pub(crate) fn press_text(&mut self, core: &mut Core<ApproxTextEngine>, exact: &str) -> bool {
         let Some(text_id) = self
             .live_ids()
             .into_iter()
+            .rev()
             .find(|id| self.texts.get(id).is_some_and(|s| s == exact))
         else {
             return false;
@@ -236,6 +271,69 @@ impl MobileTree {
             .find(|id| self.texts.get(id).is_some_and(|s| s == exact))?;
         let pid = self.parent.get(&tid).copied()?;
         self.frames.get(&pid).map(|b| b.size.height.0)
+    }
+
+    pub(crate) fn effective_size_for_text_parent(&self, exact: &str) -> Option<Size<Points>> {
+        let tid = self
+            .live_ids()
+            .into_iter()
+            .find(|id| self.texts.get(id).is_some_and(|s| s == exact))?;
+        let pid = self.parent.get(&tid).copied()?;
+        let base = self.frames.get(&pid)?.size;
+        let slop = self.hit_slops.get(&pid).copied().unwrap_or_default();
+        Some(Size::new(
+            Points(base.width.0 + slop.left.0 + slop.right.0),
+            Points(base.height.0 + slop.top.0 + slop.bottom.0),
+        ))
+    }
+
+    pub(crate) fn input_frame_for_label(&self, exact: &str) -> Option<Bounds<Points>> {
+        let tid = self.live_ids().into_iter().find(|id| {
+            self.kinds.get(id) == Some(&ViewKind::Input)
+                && self.labels.get(id).and_then(|l| l.as_deref()) == Some(exact)
+        })?;
+        self.frames.get(&tid).copied()
+    }
+
+    pub(crate) fn ancestor_has_selected(&self, exact: &str) -> bool {
+        let Some(tid) = self
+            .live_ids()
+            .into_iter()
+            .find(|id| self.texts.get(id).is_some_and(|s| s == exact))
+        else {
+            return false;
+        };
+        let mut cur = self.parent.get(&tid).copied();
+        for _ in 0..8 {
+            let Some(nid) = cur else {
+                break;
+            };
+            if self.selected.get(&nid).copied() == Some(true) {
+                return true;
+            }
+            cur = self.parent.get(&nid).copied();
+        }
+        false
+    }
+
+    pub(crate) fn press_test_id(&mut self, core: &mut Core<ApproxTextEngine>, id: &str) -> bool {
+        let Some(target) = self
+            .live_ids()
+            .into_iter()
+            .find(|nid| self.test_ids.get(nid).and_then(|s| s.as_deref()) == Some(id))
+        else {
+            return false;
+        };
+        if self.disabled.get(&target).copied() == Some(true) {
+            return false;
+        }
+        core.component_event(
+            target,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent::default()),
+        );
+        self.pump(core);
+        true
     }
 }
 
@@ -285,8 +383,9 @@ fn TestMobileRoot() -> impl IntoElement {
             replay_open: st_effect.replay_open.get(),
             routes_len: st_effect.routes.with(Vec::len),
             flows_len: st_effect.flows.with(Vec::len),
-            clear_armed: st_effect.clear_confirm_armed.get(),
+            mdns_discovering: st_effect.mdns_discovering.get(),
             rules_text: st_effect.rules_text.get(),
+            rules_dirty: st_effect.rules_dirty.get(),
             pair_input: st_effect.pair_input.get(),
         };
         *obs_effect.lock().expect("obs lock") = snap;
@@ -312,6 +411,7 @@ fn TestMobileRoot() -> impl IntoElement {
 }
 
 pub(crate) struct MountedMobile {
+    _rt: tokio::runtime::Runtime,
     pub(crate) core: Core<ApproxTextEngine>,
     pub(crate) tree: MobileTree,
     queue: Rc<RefCell<VecDeque<TestAction>>>,
@@ -321,14 +421,27 @@ pub(crate) struct MountedMobile {
 
 impl MountedMobile {
     pub(crate) fn mount(dir: &UiTempDir, env: nsh_core::element::Environment) -> Self {
+        Self::mount_with_config(dir, env, Some(Lang::En), ThemeMode::Light)
+    }
+
+    pub(crate) fn mount_restored(dir: &UiTempDir, env: nsh_core::element::Environment) -> Self {
+        Self::mount_with_config(dir, env, None, ThemeMode::System)
+    }
+
+    fn mount_with_config(
+        dir: &UiTempDir,
+        env: nsh_core::element::Environment,
+        lang: Option<Lang>,
+        theme_mode: ThemeMode,
+    ) -> Self {
         let mock = MockHostBridge::new();
         let queue = Rc::new(RefCell::new(VecDeque::new()));
         let obs = Arc::new(Mutex::new(ObservedSnapshot::default()));
         let cfg = MobileLaunchConfig {
             ring_dir: dir.0.join("ring"),
             ca_dir: dir.0.join("ca"),
-            lang: Some(Lang::En),
-            theme_mode: ThemeMode::Light,
+            lang,
+            theme_mode,
             host: mock.clone(),
         };
         PENDING_TEST_HARNESS.with(|cell| {
@@ -338,7 +451,12 @@ impl MountedMobile {
                 obs: Arc::clone(&obs),
             });
         });
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio test rt");
         let mut core = Core::new(ApproxTextEngine, env.window);
+        core.set_task_runtime(rt.handle().clone());
         let mut registry = Registry::new();
         register_components(&mut registry);
         registry.register::<TestMobileRoot>();
@@ -366,6 +484,7 @@ impl MountedMobile {
         let mut tree = MobileTree::default();
         tree.pump(&mut core);
         Self {
+            _rt: rt,
             core,
             tree,
             queue,

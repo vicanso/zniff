@@ -25,6 +25,7 @@ use super::surface::{
 use super::tokens::{
     ControlSize, MOTION_PRESS_MS, PRESS_SCALE, RADIUS_MD, RADIUS_SM, TEXT_XS, TRACKING_CAPTION,
     apply_touch_control_chrome, control_height_chrome_px, control_height_px, motion_ms,
+    touch_hit_slop,
 };
 
 /// Controlled `nsh_base::popover()` with popup chrome, animations, Esc & outside-input dismiss.
@@ -345,6 +346,7 @@ pub fn ui_footer_trigger_pill(active: impl Fn() -> bool + Copy + 'static) -> Vie
     style_trigger_pill(
         view()
             .h(move || control_height_chrome_px(ControlSize::Xs))
+            .hit_slop(|| touch_hit_slop(control_height_chrome_px(ControlSize::Xs).0, None))
             .px(px(ControlSize::Xs.padding_x()))
             .gap(px(ControlSize::Xs.gap()))
             .rounded(px(RADIUS_SM))
@@ -361,6 +363,7 @@ pub fn ui_toolbar_trigger(active: impl Fn() -> bool + Copy + 'static) -> View {
         view()
             .window_drag(false)
             .h(move || control_height_chrome_px(ControlSize::Sm))
+            .hit_slop(|| touch_hit_slop(control_height_chrome_px(ControlSize::Sm).0, None))
             .px_2()
             .gap_1()
             .justify_center()
@@ -377,6 +380,7 @@ pub fn ui_control_trigger(active: impl Fn() -> bool + Copy + 'static) -> View {
     style_trigger_pill(
         view()
             .h(move || control_height_px(ControlSize::Sm))
+            .hit_slop(|| touch_hit_slop(control_height_px(ControlSize::Sm).0, None))
             .px_2p5()
             .gap_1p5()
             .rounded(px(RADIUS_MD))

@@ -7,14 +7,14 @@ use crate::prelude::*;
 use nsh_core::element::{LinkedSignal, linked_signal};
 
 const TREE_ROW_H: f32 = 22.0;
-const TREE_ROW_TOUCH_H: f32 = TOUCH_TARGET_MIN_PT;
+const TREE_ROW_TOUCH_H: f32 = 40.0;
 const TREE_CHROME: f32 = 12.0;
 const TREE_BAR_H: f32 = 26.0;
-const TREE_BAR_TOUCH_H: f32 = 52.0;
+const TREE_BAR_TOUCH_H: f32 = 48.0;
 
 fn tree_row_height() -> f32 {
     if current_density().is_touch() {
-        TREE_ROW_TOUCH_H
+        scaled_px(TREE_ROW_TOUCH_H).0
     } else {
         TREE_ROW_H
     }
@@ -22,7 +22,7 @@ fn tree_row_height() -> f32 {
 
 fn tree_bar_height() -> f32 {
     if current_density().is_touch() {
-        TREE_BAR_TOUCH_H
+        scaled_px(TREE_BAR_TOUCH_H).0
     } else {
         TREE_BAR_H
     }
@@ -55,7 +55,7 @@ pub fn tree_box_height(visible_rows: usize) -> f32 {
 
 fn tree_panel_box_height(visible_rows: usize) -> f32 {
     if current_density().is_touch() {
-        (visible_rows.clamp(1, MAX_TREE_ROWS) as f32 * TREE_ROW_TOUCH_H + TREE_CHROME).min(420.0)
+        (visible_rows.clamp(1, MAX_TREE_ROWS) as f32 * tree_row_height() + TREE_CHROME).min(420.0)
             + tree_bar_height()
     } else {
         tree_box_height(visible_rows) + TREE_BAR_H
@@ -84,20 +84,35 @@ fn value_color(kind: JsonNodeKind) -> AdaptiveColor {
 }
 
 fn node_row_bg(selected: bool, hovered: bool) -> AdaptiveColor {
+    let base = if current_density().is_touch() {
+        touch_grouped_cell_bg()
+    } else {
+        bg_code()
+    };
     match (selected, hovered) {
         (true, true) => accent_blue_soft_hover(),
         (true, false) => accent_blue_soft(),
         (false, true) => bg_control_hover(),
-        (false, false) => bg_code(),
+        (false, false) => base,
     }
 }
 
-fn mono_scaled(label: impl IntoReactive<SharedString>, size: f32) -> Text {
-    mono(label).text_size(move || scaled_px(size))
+fn mono_scaled_adaptive(
+    label: impl IntoReactive<SharedString>,
+    touch_size: f32,
+    compact_size: f32,
+) -> Text {
+    mono(label).text_size(move || {
+        scaled_px(if current_density().is_touch() {
+            touch_size
+        } else {
+            compact_size
+        })
+    })
 }
 
 fn key_label(key: SharedString, is_index: bool) -> Text {
-    mono_scaled(key, TEXT_SM)
+    mono_scaled_adaptive(key, 14.0, TEXT_SM)
         .flex_shrink_0()
         .font_weight(UI_WEIGHT_MEDIUM)
         .text_color(ui_pick(is_index, fg_muted(), fg_primary()))
@@ -107,7 +122,7 @@ fn render_leaf_row(row: View, meta: JsonNodeMeta, kind: JsonNodeKind) -> View {
     let show_tip = matches!(kind, JsonNodeKind::Str)
         && (meta.preview.chars().count() > 48 || meta.preview.ends_with("…\""));
     let tip_preview = meta.preview.clone();
-    let val_txt = mono_scaled(meta.preview, TEXT_SM)
+    let val_txt = mono_scaled_adaptive(meta.preview, 14.0, TEXT_SM)
         .flex_1()
         .min_w(px(0.0))
         .number_of_lines(1)
@@ -116,12 +131,29 @@ fn render_leaf_row(row: View, meta: JsonNodeMeta, kind: JsonNodeKind) -> View {
     let leaf = row
         .child(key_label(meta.key, meta.is_index))
         .child(
-            mono_scaled(" : ", TEXT_SM)
-                .flex_shrink_0()
-                .text_color(fg_muted()),
+            mono_scaled_adaptive(
+                move || {
+                    SharedString::from(if current_density().is_touch() {
+                        ":"
+                    } else {
+                        " : "
+                    })
+                },
+                14.0,
+                TEXT_SM,
+            )
+            .mr(move || {
+                px(if current_density().is_touch() {
+                    6.0
+                } else {
+                    0.0
+                })
+            })
+            .flex_shrink_0()
+            .text_color(fg_muted()),
         )
         .child(val_txt);
-    if !show_tip {
+    if !show_tip || current_density().is_touch() {
         return leaf;
     }
     leaf.tooltip(ui_tooltip_box(
@@ -155,7 +187,15 @@ fn render_node_row(
             .app_class("transition-transform group-aria-expanded:rotate-90")
             .duration(move || motion_ms(MOTION_INSTANT_MS))
             .ease_bezier(0.22, 1.0, 0.36, 1.0)
-            .child(glyph_px(11.0, || Glyph::ChevronRight, || color(fg_muted())));
+            .child(glyph_px(
+                if current_density().is_touch() {
+                    13.0
+                } else {
+                    11.0
+                },
+                || Glyph::ChevronRight,
+                || color(fg_muted()),
+            ));
     }
     let row = ui_row()
         .flex_1()
@@ -174,8 +214,9 @@ fn render_node_row(
 
     match meta.kind {
         JsonNodeKind::Truncated => row.child(
-            mono_scaled(
+            mono_scaled_adaptive(
                 tr("… 节点过多，已省略剩余项", "… Remaining nodes omitted"),
+                13.0,
                 TEXT_XS,
             )
             .text_color(fg_muted()),
@@ -184,10 +225,14 @@ fn render_node_row(
             .gap_1p5()
             .child(key_label(meta.key, meta.is_index))
             .child(
-                mono_scaled(move || folder_summary(meta.kind, ui_lang(langs)), TEXT_XS)
-                    .number_of_lines(1)
-                    .text_overflow(EllipsizeMode::Tail)
-                    .text_color(fg_muted()),
+                mono_scaled_adaptive(
+                    move || folder_summary(meta.kind, ui_lang(langs)),
+                    13.0,
+                    TEXT_XS,
+                )
+                .number_of_lines(1)
+                .text_overflow(EllipsizeMode::Tail)
+                .text_color(fg_muted()),
             ),
         kind => render_leaf_row(row, meta, kind),
     }
@@ -257,10 +302,10 @@ fn copy_json_id(json: Signal<Option<JsonBody>>, id: &str, on_copy: &(impl Fn(Str
 
 fn tree_header_bar(st: TreeState, on_copy: impl Fn(String) + Clone + 'static) -> View {
     let langs = st.langs;
-    let hint = ui_muted_xs(move || -> SharedString {
+    let hint = text(move || -> SharedString {
         let lang = ui_lang(langs);
         if current_density().is_touch() {
-            t(lang, "点选节点后点击复制", "Tap a node, then Copy value").into()
+            t(lang, "点选节点后可复制", "Tap a node to copy it").into()
         } else {
             t(
                 lang,
@@ -270,36 +315,92 @@ fn tree_header_bar(st: TreeState, on_copy: impl Fn(String) + Clone + 'static) ->
             .into()
         }
     })
+    .text_size(move || {
+        scaled_px(if current_density().is_touch() {
+            13.0
+        } else {
+            TEXT_XS
+        })
+    })
+    .text_color(fg_muted())
     .flex_1()
     .min_w(px(0.0))
     .number_of_lines(1)
     .text_overflow(EllipsizeMode::Tail);
-    let copy_btn = ui_button(ButtonVariant::Ghost, ControlSize::Xs)
-        .accessibility_label(tr_opt("复制选中值", "Copy value"))
-        .disabled(move || st.selected_node.with(Option::is_none))
-        .on_press(move || {
-            if let Some(id) = st.selected_node.get_untracked() {
-                copy_json_id(st.json, id.as_ref(), &on_copy);
-            }
-        })
-        .child(
-            ui_xs(tr("复制值", "Copy value"))
-                .number_of_lines(1)
-                .font_weight(UI_WEIGHT_MEDIUM)
-                .text_color(move || {
-                    ui_pick(
-                        st.selected_node.with(Option::is_some),
-                        accent_blue_text(),
-                        fg_muted(),
-                    )
-                }),
-        );
+
+    let on_copy_touch = on_copy.clone();
+    let on_copy_compact = on_copy;
+    let copy_btn = when(
+        move || current_density().is_touch(),
+        move || {
+            let cb = on_copy_touch.clone();
+            ui_button(ButtonVariant::Secondary, ControlSize::Xs)
+                .accessibility_label(tr_opt("复制选中值", "Copy value"))
+                .disabled(move || st.selected_node.with(Option::is_none))
+                .on_press(move || {
+                    if let Some(id) = st.selected_node.get_untracked() {
+                        copy_json_id(st.json, id.as_ref(), &cb);
+                    }
+                })
+                .child(glyph_px(
+                    14.0,
+                    || Glyph::Copy,
+                    move || {
+                        color(ui_pick(
+                            st.selected_node.with(Option::is_some),
+                            accent_blue_text(),
+                            fg_muted(),
+                        ))
+                    },
+                ))
+                .child(
+                    compact_control_text(tr("复制", "Copy"), 13.0).text_color(move || {
+                        ui_pick(
+                            st.selected_node.with(Option::is_some),
+                            fg_primary(),
+                            fg_muted(),
+                        )
+                    }),
+                )
+        },
+    )
+    .otherwise(move || {
+        let cb = on_copy_compact.clone();
+        ui_button(ButtonVariant::Ghost, ControlSize::Xs)
+            .accessibility_label(tr_opt("复制选中值", "Copy value"))
+            .disabled(move || st.selected_node.with(Option::is_none))
+            .on_press(move || {
+                if let Some(id) = st.selected_node.get_untracked() {
+                    copy_json_id(st.json, id.as_ref(), &cb);
+                }
+            })
+            .child(
+                ui_xs(tr("复制值", "Copy value"))
+                    .number_of_lines(1)
+                    .font_weight(UI_WEIGHT_MEDIUM)
+                    .text_color(move || {
+                        ui_pick(
+                            st.selected_node.with(Option::is_some),
+                            accent_blue_text(),
+                            fg_muted(),
+                        )
+                    }),
+            )
+    });
+
     ui_row_between()
         .h(move || px(tree_bar_height()))
         .px_2p5()
+        .style_with(|s| {
+            if current_density().is_touch() {
+                s.px_4()
+                    .border_b(px(0.5))
+                    .border_b_color(separator_hairline())
+            } else {
+                s.border_b_1().border_b_color(border_subtle())
+            }
+        })
         .gap_2()
-        .border_b_1()
-        .border_b_color(border_subtle())
         .child(hint)
         .child(copy_btn)
 }
@@ -336,14 +437,6 @@ fn render_tree_panel_body(st: TreeState, on_copy: impl Fn(String) + Clone + 'sta
                         .h(move || px(tree_row_height()))
                         .flex_row()
                         .items_center()
-                        .border_b(move || {
-                            px(if current_density().is_touch() {
-                                1.0
-                            } else {
-                                0.0
-                            })
-                        })
-                        .border_b_color(border_subtle())
                 })
                 .render_item(move |entry: &TreeEntry| {
                     let (node_id, sel_id, depth, folder) = (
@@ -388,12 +481,16 @@ pub fn json_tree_panel(
                 px(tree_panel_box_height(rows))
             }
         })
-        .bg(bg_code())
+        .bg(move || {
+            if current_density().is_touch() {
+                touch_grouped_cell_bg()
+            } else {
+                bg_code()
+            }
+        })
         .style_with(|s| {
             if current_density().is_touch() {
-                s.rounded(px(RADIUS_MD))
-                    .border_1()
-                    .border_color(border_subtle())
+                s.rounded(px(RADIUS_GROUP_TOUCH))
             } else {
                 s
             }
@@ -407,7 +504,13 @@ pub fn json_tree_panel(
                     .justify_center()
                     .child(
                         text(tr("无匹配节点", "No matching nodes"))
-                            .text_size(move || scaled_px(TEXT_SM))
+                            .text_size(move || {
+                                scaled_px(if current_density().is_touch() {
+                                    14.0
+                                } else {
+                                    TEXT_SM
+                                })
+                            })
                             .text_color(fg_muted()),
                     )
                     .into_element()

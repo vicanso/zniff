@@ -93,32 +93,47 @@ pub fn rule_badge_chip(
     let label = hit.format_badge();
     view()
         .max_w(px(220.0))
-        .overflow_hidden()
-        .tooltip(ui_tooltip(tr(
-            "点击在规则编辑器中定位此规则",
-            "Click to jump to this rule in editor",
-        )))
+        .style_with(|s| {
+            if current_density().is_touch() {
+                s
+            } else {
+                s.overflow_hidden()
+            }
+        })
+        .tooltip(ui_tooltip_disabled(
+            || current_density().is_touch(),
+            tr(
+                "点击在规则编辑器中定位此规则",
+                "Click to jump to this rule in editor",
+            ),
+        ))
         .child(
             button()
                 .max_w(px(220.0))
-                .min_h(move || {
+                .h(move || {
                     if current_density().is_touch() {
-                        px(TOUCH_TARGET_MIN_PT)
+                        control_height_px(ControlSize::Xs)
                     } else {
-                        px(0.0)
+                        px(20.0)
                     }
                 })
-                .overflow_hidden()
+                .hit_slop(|| touch_hit_slop(control_height_px(ControlSize::Xs).0, None))
                 .px(move || {
                     if current_density().is_touch() {
-                        px(10.0)
+                        px(ControlSize::Xs.padding_x_for(Density::Touch))
                     } else {
                         px(8.0)
                     }
                 })
                 .py_0p5()
                 .rounded(px(RADIUS_SM))
-                .border_1()
+                .style_with(|s| {
+                    if current_density().is_touch() {
+                        s.rounded_full().border(px(0.0)).py_0()
+                    } else {
+                        s.border_1()
+                    }
+                })
                 .border_color(border_col)
                 .bg(bg_col)
                 .flex_row()
@@ -134,7 +149,15 @@ pub fn rule_badge_chip(
                 .on_press(move |_: &()| on_focus_hit(hit.clone()))
                 .child(glyph_px(11.0, move || glyph, move || color(fg_col)))
                 .child(
-                    ui_mono_xs(label)
+                    mono(label)
+                        .number_of_lines(1)
+                        .text_size(move || {
+                            scaled_px(if current_density().is_touch() {
+                                12.5
+                            } else {
+                                TEXT_XS
+                            })
+                        })
                         .min_w(px(0.0))
                         .flex_shrink(1.0)
                         .text_overflow(EllipsizeMode::Tail)
@@ -151,9 +174,28 @@ fn detail_text_badge(label: impl IntoReactive<SharedString>) -> View {
         .px_2()
         .py_0p5()
         .rounded(px(RADIUS_SM))
+        .style_with(|s| {
+            if current_density().is_touch() {
+                s.h(scaled_px(20.0))
+                    .py_0()
+                    .rounded_full()
+                    .items_center()
+                    .justify_center()
+            } else {
+                s
+            }
+        })
         .bg(accent_blue_soft())
         .child(
-            ui_mono_xs(label)
+            mono(label)
+                .number_of_lines(1)
+                .text_size(move || {
+                    scaled_px(if current_density().is_touch() {
+                        12.5
+                    } else {
+                        TEXT_XS
+                    })
+                })
                 .text_overflow(EllipsizeMode::Tail)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(accent_blue_text()),

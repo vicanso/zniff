@@ -7,6 +7,8 @@ mod segmented;
 mod surface;
 mod toast;
 mod tokens;
+mod touch_list;
+mod touch_sheet;
 
 #[allow(unused_imports)]
 pub use self::button::*;
@@ -26,6 +28,10 @@ pub use self::surface::*;
 pub use self::toast::*;
 #[allow(unused_imports)]
 pub use self::tokens::*;
+#[allow(unused_imports)]
+pub use self::touch_list::*;
+#[allow(unused_imports)]
+pub use self::touch_sheet::*;
 
 #[cfg(test)]
 mod tests;

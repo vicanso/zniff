@@ -7,7 +7,7 @@ use crate::primitives::compact_control_text;
 use super::tokens::{
     ButtonVariant, ControlSize, MOTION_INSTANT_MS, MOTION_PRESS_MS, PRESS_SCALE, PRESS_SCALE_ICON,
     RADIUS_SM, apply_touch_control_chrome, apply_touch_icon_chrome, apply_touch_row_chrome,
-    control_height_px, control_text_px, motion_ms,
+    control_height_px, control_text_px, current_density, motion_ms, touch_hit_slop,
 };
 
 fn active_press_scale(scale: f32) -> f32 {
@@ -57,8 +57,16 @@ fn style_variant_button(
     press_scale: f32,
 ) -> nsh_base::ButtonElement {
     let (bg, hover_bg, active_bg, border) = button_variant_colors(variant);
+    let is_outline = variant == ButtonVariant::Outline;
     let base = if let Some(border_col) = border {
-        base.border_1().border_color(border_col)
+        base.border(move || {
+            px(if current_density().is_touch() {
+                0.0
+            } else {
+                1.0
+            })
+        })
+        .border_color(border_col)
     } else {
         base
     };
@@ -66,11 +74,25 @@ fn style_variant_button(
         variant,
         ButtonVariant::Primary | ButtonVariant::Danger | ButtonVariant::Outline
     ) {
-        base.shadow_2xs()
+        base.style_with(|s| {
+            if current_density().is_touch() {
+                s.shadow_none()
+            } else {
+                s.shadow_2xs()
+            }
+        })
     } else {
         base
     };
-    base.bg(bg).hover(move |s| s.bg(hover_bg)).active(move |s| {
+    base.bg(move || {
+        if is_outline && current_density().is_touch() {
+            bg_control()
+        } else {
+            bg
+        }
+    })
+    .hover(move |s| s.bg(hover_bg))
+    .active(move |s| {
         s.bg(active_bg)
             .duration(move || motion_ms(MOTION_PRESS_MS))
             .scale(move || active_press_scale(press_scale))
@@ -87,6 +109,7 @@ pub fn no_drag(child: impl IntoElement) -> View {
 pub fn ui_button(variant: ButtonVariant, size: ControlSize) -> nsh_base::ButtonElement {
     let base = nsh_base::button()
         .h(move || control_height_px(size))
+        .hit_slop(move || touch_hit_slop(control_height_px(size).0, None))
         .px(px(size.padding_x()))
         .gap(px(size.gap()))
         .rounded(px(size.radius()))
@@ -104,11 +127,15 @@ pub fn ui_button(variant: ButtonVariant, size: ControlSize) -> nsh_base::ButtonE
     style_variant_button(base, variant, PRESS_SCALE)
 }
 
-/// Square icon-only button whose dimensions lock to `size.height()` (and `>= 44pt` on touch).
+/// Square icon-only button whose dimensions lock to `size.height()` (and hit-slop `>= 44pt` on touch).
 pub fn ui_icon_button(variant: ButtonVariant, size: ControlSize) -> nsh_base::ButtonElement {
     let base = nsh_base::button()
         .w(move || control_height_px(size))
         .h(move || control_height_px(size))
+        .hit_slop(move || {
+            let h = control_height_px(size).0;
+            touch_hit_slop(h, Some(h))
+        })
         .rounded(px(size.radius()))
         .style_with(move |s| apply_touch_icon_chrome(s, size))
         .flex_row()
@@ -132,6 +159,7 @@ pub fn ui_toggle_button(
     nsh_base::button()
         .selected(active)
         .h(move || control_height_px(size))
+        .hit_slop(move || touch_hit_slop(control_height_px(size).0, None))
         .px(px(size.padding_x()))
         .gap(px(size.gap()))
         .rounded(px(size.radius()))
@@ -140,7 +168,13 @@ pub fn ui_toggle_button(
         .items_center()
         .justify_center()
         .flex_shrink_0()
-        .border_1()
+        .border(move || {
+            px(if current_density().is_touch() {
+                0.0
+            } else {
+                1.0
+            })
+        })
         .border_color(move || {
             if active() {
                 accent_blue_border()
@@ -185,6 +219,7 @@ pub fn ui_radio_pill(
     radio()
         .checked(checked)
         .h(move || control_height_px(ControlSize::Xs))
+        .hit_slop(move || touch_hit_slop(control_height_px(ControlSize::Xs).0, None))
         .px_2()
         .rounded(px(RADIUS_SM))
         .style_with(move |s| apply_touch_control_chrome(s, ControlSize::Xs, true))
@@ -192,7 +227,13 @@ pub fn ui_radio_pill(
         .flex_row()
         .items_center()
         .justify_center()
-        .border_1()
+        .border(move || {
+            px(if current_density().is_touch() {
+                0.0
+            } else {
+                1.0
+            })
+        })
         .border_color(move || {
             if checked() {
                 accent_blue_border()
@@ -267,6 +308,8 @@ pub(super) fn toggle_palette(
 fn danger_palette(armed: bool) -> (AdaptiveColor, AdaptiveColor, AdaptiveColor) {
     if armed {
         (status_err_fg(), status_err_bg(), status_err_fg())
+    } else if current_density().is_touch() {
+        (AdaptiveColor::TRANSPARENT, bg_control(), fg_secondary())
     } else {
         (border_control(), bg_card(), fg_secondary())
     }
@@ -291,6 +334,7 @@ pub fn ui_chip_button(
     button()
         .selected(active)
         .h(move || control_height_px(size))
+        .hit_slop(move || touch_hit_slop(control_height_px(size).0, None))
         .px(px(size.padding_x()))
         .gap(px(size.gap()))
         .rounded(px(size.radius()))
@@ -299,7 +343,13 @@ pub fn ui_chip_button(
         .flex_row()
         .items_center()
         .justify_center()
-        .border_1()
+        .border(move || {
+            px(if current_density().is_touch() {
+                0.0
+            } else {
+                1.0
+            })
+        })
         .border_color(move || toggle_palette(active(), border_control(), bg_control()).0)
         .bg(move || toggle_palette(active(), border_control(), bg_control()).1)
         .hover(move |s| s.bg(move || toggle_palette(active(), border_control(), bg_control()).2))

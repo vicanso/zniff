@@ -20,16 +20,23 @@ fn phone_portrait_vs_tablet_landscape_adaptive_layout_and_touch_targets() {
     );
 
     assert!(!app.snap().split);
-    assert!(app.tree.has_text("Start VPN"));
+    assert!(app.tree.has_text("Start"));
     assert!(!app.tree.has_text("Select a captured flow to inspect"));
 
     let btn_h = app
         .tree
-        .frame_height_for_text_parent("Start VPN")
-        .expect("Start VPN button frame");
+        .frame_height_for_text_parent("Start")
+        .expect("Start button frame");
+    assert!(btn_h >= 28.0, "expected >= 28pt drawn pill, got {btn_h}");
+    let effective_h = app
+        .tree
+        .effective_size_for_text_parent("Start")
+        .expect("Start effective hitbox")
+        .height
+        .0;
     assert!(
-        btn_h >= TOUCH_TARGET_MIN_PT,
-        "expected >= 44pt touch target, got {btn_h}"
+        effective_h >= TOUCH_TARGET_MIN_PT,
+        "expected >= 44pt effective touch hitbox, got {effective_h}"
     );
 
     // Resize into Tablet Landscape (1024x768) -> mounts SplitView detail column alongside list.
@@ -40,7 +47,7 @@ fn phone_portrait_vs_tablet_landscape_adaptive_layout_and_touch_targets() {
     app.tree.pump(&mut app.core);
 
     assert!(app.snap().split);
-    assert!(app.tree.has_text("Start VPN"));
+    assert!(app.tree.has_text("Start"));
     assert!(app.tree.has_text("Select a captured flow to inspect"));
 }
 
@@ -77,13 +84,10 @@ fn dirty_state_a_to_b_transitions_filter_sheet_ring_tail_and_clear() {
     assert!(app.tree.has_text("api.vicanso.dev"));
     assert!(app.tree.has_text("auth.vicanso.dev"));
 
-    // Open filter sheet via button press -> draft filters -> apply -> reset.
-    assert!(
-        app.tree
-            .press_text(&mut app.core, "Filter flows… (host: / status: / body:)")
-    );
+    // Open filter sheet via button press -> draft filters -> apply -> reset keeps sheet open -> apply restores flows.
+    assert!(app.tree.press_text(&mut app.core, "Filter flows"));
     assert!(app.snap().filter_sheet_open);
-    assert!(app.tree.has_text("Filter & Facets"));
+    assert!(app.tree.has_text("Filter"));
 
     app.run_on_state(|st| st.filter_draft.set("status:5xx".to_string()));
     assert!(app.tree.press_text(&mut app.core, "Apply"));
@@ -91,9 +95,15 @@ fn dirty_state_a_to_b_transitions_filter_sheet_ring_tail_and_clear() {
     assert!(!app.tree.has_text("api.vicanso.dev"));
     assert!(app.tree.has_text("auth.vicanso.dev"));
 
-    // Reopen and reset restores all flows.
-    app.run_on_state(|st| st.open_filter_sheet());
+    // Dirty A -> B #1: Reopen filter with dirty draft + preset active -> Reset clears draft while keeping sheet open.
+    assert!(app.tree.press_text(&mut app.core, "status:5xx"));
+    assert!(app.snap().filter_sheet_open);
+    assert!(app.tree.press_text(&mut app.core, "Errors"));
     assert!(app.tree.press_text(&mut app.core, "Reset"));
+    assert!(app.snap().filter_sheet_open);
+    app.run_on_state(|st| assert!(st.filter_draft.with_untracked(String::is_empty)));
+    assert!(app.tree.press_text(&mut app.core, "Apply"));
+    assert!(!app.snap().filter_sheet_open);
     assert!(app.tree.has_text("api.vicanso.dev"));
 
     // Select Flow A by clicking its card, switch to Body + enter search, open replay modal.
@@ -136,26 +146,49 @@ fn dirty_state_a_to_b_transitions_filter_sheet_ring_tail_and_clear() {
     });
     assert_eq!(app.snap().routes_len, 1);
 
-    // Rules template click + tab switch preservation + Apply Rules host bridge dispatch.
+    // Rules template click + Apply dirty-state gating + tab switch preservation + Apply host bridge dispatch.
     app.run_on_state(|st| st.switch_tab(MobileTab::Rules));
-    assert!(app.tree.press_text(&mut app.core, "cors *.vicanso.dev"));
+    assert!(!app.snap().rules_dirty);
+    let _ = app.mock.take_commands();
+    assert!(!app.tree.press_test_id(&mut app.core, "rules-apply"));
+    assert!(
+        !app.mock
+            .take_commands()
+            .iter()
+            .any(|c| matches!(c, HostCommand::VpnReloadRules(_))),
+        "disabled Apply button must not emit VpnReloadRules when unedited"
+    );
+    assert!(app.tree.press_text(&mut app.core, "Dev CORS"));
+    assert!(app.snap().rules_dirty);
     app.run_on_state(|st| {
         st.switch_tab(MobileTab::Sync);
         st.switch_tab(MobileTab::Rules);
     });
     assert!(app.snap().rules_text.contains("cors *.vicanso.dev"));
-    assert!(app.tree.press_text(&mut app.core, "Apply Rules"));
+    assert!(app.snap().rules_dirty);
+    assert!(app.tree.press_test_id(&mut app.core, "rules-apply"));
+    assert!(!app.snap().rules_dirty);
+    assert!(app.tree.has_text("Rules applied"));
     let cmds = app.mock.take_commands();
     assert!(
         cmds.iter()
             .any(|c| matches!(c, HostCommand::VpnReloadRules(p) if p.rules_text.contains("cors *.vicanso.dev")))
     );
+    assert!(!app.tree.press_test_id(&mut app.core, "rules-apply"));
+    assert!(
+        !app.mock
+            .take_commands()
+            .iter()
+            .any(|c| matches!(c, HostCommand::VpnReloadRules(_))),
+        "Apply button returns to disabled after applying rules"
+    );
 
-    // Two-step Clear confirmation ("Clear" -> "Confirm") sends VpnClearRing & empties flows.
+    // Header overflow menu -> Clear Session… -> confirm alert dialog sends VpnClearRing & empties flows.
     app.run_on_state(|st| st.switch_tab(MobileTab::Capture));
+    assert!(app.tree.press_test_id(&mut app.core, "capture-more"));
+    assert!(app.tree.press_text(&mut app.core, "Clear Session…"));
+    assert!(app.tree.has_text("Clear this session?"));
     assert!(app.tree.press_text(&mut app.core, "Clear"));
-    assert!(app.snap().clear_armed);
-    assert!(app.tree.press_text(&mut app.core, "Confirm"));
     assert_eq!(app.snap().flows_len, 0);
     assert!(
         app.mock
@@ -221,9 +254,9 @@ fn shared_zniff_ui_detail_widgets_sync_qr_and_settings_ca_install_render() {
         "zniff://pair?v=1&hosts=127.0.0.1&port=8877&token=abc"
     );
 
-    // Settings tab displays zniff CA, shared theme segmented control, and CaInstall action.
+    // Settings tab displays zniff CA, shared theme segmented control, Language action sheet, and CaInstall action.
     assert!(app.tree.press_text(&mut app.core, "Settings"));
-    assert!(app.tree.has_text("HTTPS Root CA & Trust"));
+    assert!(app.tree.has_text("HTTPS Certificate"));
     assert!(app.tree.press_text(&mut app.core, "Dark"));
     assert_eq!(app.snap().theme_mode, zniff_core::config::ThemeMode::Dark);
     assert!(app.tree.press_text(&mut app.core, "Light"));
@@ -235,4 +268,10 @@ fn shared_zniff_ui_detail_widgets_sync_qr_and_settings_ca_install_render() {
             .iter()
             .any(|c| matches!(c, HostCommand::CaInstall(p) if !p.sha256_fingerprint.is_empty()))
     );
+    assert!(app.tree.press_text(&mut app.core, "Language"));
+    assert!(app.tree.press_text(&mut app.core, "简体中文"));
+    assert!(app.tree.has_text("HTTPS 证书"));
+    assert!(app.tree.press_text(&mut app.core, "语言"));
+    assert!(app.tree.press_text(&mut app.core, "English"));
+    assert!(app.tree.has_text("HTTPS Certificate"));
 }
