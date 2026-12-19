@@ -40,7 +40,15 @@ Gradle Kotlin DSL host shell for **zniff** on Android (API 26–35), embedding t
 ## Building
 
 ```sh
-# Build Rust JNI libraries + GitHub release APK (arm64-v8a, armeabi-v7a, x86_64)
+# Build signed GitHub release APKs (per-ABI + universal) with version overrides
+ANDROID_KEYSTORE_FILE=/path/to/zniff-release.jks \
+ANDROID_KEYSTORE_PASSWORD=... \
+ANDROID_KEY_ALIAS=zniff \
+ANDROID_KEY_PASSWORD=... \
+scripts/build-android.sh --flavor github --format apk --split-apk \
+  --version-name 0.7.2 --version-code 7025000
+
+# Build Rust JNI libraries + unsigned GitHub release APK (arm64-v8a, armeabi-v7a, x86_64)
 scripts/build-android.sh --flavor github --format apk
 
 # Build Google Play release App Bundle (AAB) for arm64-v8a + armeabi-v7a
@@ -52,6 +60,8 @@ scripts/build-android.sh --rust-only --abi arm64-v8a
 # Verify XML manifests, build script syntax, and 1:1 Rust<->Kotlin bridge contracts (no SDK needed)
 scripts/verify-android-shell.sh
 ```
+
+Release signing reads Gradle properties (`-Pzniff.keystoreFile`, `-Pzniff.keystorePassword`, `-Pzniff.keyAlias`, `-Pzniff.keyPassword`) or environment variables (`ANDROID_KEYSTORE_FILE`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`). When omitted, debug builds and unsigned local release builds continue to work without a keystore.
 
 ## Notes on Android 7+ & 14+ HTTPS Inspection
 

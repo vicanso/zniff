@@ -172,6 +172,21 @@ assert "minSdk = 26" in gradle_app
 assert "targetSdk = 35" in gradle_app
 for abi in ["arm64-v8a", "armeabi-v7a", "x86_64"]:
     assert abi in gradle_app, f"Missing ABI {abi} in app/build.gradle.kts"
+assert re.search(r'^        versionName = "[^"]+"$', gradle_app, flags=re.M), (
+    'Makefile sync-version requires exact `        versionName = "..."` line in app/build.gradle.kts'
+)
+for marker in [
+    "signingConfigs",
+    "ANDROID_KEYSTORE_FILE",
+    "ANDROID_KEYSTORE_PASSWORD",
+    "ANDROID_KEY_ALIAS",
+    "ANDROID_KEY_PASSWORD",
+    "zniff.versionName",
+    "zniff.versionCode",
+]:
+    assert marker in gradle_app, (
+        f"Missing release signing/version marker '{marker}' in app/build.gradle.kts"
+    )
 
 play_cap = pathlib.Path("android/app/src/play/java/dev/zniff/app/FlavorCapabilities.kt").read_text(encoding="utf-8")
 gh_cap = pathlib.Path("android/app/src/github/java/dev/zniff/app/FlavorCapabilities.kt").read_text(encoding="utf-8")

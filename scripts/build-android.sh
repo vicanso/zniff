@@ -14,6 +14,8 @@ ABIS_RAW=""
 SPLIT_APK=false
 RUST_ONLY=false
 NSH_AAR_PATH="${NSH_AAR:-}"
+VERSION_NAME=""
+VERSION_CODE=""
 
 usage() {
   cat <<'EOF'
@@ -27,6 +29,8 @@ Options:
   --debug                    Build debug variant instead of release
   --release                  Build release variant (default)
   --split-apk                Enable per-ABI split APKs (only valid with --format apk)
+  --version-name <str>       Override Android versionName (-Pzniff.versionName)
+  --version-code <int>       Override Android versionCode (-Pzniff.versionCode)
   --nsh-aar <path>           Path to nsh.aar (defaults to $NSH_AAR or auto-discovery)
   --rust-only                Build Rust zniff-tun and zniff-mobile libs only (skip Gradle)
   -h, --help                 Show this help message
@@ -62,6 +66,14 @@ while [[ $# -gt 0 ]]; do
     --split-apk)
       SPLIT_APK=true
       shift
+      ;;
+    --version-name)
+      VERSION_NAME="${2:-}"
+      shift 2
+      ;;
+    --version-code)
+      VERSION_CODE="${2:-}"
+      shift 2
       ;;
     --nsh-aar)
       NSH_AAR_PATH="${2:-}"
@@ -146,6 +158,9 @@ require_cmd cargo "Install Rust via https://rustup.rs"
 require_cmd rustup "Install rustup via https://rustup.rs"
 require_cmd cargo-ndk "Install via: cargo install cargo-ndk"
 
+if [[ -z "${ANDROID_NDK_HOME:-}" && -n "${ANDROID_NDK_LATEST_HOME:-}" ]]; then
+  export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+fi
 if [[ -z "${ANDROID_NDK_HOME:-}" && -z "${ANDROID_HOME:-}" && -z "${ANDROID_SDK_ROOT:-}" ]]; then
   echo "ANDROID_NDK_HOME or ANDROID_HOME must be set to cross-compile Android JNI libraries" >&2
   exit 1
@@ -170,7 +185,13 @@ if [[ "$BUILD_TYPE" == "release" ]]; then
   PROFILE_DIR="release"
 fi
 
+MOBILE_VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT_DIR/crates/zniff-mobile/Cargo.toml" | head -n 1)"
+MOBILE_VERSION="${MOBILE_VERSION:-0.7.2}"
+NSH_CRATE_VERSION="${NSH_VERSION:-0.10.0}"
+NSH_CRATE_VERSION="${NSH_CRATE_VERSION#v}"
+
 echo "==> Building Rust zniff-tun & zniff-mobile for ABIs: ${CLEAN_ABIS[*]} ($BUILD_TYPE)"
+rm -rf "$JNILIBS_DIR"
 mkdir -p "$JNILIBS_DIR" "$RUNNER_DIR/src"
 
 # Build zniff-tun cdylib (libzniff_tun.so) directly into app/src/main/jniLibs/<abi>/.
@@ -192,7 +213,7 @@ done
 cat > "$RUNNER_DIR/Cargo.toml" <<EOF
 [package]
 name = "zniff-android-runner"
-version = "0.7.2"
+version = "${MOBILE_VERSION}"
 edition = "2024"
 publish = false
 
@@ -205,7 +226,10 @@ path = "src/lib.rs"
 
 [dependencies]
 zniff-mobile = { path = "$ROOT_DIR/crates/zniff-mobile" }
-nsh-platform-android = { version = "0.10.0", default-features = false, features = ["editor", "highlight", "svg", "websocket"] }
+nsh-platform-android = { version = "=${NSH_CRATE_VERSION}", default-features = false, features = ["editor", "highlight", "svg", "websocket"] }
+nsh-core = "=${NSH_CRATE_VERSION}"
+nsh-base = { version = "=${NSH_CRATE_VERSION}", default-features = false }
+nsh-engine = { version = "=${NSH_CRATE_VERSION}", default-features = false }
 
 [profile.release]
 opt-level = "s"
@@ -258,6 +282,26 @@ if [[ ! -f "$LIBS_DIR/nsh.aar" ]]; then
   exit 1
 fi
 
+# Strip bundled stub `jni/*.so` / `jni/*/*.so` from nsh.aar so only zniff-android-runner's libnsh.so enters the APK.
+python3 - "$LIBS_DIR/nsh.aar" <<'PY'
+import os
+import sys
+import zipfile
+
+aar_path = sys.argv[1]
+tmp_path = aar_path + ".stripped"
+removed = []
+with zipfile.ZipFile(aar_path, "r") as zin, zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+    for info in zin.infolist():
+        if info.filename.startswith("jni/") and info.filename.endswith(".so"):
+            removed.append(info.filename)
+            continue
+        zout.writestr(info, zin.read(info.filename))
+os.replace(tmp_path, aar_path)
+if removed:
+    print(f"==> Stripped {len(removed)} stub .so file(s) from {aar_path}: {', '.join(removed)}")
+PY
+
 if [[ -z "${ANDROID_HOME:-}" && -z "${ANDROID_SDK_ROOT:-}" ]]; then
   echo "ANDROID_HOME or ANDROID_SDK_ROOT must be set to package APK/AAB with Gradle" >&2
   exit 1
@@ -285,6 +329,12 @@ ABIS_CSV="$(IFS=','; echo "${CLEAN_ABIS[*]}")"
 GRADLE_ARGS=("-p" "$ANDROID_DIR" "$TASK" "-Pzniff.abis=$ABIS_CSV")
 if [[ "$SPLIT_APK" == true ]]; then
   GRADLE_ARGS+=("-Pzniff.splitAbi=true")
+fi
+if [[ -n "$VERSION_NAME" ]]; then
+  GRADLE_ARGS+=("-Pzniff.versionName=$VERSION_NAME")
+fi
+if [[ -n "$VERSION_CODE" ]]; then
+  GRADLE_ARGS+=("-Pzniff.versionCode=$VERSION_CODE")
 fi
 
 echo "==> Running Gradle task: $TASK (ABIs=$ABIS_CSV, profile=$PROFILE_DIR)"

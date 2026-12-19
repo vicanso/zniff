@@ -11,6 +11,20 @@ val requestedAbis = (findProperty("zniff.abis") as String?)
 
 val enableSplitApks = (findProperty("zniff.splitAbi") as String?)?.toBoolean() == true
 
+val releaseKeystorePath = ((findProperty("zniff.keystoreFile") as String?)
+    ?: System.getenv("ANDROID_KEYSTORE_FILE"))?.trim()?.takeIf { it.isNotEmpty() }
+val releaseKeystorePassword = ((findProperty("zniff.keystorePassword") as String?)
+    ?: System.getenv("ANDROID_KEYSTORE_PASSWORD"))?.takeIf { it.isNotEmpty() }
+val releaseKeyAlias = ((findProperty("zniff.keyAlias") as String?)
+    ?: System.getenv("ANDROID_KEY_ALIAS"))?.trim()?.takeIf { it.isNotEmpty() }
+val releaseKeyPassword = ((findProperty("zniff.keyPassword") as String?)
+    ?: System.getenv("ANDROID_KEY_PASSWORD"))?.takeIf { it.isNotEmpty() }
+    ?: releaseKeystorePassword
+val hasReleaseSigning = releaseKeystorePath != null &&
+    releaseKeystorePassword != null &&
+    releaseKeyAlias != null &&
+    releaseKeyPassword != null
+
 android {
     namespace = "dev.zniff.app"
     compileSdk = 35
@@ -21,6 +35,12 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.7.2"
+        (findProperty("zniff.versionName") as String?)?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            versionName = it
+        }
+        (findProperty("zniff.versionCode") as String?)?.trim()?.toIntOrNull()?.takeIf { it > 0 }?.let {
+            versionCode = it
+        }
 
         if (!enableSplitApks) {
             ndk {
@@ -57,12 +77,29 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
         }
         release {
             isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

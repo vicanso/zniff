@@ -3,9 +3,10 @@ name: Publish
 # Tagged releases. The version lives in app/Cargo.toml (mirrored in
 # app/nsh.json), and the tag must match it (v0.1.0 for version 0.1.0).
 # Desktop apps are packaged with `nsh package` (`zniff-macos-universal.dmg` +
-# `.tar.gz`, `zniff-linux-*.tar.gz`, `zniff-windows-*.zip`); standalone Linux
-# headless CLI binaries (`--no-default-features` for `--web`, `--relay`, `--mcp`)
-# ship alongside them as `zniff-cli-linux-*`.
+# `.tar.gz`, `zniff-linux-*.tar.gz`, `zniff-windows-*.zip`); signed Android
+# `github` flavor APKs (`zniff-android-*.apk`) and standalone Linux headless
+# CLI binaries (`--no-default-features` for `--web`, `--relay`, `--mcp`) ship
+# alongside them as `zniff-cli-linux-*`.
 # The same tag publishes `vicanso/zniff-web:<version>` and, for a stable
 # version, `vicanso/zniff-web:latest` (docker.yml).
 
@@ -458,6 +459,176 @@ jobs:
             throw "gh release upload failed with exit code $LASTEXITCODE"
           }
 
+  app-android:
+    needs: prepare
+    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/crates/target
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Preflight Android signing credentials
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!var:-}" ]; then
+              echo "Missing required Android signing secret: ${var}" >&2
+              exit 1
+            fi
+          done
+          python3 - <<'PY'
+          import base64
+          import os
+
+          raw = "".join(os.environ["ANDROID_KEYSTORE_BASE64"].split())
+          data = base64.b64decode(raw, validate=True)
+          out = os.path.join(os.environ["RUNNER_TEMP"], "zniff-release.jks")
+          with open(out, "wb") as f:
+              f.write(data)
+          os.chmod(out, 0o600)
+          PY
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "crates -> target"
+          shared-key: publish-app-android
+          cache-on-failure: true
+
+      - uses: cargo-bins/cargo-binstall@main
+
+      - name: Install cargo-ndk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: cargo binstall --no-confirm cargo-ndk
+
+      - name: Stage NSH Android runtime (${{ env.NSH_VERSION }})
+        run: |
+          set -euo pipefail
+          dl_dir="${RUNNER_TEMP}/nsh-android"
+          rm -rf "$dl_dir"
+          mkdir -p "$dl_dir"
+          base_url="https://github.com/longbridge/nsh/releases/download/${NSH_VERSION}"
+          curl -fsSL --retry 3 "${base_url}/nsh-embed-android.zip" -o "${dl_dir}/nsh-embed-android.zip"
+          curl -fsSL --retry 3 "${base_url}/nsh-embed-android.zip.sha256" -o "${dl_dir}/nsh-embed-android.zip.sha256"
+          (cd "$dl_dir" && sha256sum -c nsh-embed-android.zip.sha256)
+          unzip -q -o "${dl_dir}/nsh-embed-android.zip" -d "${dl_dir}/out"
+
+      - name: Build signed zniff Android APKs (release)
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          cargo_ver="$(sed -n 's/^version = "\([^"]*\)"/\1/p' app/Cargo.toml | head -1)"
+          app_version="${GITHUB_REF_NAME#v}"
+          case "$GITHUB_REF" in
+            refs/tags/v*) ;;
+            *) app_version="$cargo_ver" ;;
+          esac
+          version_code="$(python3 - "$app_version" <<'PY'
+          import re
+          import sys
+
+          ver = sys.argv[1]
+          m = re.match(r"^(\d+)\.(\d+)\.(\d+)", ver)
+          if not m:
+              raise SystemExit(f"Unexpected version format: {ver}")
+          major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+          print(major * 100_000_000 + minor * 1_000_000 + patch * 10_000 + 5000)
+          PY
+          )"
+          echo "Android release versionName=${app_version} versionCode=${version_code}"
+          export ANDROID_KEYSTORE_FILE="${RUNNER_TEMP}/zniff-release.jks"
+          ./scripts/build-android.sh \
+            --flavor github \
+            --abi arm64-v8a,armeabi-v7a,x86_64 \
+            --format apk \
+            --release \
+            --split-apk \
+            --nsh-aar "${RUNNER_TEMP}/nsh-android/out/nsh-embed-android/nsh.aar" \
+            --version-name "$app_version" \
+            --version-code "$version_code"
+
+      - name: Stage & verify signed Android APKs
+        run: |
+          set -euo pipefail
+          out_dir="android/app/build/outputs/apk/github/release"
+          stage_dir="${RUNNER_TEMP}/zniff-android-stage"
+          rm -rf "$stage_dir"
+          mkdir -p "$stage_dir"
+
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          apksigner=""
+          if [ -n "$sdk_root" ]; then
+            apksigner="$(find "${sdk_root}/build-tools" -maxdepth 2 -type f -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "$apksigner" ]; then
+            apksigner="$(command -v apksigner || true)"
+          fi
+          if [ -z "$apksigner" ] || [ ! -x "$apksigner" ]; then
+            echo "Could not locate apksigner in Android SDK build-tools or PATH" >&2
+            exit 1
+          fi
+
+          for variant in arm64-v8a armeabi-v7a x86_64 universal; do
+            src="${out_dir}/app-github-${variant}-release.apk"
+            if [ ! -f "$src" ]; then
+              ls -la "$out_dir" >&2 || true
+              echo "Missing expected APK: $src" >&2
+              exit 1
+            fi
+            dest="${stage_dir}/${APP_NAME}-android-${variant}.apk"
+            cp "$src" "$dest"
+            python3 - "$dest" "$variant" <<'PY'
+          import sys
+          import zipfile
+
+          apk_path, variant = sys.argv[1], sys.argv[2]
+          expected_abis = ["arm64-v8a", "armeabi-v7a", "x86_64"] if variant == "universal" else [variant]
+          with zipfile.ZipFile(apk_path, "r") as zf:
+              names = set(zf.namelist())
+          for abi in expected_abis:
+              for lib in ("libnsh.so", "libzniff_tun.so"):
+                  entry = f"lib/{abi}/{lib}"
+                  assert entry in names, f"{apk_path} missing {entry}"
+          print(f"Verified native libs in {apk_path}: {expected_abis}")
+          PY
+            "$apksigner" verify --verbose "$dest"
+          done
+
+      - name: Upload zniff Android APKs (tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release upload "$GITHUB_REF_NAME" "${RUNNER_TEMP}/zniff-android-stage"/* -R "$GITHUB_REPOSITORY" --clobber
+
+      - name: Clean up Android signing keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/zniff-release.jks"
+
   cli-linux:
     needs: prepare
     timeout-minutes: 60
@@ -515,7 +686,7 @@ jobs:
     secrets: inherit
 
   checksums:
-    needs: [app-macos, app-linux, app-windows, cli-linux]
+    needs: [app-macos, app-linux, app-windows, app-android, cli-linux]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     steps:
