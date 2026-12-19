@@ -10,7 +10,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use tokio::net::{TcpSocket, TcpStream};
 
-use crate::lan_addrs::{LanAddr, fake_ip, lan_rank, tunnel_name, usable_v4};
+use crate::lan_addrs::{LanAddr, fake_ip, lan_rank};
+#[cfg(unix)]
+use crate::lan_addrs::{tunnel_name, usable_v4};
 
 /// Non-tunnel IPv4 network interface discovered on the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +83,8 @@ pub fn select_interface_for_target_v4(
         .cloned()
 }
 
+#[cfg(unix)]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 fn is_tunnel_or_vpn_iface(name: &str) -> bool {
     if tunnel_name(name) {
         return true;
