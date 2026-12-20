@@ -1,17 +1,17 @@
 [package]
 name = "zniff-ui"
-version = "0.7.2"
-edition = "2024"
-publish = false
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
 
 [lib]
 path = "src/lib.rs"
 
 [dependencies]
-zniff-core = { path = "../zniff-core" }
-nsh-core = "0.10.0"
-nsh-base = { version = "0.10.0", default-features = false, features = ["editor"] }
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
+zniff-core.workspace = true
+nsh-core.workspace = true
+nsh-base.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
-zniff-core = { path = "../zniff-core", features = ["test-isolation"] }
+zniff-core = { workspace = true, features = ["test-isolation"] }

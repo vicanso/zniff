@@ -124,7 +124,7 @@ jobs:
     timeout-minutes: 60
     runs-on: macos-latest
     env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/app/target
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@v4
 
@@ -144,7 +144,6 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "app -> target"
           shared-key: nightly-app-macos
           cache-on-failure: true
 
@@ -240,7 +239,7 @@ jobs:
             runs_on: ubuntu-24.04-arm
     runs-on: ${{ matrix.platform.runs_on }}
     env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/app/target
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@v4
 
@@ -279,7 +278,6 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "app -> target"
           shared-key: nightly-app-linux-${{ matrix.platform.arch }}
           cache-on-failure: true
 
@@ -374,7 +372,7 @@ jobs:
       run:
         shell: pwsh
     env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/app/target
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@v4
 
@@ -414,7 +412,6 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "app -> target"
           shared-key: nightly-app-windows-${{ matrix.platform.arch }}
           cache-on-failure: true
 
@@ -505,7 +502,7 @@ jobs:
     timeout-minutes: 60
     runs-on: ubuntu-24.04
     env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/crates/target
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@v4
 
@@ -551,7 +548,6 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "crates -> target"
           shared-key: nightly-app-android
           cache-on-failure: true
 
@@ -696,7 +692,6 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: app
           shared-key: nightly-cli-linux-${{ matrix.platform.arch }}
           cache-on-failure: true
       - name: Build headless CLI binary (Linux ${{ matrix.platform.arch }})
@@ -705,8 +700,8 @@ jobs:
           cargo_home="${CARGO_HOME:-${USERPROFILE:-$HOME}/.cargo}"
           rustup_home="${RUSTUP_HOME:-${USERPROFILE:-$HOME}/.rustup}"
           export RUSTFLAGS="--remap-path-prefix=${GITHUB_WORKSPACE}=. --remap-path-prefix=${cargo_home}=/cargo --remap-path-prefix=${rustup_home}=/rustup ${RUSTFLAGS:-}"
-          cargo build --manifest-path app/Cargo.toml --release --locked --no-default-features
-          bin="app/target/release/zniff"
+          cargo build -p zniff --release --locked --no-default-features
+          bin="target/release/zniff"
           max_glibc="$(objdump -T "$bin" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/GLIBC_//' | sort -uV | tail -n1)"
           echo "Max required GLIBC version: ${max_glibc}"
           max_allowed="2.39"

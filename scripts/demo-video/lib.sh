@@ -31,11 +31,11 @@ demo_find_binary() {
         return
     fi
     local target
-    target="$(cargo metadata --manifest-path "$REPO_ROOT/app/Cargo.toml" --format-version 1 --no-deps 2>/dev/null |
+    target="$(cargo metadata --manifest-path "$REPO_ROOT/Cargo.toml" --format-version 1 --no-deps 2>/dev/null |
         python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')"
     if [ "${DEMO_SKIP_BUILD:-0}" != "1" ]; then
         echo "==> Building zniff (debug)..."
-        cargo build --manifest-path "$REPO_ROOT/app/Cargo.toml" >&2
+        cargo build --manifest-path "$REPO_ROOT/Cargo.toml" -p zniff >&2
     fi
     ZNIFF_BIN="$target/debug/zniff"
 }

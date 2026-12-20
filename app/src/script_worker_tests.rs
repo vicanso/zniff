@@ -188,8 +188,13 @@ fn cargo_manifest_and_lockfile_guard_against_heavy_js_deps() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let cargo_toml =
         std::fs::read_to_string(manifest_dir.join("Cargo.toml")).expect("read app/Cargo.toml");
-    let cargo_lock =
-        std::fs::read_to_string(manifest_dir.join("Cargo.lock")).expect("read app/Cargo.lock");
+    let cargo_lock = std::fs::read_to_string(
+        manifest_dir
+            .parent()
+            .expect("workspace root")
+            .join("Cargo.lock"),
+    )
+    .expect("read workspace Cargo.lock");
 
     // Ensure `rquickjs` stays gated behind `not(target_arch = "wasm32")` so wasm32 remains 0 B JS VM.
     let non_wasm_idx = cargo_toml

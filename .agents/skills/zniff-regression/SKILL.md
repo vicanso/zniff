@@ -31,7 +31,7 @@ make fmt && make lint && make check-wasm && make test
 For feature-flag / minimal build confidence when `Cargo.toml`, `proxy`, `web`, or `updater` changed:
 
 ```sh
-cargo check --manifest-path app/Cargo.toml --no-default-features
+cargo check -p zniff --no-default-features
 ```
 
 Expected: `0` clippy warnings, `wasm32` check passes, and all unit + headless UI tests pass.

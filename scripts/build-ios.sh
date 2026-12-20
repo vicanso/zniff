@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 IOS_DIR="$ROOT_DIR/ios"
-CRATES_MANIFEST="$ROOT_DIR/crates/Cargo.toml"
+WORKSPACE_MANIFEST="$ROOT_DIR/Cargo.toml"
 HEADER_PATH="$ROOT_DIR/crates/zniff-tun/include/zniff_tun.h"
 APP_HEADER_PATH="$IOS_DIR/App/ZniffApp-Bridging-Header.h"
 BRIDGE_CONTRACT="$ROOT_DIR/crates/zniff-mobile/src/host_bridge.rs"
@@ -133,8 +133,13 @@ ensure_rust_target() {
 
 generate_ios_rust_runner() {
   local mobile_version
-  mobile_version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT_DIR/crates/zniff-mobile/Cargo.toml" | head -1)
+  mobile_version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$WORKSPACE_MANIFEST" | head -1)
+  local nsh_crate_version="${NSH_VERSION:-0.10.0}"
+  nsh_crate_version="${nsh_crate_version#v}"
   mkdir -p "$RUNNER_DIR/src"
+  if [ -f "$ROOT_DIR/Cargo.lock" ]; then
+    cp "$ROOT_DIR/Cargo.lock" "$RUNNER_DIR/Cargo.lock"
+  fi
 
   cat > "$RUNNER_DIR/Cargo.toml" <<EOF
 [package]
@@ -152,10 +157,11 @@ path = "src/lib.rs"
 
 [dependencies]
 zniff-mobile = { path = "$ROOT_DIR/crates/zniff-mobile" }
-nsh-platform-ios = { version = "0.10.0", default-features = false, features = ["editor", "highlight", "svg", "websocket"] }
-nsh-platform-apple = "0.10.0"
-nsh-core = "0.10.0"
-nsh-engine = { version = "0.10.0", default-features = false }
+nsh-platform-ios = { version = "=${nsh_crate_version}", default-features = false, features = ["editor", "highlight", "svg", "websocket"] }
+nsh-platform-apple = "=${nsh_crate_version}"
+nsh-core = "=${nsh_crate_version}"
+nsh-base = { version = "=${nsh_crate_version}", default-features = false }
+nsh-engine = { version = "=${nsh_crate_version}", default-features = false }
 objc2 = "0.6.5"
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["std", "UIView"] }
@@ -174,6 +180,7 @@ use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::{Arc, Once};
 
 use dispatch2::DispatchQueue;
+use nsh_base as _;
 use nsh_core::access::Capabilities;
 use nsh_core::element::{Registry, Root};
 use nsh_platform_ios::{AppView, SurfaceOptions, set_ui_sets};
@@ -484,20 +491,20 @@ build_rust_for_target() {
   fi
 
   echo "==> Building zniff-tun (staticlib, $profile_dir) for $target"
-  cargo build --manifest-path "$CRATES_MANIFEST" ${profile_flag:+$profile_flag} --target "$target" -p zniff-tun
+  cargo build --manifest-path "$WORKSPACE_MANIFEST" ${profile_flag:+$profile_flag} --target "$target" -p zniff-tun
 
   echo "==> Verifying zniff-mobile compiles for $target"
-  cargo check --manifest-path "$CRATES_MANIFEST" --target "$target" -p zniff-mobile
+  cargo check --manifest-path "$WORKSPACE_MANIFEST" --target "$target" -p zniff-mobile
 
   echo "==> Generating & building ephemeral zniff-ios-runner (staticlib, $profile_dir) for $target"
   generate_ios_rust_runner
   cargo build --manifest-path "$RUNNER_DIR/Cargo.toml" ${profile_flag:+$profile_flag} --target "$target"
 
-  local crates_target_dir="${CARGO_TARGET_DIR:-$ROOT_DIR/crates/target}"
+  local workspace_target_dir="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
   local runner_target_dir="${CARGO_TARGET_DIR:-$RUNNER_DIR/target}"
-  local tun_lib="$crates_target_dir/$target/$profile_dir/libzniff_tun.a"
+  local tun_lib="$workspace_target_dir/$target/$profile_dir/libzniff_tun.a"
   if [ ! -f "$tun_lib" ]; then
-    tun_lib="$ROOT_DIR/crates/target/$target/$profile_dir/libzniff_tun.a"
+    tun_lib="$ROOT_DIR/target/$target/$profile_dir/libzniff_tun.a"
   fi
   local mobile_lib="$runner_target_dir/$target/$profile_dir/libzniff_mobile.a"
   if [ ! -f "$mobile_lib" ]; then

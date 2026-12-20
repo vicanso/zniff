@@ -122,7 +122,7 @@ embed_sysext() {
   fi
 
   local short_version build_version cargo_version
-  cargo_version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "${repo_root}/app/Cargo.toml" | head -1)"
+  cargo_version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "${repo_root}/Cargo.toml" | head -1)"
   short_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP_PATH}/Contents/Info.plist" 2>/dev/null || true)"
   build_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "${APP_PATH}/Contents/Info.plist" 2>/dev/null || true)"
   short_version="${short_version:-${cargo_version}}"

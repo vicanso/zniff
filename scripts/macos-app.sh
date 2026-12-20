@@ -16,7 +16,7 @@ bin=$1
 dest=$2
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 icon=$root/icons/zniff.icns
-version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$root/app/Cargo.toml" | head -1)
+version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$root/Cargo.toml" | head -1)
 
 if [ ! -f "$bin" ]; then
   echo "binary not found: $bin" >&2
@@ -27,7 +27,7 @@ if [ ! -f "$icon" ]; then
   exit 1
 fi
 if [ -z "$version" ]; then
-  echo "version missing from app/Cargo.toml" >&2
+  echo "version missing from Cargo.toml" >&2
   exit 1
 fi
 

@@ -62,19 +62,19 @@ RUN set -eux; \
     /opt/nsh/bin/nsh --version
 
 WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
 COPY crates crates
-COPY app/Cargo.toml app/Cargo.lock app/build.rs app/nsh.json app/
+COPY app/Cargo.toml app/build.rs app/nsh.json app/
 COPY app/assets app/assets
 COPY app/benches app/benches
 COPY app/src app/src
 COPY scripts/postprocess-web.sh scripts/postprocess-web.sh
-WORKDIR /src/app
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,target=/src/app/target,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
     RUSTFLAGS="--remap-path-prefix=/src=. --remap-path-prefix=/usr/local/cargo=/cargo --remap-path-prefix=/usr/local/rustup=/rustup" \
-    cargo build --release --locked --no-default-features \
-    && cp target/release/zniff /zniff \
+    cargo build -p zniff --release --locked --no-default-features \
+    && cp /src/target/release/zniff /zniff \
     && /opt/nsh/bin/nsh package --target web -v /src/app -o /web-pkg \
     && mv /web-pkg/zniff /web \
     && test -f /web/index.html \

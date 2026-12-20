@@ -330,8 +330,8 @@ elif [ -x "$REPO_ROOT/target/debug/zniff" ]; then
     TARGET_BIN="$REPO_ROOT/target/debug/zniff"
 else
     echo "==> Building zniff binary..."
-    cargo build --manifest-path "$REPO_ROOT/app/Cargo.toml"
-    TARGET_BIN="$(cargo metadata --manifest-path "$REPO_ROOT/app/Cargo.toml" --format-version 1 | grep -o '"target_directory":"[^"]*"' | cut -d'"' -f4)/debug/zniff"
+    cargo build --manifest-path "$REPO_ROOT/Cargo.toml" -p zniff
+    TARGET_BIN="$(cargo metadata --manifest-path "$REPO_ROOT/Cargo.toml" --format-version 1 | grep -o '"target_directory":"[^"]*"' | cut -d'"' -f4)/debug/zniff"
 fi
 
 echo "==> Launching zniff desktop app with binary $TARGET_BIN (isolated data dir: $TEST_DATA_DIR)..."

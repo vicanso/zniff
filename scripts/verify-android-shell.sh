@@ -207,6 +207,38 @@ for sym in [
     assert f"fun {sym}(" in gh_cap, f"Missing {sym} in github FlavorCapabilities"
 
 print("  OK Flavor manifests, permissions, ABIs, and FlavorCapabilities parity")
+
+build_android = pathlib.Path("scripts/build-android.sh").read_text(encoding="utf-8")
+assert 'name = "zniff_android_runner"' in build_android, (
+    "build-android.sh must name runner lib 'zniff_android_runner' to avoid colliding with nsh-platform-android"
+)
+assert 'name = "nsh"' not in build_android, (
+    "build-android.sh must not name runner lib 'nsh' (collides with nsh-platform-android)"
+)
+assert "[target.'cfg(target_os = \"android\")'.dependencies]" in build_android, (
+    "build-android.sh missing target-gated nsh-platform-android dependency table"
+)
+assert "use nsh_platform_android::" not in build_android, (
+    "build-android.sh must import via `nsh::*`, not `nsh_platform_android::*`"
+)
+for marker in [
+    "nsh::ui_sets!",
+    "nsh::main!(app_root())",
+    '.app_id("dev.zniff.app")',
+    'caps.host = vec!["*".to_owned()]',
+    "max-page-size=16384",
+]:
+    assert marker in build_android, (
+        f"Missing runner marker '{marker}' in scripts/build-android.sh"
+    )
+
+tun_build_rs = pathlib.Path("crates/zniff-tun/build.rs")
+assert tun_build_rs.is_file(), "Missing crates/zniff-tun/build.rs"
+tun_build_text = tun_build_rs.read_text(encoding="utf-8")
+for marker in ["max-page-size=16384", "--pack-dyn-relocs=android"]:
+    assert marker in tun_build_text, f"Missing '{marker}' in crates/zniff-tun/build.rs"
+
+print("  OK zniff-android-runner & zniff-tun Android build contracts")
 PY
 
 echo "ALL ANDROID SHELL CHECKS PASSED"

@@ -12,7 +12,7 @@
 # the release tarball and also stands on its own:
 #
 #   1. a binary next to this script   — unpacked tarball; no network
-#   2. the repo's app/target/release  — `make release` (the crate is app/)
+#   2. the repo's target/release      — `make release`
 #   3. the latest release, downloaded — this script on its own
 #
 # The tarball member is `zniff-linux-$arch/zniff`, the same path
@@ -179,12 +179,12 @@ if [ -x "$here/$APP" ]; then
     binary="$here/$APP"
     icon="$here/$APP.png"
     helper="$here/$APP-ebpf-helper"
-elif [ -x "$here/../app/target/release/$APP" ]; then
-    binary="$here/../app/target/release/$APP"
-    icon="$here/../icons/$APP.png"
-    helper="$here/../linux/ebpf/target/release/$APP-ebpf-helper"
 elif [ -x "$here/../target/release/$APP" ]; then
     binary="$here/../target/release/$APP"
+    icon="$here/../icons/$APP.png"
+    helper="$here/../linux/ebpf/target/release/$APP-ebpf-helper"
+elif [ -x "$here/../app/target/release/$APP" ]; then
+    binary="$here/../app/target/release/$APP"
     icon="$here/../icons/$APP.png"
     helper="$here/../linux/ebpf/target/release/$APP-ebpf-helper"
 else

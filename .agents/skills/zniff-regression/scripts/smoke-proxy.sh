@@ -63,11 +63,11 @@ PY
 read -r ORIGIN_PORT WEB_PORT PROXY_PORT <<<"$(pick_ports)"
 
 echo "==> [1/7] Building zniff debug binary..."
-cargo build --manifest-path "$ROOT_DIR/app/Cargo.toml" --quiet
+cargo build --manifest-path "$ROOT_DIR/Cargo.toml" -p zniff --quiet
 
-BIN_PATH="${CARGO_TARGET_DIR:-$ROOT_DIR/app/target}/debug/zniff"
+BIN_PATH="${CARGO_TARGET_DIR:-$ROOT_DIR/target}/debug/zniff"
 if [ ! -x "$BIN_PATH" ]; then
-  BIN_PATH="$(cargo metadata --manifest-path "$ROOT_DIR/app/Cargo.toml" --format-version 1 --no-deps \
+  BIN_PATH="$(cargo metadata --manifest-path "$ROOT_DIR/Cargo.toml" --format-version 1 --no-deps \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/debug/zniff"
 fi
 test -x "$BIN_PATH" || { echo "zniff binary not found at $BIN_PATH" >&2; exit 1; }

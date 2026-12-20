@@ -157,6 +157,7 @@ require_cmd() {
 require_cmd cargo "Install Rust via https://rustup.rs"
 require_cmd rustup "Install rustup via https://rustup.rs"
 require_cmd cargo-ndk "Install via: cargo install cargo-ndk"
+require_cmd python3 "Install Python 3"
 
 if [[ -z "${ANDROID_NDK_HOME:-}" && -n "${ANDROID_NDK_LATEST_HOME:-}" ]]; then
   export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
@@ -185,7 +186,7 @@ if [[ "$BUILD_TYPE" == "release" ]]; then
   PROFILE_DIR="release"
 fi
 
-MOBILE_VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT_DIR/crates/zniff-mobile/Cargo.toml" | head -n 1)"
+MOBILE_VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT_DIR/Cargo.toml" | head -n 1)"
 MOBILE_VERSION="${MOBILE_VERSION:-0.7.2}"
 NSH_CRATE_VERSION="${NSH_VERSION:-0.10.0}"
 NSH_CRATE_VERSION="${NSH_CRATE_VERSION#v}"
@@ -197,39 +198,39 @@ mkdir -p "$JNILIBS_DIR" "$RUNNER_DIR/src"
 # Build zniff-tun cdylib (libzniff_tun.so) directly into app/src/main/jniLibs/<abi>/.
 for abi in "${CLEAN_ABIS[@]}"; do
   echo "  -> zniff-tun ($abi)"
-  (cd "$ROOT_DIR/crates" && cargo ndk -t "$abi" --platform 26 -o "$JNILIBS_DIR" -- \
+  (cd "$ROOT_DIR" && cargo ndk -t "$abi" --platform 26 -o "$JNILIBS_DIR" -- \
     build -p zniff-tun ${PROFILE_FLAG:+$PROFILE_FLAG})
-done
-
-# Verify zniff-mobile compiles cleanly for every selected Android ABI.
-for abi in "${CLEAN_ABIS[@]}"; do
-  echo "  -> zniff-mobile ($abi)"
-  (cd "$ROOT_DIR/crates" && cargo ndk -t "$abi" --platform 26 -- \
-    build -p zniff-mobile ${PROFILE_FLAG:+$PROFILE_FLAG})
 done
 
 # Generate ephemeral Android NSH cdylib runner under android/.build/rust-runner/
 # linking zniff-mobile + nsh-platform-android into libnsh.so without mutating crates/.
+if [[ -f "$ROOT_DIR/Cargo.lock" ]]; then
+  cp "$ROOT_DIR/Cargo.lock" "$RUNNER_DIR/Cargo.lock"
+fi
+
 cat > "$RUNNER_DIR/Cargo.toml" <<EOF
 [package]
 name = "zniff-android-runner"
 version = "${MOBILE_VERSION}"
 edition = "2024"
 publish = false
+build = "build.rs"
 
 [workspace]
 
 [lib]
-name = "nsh"
+name = "zniff_android_runner"
 crate-type = ["cdylib"]
 path = "src/lib.rs"
 
 [dependencies]
 zniff-mobile = { path = "$ROOT_DIR/crates/zniff-mobile" }
-nsh-platform-android = { version = "=${NSH_CRATE_VERSION}", default-features = false, features = ["editor", "highlight", "svg", "websocket"] }
 nsh-core = "=${NSH_CRATE_VERSION}"
 nsh-base = { version = "=${NSH_CRATE_VERSION}", default-features = false }
 nsh-engine = { version = "=${NSH_CRATE_VERSION}", default-features = false }
+
+[target.'cfg(target_os = "android")'.dependencies]
+nsh-platform-android = { version = "=${NSH_CRATE_VERSION}", default-features = false, features = ["editor", "highlight", "svg", "websocket"] }
 
 [profile.release]
 opt-level = "s"
@@ -239,23 +240,123 @@ strip = true
 panic = "abort"
 EOF
 
-cat > "$RUNNER_DIR/src/lib.rs" <<'EOF'
-use nsh_platform_android::{Registry, Root, main, ui_sets};
+cat > "$RUNNER_DIR/build.rs" <<'EOF'
+fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        println!("cargo:rustc-link-arg-cdylib=-Wl,-z,max-page-size=16384");
+        println!("cargo:rustc-link-arg-cdylib=-Wl,-z,common-page-size=16384");
+        println!("cargo:rustc-link-arg-cdylib=-Wl,--pack-dyn-relocs=android");
+    }
+}
+EOF
 
-ui_sets!(vec![{
-    let mut registry = Registry::new();
+cat > "$RUNNER_DIR/src/lib.rs" <<'EOF'
+use {nsh_base as _, nsh_core as _, nsh_engine as _, zniff_mobile as _};
+
+#[cfg(target_os = "android")]
+nsh::ui_sets!(vec![{
+    let mut registry = nsh::Registry::new();
     zniff_mobile::register_components(&mut registry);
     registry
 }]);
 
-main!(Root::of::<zniff_mobile::MobileApp>());
+#[cfg(target_os = "android")]
+fn app_root() -> nsh::Root {
+    let mut caps = nsh_core::access::Capabilities::all();
+    caps.host = vec!["*".to_owned()];
+    nsh::Root::of::<zniff_mobile::MobileApp>()
+        .app_id("dev.zniff.app")
+        .capabilities(caps)
+}
+
+#[cfg(target_os = "android")]
+nsh::main!(app_root());
 EOF
 
+RUNNER_OUT_DIR="$RUNNER_DIR/jniOut"
+rm -rf "$RUNNER_OUT_DIR"
+mkdir -p "$RUNNER_OUT_DIR"
 for abi in "${CLEAN_ABIS[@]}"; do
   echo "  -> zniff-android-runner libnsh.so ($abi)"
-  (cd "$RUNNER_DIR" && cargo ndk -t "$abi" --platform 26 -o "$JNILIBS_DIR" -- \
+  (cd "$RUNNER_DIR" && cargo ndk -t "$abi" --platform 26 -o "$RUNNER_OUT_DIR" -- \
     build ${PROFILE_FLAG:+$PROFILE_FLAG})
+  src_so="$RUNNER_OUT_DIR/$abi/libzniff_android_runner.so"
+  if [[ ! -f "$src_so" ]]; then
+    echo "Missing built runner cdylib: $src_so" >&2
+    exit 1
+  fi
+  mkdir -p "$JNILIBS_DIR/$abi"
+  cp "$src_so" "$JNILIBS_DIR/$abi/libnsh.so"
 done
+
+python3 - "$JNILIBS_DIR" "${CLEAN_ABIS[@]}" <<'PY'
+import os
+import struct
+import sys
+
+jnilibs_dir = sys.argv[1]
+abis = sys.argv[2:]
+
+def defined_dynsyms(path: str) -> set[str]:
+    with open(path, "rb") as f:
+        data = f.read()
+    assert data[:4] == b"\x7fELF" and data[5] == 1, f"{path}: expected little-endian ELF"
+    cls = data[4]
+    if cls == 1:
+        (e_shoff,) = struct.unpack_from("<I", data, 32)
+        e_shentsize, e_shnum = struct.unpack_from("<HH", data, 46)
+        sh_fmt = "<IIIIIIIIII"
+    elif cls == 2:
+        (e_shoff,) = struct.unpack_from("<Q", data, 40)
+        e_shentsize, e_shnum = struct.unpack_from("<HH", data, 58)
+        sh_fmt = "<IIQQQQIIQQ"
+    else:
+        raise AssertionError(f"{path}: unsupported ELF class {cls}")
+    sections = [
+        struct.unpack_from(sh_fmt, data, e_shoff + i * e_shentsize)
+        for i in range(e_shnum)
+    ]
+    syms: set[str] = set()
+    for sh in sections:
+        if sh[1] != 11:  # SHT_DYNSYM
+            continue
+        sh_offset, sh_size, sh_link, sh_entsize = sh[4], sh[5], sh[6], sh[9]
+        str_sh = sections[sh_link]
+        dynstr = data[str_sh[4] : str_sh[4] + str_sh[5]]
+        step = sh_entsize or (16 if cls == 1 else 24)
+        for off in range(sh_offset, sh_offset + sh_size, step):
+            if cls == 1:
+                st_name, _, _, _, _, st_shndx = struct.unpack_from("<IIIBBH", data, off)
+            else:
+                st_name, _, _, st_shndx, _, _ = struct.unpack_from("<IBBHQQ", data, off)
+            if st_shndx != 0 and st_name < len(dynstr):
+                end = dynstr.find(b"\x00", st_name)
+                name = dynstr[st_name : (end if end != -1 else len(dynstr))].decode("utf-8", "replace")
+                syms.add(name)
+    return syms
+
+required = {
+    "libnsh.so": [
+        "JNI_OnLoad",
+        "Java_com_longbridge_nsh_Native_create",
+        "Java_com_longbridge_nsh_Native_runRust",
+        "nsh_app_ui_sets",
+    ],
+    "libzniff_tun.so": [
+        "Java_dev_zniff_tun_ZniffTunBridge_nativeCreate",
+        "Java_dev_zniff_tun_ZniffTunBridge_nativeStartFd",
+    ],
+}
+for abi in abis:
+    for lib_name, expected_syms in required.items():
+        so_path = os.path.join(jnilibs_dir, abi, lib_name)
+        assert os.path.isfile(so_path), f"Missing staged JNI library: {so_path}"
+        syms = defined_dynsyms(so_path)
+        missing = [s for s in expected_syms if s not in syms]
+        assert not missing, f"{so_path} missing required dynamic symbol(s): {missing}"
+print(f"==> Verified JNI ELF exports in {jnilibs_dir} for ABIs: {', '.join(abis)}")
+PY
 
 if [[ "$RUST_ONLY" == true ]]; then
   echo "==> --rust-only complete; native libraries staged under $JNILIBS_DIR"

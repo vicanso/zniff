@@ -59,13 +59,13 @@ fail() {
 
 # Resolve zniff binary.
 if [ -z "${ZNIFF_BIN:-}" ]; then
-  TARGET_DIR="$(cargo metadata --manifest-path "$REPO_ROOT/app/Cargo.toml" --format-version 1 --no-deps \
+  TARGET_DIR="$(cargo metadata --manifest-path "$REPO_ROOT/Cargo.toml" --format-version 1 --no-deps \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
   ZNIFF_BIN="$TARGET_DIR/debug/zniff"
 fi
 if [ ! -x "$ZNIFF_BIN" ]; then
   echo "==> Building zniff binary..."
-  cargo build --manifest-path "$REPO_ROOT/app/Cargo.toml"
+  cargo build --manifest-path "$REPO_ROOT/Cargo.toml" -p zniff
 fi
 
 # Ensure Wasm web UI bundle exists.

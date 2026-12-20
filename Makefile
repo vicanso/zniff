@@ -1,17 +1,15 @@
 # zniff capture app & shared crates workspace. Run from the repository root.
-# app/Cargo.toml is the single source of truth for the version number;
-# app/nsh.json, crates/*, ios/project.yml, and android/app/build.gradle.kts
-# mirror it (see sync-version).
+# Root Cargo.toml (`[workspace.package] version`) is the single source of truth;
+# app/nsh.json, crates/zniff-mobile/nsh.json, ios/project.yml, and
+# android/app/build.gradle.kts mirror it (see sync-version).
 
 CARGO ?= cargo
-MANIFEST := app/Cargo.toml
-CRATES_MANIFEST := crates/Cargo.toml
+MANIFEST := Cargo.toml
 NSH_JSON := app/nsh.json
 MOBILE_NSH_JSON := crates/zniff-mobile/nsh.json
 IOS_PROJECT_YML := ios/project.yml
 ANDROID_GRADLE := android/app/build.gradle.kts
 CARGO_FLAGS := --manifest-path $(MANIFEST)
-CRATES_CARGO_FLAGS := --manifest-path $(CRATES_MANIFEST)
 VERSION := $(shell sed -n 's/^version = "\([^"]*\)"/\1/p' $(MANIFEST) | head -1)
 
 .PHONY: all help build dev dev-app dev-cargo catalyst dev-catalyst run-catalyst dev-ios dev-mobile debug run web web-ui fmt lint test test-app test-ui test-ui-catalyst test-ui-ios test-ui-mobile bench check check-crates check-wasm \
@@ -62,7 +60,7 @@ help:
 		'' \
 		'version-patch | version-minor | version-major' \
 		'                       bump app/ & crates/ versions, sync manifests, then prepend CHANGELOG.md' \
-		'sync-version           sync app/Cargo.toml version to nsh.json, crates/*, ios/, android/' \
+		'sync-version           sync Cargo.toml version to nsh.json, ios/, android/' \
 		'tag                    annotate v$(VERSION) (push it yourself)' \
 		'nightly                move and push the nightly tag; CI ships pre-release and vicanso/zniff-web:nightly' \
 		'changelog              regenerate CHANGELOG.md from conventional commits' \
@@ -143,40 +141,36 @@ web-ui:
 	sh $(CURDIR)/scripts/postprocess-web.sh $(WEB_DIR) $(CURDIR)/app/assets/fonts
 
 web:
-	@if [ ! -f $(WEB_DIR)/index.html ] || find $(CURDIR)/app/src $(CURDIR)/app/assets $(CURDIR)/app/build.rs $(CURDIR)/app/Cargo.toml $(CURDIR)/app/nsh.json -newer $(WEB_DIR)/index.html -print -quit 2>/dev/null | grep -q .; then \
+	@if [ ! -f $(WEB_DIR)/index.html ] || find $(CURDIR)/Cargo.toml $(CURDIR)/crates/zniff-core/src $(CURDIR)/crates/zniff-ui/src $(CURDIR)/app/src $(CURDIR)/app/assets $(CURDIR)/app/build.rs $(CURDIR)/app/Cargo.toml $(CURDIR)/app/nsh.json -newer $(WEB_DIR)/index.html -print -quit 2>/dev/null | grep -q .; then \
 		$(MAKE) web-ui; \
 	fi
-	ZNIFF_DEV=1 ZNIFF_WEB_ROOT=$(WEB_DIR) $(CARGO) run $(CARGO_FLAGS) -- --web $(ARGS)
+	ZNIFF_DEV=1 ZNIFF_WEB_ROOT=$(WEB_DIR) $(CARGO) run $(CARGO_FLAGS) -p zniff -- --web $(ARGS)
 
 build:
-	$(CARGO) build $(CARGO_FLAGS) $(ARGS)
+	$(CARGO) build $(CARGO_FLAGS) -p zniff $(ARGS)
 
 # --- quality ---------------------------------------------------------------
 
 fmt:
-	$(CARGO) fmt $(CARGO_FLAGS) $(ARGS)
-	$(CARGO) fmt $(CRATES_CARGO_FLAGS) --all $(ARGS)
+	$(CARGO) fmt $(CARGO_FLAGS) --all $(ARGS)
 
 lint:
-	$(CARGO) clippy $(CARGO_FLAGS) --all-targets $(ARGS) -- --deny=warnings
-	$(CARGO) clippy $(CRATES_CARGO_FLAGS) --workspace --all-targets $(ARGS) -- --deny=warnings
+	$(CARGO) clippy $(CARGO_FLAGS) --workspace --all-targets $(ARGS) -- --deny=warnings
 
 check-crates:
-	$(CARGO) check $(CRATES_CARGO_FLAGS) --workspace --all-targets $(ARGS)
+	$(CARGO) check $(CARGO_FLAGS) -p zniff-core -p zniff-tun -p zniff-ui -p zniff-mobile --all-targets $(ARGS)
 
-check: check-wasm check-crates
-	$(CARGO) check $(CARGO_FLAGS) --all-targets $(ARGS)
+check: check-wasm
+	$(CARGO) check $(CARGO_FLAGS) --workspace --all-targets $(ARGS)
 
 check-wasm:
 	@if [ -d "$$(rustc --print target-libdir --target wasm32-unknown-unknown 2>/dev/null)" ]; then \
-		RUSTFLAGS="-D warnings" $(CARGO) check $(CARGO_FLAGS) --lib --no-default-features --target wasm32-unknown-unknown $(ARGS); \
-		RUSTFLAGS="-D warnings" $(CARGO) check $(CRATES_CARGO_FLAGS) -p zniff-core --lib --target wasm32-unknown-unknown $(ARGS); \
-		RUSTFLAGS="-D warnings" $(CARGO) check $(CRATES_CARGO_FLAGS) -p zniff-ui --lib --target wasm32-unknown-unknown $(ARGS); \
+		RUSTFLAGS="-D warnings" $(CARGO) check $(CARGO_FLAGS) -p zniff --lib --no-default-features --target wasm32-unknown-unknown $(ARGS); \
+		RUSTFLAGS="-D warnings" $(CARGO) check $(CARGO_FLAGS) -p zniff-core -p zniff-ui --lib --target wasm32-unknown-unknown $(ARGS); \
 	fi
 
 test:
 	$(CARGO) test $(CARGO_FLAGS) --workspace $(ARGS)
-	$(CARGO) test $(CRATES_CARGO_FLAGS) --workspace $(ARGS)
 
 verify-ios-shell:
 	scripts/verify-ios-shell.sh $(ARGS)
@@ -188,7 +182,7 @@ check-mobile-deps:
 	@set -eu; \
 	check_forbidden() { \
 		crate="$$1"; pattern="$$2"; label="$$3"; \
-		tree_out="$$($(CARGO) tree $(CRATES_CARGO_FLAGS) -p "$$crate" -e normal --prefix none)"; \
+		tree_out="$$($(CARGO) tree $(CARGO_FLAGS) -p "$$crate" -e normal --prefix none)"; \
 		hits="$$(printf '%s\n' "$$tree_out" | awk '{print $$1}' | sort -u | grep -E "$$pattern" || true)"; \
 		if [ -n "$$hits" ]; then \
 			echo "ERROR: $$crate pulled forbidden dependencies ($$label):" >&2; \
@@ -244,7 +238,7 @@ test-ui-mobile:
 	scripts/test-ui-mobile.sh $(ARGS)
 
 bench:
-	$(CARGO) bench $(CARGO_FLAGS) --bench large_session $(ARGS)
+	$(CARGO) bench $(CARGO_FLAGS) -p zniff --bench large_session $(ARGS)
 
 # --- release ---------------------------------------------------------------
 
@@ -263,13 +257,13 @@ release:
 	@cargo_home="$${CARGO_HOME:-$$HOME/.cargo}"; \
 	rustup_home="$${RUSTUP_HOME:-$$HOME/.rustup}"; \
 	RUSTFLAGS="--remap-path-prefix=$(CURDIR)=. --remap-path-prefix=$$cargo_home=/cargo --remap-path-prefix=$$rustup_home=/rustup $${RUSTFLAGS:-}" \
-	$(CARGO) build $(CARGO_FLAGS) --release $(ARGS)
+	$(CARGO) build $(CARGO_FLAGS) -p zniff --release $(ARGS)
 
 release-cli:
 	@cargo_home="$${CARGO_HOME:-$$HOME/.cargo}"; \
 	rustup_home="$${RUSTUP_HOME:-$$HOME/.rustup}"; \
 	RUSTFLAGS="--remap-path-prefix=$(CURDIR)=. --remap-path-prefix=$$cargo_home=/cargo --remap-path-prefix=$$rustup_home=/rustup $${RUSTFLAGS:-}" \
-	$(CARGO) build $(CARGO_FLAGS) --release --no-default-features $(ARGS)
+	$(CARGO) build $(CARGO_FLAGS) -p zniff --release --no-default-features $(ARGS)
 
 # Standard NSH macOS packaging (.app under app/.nsh/out/zniff.app).
 package-macos:
@@ -326,24 +320,24 @@ bundle-signed: package-macos-signed
 
 # Where the release binary's size goes, by crate.
 bloat:
-	$(CARGO) bloat $(CARGO_FLAGS) --release --crates --bin zniff
+	$(CARGO) bloat $(CARGO_FLAGS) -p zniff --release --crates --bin zniff
 
 # Unused dependencies (nightly-only).
 udeps:
-	$(CARGO) +nightly udeps $(CARGO_FLAGS)
+	$(CARGO) +nightly udeps $(CARGO_FLAGS) --workspace
 
 clean:
 	$(CARGO) clean $(CARGO_FLAGS) $(ARGS)
-	$(CARGO) clean $(CRATES_CARGO_FLAGS) $(ARGS)
 
 # --- version ---------------------------------------------------------------
 
 # Release flow: `make version-patch` (bump + changelog), review the diff,
 # commit it as `chore: version X.Y.Z`, then `make tag` and
 # `git push origin vX.Y.Z`. Nothing here commits or pushes.
-# app/Cargo.toml is where the number is set; app/nsh.json, crates/*,
-# ios/project.yml, and android/app/build.gradle.kts mirror it and are
-# updated by `sync-version` (with lockfiles refreshed) on every bump.
+# Root Cargo.toml (`[workspace.package] version`) is where the number is set;
+# app/nsh.json, crates/zniff-mobile/nsh.json, ios/project.yml, and
+# android/app/build.gradle.kts mirror it and are updated by `sync-version`
+# (with Cargo.lock refreshed) on every bump.
 #
 # The tag is not optional bookkeeping: `git cliff --unreleased` bounds its
 # range by the latest tag, so a release that never gets tagged makes the
@@ -369,8 +363,8 @@ version:
 		echo "  git cliff --tag-pattern '^v[0-9]+' --unreleased -vv 2>&1 | grep 'did not match'"; \
 	fi
 
-# Copy the Cargo.toml version into app/nsh.json, crates/*/Cargo.toml,
-# ios/project.yml, and android/app/build.gradle.kts, then refresh lockfiles.
+# Copy the root Cargo.toml version into app/nsh.json, crates/zniff-mobile/nsh.json,
+# ios/project.yml, and android/app/build.gradle.kts, then refresh Cargo.lock.
 # `-i.bak` + rm keeps the in-place edit portable across BSD and GNU sed.
 sync-version:
 	@test -n "$(VERSION)" || { echo "could not read version from $(MANIFEST)"; exit 1; }
@@ -378,35 +372,27 @@ sync-version:
 	@grep -q '^  "version": "$(VERSION)"' $(NSH_JSON) || { echo "failed to set version in $(NSH_JSON)"; exit 1; }
 	@sed -i.bak -E 's/^(  "version": *")[^"]*(",?)$$/\1$(VERSION)\2/' $(MOBILE_NSH_JSON) && rm -f $(MOBILE_NSH_JSON).bak
 	@grep -q '^  "version": "$(VERSION)"' $(MOBILE_NSH_JSON) || { echo "failed to set version in $(MOBILE_NSH_JSON)"; exit 1; }
-	@for crate_toml in crates/*/Cargo.toml; do \
-		sed -i.bak -E 's/^(version = ")[^"]*(")$$/\1$(VERSION)\2/' "$$crate_toml" && rm -f "$$crate_toml.bak"; \
-		grep -q '^version = "$(VERSION)"' "$$crate_toml" || { echo "failed to set version in $$crate_toml"; exit 1; }; \
-	done
 	@sed -i.bak -E 's/^(    MARKETING_VERSION: ")[^"]*(")$$/\1$(VERSION)\2/' $(IOS_PROJECT_YML) && rm -f $(IOS_PROJECT_YML).bak
 	@grep -q '^    MARKETING_VERSION: "$(VERSION)"' $(IOS_PROJECT_YML) || { echo "failed to set version in $(IOS_PROJECT_YML)"; exit 1; }
 	@sed -i.bak -E 's/^(        versionName = ")[^"]*(")$$/\1$(VERSION)\2/' $(ANDROID_GRADLE) && rm -f $(ANDROID_GRADLE).bak
 	@grep -q '^        versionName = "$(VERSION)"' $(ANDROID_GRADLE) || { echo "failed to set version in $(ANDROID_GRADLE)"; exit 1; }
-	$(CARGO) update $(CRATES_CARGO_FLAGS) --offline -p zniff-core -p zniff-tun -p zniff-ui -p zniff-mobile
-	$(CARGO) update $(CARGO_FLAGS) --offline -p zniff-core -p zniff-ui
-	@echo "Synced version -> $(VERSION) (app/nsh.json, crates/zniff-mobile/nsh.json, crates/*, ios/, android/)"
+	$(CARGO) update $(CARGO_FLAGS) --offline -p zniff -p zniff-core -p zniff-tun -p zniff-ui -p zniff-mobile
+	@echo "Synced version -> $(VERSION) (app/nsh.json, crates/zniff-mobile/nsh.json, ios/, android/)"
 
-# Bump app/Cargo.toml (+ crates/*/Cargo.toml and lockfiles) via cargo-edit, then run
-# `sync-version` and `version` in a fresh make invocation — VERSION is
-# expanded at parse time, so the recursive $(MAKE) is what picks up the
-# just-bumped number.
+# Bump root Cargo.toml `[workspace.package] version` (and Cargo.lock) via
+# cargo-edit, then run `sync-version` and `version` in a fresh make invocation
+# — VERSION is expanded at parse time, so the recursive $(MAKE) is what picks
+# up the just-bumped number.
 version-patch:
-	$(CARGO) set-version $(CARGO_FLAGS) --bump patch
-	$(CARGO) set-version $(CRATES_CARGO_FLAGS) --workspace --bump patch
+	$(CARGO) set-version $(CARGO_FLAGS) --workspace --bump patch
 	$(MAKE) sync-version version
 
 version-minor:
-	$(CARGO) set-version $(CARGO_FLAGS) --bump minor
-	$(CARGO) set-version $(CRATES_CARGO_FLAGS) --workspace --bump minor
+	$(CARGO) set-version $(CARGO_FLAGS) --workspace --bump minor
 	$(MAKE) sync-version version
 
 version-major:
-	$(CARGO) set-version $(CARGO_FLAGS) --bump major
-	$(CARGO) set-version $(CRATES_CARGO_FLAGS) --workspace --bump major
+	$(CARGO) set-version $(CARGO_FLAGS) --workspace --bump major
 	$(MAKE) sync-version version
 
 tag:

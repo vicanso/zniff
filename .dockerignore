@@ -1,5 +1,6 @@
 .git
+target
 app/target
 app/.nsh
-target
+crates/zniff-mobile/.nsh
 docs/screenshots
