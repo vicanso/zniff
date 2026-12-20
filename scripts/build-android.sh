@@ -188,7 +188,7 @@ fi
 
 MOBILE_VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT_DIR/Cargo.toml" | head -n 1)"
 MOBILE_VERSION="${MOBILE_VERSION:-0.7.2}"
-NSH_CRATE_VERSION="${NSH_VERSION:-0.10.0}"
+NSH_CRATE_VERSION="${NSH_VERSION:-0.10.1}"
 NSH_CRATE_VERSION="${NSH_CRATE_VERSION#v}"
 
 echo "==> Building Rust zniff-tun & zniff-mobile for ABIs: ${CLEAN_ABIS[*]} ($BUILD_TYPE)"

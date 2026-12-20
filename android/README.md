@@ -34,7 +34,7 @@ Gradle Kotlin DSL host shell for **zniff** on Android (API 26–35), embedding t
    cargo install cargo-ndk
    ```
 3. **NSH Android Runtime (`nsh.aar`)**:
-   - Generate or obtain `nsh.aar` matching NSH `0.10.0` (e.g. via `NSH_AAR=/path/to/nsh.aar` or `--nsh-aar /path/to/nsh.aar`).
+   - Generate or obtain `nsh.aar` matching NSH `0.10.1` (e.g. via `NSH_AAR=/path/to/nsh.aar` or `--nsh-aar /path/to/nsh.aar`).
    - `scripts/build-android.sh` stages `nsh.aar` into `android/app/libs/nsh.aar`.
 
 ## Building

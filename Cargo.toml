@@ -24,39 +24,39 @@ publish = false
 zniff-core = { path = "crates/zniff-core" }
 zniff-ui = { path = "crates/zniff-ui" }
 
-nsh-core = "=0.10.0"
-nsh-base = { version = "=0.10.0", default-features = false, features = ["editor"] }
-nsh-platform-linux = { version = "=0.10.0", default-features = false, features = ["webp"] }
-nsh-platform-macos = { version = "=0.10.0", default-features = false }
-nsh-platform-windows = { version = "=0.10.0", default-features = false, features = ["webp"] }
+nsh-core = "=0.10.1"
+nsh-base = { version = "=0.10.1", default-features = false, features = ["editor"] }
+nsh-platform-linux = { version = "=0.10.1", default-features = false, features = ["webp"] }
+nsh-platform-macos = { version = "=0.10.1", default-features = false }
+nsh-platform-windows = { version = "=0.10.1", default-features = false, features = ["webp"] }
 
 aes = "0.9.4"
 anyhow = "1.0.105"
 arc-swap = "1.9.5"
-brotli = "9.1.3"
-brotli-decompressor = "6.3.2"
+brotli = "9.1.6"
+brotli-decompressor = "6.4.2"
 bytes = "1.12.2"
-env_logger = { version = "0.11.12", default-features = false, features = ["auto-color"] }
+env_logger = { version = "0.11.13", default-features = false, features = ["auto-color"] }
 flate2 = "1.1.11"
-http = "1.5.0"
+http = "1.6.0"
 http-body = "1.1.0"
 http-body-util = "0.1.5"
-hyper = { version = "1.13.0", features = ["client", "server", "http1", "http2"] }
-hyper-util = { version = "0.1.21", features = ["tokio", "http1", "http2"] }
-jni = "0.22.4"
+hyper = { version = "1.13.1", features = ["client", "server", "http1", "http2"] }
+hyper-util = { version = "0.1.22", features = ["tokio", "http1", "http2"] }
+jni = "0.22.5"
 libc = "0.2.191"
 log = "0.4.35"
-memchr = "2.8.3"
+memchr = "2.8.4"
 qrcode = { version = "0.15.0", default-features = false }
-rcgen = "0.14.10"
+rcgen = "0.14.12"
 ring = "0.17.14"
 rquickjs = { package = "quickjs-jit", version = "=0.15.0", default-features = false, features = ["std"] }
-rustc-hash = "2.1.3"
+rustc-hash = "2.1.5"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = "1.16.0"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
-sha2 = "0.11.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+sha2 = "0.11.3"
 smoltcp = { version = "0.14.0", default-features = false, features = [
     "std",
     "log",
@@ -68,16 +68,16 @@ smoltcp = { version = "0.14.0", default-features = false, features = [
     "socket-udp",
     "async",
 ] }
-tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+tokio = { version = "1.54.2", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
-toml = "1.2.2"
+toml = "1.2.3"
 webpki-roots = "1.0.12"
-windows-sys = { version = "0.59.0", features = [
+windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
 ] }
-winreg = "0.55.0"
-zstd = { version = "0.14.4", default-features = false }
+winreg = "0.56.0"
+zstd = { version = "0.14.5", default-features = false }
 
 [profile.release]
 opt-level = "s"
