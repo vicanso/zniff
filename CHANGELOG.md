@@ -1,3 +1,54 @@
+## [0.8.0] - 2026-12-20
+
+### 🚀 Features
+
+- *(ui-kit)* Add cross-platform Density tokens for Compact desktop and Touch mobile targets
+- *(core)* Add RuntimeProfile, FlowSink, and cross-process ring log
+- *(ca)* Add mobile CA isolation, PKCS#12 import/export, and iOS mobileconfig
+- *(workspace)* Extract zniff-core crate with zero UI or QuickJS dependencies
+- *(tun)* Implement zniff-tun userspace TCP/IP engine, ring sink bridge, and C-ABI/JNI
+- *(ui)* Extract cross-platform zniff-ui crate with Density-aware kit and shared domain widgets
+- *(sync)* Add mobile pairing, mDNS discovery, incremental flow push, rule sync, and bridge endpoint
+- *(mobile)* Add zniff-mobile NSH mobile and tablet shell reusing zniff-ui
+- *(android)* Add Android Gradle shell with VpnService, play/github flavors, and host bridge
+- *(ios)* Add iOS Xcode shell, NEPacketTunnelProvider extension, and host bridge
+- *(ios)* Link nsh-platform-ios static runner directly, adopt UIScene, and dedupe TabBar registry
+- *(mobile)* Add Mac Catalyst preview host and automated iOS UI E2E tests
+- *(mobile)* Modernize Touch UI, add saved filters/rule groups & USB/hotspot auto-sync
+- *(ci)* Build and sign Android release APKs in nightly and publish workflows
+
+### 🐛 Bug Fixes
+
+- *(proxy)* Record WebSocket 101 status and initial frame before writing to client
+- *(scripts)* Scope inspect cache invalidation per data_dir and fix preview_rev test race
+- *(ci)* Fix Windows clippy/test gates and add dedicated iOS and Android CI jobs
+- *(ci)* Fix Windows zniff-tun gates, iOS simulator arch, and Android cargo-ndk cwd
+- *(ci)* Fix iOS Swift 6 concurrency + local xcodebuild, Windows zniff-core tests, and Android cargo-ndk platform flag
+- *(ci)* Update Android jni 0.22 array calls and Windows tun pressure test FIN drain
+- *(ci)* Update iOS CI workflow and AGENTS docs for static nsh-platform-ios runner
+- *(mobile)* Localize CA guidance, fix tab bar clearance, JSON tree spacing & replay form labels
+- *(mobile)* Polish Catalyst UIKit layout, toast overlays, touch targets & bilingual errors
+- *(mobile)* Fix iOS VPN CA install, sync timestamps/notices & add 6-digit PIN pairing
+- *(core)* Gate Unix-only helpers in direct_tcp for Windows builds
+- *(ci)* Fix Android NSH runner build and unify root Cargo workspace
+
+### 📚 Documentation
+
+- *(adr)* Add ADR-0003 mobile iOS/Android client architecture
+
+### 🚜 Refactor
+
+- *(ui)* Adopt nsh 0.10 APIs, unify cross-platform UI/rules, and fix split column & effect writes
+
+### 🎨 Styling
+
+- *(mobile)* Polish iOS hierarchy, segmented tabs, sheet chrome, JSON dividers & settings grid
+- *(mobile)* Align iOS switch rows, full-width card actions & light button surfaces
+
+### ⚙️ Miscellaneous Tasks
+
+- *(docs,ci)* Update AGENTS, known-issues, Makefile, and CI for ADR-0003 mobile workspace
+- *(nsh)* Upgrade to nsh 0.10.0 and quickjs-jit 0.15.0
 ## [0.7.2] - 2026-12-12
 
 ### 🚀 Features

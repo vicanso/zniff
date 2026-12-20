@@ -4004,7 +4004,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zniff"
-version = "0.7.2"
+version = "0.8.0"
 dependencies = [
  "aes",
  "anyhow",
@@ -4050,7 +4050,7 @@ dependencies = [
 
 [[package]]
 name = "zniff-core"
-version = "0.7.2"
+version = "0.8.0"
 dependencies = [
  "aes",
  "anyhow",
@@ -4083,7 +4083,7 @@ dependencies = [
 
 [[package]]
 name = "zniff-mobile"
-version = "0.7.2"
+version = "0.8.0"
 dependencies = [
  "nsh-base",
  "nsh-core",
@@ -4096,7 +4096,7 @@ dependencies = [
 
 [[package]]
 name = "zniff-tun"
-version = "0.7.2"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -4115,7 +4115,7 @@ dependencies = [
 
 [[package]]
 name = "zniff-ui"
-version = "0.7.2"
+version = "0.8.0"
 dependencies = [
  "nsh-base",
  "nsh-core",
