@@ -2439,18 +2439,18 @@ checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
 
 [[package]]
 name = "quickjs-jit"
-version = "0.15.0"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5552f951bcbb65b91b5ce8f417bd7b59cdd054d9c1d7fda33016eadcb90de8ae"
+checksum = "8785d02f2ad7be9e60ce9173f3c2cc2cafc0701ec1e1b6e163c162a6ac017d8f"
 dependencies = [
  "quickjs-jit-core",
 ]
 
 [[package]]
 name = "quickjs-jit-core"
-version = "0.15.0"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f6659e545b5e5b0b8d5d14599d5dadc6d7f95bba9e9ae86ace8eedde771a783"
+checksum = "4eb3bc0c08791bfd723850497123eba0e35e5a1b02a7898e142f79ec81a27844"
 dependencies = [
  "hashbrown 0.17.2",
  "quickjs-jit-sys",
@@ -2459,9 +2459,9 @@ dependencies = [
 
 [[package]]
 name = "quickjs-jit-sys"
-version = "0.15.0"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7eb4d437ca0d3bc01479e085358e0498ecf42b07c33bc55c0d9007a04dafce23"
+checksum = "31081cf82deb04073a9655bbc60e062e51adf7b1e3d737fab14119e0694d1687"
 dependencies = [
  "cc",
 ]

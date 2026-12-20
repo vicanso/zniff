@@ -50,7 +50,7 @@ memchr = "2.8.4"
 qrcode = { version = "0.15.0", default-features = false }
 rcgen = "0.14.12"
 ring = "0.17.14"
-rquickjs = { package = "quickjs-jit", version = "=0.15.0", default-features = false, features = ["std"] }
+rquickjs = { package = "quickjs-jit", version = "=0.15.1", default-features = false, features = ["std"] }
 rustc-hash = "2.1.5"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = "1.16.0"

@@ -167,6 +167,29 @@ jobs:
           tar -xzf "${dl_dir}/${asset}" -C "$RUNNER_TEMP"
           rm -rf "$dl_dir"
           (cd app && "${RUNNER_TEMP}/nsh/bin/nsh" check)
+          pkg_chk="${RUNNER_TEMP}/nsh-pkg-check"
+          rm -rf "$pkg_chk"
+          mkdir -p "$pkg_chk"
+          cp Cargo.lock "$pkg_chk/Cargo.lock"
+          : > "$pkg_chk/lib.rs"
+          cat > "$pkg_chk/Cargo.toml" <<EOF
+          [package]
+          name = "zniff-nsh-pkg-check"
+          version = "0.0.0"
+          edition = "2024"
+          publish = false
+
+          [workspace]
+
+          [lib]
+          path = "lib.rs"
+
+          [dependencies]
+          zniff = { path = "${GITHUB_WORKSPACE}/app" }
+          nsh-testing = { version = "=${NSH_VERSION#v}", features = ["bundle"] }
+          EOF
+          cargo metadata --manifest-path "$pkg_chk/Cargo.toml" --format-version 1 >/dev/null
+          rm -rf "$pkg_chk"
 
   ios:
     name: ios
