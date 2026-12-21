@@ -30,6 +30,8 @@ Web 控制台运行的是编译为 WebAssembly 的同一份界面；浏览器通
 ## Docker
 
 ```bash
+mkdir -p "$PWD/zniff-data"
+chown -R 1000:1000 "$PWD/zniff-data" # Linux（非 root 且 UID != 1000 请加 sudo；macOS 无需此步）
 docker run --rm -p 8080:8080 -p 8877:8877 \
   -e ZNIFF_ALLOW_HOSTS="*.vicanso.dev" \
   -v "$PWD/zniff-data:/data" \
@@ -37,6 +39,10 @@ docker run --rm -p 8080:8080 -p 8877:8877 \
 ```
 
 访问 `http://127.0.0.1:8080`，点击「开始」后开启抓包端口 `8877`。Docker 镜像默认启用 `ZNIFF_STRICT_ALLOW_HOSTS=1`：若未设置（或留空）`ZNIFF_ALLOW_HOSTS` 且 `/data/config.toml` 也未配置，则默认拒绝所有代理域名（返回 `403`），需通过 `ZNIFF_ALLOW_HOSTS`（界面只读锁定）或在 Web 控制台底栏「安全」弹出层中填入允许域名（填写 `*` 可放行全部）。镜像同时暴露中继端口 `8879`（配合 `--relay --token <密钥>` 使用）。需要最新开发版可使用 `:nightly` 标签。
+
+**`/data` 目录权限**：镜像遵循最小权限原则，默认以非特权用户 `zniff`（`1000:1000`）运行，并在启动时（含 `--reverse-port` 反向代理模式）读写 `/data/ca.crt`、`/data/ca.key`（`0600`）与 `/data/config.toml`，**不建议默认添加 `--user 0:0`**。
+- 在 Linux 上挂载宿主机目录（如 `-v "$PWD/zniff-data:/data"` 或 `-v /opt/zniff-data:/data`）时，请预先创建目录并将属主设为 `1000:1000`（`mkdir -p <目录> && chown -R 1000:1000 <目录>`）；否则由 Docker 守护进程自动创建或由 `root` 创建的目录属主为 `0:0`，启动会报 `zniff web 没有打开证书: Permission denied (os error 13)`。（若改用 Docker 命名卷 `-v zniff-data:/data`，则会自动继承 `1000:1000` 权限。）
+- 仅当宿主机目录需保持当前非 `root` 用户属主（可加 `--user "$(id -u):$(id -g)"`），或必须保持 `root:root` 属主 / 读取容器内挂载的 `root` 权限外部证书时，再按需显式指定 `--user 0:0`。
 
 ## 安全控制
 

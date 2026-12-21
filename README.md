@@ -60,12 +60,14 @@ https://github.com/user-attachments/assets/e249928d-29e2-4112-9eb8-be71cbc1b4bb
   ```
 - **Docker (Web console)**:
   ```bash
+  mkdir -p "$PWD/zniff-data"
+  chown -R 1000:1000 "$PWD/zniff-data" # Linux (use sudo if non-root & UID != 1000; skip on macOS)
   docker run --rm -p 8080:8080 -p 8877:8877 \
     -e ZNIFF_ALLOW_HOSTS="*.vicanso.dev" \
     -v "$PWD/zniff-data:/data" \
     vicanso/zniff-web:latest
   ```
-  Open `http://127.0.0.1:8080` and click **Start**. The image denies all hosts until allowed — see [Docker details](./docs/cli-web-mcp.md#docker).
+  Open `http://127.0.0.1:8080` and click **Start**. The image runs as non-root (`1000:1000`) and denies all hosts until allowed — see [Docker details](./docs/cli-web-mcp.md#docker).
 
 ### Capture your first HTTPS request
 

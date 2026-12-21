@@ -8,14 +8,23 @@
 # GTK/GStreamer) and the shared `nsh 0.10` Wasm UI (`/usr/share/zniff/web`) are
 # baked into the image out of the box:
 #
+#   mkdir -p "$PWD/zniff-data"
+#   chown -R 1000:1000 "$PWD/zniff-data"
 #   docker run --rm -p 8080:8080 -p 8877:8877 \
-#     -e ZNIFF_ALLOW_HOSTS="api.example.com,*.example.com" \
+#     -e ZNIFF_ALLOW_HOSTS="*.vicanso.dev" \
 #     -v "$PWD/zniff-data:/data" \
 #     vicanso/zniff-web:nightly
 #
 # By default the container runs with `ZNIFF_STRICT_ALLOW_HOSTS=1`, denying all
 # proxied domains until allowed via `ZNIFF_ALLOW_HOSTS` (or `*` to allow all)
 # or configured in the web console's footer Access popover.
+#
+# The container runs as non-root user `zniff` (`1000:1000`) and reads/writes
+# `ca.crt`, `ca.key` (`0600`), and `config.toml` in `ZNIFF_DATA_DIR` (`/data`).
+# On Linux, pre-create the host directory and `chown -R 1000:1000` it before
+# bind-mounting (otherwise `0:0`-owned paths fail on startup with
+# `Permission denied (os error 13)`), or pass `--user` only when matching
+# existing host ownership is required.
 #
 # `ZNIFF_WEB_ROOT` defaults to `/usr/share/zniff/web` and may still be
 # overridden to serve a custom UI directory.

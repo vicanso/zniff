@@ -60,12 +60,14 @@ https://github.com/user-attachments/assets/e249928d-29e2-4112-9eb8-be71cbc1b4bb
   ```
 - **Docker（Web 控制台）**：
   ```bash
+  mkdir -p "$PWD/zniff-data"
+  chown -R 1000:1000 "$PWD/zniff-data" # Linux（非 root 且 UID != 1000 请加 sudo；macOS 无需此步）
   docker run --rm -p 8080:8080 -p 8877:8877 \
     -e ZNIFF_ALLOW_HOSTS="*.vicanso.dev" \
     -v "$PWD/zniff-data:/data" \
     vicanso/zniff-web:latest
   ```
-  访问 `http://127.0.0.1:8080` 并点击「开始」。镜像默认拒绝所有域名，需显式放行——详见 [Docker 说明](./docs/cli-web-mcp-zh.md#docker)。
+  访问 `http://127.0.0.1:8080` 并点击「开始」。镜像默认以非 `root` 用户（`1000:1000`）运行并拒绝所有域名，需显式放行——详见 [Docker 说明](./docs/cli-web-mcp-zh.md#docker)。
 
 ### 抓到第一个 HTTPS 请求
 

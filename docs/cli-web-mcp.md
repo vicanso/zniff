@@ -30,6 +30,8 @@ The web console runs the same UI compiled to WebAssembly; the browser talks to t
 ## Docker
 
 ```bash
+mkdir -p "$PWD/zniff-data"
+chown -R 1000:1000 "$PWD/zniff-data" # Linux (use sudo if non-root & UID != 1000; skip on macOS)
 docker run --rm -p 8080:8080 -p 8877:8877 \
   -e ZNIFF_ALLOW_HOSTS="*.vicanso.dev" \
   -v "$PWD/zniff-data:/data" \
@@ -37,6 +39,10 @@ docker run --rm -p 8080:8080 -p 8877:8877 \
 ```
 
 Open `http://127.0.0.1:8080` and click **Start** to bind capture port `8877`. The Docker image sets `ZNIFF_STRICT_ALLOW_HOSTS=1` by default: if `ZNIFF_ALLOW_HOSTS` is unset/empty and `/data/config.toml` has no entries, all proxied hosts are denied (`403`) until allowed via `ZNIFF_ALLOW_HOSTS` (read-only locked in UI) or in the Web console's **Access** footer popover (use `*` to allow all). The image also exposes `8879` for the optional relay (`--relay --token <secret>`). Use `:nightly` for the latest development build.
+
+**`/data` directory permissions**: For least privilege, the image runs as non-root user `zniff` (`1000:1000`) and reads/writes `/data/ca.crt`, `/data/ca.key` (`0600`), and `/data/config.toml` on startup (including in `--reverse-port` reverse-proxy mode); **running with `--user 0:0` is not recommended by default**.
+- When bind-mounting a Linux host directory (e.g. `-v "$PWD/zniff-data:/data"` or `-v /opt/zniff-data:/data`), pre-create it and set ownership to `1000:1000` (`mkdir -p <dir> && chown -R 1000:1000 <dir>`); otherwise `dockerd` or `root` creates `0:0`-owned paths and startup fails with `Permission denied (os error 13)`. (Docker named volumes such as `-v zniff-data:/data` also inherit `1000:1000` automatically.)
+- Pass `--user "$(id -u):$(id -g)"` only if you want files owned by your current non-root host UID/GID, or `--user 0:0` only when the mounted directory (or mounted external TLS certificates) must remain owned by `root`.
 
 ## Access Control
 
