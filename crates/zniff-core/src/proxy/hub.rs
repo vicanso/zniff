@@ -597,8 +597,22 @@ impl Hub {
         rules::has_op_rules(&snap.rules, host, path)
             || crate::rule_vars::rules_need_request_body(&snap.rules, host, path)
             || rules::has_request_hooks(&snap.rules, host, path)
-            || rules::has_request_body_break(&snap.rules, host, path)
+            || rules::has_request_body_cond(&snap.rules, host, path)
             || self.has_request_interceptors(host, path)
+    }
+
+    pub(super) fn has_req_body_break(&self, host: &str, path: &str) -> bool {
+        if !self.apply_rules.load(Ordering::Relaxed) || !self.apply_breaks.load(Ordering::Relaxed) {
+            return false;
+        }
+        rules::has_request_body_break(&self.cfg_snap.load().rules, host, path)
+    }
+
+    pub(super) fn has_req_body_cond(&self, host: &str, path: &str) -> bool {
+        if !self.apply_rules.load(Ordering::Relaxed) {
+            return false;
+        }
+        rules::has_request_body_cond(&self.cfg_snap.load().rules, host, path)
     }
 
     #[cfg(test)]
@@ -606,12 +620,17 @@ impl Hub {
         self.plan_with_ops(host, path, &[])
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn plan_with_ops(&self, host: &str, path: &str, ops: &[String]) -> rules::Effect {
+        self.plan_with_req(&rules::ReqMatchCtx::from_ops(host, path, ops))
+    }
+
+    pub(super) fn plan_with_req(&self, ctx: &rules::ReqMatchCtx<'_>) -> rules::Effect {
         if !self.apply_rules.load(Ordering::Relaxed) {
             return rules::Effect::default();
         }
         let snap = self.cfg_snap.load();
-        let effect = rules::effect_with_ops(&snap.rules, host, path, ops);
+        let effect = rules::effect_with_req(&snap.rules, ctx);
         if self.apply_breaks.load(Ordering::Relaxed) {
             effect
         } else {
@@ -737,13 +756,17 @@ impl Hub {
     }
 
     pub(super) fn note_rules_with_ops(&self, id: u64, host: &str, path: &str, ops: &[String]) {
+        self.note_rules_with_req(id, &rules::ReqMatchCtx::from_ops(host, path, ops));
+    }
+
+    pub(super) fn note_rules_with_req(&self, id: u64, ctx: &rules::ReqMatchCtx<'_>) {
         if !self.apply_rules.load(Ordering::Relaxed) {
             return;
         }
         let snap = self.cfg_snap.load();
         let include_breaks = self.apply_breaks.load(Ordering::Relaxed);
         let (hit, details) =
-            rules::hit_details_with_ops(&snap.attributed_rules, host, path, ops, include_breaks);
+            rules::hit_details_with_req(&snap.attributed_rules, ctx, include_breaks);
         if !hit.is_empty() || !details.is_empty() {
             self.flow_sink.set_rule_hits(id, &hit, &details);
             self.touch();

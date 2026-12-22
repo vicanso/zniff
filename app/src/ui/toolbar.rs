@@ -346,16 +346,7 @@ fn toolbar_center_strip(
 }
 
 fn empty_quick_draft() -> QuickRuleDraftSignals {
-    QuickRuleDraftSignals {
-        kind: signal(0_u8),
-        host: signal(String::new()),
-        path: signal(String::new()),
-        op: signal(String::new()),
-        from: signal(String::new()),
-        to: signal(String::new()),
-        modes: QuickRuleModeSignals::new(),
-        editing_line: signal(None),
-    }
+    QuickRuleDraftSignals::new()
 }
 
 fn toolbar_edge_insets() -> (f32, f32, f32) {

@@ -19,7 +19,7 @@ This guide covers where **zniff** stores configuration, certificates, and script
    - [4.5 Host-Level Rules (TLS / DNS)](#45-host-level-rules-tls--dns)
    - [4.6 Extension & Schema Rules (Webhook / Protobuf)](#46-extension--schema-rules-webhook--protobuf)
    - [4.7 Dynamic Template Variables & Signing (`{{...}}`)](#47-dynamic-template-variables--signing)
-   - [4.8 GraphQL Operation Matching (`op=`)](#48-graphql-operation-matching-op)
+   - [4.8 Request Condition Matching (`body=`, `header=`, `op=`)](#48-request-condition-matching-body-header-op)
    - [4.9 Multi-Group Rules (`[[rule_groups]]`)](#49-multi-group-rules-rule_groups)
    - [4.10 Migrating from Whistle & Charles](#410-migrating-from-whistle--charles)
 5. [Global Switches, Upstream Proxy & Machine Settings](#5-global-switches-upstream-proxy--machine-settings)
@@ -134,7 +134,7 @@ Configured in **Rules** on the right side of the **Filters** popover (`rules` in
 
 ### 4.2 Rule Categories & Quick Reference
 
-| Category | Keyword (Aliases) | Precedence | Supports `op=` | Supports `{{vars}}` | Purpose |
+| Category | Keyword (Aliases) | Precedence | Supports `body=`/`header=`/`op=` | Supports `{{vars}}` | Purpose |
 | :--- | :--- | :--- | :---: | :---: | :--- |
 | **Terminal** | `map-local` | First match | ✅ | — | Serve a local file/directory (with optional `fallback`) or status-only empty response |
 | **Terminal** | `map-remote` | First match | ✅ | — | Forward to another HTTP/HTTPS origin (rewrites `Host`) |
@@ -145,7 +145,7 @@ Configured in **Rules** on the right side of the **Filters** popover (`rules` in
 | **Modifier** | `json` | Additive | ✅ | ✅ | Set/delete JSON fields by JSON Pointer or dot/bracket path (preserves key order) |
 | **Modifier** | `header` | Additive | ✅ | ✅ | Set or delete request/response headers |
 | **Modifier** | `query` | Additive | ✅ | ✅ | Set or delete URL query parameters |
-| **Modifier** | `delay` | Additive | ✅ | — | Inject request latency (cumulative cap `30s`) |
+| **Modifier** | `delay` | Additive | ✅ | — | Inject pre-request or post-origin-response latency (`30s` cap per side) |
 | **Modifier** | `throttle` | Additive | — | — | 4 KB chunked bandwidth throttling (`2g`/`3g`/`4g` presets or custom rates) |
 | **Modifier** | `cors` | Additive | — | — | Inject CORS headers and answer `OPTIONS` preflight with `204` when non-terminal |
 | **Modifier** | `no-cache` (`nocache`) | Additive | ✅ | — | Strip conditional headers & force `no-cache`/`no-store` on both sides to prevent `304` |
@@ -203,24 +203,26 @@ Pauses matching requests before forwarding to the origin; a yellow breakpoint ba
 - Request and response breakpoints share an **8-slot bounded FIFO queue**: when multiple flows are queued, `#id request/response` chips appear—click any chip to move it to the front and select it. The front item auto-releases after 60s of inactivity (extended while editing).
 
 ```text
-break <pattern> [op=<GraphQL-Operation>]
+break <pattern> [header=<Name[:substr]>] [body=<Req-Body-Substr>] [op=<GraphQL-Operation>]
 ```
 
 ```text
 break api.example.com/v1/checkout
+break api.example.com/rpc header=X-Debug:1 body=createOrder
 break */auth/login
 ```
 
 #### ④ `break-res` (`break-response`) — Response Breakpoint
 
-Forwards to the origin, buffers up to `1 MB` of the response, and pauses before sending it back so you can edit **status code, response headers, and response body**.
+Forwards to the origin, buffers up to `1 MB` of the response, and pauses before sending it back so you can edit **status code, response headers, and response body**. Bare `header=` / `body=` match **response** headers/body; use `req-header=`, `req-body=`, and `op=` to additionally filter on the request.
 
 ```text
-break-res <pattern> [op=<GraphQL-Operation>]
+break-res <pattern> [header=<Res-Header[:substr]>] [body=<Res-Body-Substr>] [req-header=<Req-Header[:substr]>] [req-body=<Req-Body-Substr>] [op=<GraphQL-Operation>]
 ```
 
 ```text
 break-res api.example.com/v1/permissions
+break-res api.example.com/rpc body=ERR_TIMEOUT req-body=confirmPay
 ```
 
 #### ⑤ `block` — Block Request or Drop Connection
@@ -304,15 +306,17 @@ query *.example.com del utm_source
 
 #### ⑩ `delay` — Latency Injection
 
-Waits before forwarding; matching delays accumulate up to a **30-second (`30s` / `30000ms`) cap**.
+Waits either **before forwarding the request** (`req`, default) or **after receiving the origin response and before sending it back to the client** (`res`); matching delays on each side accumulate up to a **30-second (`30s` / `30000ms`) cap**.
 
 ```text
-delay <pattern> <duration(ms-or-s)> [op=<GraphQL-Operation>]
+delay <pattern> [req|res] <duration(ms-or-s)> [body=<Req-Body-Substr>] [header=<Req-Header[:substr]>] [op=<GraphQL-Operation>]
 ```
 
 ```text
 delay api.example.com/v1/feed 2000ms
 delay api.example.com/v1/upload 5s
+delay api.example.com/rpc 1500ms body=createOrder
+delay api.example.com/rpc res 2000ms "body=\"method\":\"order.pay\"" header=X-Env:gray
 ```
 
 #### ⑪ `throttle` — Bandwidth Throttling
@@ -471,16 +475,23 @@ header api.example.com/v1 req set X-Signature {{hmac_sha256("dev-secret", req.me
 
 ---
 
-### 4.8 GraphQL Operation Matching (`op=`)
+### 4.8 Request Condition Matching (`body=`, `header=`, `op=`)
 
-**12 rule types** support appending `op=<name>` (or `operation=<name>`):
+In addition to `<host>[/<path>]`, **12 request-evaluated rule types** accept request body, request header, and GraphQL operation conditions (all conditions on a rule combine with `AND`; traffic not matching `(host, path)` incurs zero buffering):
 `map-local`, `map-remote`, `break`, `break-res`, `block`, `replace`, `json`, `delay`, `header`, `query`, `no-cache`, and `webhook`.
 (Not supported on: `cors`, `throttle`, `cert`/`client-cert`, `resolve`, `proto`.)
 
-- Matches explicit `operationName`, inferred named queries/mutations/subscriptions, `anonymous`, and batched arrays (bounded `<= 1 MB` request reading on both HTTP and HTTPS).
-- Supports `*` wildcards and `|` OR unions.
+- **`body=<substr>`** (or `req-body=<substr>`): Lazily buffers and decompresses (gzip/br/zstd/deflate/`chunked`) up to `1 MB` of the request body for UTF-8 substring matching (quote with `"..."` when containing spaces or quotes, e.g. `"body=\"cmd\":\"pay\""`; payloads over `1 MB` skip the condition and keep streaming).
+- **`header=<Name[:substr]>`** (or `req-header=<Name[:substr]>`): Case-insensitive check for header presence or value substring. On `break-res`, bare `header=` / `body=` still evaluate against the response, while `req-header=` / `req-body=` filter the request.
+- **`op=<name>`** (or `operation=<name>`): Matches explicit GraphQL `operationName`, inferred named operations, `anonymous`, and batched arrays with `*` wildcards and `|` OR unions.
 
 ```text
+# Single-endpoint RPC/JSON gateway routing by request payload:
+delay     api.example.com/rpc 2000ms "body=\"method\":\"order.pay\""
+delay     api.example.com/rpc res 3s body=confirmPay header=X-Env:gray
+map-local api.example.com/rpc ./mocks/refund_err.json status=500 body=order.refund
+
+# GraphQL operation filtering:
 map-local api.example.com/graphql ./mocks/user.json op=GetUserInfo
 delay     api.example.com/graphql 3000ms op=Submit*
 break     api.example.com/graphql op=Checkout|Payment

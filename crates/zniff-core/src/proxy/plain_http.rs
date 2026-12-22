@@ -122,6 +122,9 @@ pub(super) async fn plain_http_inner(
         rules::Effect::default()
     } else {
         let mut ops = crate::present::graphql_operations(&path, &[]);
+        let req_has_body =
+            content_length(&head.headers).is_some_and(|l| l > 0) || is_chunked(&head.headers);
+        let mut decoded_for_match: Option<Vec<u8>> = None;
         if !has_expect && hub.needs_request_body_buffer(&host, &path) {
             let req_cap = hub.request_buffer_cap();
             if let Some(len) = content_length(&head.headers) {
@@ -137,6 +140,7 @@ pub(super) async fn plain_http_inner(
                     );
                     request_recorded = true;
                     ops = crate::present::graphql_operations(&path, &decoded);
+                    decoded_for_match = Some(decoded);
                     body_override = Some(raw);
                 } else if len > req_cap {
                     request_overflowed = true;
@@ -154,6 +158,7 @@ pub(super) async fn plain_http_inner(
                         );
                         request_recorded = true;
                         ops = crate::present::graphql_operations(&path, &decoded);
+                        decoded_for_match = Some(decoded);
                         body_override = Some(raw);
                     }
                     LimitedRead::Overflow { wire_prefix } => {
@@ -163,8 +168,29 @@ pub(super) async fn plain_http_inner(
                 }
             }
         }
-        hub.note_rules_with_ops(id, &host, &path, &ops);
-        hub.plan_with_ops(&host, &path, &ops)
+        let match_body = if request_overflowed {
+            if hub.has_req_body_break(&host, &path) {
+                hub.append_comment(id, "[break skipped: body > 1MB]");
+            } else if hub.has_req_body_cond(&host, &path) {
+                hub.append_comment(id, "[rule skipped: body > 1MB]");
+            }
+            None
+        } else if let Some(ref dec) = decoded_for_match {
+            Some(dec.as_slice())
+        } else if !req_has_body {
+            Some(&[][..])
+        } else {
+            None
+        };
+        let req_ctx = rules::ReqMatchCtx {
+            host: &host,
+            path: &path,
+            headers: &headers,
+            body: match_body,
+            ops: &ops,
+        };
+        hub.note_rules_with_req(id, &req_ctx);
+        hub.plan_with_req(&req_ctx)
     };
     if !plan.delay.is_zero() {
         tokio::time::sleep(plan.delay).await;
@@ -221,6 +247,9 @@ pub(super) async fn plain_http_inner(
             false,
         );
         rules::apply_header_ops(&mut resp_headers, &expanded_res);
+        if !plan.response_delay.is_zero() {
+            tokio::time::sleep(plan.response_delay).await;
+        }
         write_static(&mut client, &hub, id, 204, "No Content", &resp_headers, &[]).await?;
         return Ok(());
     }
@@ -248,6 +277,9 @@ pub(super) async fn plain_http_inner(
                     },
                     false,
                 );
+                if !plan.response_delay.is_zero() {
+                    tokio::time::sleep(plan.response_delay).await;
+                }
                 return write_mapped_file(
                     &mut client,
                     &hub,
@@ -269,6 +301,9 @@ pub(super) async fn plain_http_inner(
                 }
                 let body = err.message();
                 hub.set_error(id, body.clone());
+                if !plan.response_delay.is_zero() {
+                    tokio::time::sleep(plan.response_delay).await;
+                }
                 write_static(
                     &mut client,
                     &hub,
@@ -282,43 +317,25 @@ pub(super) async fn plain_http_inner(
                 return Ok(());
             }
         },
-        Some(Action::BreakRequest(cond)) => {
-            let mut should_break = cond.matches_headers(&headers);
-            if should_break && cond.needs_body() {
-                if request_overflowed {
-                    hub.append_comment(id, "[break skipped: body > 1MB]");
-                    should_break = false;
-                } else {
-                    let decoded = current_decoded_request_body(
-                        &hub,
-                        id,
-                        body_override.as_deref(),
-                        break_overrode_body || strip_request_encoding,
-                        req_encoding_header.as_deref(),
-                    );
-                    should_break = cond.matches_body(&decoded);
+        Some(Action::BreakRequest(_)) => {
+            let decision = hub.wait_break(id, BreakSide::Request).await;
+            if decision.drop {
+                if !request_taken && !has_expect {
+                    let _ = drain_request(&mut client, &headers, &hub, id).await;
                 }
+                hub.set_error(id, "断点丢弃");
+                hub.mark_finished(id);
+                let _ = client.shutdown().await;
+                return Ok(());
             }
-            if should_break {
-                let decision = hub.wait_break(id, BreakSide::Request).await;
-                if decision.drop {
-                    if !request_taken && !has_expect {
-                        let _ = drain_request(&mut client, &headers, &hub, id).await;
-                    }
-                    hub.set_error(id, "断点丢弃");
-                    hub.mark_finished(id);
-                    let _ = client.shutdown().await;
-                    return Ok(());
-                }
-                if let Some(next) = decision.headers {
-                    hub.replace_request_headers(id, next.clone());
-                    headers = next;
-                }
-                if let Some(b) = decision.body {
-                    body_override = Some(b);
-                    break_overrode_body = true;
-                    strip_request_encoding = true;
-                }
+            if let Some(next) = decision.headers {
+                hub.replace_request_headers(id, next.clone());
+                headers = next;
+            }
+            if let Some(b) = decision.body {
+                body_override = Some(b);
+                break_overrode_body = true;
+                strip_request_encoding = true;
             }
         }
         Some(Action::MapRemote { url, path_prefix }) => {
@@ -393,6 +410,9 @@ pub(super) async fn plain_http_inner(
                 false,
             );
             rules::apply_header_ops(&mut resp_headers, &expanded_res);
+            if !plan.response_delay.is_zero() {
+                tokio::time::sleep(plan.response_delay).await;
+            }
             write_static(
                 &mut client,
                 &hub,
@@ -615,6 +635,9 @@ pub(super) async fn plain_http_inner(
                         !name.eq_ignore_ascii_case("transfer-encoding")
                             && !name.eq_ignore_ascii_case("content-length")
                     });
+                    if !plan.response_delay.is_zero() {
+                        tokio::time::sleep(plan.response_delay).await;
+                    }
                     write_static_throttled(
                         &mut client,
                         &hub,
@@ -956,6 +979,9 @@ pub(super) async fn plain_http_inner(
         hub.mark_finished(id);
         copied?;
         return Ok(());
+    }
+    if !plan.response_delay.is_zero() && !websocket {
+        tokio::time::sleep(plan.response_delay).await;
     }
     let has_resp_hooks = !websocket
         && (plan.hooks.iter().any(|h| h.phase.runs_response())

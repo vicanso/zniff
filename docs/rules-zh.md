@@ -19,7 +19,7 @@
    - [4.5 域名级规则（TLS / DNS）](#45-域名级规则tls--dns)
    - [4.6 扩展与 Schema 规则（Webhook / Protobuf）](#46-扩展与-schema-规则webhook--protobuf)
    - [4.7 动态模板变量与签名（`{{...}}`）](#47-动态模板变量与签名)
-   - [4.8 GraphQL 操作名匹配（`op=`）](#48-graphql-操作名匹配op)
+   - [4.8 请求条件匹配（`body=`、`header=`、`op=`）](#48-请求条件匹配bodyheaderop)
    - [4.9 多组规则并行叠加（`[[rule_groups]]`）](#49-多组规则并行叠加rule_groups)
    - [4.10 从 Whistle / Charles 迁移导入](#410-从-whistle--charles-迁移导入)
 5. [全局开关、上游代理与本机设置](#5-全局开关上游代理与本机设置)
@@ -134,7 +134,7 @@ only: api.example.com *.dev.internal
 
 ### 4.2 规则分类与速查总表
 
-| 类别 | 规则动词（别名） | 生效方式 | 支持 `op=` | 支持 `{{vars}}` | 核心用途 |
+| 类别 | 规则动词（别名） | 生效方式 | 支持 `body=`/`header=`/`op=` | 支持 `{{vars}}` | 核心用途 |
 | :--- | :--- | :--- | :---: | :---: | :--- |
 | **终点** | `map-local` | 命中首条 | ✅ | — | 本地文件 / 目录映射（支持 `fallback` 回源）或纯状态码空响应 |
 | **终点** | `map-remote` | 命中首条 | ✅ | — | 转发到另一个 HTTP/HTTPS 目标地址（自动改写 `Host`） |
@@ -145,7 +145,7 @@ only: api.example.com *.dev.internal
 | **修饰** | `json` | 顺序叠加 | ✅ | ✅ | 按 JSON Pointer 或点/下标路径改写/删除 JSON 字段（保序） |
 | **修饰** | `header` | 顺序叠加 | ✅ | ✅ | 设置或删除请求头 / 响应头 |
 | **修饰** | `query` | 顺序叠加 | ✅ | ✅ | 设置或删除 URL 查询参数 |
-| **修饰** | `delay` | 顺序叠加 | ✅ | — | 注入请求延迟（累加总上限 `30s`） |
+| **修饰** | `delay` | 顺序叠加 | ✅ | — | 注入请求前或响应后延迟（各自累加总上限 `30s`） |
 | **修饰** | `throttle` | 顺序叠加 | — | — | 按 4 KB 分片模拟弱网带宽限速（`2g`/`3g`/`4g` 或自定义速率） |
 | **修饰** | `cors` | 顺序叠加 | — | — | 补齐跨域头，无终点规则时直接响应 `OPTIONS` 预检 `204` |
 | **修饰** | `no-cache`（`nocache`） | 顺序叠加 | ✅ | — | 剥离条件缓存头并强制双端 `no-cache` / `no-store`，避免 `304` |
@@ -212,24 +212,26 @@ map-remote test.example.com https://staging-api.example.com
 - 请求与响应断点共用最多 **8 条有界 FIFO 队列**：多条排队时断点条列出 `#id 请求/响应` 胶囊，点击任意胶囊将其提到队首并选中。队首无操作满 60 秒自动放行（编辑中自动延长超时）。
 
 ```text
-break <pattern> [op=<GraphQL操作名>]
+break <pattern> [header=<Header名[:子串]>] [body=<请求体子串>] [op=<GraphQL操作名>]
 ```
 
 ```text
 break api.example.com/v1/checkout
+break api.example.com/rpc header=X-Debug:1 body=createOrder
 break */auth/login
 ```
 
 #### ④ `break-res`（或 `break-response`）— 响应断点
 
-请求发往源站，收到完整响应（最多缓冲 `1 MB`）后、写回客户端前暂停拦截；可实时修改 **状态码、响应头与响应 Body** 后放行或丢弃。
+请求发往源站，收到完整响应（最多缓冲 `1 MB`）后、写回客户端前暂停拦截；可实时修改 **状态码、响应头与响应 Body** 后放行或丢弃。其中 `header=` / `body=` 匹配**响应头/响应体**，如需同时按请求侧过滤可使用 `req-header=`、`req-body=` 与 `op=`。
 
 ```text
-break-res <pattern> [op=<GraphQL操作名>]
+break-res <pattern> [header=<响应头[:子串]>] [body=<响应体子串>] [req-header=<请求头[:子串]>] [req-body=<请求体子串>] [op=<GraphQL操作名>]
 ```
 
 ```text
 break-res api.example.com/v1/permissions
+break-res api.example.com/rpc body=ERR_TIMEOUT req-body=confirmPay
 ```
 
 #### ⑤ `block` — 规则阻断与物理断开连接
@@ -313,15 +315,17 @@ query *.example.com del utm_source
 
 #### ⑩ `delay` — 延迟注入
 
-在转发请求前等待指定时长；多条命中时累加，单次请求总延迟上限 **30 秒（`30s` / `30000ms`）**。
+在**转发请求前**（`req`，默认）或**收到源站响应后、写回客户端前**（`res`）等待指定时长；同方向多条命中时累加，单次请求前/响应后延迟上限各自为 **30 秒（`30s` / `30000ms`）**。
 
 ```text
-delay <pattern> <时长(ms或s)> [op=<GraphQL操作名>]
+delay <pattern> [req|res] <时长(ms或s)> [body=<请求体子串>] [header=<请求头[:子串]>] [op=<GraphQL操作名>]
 ```
 
 ```text
 delay api.example.com/v1/feed 2000ms
 delay api.example.com/v1/upload 5s
+delay api.example.com/rpc 1500ms body=createOrder
+delay api.example.com/rpc res 2000ms "body=\"method\":\"order.pay\"" header=X-Env:gray
 ```
 
 #### ⑪ `throttle` — 弱网带宽限速
@@ -494,16 +498,23 @@ header api.example.com/v1 req set X-Signature {{hmac_sha256("dev-secret", req.me
 
 ---
 
-### 4.8 GraphQL 操作名匹配（`op=`）
+### 4.8 请求条件匹配（`body=`、`header=`、`op=`）
 
-以下 **12 类规则**支持追加 `op=<操作名>`（或 `operation=<操作名>`）精准限定 GraphQL 生效范围：
+以下 **12 类请求规则**除 `<host>[/<path>]` 外，还支持附加请求体、请求头与 GraphQL 操作名条件（多条件同时存在时为 `AND` 关系，未命中该条件的流量零缓冲放行，不占用终点规则名额）：
 `map-local`、`map-remote`、`break`、`break-res`、`block`、`replace`、`json`、`delay`、`header`、`query`、`no-cache`、`webhook`。
-（不支持 `op=`：`cors`、`throttle`、`cert`/`client-cert`、`resolve`、`proto`。）
+（不支持请求条件：`cors`、`throttle`、`cert`/`client-cert`、`resolve`、`proto`。）
 
-- 自动提取显式 `operationName` 或从查询语句推断命名操作（含匿名操作 `anonymous` 与批量数组），明文 HTTP 与 HTTPS 均支持有界读取 `<= 1 MB` 请求体。
-- 支持 `*` 通配符与 `|` 多操作名逻辑或。
+- **`body=<子串>`**（或 `req-body=<子串>`）：按需有界读取并自动解压（gzip/br/zstd/deflate/`chunked`）`<= 1 MB` 请求体后做 UTF-8 子串匹配（含空格或引号时外层用 `"..."` 包裹，例如 `"body=\"cmd\":\"pay\""`；超过 `1 MB` 跳过匹配并保留原流式转发）。
+- **`header=<Header名[:子串]>`**（或 `req-header=<Header名[:子串]>`）：不区分大小写检查请求头存在或包含指定子串。在 `break-res` 中，裸写的 `header=` / `body=` 仍作用于响应侧，请求侧过滤请使用 `req-header=` / `req-body=`。
+- **`op=<操作名>`**（或 `operation=<操作名>`）：匹配 GraphQL 显式 `operationName`、推断命名操作、`anonymous` 与批量数组，支持 `*` 通配符与 `|` 多操作名逻辑或。
 
 ```text
+# 统一 RPC / JSON 网关按请求体区分动作：延迟支付提交，直接模拟退款失败，其余请求不受影响
+delay     api.example.com/rpc 2000ms "body=\"method\":\"order.pay\""
+delay     api.example.com/rpc res 3s body=confirmPay header=X-Env:gray
+map-local api.example.com/rpc ./mocks/refund_err.json status=500 body=order.refund
+
+# GraphQL 操作名过滤
 map-local api.example.com/graphql ./mocks/profile.json op=GetUserProfile
 delay     api.example.com/graphql 3000ms op=Submit*
 break     api.example.com/graphql op=Checkout|Payment

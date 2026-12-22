@@ -587,16 +587,7 @@ pub(super) fn make_ca_signals(trusted: bool) -> CaSignals {
 }
 
 pub(super) fn make_rule_draft() -> QuickRuleDraftSignals {
-    QuickRuleDraftSignals {
-        kind: signal(0_u8),
-        host: signal(String::new()),
-        path: signal(String::new()),
-        op: signal(String::new()),
-        from: signal(String::new()),
-        to: signal(String::new()),
-        modes: QuickRuleModeSignals::new(),
-        editing_line: signal(None),
-    }
+    QuickRuleDraftSignals::new()
 }
 
 pub(super) fn make_shown(url: &str, status: Option<u16>, error: &str) -> Shown {
@@ -3279,6 +3270,148 @@ fn switching_quick_rule_kind_clears_incompatible_action_inputs_and_preserves_tar
     assert!(tree.press_text(&mut core, "Break"));
     assert!(tree.has_text("DRAFT|4|api.vicanso.dev|/v1|GetUser||"));
     assert!(input_with_placeholder(&tree, "Body substr (optional): error").is_some());
+}
+
+#[test]
+fn quick_rule_delay_res_and_body_condition_dirty_switch_roundtrip_zh_en() {
+    #[component]
+    fn DelayBodyHarness() -> impl IntoElement {
+        let lang = TEST_LANG.with(Cell::get);
+        provide_base_contexts(lang);
+        let controls = make_controls("delay-body-cond");
+        let profiles = make_profiles();
+        let draft = make_rule_draft();
+        view()
+            .w(px(760.0))
+            .h(px(840.0))
+            .flex_col()
+            .child(rules_panel(profiles, controls, draft))
+            .child(text(move || format!("RULES_NOW:{}", profiles.rules.get())))
+    }
+
+    let input_with_placeholder = |tree: &HeadlessTree, placeholder: &str| -> Option<NodeId> {
+        tree.live_node_ids().into_iter().find(|id| {
+            tree.kinds.get(id) == Some(&ViewKind::Input)
+                && tree.placeholders.get(id).is_some_and(|p| p == placeholder)
+        })
+    };
+
+    for lang in [Lang::Zh, Lang::En] {
+        TEST_LANG.set(lang);
+        let (mut core, mut tree) =
+            mount_desktop::<DelayBodyHarness>(Size::new(px(760.0), px(840.0)));
+
+        let delay_lbl = t(lang, "延迟", "Delay");
+        let local_lbl = t(lang, "文件", "File");
+        let resolve_lbl = t(lang, "解析", "Resolve");
+        let host_ph = t(lang, "域名（*）", "Host (*)");
+        let path_ph = t(lang, "路径（*）", "Path (*)");
+        let body_ph = t(
+            lang,
+            "请求体包含（可选）: createOrder",
+            "Req body contains (opt): createOrder",
+        );
+        let hdr_ph = t(
+            lang,
+            "请求头条件（可选）: X-Env:gray",
+            "Req header cond (opt): X-Env:gray",
+        );
+        let delay_ph = t(
+            lang,
+            "延迟时长: 2000ms 或 2s",
+            "Delay duration: 2000ms or 2s",
+        );
+        let res_lbl = t(lang, "响应", "Res");
+
+        // 1. Open `+ Add rule` -> select `Delay`, toggle `Body` chip & `Res` mode, populate dirty inputs.
+        assert!(tree.press_text(&mut core, t(lang, "+ 添加规则", "+ Add rule")));
+        assert!(tree.press_text(&mut core, delay_lbl));
+        assert!(tree.has_text(t(lang, "按类型配置规则", "Configure Rule")));
+        assert!(tree.has_text("Body"));
+        assert!(tree.press_text(&mut core, "Body"));
+        assert!(tree.press_text(&mut core, res_lbl));
+
+        let host_id = input_with_placeholder(&tree, host_ph).expect("host input");
+        let path_id = input_with_placeholder(&tree, path_ph).expect("path input");
+        let body_id = input_with_placeholder(&tree, body_ph).expect("req_body input");
+        let hdr_id = input_with_placeholder(&tree, hdr_ph).expect("req_header input");
+        let delay_id = input_with_placeholder(&tree, delay_ph).expect("delay input");
+
+        tree.set_input_text(
+            &mut core,
+            host_id,
+            EventKind::ChangeText,
+            "api.vicanso.dev",
+            1,
+        );
+        tree.set_input_text(&mut core, path_id, EventKind::ChangeText, "/rpc", 1);
+        tree.set_input_text(
+            &mut core,
+            body_id,
+            EventKind::ChangeText,
+            "\"cmd\":\"pay\"",
+            1,
+        );
+        tree.set_input_text(&mut core, hdr_id, EventKind::ChangeText, "X-Env:gray", 1);
+        tree.set_input_text(&mut core, delay_id, EventKind::ChangeText, "1500ms", 1);
+
+        // Verify `Esc` closes the open kind dropdown without discarding the form or dirty fields.
+        assert!(tree.press_text(&mut core, delay_lbl));
+        assert!(tree.has_text(resolve_lbl));
+        assert!(tree.press_escape(&mut core, false));
+        assert!(!tree.has_text(resolve_lbl));
+        assert!(tree.has_text(t(lang, "按类型配置规则", "Configure Rule")));
+        assert!(input_with_placeholder(&tree, body_ph).is_some());
+
+        // 2. Switch Delay -> File (`A -> B`): host/path/req_body/req_header preserved, `from` cleared.
+        assert!(tree.press_text(&mut core, delay_lbl));
+        assert!(tree.press_text(&mut core, local_lbl));
+        assert!(input_with_placeholder(&tree, delay_ph).is_none());
+        assert!(input_with_placeholder(&tree, body_ph).is_some());
+        assert!(input_with_placeholder(&tree, hdr_ph).is_some());
+
+        // 3. Switch File -> Resolve (`B -> C`): host-only rule hides `Body` row and omits conditions.
+        assert!(tree.press_text(&mut core, local_lbl));
+        assert!(tree.press_text(&mut core, resolve_lbl));
+        assert!(input_with_placeholder(&tree, body_ph).is_none());
+        assert!(input_with_placeholder(&tree, hdr_ph).is_none());
+
+        // 4. Switch back Resolve -> Delay: preserved `Body` row + `Res` mode reappear; submit `1500ms`.
+        assert!(tree.press_text(&mut core, resolve_lbl));
+        assert!(tree.press_text(&mut core, delay_lbl));
+        assert!(input_with_placeholder(&tree, body_ph).is_some());
+        let delay_id2 = input_with_placeholder(&tree, delay_ph).expect("delay input re-mounted");
+        tree.set_input_text(&mut core, delay_id2, EventKind::ChangeText, "1500ms", 1);
+        assert!(tree.press_text(&mut core, t(lang, "确认添加", "Add")));
+
+        let expected = "delay api.vicanso.dev/rpc res 1500ms header=X-Env:gray \"body=\\\"cmd\\\":\\\"pay\\\"\"\n";
+        assert!(
+            tree.has_text(&format!("RULES_NOW:{expected}")),
+            "expected added rule in {lang:?}, texts={:?}",
+            tree.all_live_texts()
+        );
+
+        // 5. Expand line strip and click rule-assist line chip to load line back (`Res` + `Body`), then Close resets draft.
+        assert!(tree.press_text(&mut core, t(lang, "管理单条", "Manage")));
+        let assist_chip = "#1 delay api.vicanso.dev/rpc res 1500ms header=X-Env:gray \"body=\\\"cmd\\\":\\\"pay\\\"\"";
+        assert!(
+            tree.press_text(&mut core, assist_chip),
+            "expected rule assist chip `{assist_chip}`"
+        );
+        assert!(tree.has_text(t(lang, "编辑第 1 行", "Editing line 1")));
+        assert!(input_with_placeholder(&tree, body_ph).is_some());
+        assert!(input_with_placeholder(&tree, hdr_ph).is_some());
+        assert!(tree.press_text(&mut core, t(lang, "关闭", "Close")));
+        assert!(!tree.has_text(t(lang, "按类型配置规则", "Configure Rule")));
+
+        // Reopen Quick Add and ensure `Body` row & dirty inputs are completely cleared.
+        assert!(tree.press_text(&mut core, t(lang, "+ 添加规则", "+ Add rule")));
+        assert!(tree.press_text(&mut core, delay_lbl));
+        assert!(tree.has_text(t(lang, "按类型配置规则", "Configure Rule")));
+        assert!(tree.has_text("Body"));
+        assert!(input_with_placeholder(&tree, body_ph).is_none());
+        assert!(input_with_placeholder(&tree, hdr_ph).is_none());
+    }
 }
 
 #[tokio::test]

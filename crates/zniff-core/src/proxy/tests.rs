@@ -7622,3 +7622,240 @@ async fn wss_coalesced_101_and_initial_frame_recorded_before_client_reads() {
     let _ = hold_tx.send(());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn plain_http_post_body_and_gzip_chunked_match_delay_and_map_local() {
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    let received_bodies = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+    let received_bg = Arc::clone(&received_bodies);
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = origin.accept().await {
+            let received = Arc::clone(&received_bg);
+            tokio::spawn(async move {
+                let (head_bytes, rest) = read_header_block(&mut sock).await.unwrap();
+                let head = parse_head(&head_bytes).unwrap();
+                let mut reader = Prefixed {
+                    prefix: rest,
+                    pos: 0,
+                    inner: &mut sock,
+                };
+                let body = if let Some(len) = content_length(&head.headers) {
+                    read_exact(&mut reader, len).await.unwrap()
+                } else {
+                    Vec::new()
+                };
+                received.lock().unwrap().push(body);
+                reader
+                    .inner
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
+                    )
+                    .await
+                    .unwrap();
+            });
+        }
+    });
+
+    let dir = std::env::temp_dir().join(format!("zniff-body-match-http-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(Hub::new(ca).unwrap());
+    hub.set_rules(&format!(
+        "resolve api.vicanso.dev 127.0.0.1:{}\n\
+         delay api.vicanso.dev/rpc 220ms body=slowAction\n\
+         map-local api.vicanso.dev/rpc status=429 body=mockLimit\n",
+        origin_addr.port()
+    ));
+
+    let proxy = listen().await.unwrap();
+    let proxy_addr = proxy.local_addr().unwrap();
+    serve_proxy(proxy, Arc::clone(&hub));
+
+    // 1. Plain JSON without matching body -> fast 200 OK, no rule hit.
+    let fast_body = br#"{"cmd":"fastPing"}"#;
+    let fast_req = format!(
+        "POST http://api.vicanso.dev/rpc HTTP/1.1\r\nHost: api.vicanso.dev\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        fast_body.len(),
+        std::str::from_utf8(fast_body).unwrap()
+    );
+    let t0 = std::time::Instant::now();
+    let fast_resp = send_proxy_http_raw(proxy_addr, fast_req.as_bytes()).await;
+    let fast_elapsed = t0.elapsed();
+    assert!(fast_resp.starts_with("HTTP/1.1 200"), "{fast_resp}");
+    assert!(
+        fast_elapsed < Duration::from_millis(180),
+        "unmatched body should not delay: {fast_elapsed:?}"
+    );
+
+    // 2. Gzip-compressed body containing `slowAction` -> decompresses to match `delay` (>= 200ms).
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut gz, br#"{"cmd":"slowAction"}"#).unwrap();
+    let gz_body = gz.finish().unwrap();
+    let mut slow_req = format!(
+        "POST http://api.vicanso.dev/rpc HTTP/1.1\r\nHost: api.vicanso.dev\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        gz_body.len()
+    )
+    .into_bytes();
+    slow_req.extend_from_slice(&gz_body);
+    let t1 = std::time::Instant::now();
+    let slow_resp = send_proxy_http_raw(proxy_addr, &slow_req).await;
+    let slow_elapsed = t1.elapsed();
+    assert!(slow_resp.starts_with("HTTP/1.1 200"), "{slow_resp}");
+    assert!(
+        slow_elapsed >= Duration::from_millis(200),
+        "gzipped slowAction should trigger 220ms delay, got {slow_elapsed:?}"
+    );
+
+    // 3. Chunked body containing `mockLimit` -> short-circuited 429 without hitting origin.
+    let part1 = br#"{"cmd":"#;
+    let part2 = br#""mockLimit"}"#;
+    let chunked_req = format!(
+        "POST http://api.vicanso.dev/rpc HTTP/1.1\r\nHost: api.vicanso.dev\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{}\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+        part1.len(),
+        std::str::from_utf8(part1).unwrap(),
+        part2.len(),
+        std::str::from_utf8(part2).unwrap(),
+    );
+    let mock_resp = send_proxy_http_raw(proxy_addr, chunked_req.as_bytes()).await;
+    assert!(mock_resp.starts_with("HTTP/1.1 429"), "{mock_resp}");
+
+    // Wait for all 3 flows to finish and verify origin saw only the first 2.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let done =
+            hub.with_session(|s| s.flows().iter().filter(|f| f.finished_at.is_some()).count());
+        if done == 3 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "flows did not finish"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    assert_eq!(received_bodies.lock().unwrap().len(), 2);
+    let flows = hub.with_session(|s| s.iter().cloned().collect::<Vec<_>>());
+    assert_eq!(flows[0].rule_hit, "resolve");
+    assert_eq!(flows[1].rule_hit, "resolve delay");
+    assert_eq!(flows[2].rule_hit, "resolve map-local");
+    assert_eq!(flows[2].status, Some(429));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn https_mitm_delay_res_waits_after_origin_response_for_matching_body() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let dir = std::env::temp_dir().join(format!("zniff-delay-res-mitm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let (origin_ca, origin_leaf, leaf_key) = test_origin_cert_for_hosts(&["api.vicanso.dev"]);
+    let mut hub = Hub::new(ca.clone()).unwrap();
+    hub.add_trust_anchor(origin_ca.der().clone());
+    let hub = Arc::new(hub);
+
+    let mut server_config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![origin_leaf.der().clone(), origin_ca.der().clone()],
+            rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+                leaf_key.serialize_der(),
+            )),
+        )
+        .unwrap();
+    server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+
+    let (origin_rx_tx, origin_rx_rx) = tokio::sync::oneshot::channel::<std::time::Instant>();
+    tokio::spawn(async move {
+        let (sock, _) = origin.accept().await.unwrap();
+        let mut tls = acceptor.accept(sock).await.unwrap();
+        let mut req_head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !req_head.ends_with(b"\r\n\r\n") {
+            let n = tls.read(&mut byte).await.unwrap();
+            assert_ne!(n, 0);
+            req_head.push(byte[0]);
+        }
+        let head = parse_head(&req_head).unwrap();
+        let len = content_length(&head.headers).unwrap_or(0);
+        if len > 0 {
+            let mut body_buf = vec![0u8; len];
+            tls.read_exact(&mut body_buf).await.unwrap();
+        }
+        let _ = origin_rx_tx.send(std::time::Instant::now());
+        tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\npaid")
+            .await
+            .unwrap();
+    });
+
+    hub.set_rules(&format!(
+        "resolve api.vicanso.dev 127.0.0.1:{}\n\
+         delay api.vicanso.dev/pay res 240ms body=confirmPay\n",
+        origin_addr.port()
+    ));
+
+    let proxy = listen().await.unwrap();
+    let proxy_addr = proxy.local_addr().unwrap();
+    serve_proxy(proxy, Arc::clone(&hub));
+
+    let mut tcp = TcpStream::connect(proxy_addr).await.unwrap();
+    tcp.write_all(b"CONNECT api.vicanso.dev:443 HTTP/1.1\r\nHost: api.vicanso.dev:443\r\n\r\n")
+        .await
+        .unwrap();
+    read_http_head(&mut tcp).await;
+
+    let mut roots = RootCertStore::empty();
+    roots.add(ca.cert_der()).unwrap();
+    let mut client_cfg = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    client_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let mut tls = timeout(
+        Duration::from_secs(5),
+        TlsConnector::from(Arc::new(client_cfg))
+            .connect(ServerName::try_from("api.vicanso.dev").unwrap(), tcp),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let payload = br#"{"action":"confirmPay"}"#;
+    let req = format!(
+        "POST /pay HTTP/1.1\r\nHost: api.vicanso.dev\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        payload.len(),
+        std::str::from_utf8(payload).unwrap()
+    );
+    let client_sent_at = std::time::Instant::now();
+    tls.write_all(req.as_bytes()).await.unwrap();
+    let mut resp = Vec::new();
+    timeout(Duration::from_secs(5), tls.read_to_end(&mut resp))
+        .await
+        .unwrap()
+        .unwrap();
+    let client_done_at = std::time::Instant::now();
+    let origin_received_at = origin_rx_rx.await.unwrap();
+
+    let resp_text = String::from_utf8_lossy(&resp);
+    assert!(resp_text.contains("paid"), "{resp_text}");
+    let to_origin = origin_received_at.saturating_duration_since(client_sent_at);
+    let total = client_done_at.saturating_duration_since(client_sent_at);
+    assert!(
+        to_origin < Duration::from_millis(160),
+        "delay ... res must forward request promptly to origin, took {to_origin:?}"
+    );
+    assert!(
+        total >= Duration::from_millis(210),
+        "delay ... res must delay response to client by >= 210ms, took {total:?}"
+    );
+
+    let flow = wait_first_finished_flow(&hub).await;
+    assert_eq!(flow.status, Some(200));
+    assert_eq!(flow.rule_hit, "resolve delay");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

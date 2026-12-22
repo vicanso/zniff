@@ -7,6 +7,8 @@ pub(crate) struct QuickRuleModeSignals {
     pub(crate) req_res: Signal<bool>,
     /// Kind `2` (Local): `false` = Local, `true` = Fallback.
     pub(crate) local_fallback: Signal<bool>,
+    /// Kind `3` (Delay): `false` = Req, `true` = Res.
+    pub(crate) delay_res: Signal<bool>,
     /// Kind `10` (Cert): `false` = MITM, `true` = mTLS.
     pub(crate) mitm_mtls: Signal<bool>,
     /// Kind `13` (Block): `false` = Status, `true` = Drop.
@@ -18,6 +20,7 @@ impl QuickRuleModeSignals {
         Self {
             req_res: signal(true),
             local_fallback: signal(false),
+            delay_res: signal(false),
             mitm_mtls: signal(false),
             status_drop: signal(false),
         }
@@ -26,6 +29,7 @@ impl QuickRuleModeSignals {
     pub(crate) fn reset(self) {
         self.req_res.set(true);
         self.local_fallback.set(false);
+        self.delay_res.set(false);
         self.mitm_mtls.set(false);
         self.status_drop.set(false);
     }
@@ -33,6 +37,7 @@ impl QuickRuleModeSignals {
     pub(crate) fn signal_for(self, kind: u8) -> Signal<bool> {
         match kind % 16 {
             2 => self.local_fallback,
+            3 => self.delay_res,
             10 => self.mitm_mtls,
             13 => self.status_drop,
             _ => self.req_res,
@@ -74,6 +79,22 @@ pub(crate) fn effective_quick_op(kind: u8, op: &str) -> &str {
         op
     } else {
         ""
+    }
+}
+
+pub(crate) fn kind_shows_body_cond_chip(kind: u8) -> bool {
+    matches!(kind % 16, 0 | 1 | 2 | 3 | 6 | 7 | 11 | 12 | 13 | 15)
+}
+
+pub(crate) fn effective_quick_req_cond<'a>(
+    kind: u8,
+    req_body: &'a str,
+    req_header: &'a str,
+) -> (&'a str, &'a str) {
+    if matches!(kind % 16, 0 | 1 | 2 | 3 | 5 | 6 | 7 | 11 | 12 | 13 | 15) {
+        (req_body, req_header)
+    } else {
+        ("", "")
     }
 }
 
@@ -499,7 +520,7 @@ pub(crate) fn drop_saved_profile(
 
 /// Rules after 保存 commits a filled add-rule row. An empty row stays out,
 /// so it cannot turn into a global `*`.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn draft_rules(
     rules: &str,
     host: &str,
@@ -512,6 +533,7 @@ pub(crate) fn draft_rules(
     draft_rules_with_op(rules, host, path, "", from, to, response, kind)
 }
 
+#[cfg(test)]
 pub(crate) fn draft_rules_with_op(
     rules: &str,
     host: &str,
@@ -551,6 +573,67 @@ pub(crate) fn draft_rules_with_op(
     }
 }
 
+/// Builds effective rules text by appending the current Quick Add Rule draft signals to `base`.
+pub(crate) fn draft_rules_from_signals(
+    base: &str,
+    draft: QuickRuleDraftSignals,
+    tracked: bool,
+) -> String {
+    let read = |sig: Signal<String>| {
+        if tracked {
+            sig.get()
+        } else {
+            sig.get_untracked()
+        }
+    };
+    let kind = if tracked {
+        draft.kind.get()
+    } else {
+        draft.kind.get_untracked()
+    };
+    let response = if tracked {
+        draft.modes.mode_for(kind)
+    } else {
+        draft.modes.signal_for(kind).get_untracked()
+    };
+    let host = read(draft.host);
+    let path = read(draft.path);
+    let op = read(draft.op);
+    let req_body = read(draft.req_body);
+    let req_header = read(draft.req_header);
+    let from = read(draft.from);
+    let to = read(draft.to);
+    let (from, to) = effective_quick_inputs(kind, response, &from, &to);
+    let path = effective_quick_path(kind, &path);
+    let op = effective_quick_op(kind, &op);
+    let (req_body, req_header) = effective_quick_req_cond(kind, &req_body, &req_header);
+    let touched = !host.trim().is_empty()
+        || !path.trim().is_empty()
+        || !op.trim().is_empty()
+        || !req_body.trim().is_empty()
+        || !req_header.trim().is_empty()
+        || !from.trim().is_empty()
+        || !to.trim().is_empty();
+    if !touched {
+        return base.to_string();
+    }
+    let combined = crate::rules::combine_rule_pattern(&host, path);
+    crate::rules::append_quick_rule_with_cond(
+        base,
+        quick_kind(kind),
+        &combined,
+        response,
+        from,
+        to,
+        crate::rules::QuickRuleExtra {
+            op,
+            req_body,
+            req_header,
+        },
+    )
+    .unwrap_or_else(|| base.to_string())
+}
+
 pub(crate) fn resolve_profile_name(name: &str, filter: &str, rules: &str) -> String {
     let name = name.trim();
     if !name.is_empty() {
@@ -576,8 +659,45 @@ pub(crate) fn resolve_profile_name(name: &str, filter: &str, rules: &str) -> Str
     fallback.to_string()
 }
 
+fn profile_snapshot_differs(
+    saved: &[config::SavedProfile],
+    name: &str,
+    filter: &str,
+    bypass: &str,
+    rules: &str,
+    upstream: &str,
+    rules_enabled: bool,
+    breaks_enabled: bool,
+    show_tunnel_failures: bool,
+) -> bool {
+    let filter = filter.trim();
+    let bypass = bypass.trim();
+    let rules = rules.trim();
+    let upstream = upstream.trim();
+    if filter.is_empty() && bypass.is_empty() && rules.is_empty() && upstream.is_empty() {
+        return false;
+    }
+    let resolved = resolve_profile_name(name, filter, rules);
+    let Some(preset) = saved
+        .iter()
+        .find(|item| item.name.eq_ignore_ascii_case(&resolved))
+    else {
+        return true;
+    };
+    preset.name != resolved
+        || preset.filter.trim() != filter
+        || preset.bypass_hosts.trim() != bypass
+        || preset.rules.trim() != rules
+        || preset.upstream_proxy.trim() != upstream
+        || preset.rules_enabled != rules_enabled
+        || preset.breaks_enabled != breaks_enabled
+        || preset.show_tunnel_failures != show_tunnel_failures
+}
+
 /// True when 保存 would store a different snapshot. The open setup is the
 /// saved profile with the same name; an unchanged one stays disabled.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn profile_save_ready(
     saved: &[config::SavedProfile],
     name: &str,
@@ -606,28 +726,36 @@ pub(crate) fn profile_save_ready(
         draft_response,
         draft_kind,
     );
-    let filter = filter.trim();
-    let bypass = bypass.trim();
-    let rules = rules.trim();
-    let upstream = upstream.trim();
-    if filter.is_empty() && bypass.is_empty() && rules.is_empty() && upstream.is_empty() {
-        return false;
-    }
-    let resolved = resolve_profile_name(name, filter, rules);
-    let Some(preset) = saved
-        .iter()
-        .find(|item| item.name.eq_ignore_ascii_case(&resolved))
-    else {
-        return true;
-    };
-    preset.name != resolved
-        || preset.filter.trim() != filter
-        || preset.bypass_hosts.trim() != bypass
-        || preset.rules.trim() != rules
-        || preset.upstream_proxy.trim() != upstream
-        || preset.rules_enabled != rules_enabled
-        || preset.breaks_enabled != breaks_enabled
-        || preset.show_tunnel_failures != show_tunnel_failures
+    profile_snapshot_differs(
+        saved,
+        name,
+        filter,
+        bypass,
+        &rules,
+        upstream,
+        rules_enabled,
+        breaks_enabled,
+        show_tunnel_failures,
+    )
+}
+
+pub(crate) fn profile_save_ready_for_draft(
+    saved: &[config::SavedProfile],
+    profiles: ProfileSignals,
+    draft: QuickRuleDraftSignals,
+) -> bool {
+    let rules = draft_rules_from_signals(&profiles.rules.get(), draft, true);
+    profile_snapshot_differs(
+        saved,
+        &profiles.name.get(),
+        &profiles.filter.get(),
+        &profiles.bypass.get(),
+        &rules,
+        &profiles.upstream.get(),
+        profiles.rules_on.get(),
+        profiles.breaks_on.get(),
+        profiles.show_tunnels.get(),
+    )
 }
 
 pub(crate) fn push_saved_profile(

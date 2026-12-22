@@ -149,16 +149,7 @@ fn apply_rule_preset_selection(
 ) {
     if tpl.open_in_form {
         draft.editing_line.set(None);
-        fill_draft_from_rule_line(
-            tpl.rule_line,
-            draft.kind,
-            draft.host,
-            draft.path,
-            draft.op,
-            draft.from,
-            draft.to,
-            draft.modes,
-        );
+        fill_draft_signals_from_rule_line(tpl.rule_line, draft);
         quick_add_open.set(true);
     } else {
         append_template_and_notify(target, controls, tpl.rule_line);

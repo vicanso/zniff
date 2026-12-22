@@ -106,6 +106,8 @@ struct RuleDraftParts {
     host: String,
     path: String,
     op: String,
+    req_body: String,
+    req_header: String,
     from: String,
     to: String,
 }
@@ -121,7 +123,7 @@ fn dp(
     kind: u8,
     host: String,
     path: &str,
-    op: Option<String>,
+    cond: Option<&crate::rules::ReqCond>,
     from: String,
     to: String,
 ) -> RuleDraftParts {
@@ -130,7 +132,11 @@ fn dp(
         mode: None,
         host,
         path: clean_draft_path(path),
-        op: op.unwrap_or_default(),
+        op: cond.and_then(|c| c.op.clone()).unwrap_or_default(),
+        req_body: cond.and_then(|c| c.body.clone()).unwrap_or_default(),
+        req_header: cond
+            .map(crate::rules::ReqCond::format_header_spec)
+            .unwrap_or_default(),
         from,
         to,
     }
@@ -165,23 +171,23 @@ fn rewrite_rule_parts(rule: crate::rules::Rule) -> Option<RuleDraftParts> {
             response,
             from,
             to,
-            op,
-        } => dp(0, host, &p, op, from, to).mode(response),
+            cond,
+        } => dp(0, host, &p, Some(&cond), from, to).mode(response),
         Rule::MapRemote {
             host,
             path_prefix: p,
             url,
-            op,
-        } => dp(1, host, &p, op, url, String::new()),
+            cond,
+        } => dp(1, host, &p, Some(&cond), url, String::new()),
         Rule::MapLocal {
             host,
             path_prefix: p,
             file,
             status,
-            op,
+            cond,
             fallback,
             ..
-        } => dp(2, host, &p, op, path_str(file), opt_u16(status)).mode(fallback),
+        } => dp(2, host, &p, Some(&cond), path_str(file), opt_u16(status)).mode(fallback),
         Rule::Header {
             host,
             path_prefix: p,
@@ -189,16 +195,16 @@ fn rewrite_rule_parts(rule: crate::rules::Rule) -> Option<RuleDraftParts> {
             remove,
             name,
             value,
-            op,
-        } => dp(6, host, &p, op, name, rm_val(remove, value)).mode(response),
+            cond,
+        } => dp(6, host, &p, Some(&cond), name, rm_val(remove, value)).mode(response),
         Rule::Query {
             host,
             path_prefix: p,
             remove,
             name,
             value,
-            op,
-        } => dp(7, host, &p, op, name, rm_val(remove, value)),
+            cond,
+        } => dp(7, host, &p, Some(&cond), name, rm_val(remove, value)),
         Rule::Json {
             host,
             path_prefix: p,
@@ -206,24 +212,47 @@ fn rewrite_rule_parts(rule: crate::rules::Rule) -> Option<RuleDraftParts> {
             remove,
             json_path,
             value,
-            op,
-        } => dp(11, host, &p, op, json_path, json_val(remove, &value)).mode(response),
+            cond,
+        } => dp(
+            11,
+            host,
+            &p,
+            Some(&cond),
+            json_path,
+            json_val(remove, &value),
+        )
+        .mode(response),
         _ => return None,
     })
 }
 
-fn break_parts(
-    kind: u8,
+fn break_parts(host: String, path: &str, cond: crate::rules::ReqCond) -> RuleDraftParts {
+    let op_only = crate::rules::ReqCond {
+        op: cond.op.clone(),
+        header: None,
+        body: None,
+    };
+    dp(
+        4,
+        host,
+        path,
+        Some(&op_only),
+        cond.format_header_spec(),
+        cond.body.unwrap_or_default(),
+    )
+}
+
+fn break_res_parts(
     host: String,
     path: &str,
-    op: Option<String>,
+    req_cond: crate::rules::ReqCond,
     cond: crate::rules::BreakCondition,
 ) -> RuleDraftParts {
     dp(
-        kind,
+        5,
         host,
         path,
-        op,
+        Some(&req_cond),
         cond.format_header_spec(),
         cond.body.unwrap_or_default(),
     )
@@ -252,28 +281,29 @@ fn traffic_rule_parts(rule: crate::rules::Rule) -> Option<RuleDraftParts> {
         Rule::Delay {
             host,
             path_prefix: p,
+            response,
             delay,
-            op,
+            cond,
         } => dp(
             3,
             host,
             &p,
-            op,
+            Some(&cond),
             format!("{}ms", delay.as_millis()),
             String::new(),
-        ),
+        )
+        .mode(response),
         Rule::Break {
             host,
             path_prefix: p,
-            op,
             cond,
-        } => break_parts(4, host, &p, op, cond),
+        } => break_parts(host, &p, cond),
         Rule::BreakResponse {
             host,
             path_prefix: p,
-            op,
+            req_cond,
             cond,
-        } => break_parts(5, host, &p, op, cond),
+        } => break_res_parts(host, &p, req_cond, cond),
         Rule::Throttle {
             host,
             path_prefix: p,
@@ -311,21 +341,21 @@ fn endpoint_rule_parts(rule: crate::rules::Rule) -> Option<RuleDraftParts> {
         Rule::NoCache {
             host,
             path_prefix: p,
-            op,
-        } => dp(12, host, &p, op, String::new(), String::new()),
+            cond,
+        } => dp(12, host, &p, Some(&cond), String::new(), String::new()),
         Rule::Block {
             host,
             path_prefix: p,
             drop_conn,
             status,
-            op,
+            cond,
         } => {
             let from = if drop_conn {
                 String::new()
             } else {
                 status.to_string()
             };
-            dp(13, host, &p, op, from, String::new()).mode(drop_conn)
+            dp(13, host, &p, Some(&cond), from, String::new()).mode(drop_conn)
         }
         Rule::Resolve {
             host,
@@ -338,7 +368,7 @@ fn endpoint_rule_parts(rule: crate::rules::Rule) -> Option<RuleDraftParts> {
             target,
             phase,
             timeout,
-            op,
+            cond,
             ..
         } => {
             let mut to = Vec::new();
@@ -348,30 +378,24 @@ fn endpoint_rule_parts(rule: crate::rules::Rule) -> Option<RuleDraftParts> {
             if timeout.as_millis() != 2000 {
                 to.push(format!("{}ms", timeout.as_millis()));
             }
-            dp(15, host, &p, op, target.display_target(), to.join(" "))
-                .mode(matches!(phase, HookPhase::Response))
+            dp(
+                15,
+                host,
+                &p,
+                Some(&cond),
+                target.display_target(),
+                to.join(" "),
+            )
+            .mode(matches!(phase, HookPhase::Response))
         }
         _ => return None,
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-/// Parses one rule line into the bottom 15-tab Quick Add Rule signals for quick editing.
-pub(crate) fn fill_draft_from_rule_line(
-    raw_line: &str,
-    draft_kind: Signal<u8>,
-    draft_host: Signal<String>,
-    draft_path: Signal<String>,
-    draft_op: Signal<String>,
-    draft_from: Signal<String>,
-    draft_to: Signal<String>,
-    draft_modes: QuickRuleModeSignals,
-) -> bool {
+fn parse_rule_draft_parts(raw_line: &str) -> Option<RuleDraftParts> {
     use crate::rules::Rule;
-    let Some(rule) = crate::rules::parse_single_rule(uncommented_rule(raw_line)) else {
-        return false;
-    };
-    let parts = match &rule {
+    let rule = crate::rules::parse_single_rule(uncommented_rule(raw_line))?;
+    match &rule {
         Rule::Replace { .. }
         | Rule::MapRemote { .. }
         | Rule::MapLocal { .. }
@@ -385,8 +409,45 @@ pub(crate) fn fill_draft_from_rule_line(
         | Rule::Cert { .. }
         | Rule::ClientCert { .. } => traffic_rule_parts(rule),
         _ => endpoint_rule_parts(rule),
+    }
+}
+
+/// Parses one rule line into the full Quick Add Rule draft signals (including `req_body`/`req_header`).
+pub(crate) fn fill_draft_signals_from_rule_line(
+    raw_line: &str,
+    draft: QuickRuleDraftSignals,
+) -> bool {
+    let Some(parts) = parse_rule_draft_parts(raw_line) else {
+        return false;
     };
-    let Some(parts) = parts else {
+    draft.kind.set(parts.kind);
+    if let Some(mode) = parts.mode {
+        draft.modes.signal_for(parts.kind).set(mode);
+    }
+    draft.host.set(parts.host);
+    draft.path.set(parts.path);
+    draft.op.set(parts.op);
+    draft.req_body.set(parts.req_body);
+    draft.req_header.set(parts.req_header);
+    draft.from.set(parts.from);
+    draft.to.set(parts.to);
+    true
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+/// Parses one rule line into the bottom 15-tab Quick Add Rule signals for quick editing.
+pub(crate) fn fill_draft_from_rule_line(
+    raw_line: &str,
+    draft_kind: Signal<u8>,
+    draft_host: Signal<String>,
+    draft_path: Signal<String>,
+    draft_op: Signal<String>,
+    draft_from: Signal<String>,
+    draft_to: Signal<String>,
+    draft_modes: QuickRuleModeSignals,
+) -> bool {
+    let Some(parts) = parse_rule_draft_parts(raw_line) else {
         return false;
     };
     draft_kind.set(parts.kind);
@@ -582,9 +643,8 @@ fn fill_line_into_quick_editor(raw: &str, line_idx: usize, ctx: &StripCtx) {
         set_status(&ctx.controls, StatusMsg::ProtoEditInEditor);
         return;
     }
-    let d = ctx.draft;
-    if fill_draft_from_rule_line(raw, d.kind, d.host, d.path, d.op, d.from, d.to, d.modes) {
-        d.editing_line.set(Some(line_idx));
+    if fill_draft_signals_from_rule_line(raw, ctx.draft) {
+        ctx.draft.editing_line.set(Some(line_idx));
         ctx.quick_add_open.set(true);
     }
 }

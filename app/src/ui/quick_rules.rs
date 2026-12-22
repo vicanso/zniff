@@ -12,7 +12,7 @@ const QUICK_FLAGS: [u8; 16] = [
     F_PATH | F_MODE | F_FROM | F_TO | F_VARS, // 0 Replace
     F_PATH | F_FROM,                          // 1 MapRemote
     F_PATH | F_MODE | F_FROM | F_TO,          // 2 MapLocal
-    F_PATH | F_FROM,                          // 3 Delay
+    F_PATH | F_MODE | F_FROM,                 // 3 Delay
     F_PATH | F_FROM | F_TO,                   // 4 Break
     F_PATH | F_FROM | F_TO,                   // 5 BreakRes
     F_PATH | F_MODE | F_FROM | F_TO | F_VARS, // 6 Header
@@ -258,6 +258,8 @@ pub(crate) fn clear_quick_draft(draft: QuickRuleDraftSignals) {
     draft.host.set(String::new());
     draft.path.set(String::new());
     draft.op.set(String::new());
+    draft.req_body.set(String::new());
+    draft.req_header.set(String::new());
     draft.from.set(String::new());
     draft.to.set(String::new());
     draft.modes.reset();
@@ -294,6 +296,8 @@ pub(crate) fn quick_draft_has_input(draft: QuickRuleDraftSignals) -> bool {
         || !draft.host.get().trim().is_empty()
         || !draft.path.get().trim().is_empty()
         || !draft.op.get().trim().is_empty()
+        || !draft.req_body.get().trim().is_empty()
+        || !draft.req_header.get().trim().is_empty()
         || !draft.from.get().trim().is_empty()
         || !draft.to.get().trim().is_empty()
 }
@@ -348,6 +352,15 @@ impl QuickCtx {
     }
 }
 
+fn cond_row_active(draft: QuickRuleDraftSignals, cond_open: Signal<bool>) -> bool {
+    let k = draft.kind.get();
+    let (req_body, req_header) = (draft.req_body.get(), draft.req_header.get());
+    let (eff_b, eff_h) = effective_quick_req_cond(k, &req_body, &req_header);
+    (kind_shows_body_cond_chip(k) && cond_open.get())
+        || !eff_b.trim().is_empty()
+        || !eff_h.trim().is_empty()
+}
+
 pub(crate) fn quick_add_section(
     target: RuleEditTarget,
     controls: Arc<Controls>,
@@ -357,12 +370,14 @@ pub(crate) fn quick_add_section(
     when(
         move || open.get(),
         move || {
+            let cond_open = signal(false);
             let ctx = QuickCtx {
                 target,
                 controls: controls.clone(),
                 draft,
                 open,
             };
+            let cond_c = ctx.clone();
             ui_col()
                 .w_full()
                 .p_2()
@@ -370,7 +385,11 @@ pub(crate) fn quick_add_section(
                 .rounded(px(RADIUS_MD))
                 .bg(bg_canvas())
                 .child(quick_add_header(draft, open))
-                .child(quick_add_row_one(&ctx))
+                .child(quick_add_row_one(&ctx, cond_open))
+                .child(when(
+                    move || cond_row_active(draft, cond_open),
+                    move || quick_add_cond_row(cond_c.clone()),
+                ))
                 .child(quick_add_row_two(&ctx))
                 .child(quick_add_validation_hint(draft))
                 .child(quick_add_example_row(draft))
@@ -487,15 +506,9 @@ fn quick_add_example_row(draft: QuickRuleDraftSignals) -> impl IntoElement {
                         .h(move || scaled_px(20.0))
                         .px_1p5()
                         .on_press(move |_: &()| {
-                            fill_draft_from_rule_line(
+                            fill_draft_signals_from_rule_line(
                                 quick_rule_example(kind.get_untracked()),
-                                draft.kind,
-                                draft.host,
-                                draft.path,
-                                draft.op,
-                                draft.from,
-                                draft.to,
-                                draft.modes,
+                                draft,
                             );
                         })
                         .child(
@@ -508,7 +521,7 @@ fn quick_add_example_row(draft: QuickRuleDraftSignals) -> impl IntoElement {
         )
 }
 
-fn quick_add_row_one(ctx: &QuickCtx) -> impl IntoElement {
+fn quick_add_row_one(ctx: &QuickCtx, cond_open: Signal<bool>) -> impl IntoElement {
     let (kind, op_open, draft) = (ctx.draft.kind, signal(false), ctx.draft);
     let show_op = move || {
         quick_kind(kind.get()).supports_graphql_op()
@@ -561,8 +574,49 @@ fn quick_add_row_one(ctx: &QuickCtx) -> impl IntoElement {
             },
         ))
         .child(when(
+            move || kind_shows_body_cond_chip(kind.get()) && !cond_row_active(draft, cond_open),
+            move || {
+                view()
+                    .flex_shrink_0()
+                    .tooltip(label_tip(
+                        "附加请求体/请求头匹配条件（body=… / header=…）",
+                        "Filter by request body or header (body=… / header=…)",
+                    ))
+                    .child(
+                        ui_button(ButtonVariant::Ghost, ControlSize::Xs)
+                            .h(move || scaled_px(26.0))
+                            .px_1p5()
+                            .on_press(move |_: &()| cond_open.set(true))
+                            .child(
+                                ui_mono_xs("Body")
+                                    .font_weight(UI_WEIGHT_MEDIUM)
+                                    .text_color(fg_muted()),
+                            ),
+                    )
+            },
+        ))
+        .child(when(
             move || kind_has(kind.get(), F_MODE),
             move || quick_add_mode_chip(draft),
+        ))
+}
+
+fn quick_add_cond_row(ctx: QuickCtx) -> impl IntoElement {
+    ui_row()
+        .gap_1()
+        .child(ctx.input_slot(
+            ctx.draft.req_body,
+            tr(
+                "请求体包含（可选）: createOrder",
+                "Req body contains (opt): createOrder",
+            ),
+        ))
+        .child(ctx.input_slot(
+            ctx.draft.req_header,
+            tr(
+                "请求头条件（可选）: X-Env:gray",
+                "Req header cond (opt): X-Env:gray",
+            ),
         ))
 }
 
@@ -578,6 +632,7 @@ fn mode_chip_spec(
 ) {
     match key {
         2 => (modes.local_fallback, "本地", "Local", "回源", "Fallback"),
+        3 => (modes.delay_res, "请求", "Req", "响应", "Res"),
         10 => (modes.mitm_mtls, "MITM", "MITM", "mTLS", "mTLS"),
         13 => (modes.status_drop, "状态码", "Status", "断开", "Drop"),
         _ => (modes.req_res, "请求", "Req", "响应", "Res"),
@@ -596,7 +651,7 @@ fn quick_add_mode_chip(draft: QuickRuleDraftSignals) -> impl IntoElement {
         .child(each(
             move || {
                 let k = kind.get() % 16;
-                vec![if matches!(k, 2 | 10 | 13) { k } else { 0 }]
+                vec![if matches!(k, 2 | 3 | 10 | 13) { k } else { 0 }]
             },
             |k| *k,
             move |k, _| {
@@ -702,24 +757,31 @@ fn build_rule_from_draft(
             sig.get_untracked()
         }
     };
-    let (host, path, op, from, to) = (
+    let (host, path, op, req_body, req_header, from, to) = (
         read(draft.host),
         read(draft.path),
         read(draft.op),
+        read(draft.req_body),
+        read(draft.req_header),
         read(draft.from),
         read(draft.to),
     );
     let (eff_from, eff_to) = effective_quick_inputs(kind_now, mode_now, &from, &to);
+    let (eff_body, eff_hdr) = effective_quick_req_cond(kind_now, &req_body, &req_header);
     let combined =
         crate::rules::combine_rule_pattern(host.trim(), effective_quick_path(kind_now, &path));
-    crate::rules::append_quick_rule_with_op(
+    crate::rules::append_quick_rule_with_cond(
         base,
         quick_kind(kind_now),
         &combined,
         mode_now,
         eff_from,
         eff_to,
-        effective_quick_op(kind_now, &op),
+        crate::rules::QuickRuleExtra {
+            op: effective_quick_op(kind_now, &op),
+            req_body: eff_body,
+            req_header: eff_hdr,
+        },
     )
 }
 

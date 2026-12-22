@@ -39,10 +39,29 @@ pub(crate) struct QuickRuleDraftSignals {
     pub(crate) host: Signal<String>,
     pub(crate) path: Signal<String>,
     pub(crate) op: Signal<String>,
+    pub(crate) req_body: Signal<String>,
+    pub(crate) req_header: Signal<String>,
     pub(crate) from: Signal<String>,
     pub(crate) to: Signal<String>,
     pub(crate) modes: QuickRuleModeSignals,
     pub(crate) editing_line: Signal<Option<usize>>,
+}
+
+impl QuickRuleDraftSignals {
+    pub(crate) fn new() -> Self {
+        Self {
+            kind: signal(0_u8),
+            host: signal(String::new()),
+            path: signal(String::new()),
+            op: signal(String::new()),
+            req_body: signal(String::new()),
+            req_header: signal(String::new()),
+            from: signal(String::new()),
+            to: signal(String::new()),
+            modes: QuickRuleModeSignals::new(),
+            editing_line: signal(None),
+        }
+    }
 }
 
 /// Contextual one-click quick-rule templates offered in the flow row and detail menus.
@@ -137,6 +156,8 @@ pub(crate) fn apply_quick_rule_prefill(prefill: QuickRulePrefill, draft: QuickRu
     draft.host.set(prefill.host);
     draft.path.set(prefill.path);
     draft.op.set(prefill.op);
+    draft.req_body.set(String::new());
+    draft.req_header.set(String::new());
     draft.from.set(prefill.from);
     draft.to.set(prefill.to);
     if let Some(mode) = prefill.mode {
@@ -379,16 +400,14 @@ mod tests {
 
         #[component]
         fn PrefillHarness() -> impl IntoElement {
-            let draft = QuickRuleDraftSignals {
-                kind: signal(0_u8),
-                host: signal("old.test".to_string()),
-                path: signal("/old".to_string()),
-                op: signal("OldOp".to_string()),
-                from: signal("old_from".to_string()),
-                to: signal("old_to".to_string()),
-                modes: QuickRuleModeSignals::new(),
-                editing_line: signal(None),
-            };
+            let draft = QuickRuleDraftSignals::new();
+            draft.host.set("old.test".to_string());
+            draft.path.set("/old".to_string());
+            draft.op.set("OldOp".to_string());
+            draft.req_body.set("old_body".to_string());
+            draft.req_header.set("X-Old:1".to_string());
+            draft.from.set("old_from".to_string());
+            draft.to.set("old_to".to_string());
             assert!(draft.modes.req_res.get_untracked());
 
             let prefill = prefill_for_flow_action(
@@ -404,6 +423,8 @@ mod tests {
             assert_eq!(draft.host.get_untracked(), "api.example.com");
             assert_eq!(draft.path.get_untracked(), "/v2/items");
             assert_eq!(draft.op.get_untracked(), "");
+            assert_eq!(draft.req_body.get_untracked(), "");
+            assert_eq!(draft.req_header.get_untracked(), "");
             assert_eq!(draft.from.get_untracked(), "");
             assert_eq!(draft.to.get_untracked(), "");
             assert!(!draft.modes.req_res.get_untracked());

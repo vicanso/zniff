@@ -502,17 +502,7 @@ fn live_dry_run_input(draft: QuickRuleDraftSignals, quick_add_open: Signal<bool>
     if !quick_add_open.get() {
         return DryRunInput::Existing;
     }
-    let kind = draft.kind.get();
-    let line = draft_rules_with_op(
-        "",
-        &draft.host.get(),
-        &draft.path.get(),
-        &draft.op.get(),
-        &draft.from.get(),
-        &draft.to.get(),
-        draft.modes.mode_for(kind),
-        kind,
-    );
+    let line = draft_rules_from_signals("", draft, true);
     if !line.trim().is_empty() {
         DryRunInput::Draft(line)
     } else if quick_draft_has_input(draft) {

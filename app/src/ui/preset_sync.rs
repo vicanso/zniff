@@ -315,17 +315,7 @@ fn effective_live_rules(profiles: ProfileSignals, draft: QuickRuleDraftSignals) 
     if profiles.editing_group.with(|g| g.is_some()) {
         return (raw_rules, false);
     }
-    let kind = draft.kind.get();
-    let effective = draft_rules_with_op(
-        &raw_rules,
-        &draft.host.get(),
-        &draft.path.get(),
-        &draft.op.get(),
-        &draft.from.get(),
-        &draft.to.get(),
-        draft.modes.mode_for(kind),
-        kind,
-    );
+    let effective = draft_rules_from_signals(&raw_rules, draft, true);
     let has_draft = effective.trim() != raw_rules.trim();
     (effective, has_draft)
 }
@@ -519,6 +509,8 @@ pub(crate) fn commit_and_save_profile(
         draft.host.set(String::new());
         draft.path.set(String::new());
         draft.op.set(String::new());
+        draft.req_body.set(String::new());
+        draft.req_header.set(String::new());
         draft.from.set(String::new());
         draft.to.set(String::new());
     }

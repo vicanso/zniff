@@ -638,6 +638,9 @@ where
         copied?;
         return Ok(());
     }
+    if !plan.response_delay.is_zero() && !websocket {
+        tokio::time::sleep(plan.response_delay).await;
+    }
     let expanded_res = expand_header_ops_for_flow(
         &plan.response_headers,
         &crate::rule_vars::VarContext {

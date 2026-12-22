@@ -222,13 +222,14 @@ pub(super) async fn forward_request(
     let mut port = port;
     let mut scheme = scheme.to_string();
     let authority = display_authority(&host, port, &scheme);
+    let init_req_headers = header_pairs(&parts.headers);
     let id = hub.open(FlowDraft {
         protocol,
         method: parts.method.to_string(),
         host: host.clone(),
         path: path.clone(),
         url: format!("{scheme}://{authority}{path}"),
-        request_headers: header_pairs(&parts.headers),
+        request_headers: init_req_headers.clone(),
     });
     let mut req_method = parts.method.clone();
     let mut body_override: Option<Vec<u8>> = None;
@@ -241,6 +242,7 @@ pub(super) async fn forward_request(
     let mut mapped_remote = false;
     let mut break_response: Option<rules::BreakCondition> = None;
     let flow_now_ms = crate::rule_vars::VarContext::current_ms();
+    let mut response_delay = Duration::ZERO;
     let mut response_ops = Vec::new();
     let mut req_header_ops = Vec::new();
     let mut response_replaces = Vec::new();
@@ -251,14 +253,15 @@ pub(super) async fn forward_request(
     let mut throttle_down_bps = None;
     if !websocket {
         let mut ops = crate::present::graphql_operations(&path, &[]);
+        let known = parts
+            .headers
+            .get(http::header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|text| text.parse::<usize>().ok());
+        let has_body = incoming.as_ref().is_some_and(|b| !b.is_end_stream()) && known != Some(0);
+        let mut decoded_for_match: Option<Vec<u8>> = None;
         if hub.needs_request_body_buffer(&host, &path) {
             let req_cap = hub.request_buffer_cap();
-            let known = parts
-                .headers
-                .get(http::header::CONTENT_LENGTH)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|text| text.parse::<usize>().ok());
-            let has_body = incoming.as_ref().is_some_and(|b| !b.is_end_stream());
             if has_body && known.is_none_or(|len| len <= req_cap) {
                 match take_limited(incoming.take().expect("request body"), req_cap).await? {
                     Take::Whole(bytes) => {
@@ -266,6 +269,7 @@ pub(super) async fn forward_request(
                             note_decoded(&hub, id, Direction::Request, &bytes, encoding.as_deref());
                         request_recorded = true;
                         ops = crate::present::graphql_operations(&path, &decoded);
+                        decoded_for_match = Some(decoded);
                         body_override = Some(bytes.to_vec());
                     }
                     Take::Overflow { prefix, rest } => {
@@ -276,11 +280,35 @@ pub(super) async fn forward_request(
                 }
             }
         }
-        hub.note_rules_with_ops(id, &host, &path, &ops);
-        let plan = hub.plan_with_ops(&host, &path, &ops);
+        let match_body = if request_prefixed.is_some()
+            || known.is_some_and(|len| len > hub.request_buffer_cap())
+        {
+            if hub.has_req_body_break(&host, &path) {
+                hub.append_comment(id, "[break skipped: body > 1MB]");
+            } else if hub.has_req_body_cond(&host, &path) {
+                hub.append_comment(id, "[rule skipped: body > 1MB]");
+            }
+            None
+        } else if let Some(ref dec) = decoded_for_match {
+            Some(dec.as_slice())
+        } else if !has_body {
+            Some(&[][..])
+        } else {
+            None
+        };
+        let req_ctx = rules::ReqMatchCtx {
+            host: &host,
+            path: &path,
+            headers: &init_req_headers,
+            body: match_body,
+            ops: &ops,
+        };
+        hub.note_rules_with_req(id, &req_ctx);
+        let plan = hub.plan_with_req(&req_ctx);
         if !plan.delay.is_zero() {
             tokio::time::sleep(plan.delay).await;
         }
+        response_delay = plan.response_delay;
         response_ops = plan.response_headers.clone();
         req_header_ops = plan.request_headers.clone();
         response_replaces = plan.response_replaces.clone();
@@ -337,6 +365,9 @@ pub(super) async fn forward_request(
             );
             rules::apply_header_ops(&mut resp_headers, &expanded_res);
             resp_headers.push(("Content-Length".into(), "0".into()));
+            if !response_delay.is_zero() {
+                tokio::time::sleep(response_delay).await;
+            }
             return synthetic_headers(&hub, id, StatusCode::NO_CONTENT, resp_headers, Vec::new());
         }
         match &plan.action {
@@ -363,6 +394,9 @@ pub(super) async fn forward_request(
                         },
                         false,
                     );
+                    if !response_delay.is_zero() {
+                        tokio::time::sleep(response_delay).await;
+                    }
                     return mapped_file_response(
                         &hub,
                         id,
@@ -382,6 +416,9 @@ pub(super) async fn forward_request(
                     }
                     let text = err.message();
                     hub.set_error(id, text.clone());
+                    if !response_delay.is_zero() {
+                        tokio::time::sleep(response_delay).await;
+                    }
                     return synthetic_response(
                         &hub,
                         id,
@@ -392,44 +429,24 @@ pub(super) async fn forward_request(
                     .map(|res| res.map(|b| b.with_throttle(throttle_down_bps)));
                 }
             },
-            Some(Action::BreakRequest(cond)) => {
-                let req_hdrs = header_pairs(&parts.headers);
-                let mut should_break = cond.matches_headers(&req_hdrs);
-                if should_break && cond.needs_body() {
-                    if request_prefixed.is_some() {
-                        hub.append_comment(id, "[break skipped: body > 1MB]");
-                        should_break = false;
-                    } else {
-                        let decoded = current_decoded_request_body(
-                            &hub,
-                            id,
-                            body_override.as_deref(),
-                            break_overrode_body || strip_request_encoding,
-                            encoding.as_deref(),
-                        );
-                        should_break = cond.matches_body(&decoded);
+            Some(Action::BreakRequest(_)) => {
+                let decision = hub.wait_break(id, BreakSide::Request).await;
+                if decision.drop {
+                    if let Some(left) = incoming.take() {
+                        let _ = drain_and_record_request(&hub, id, left, encoding.as_deref()).await;
                     }
+                    hub.set_error(id, "断点丢弃");
+                    hub.mark_finished(id);
+                    anyhow::bail!("断点丢弃");
                 }
-                if should_break {
-                    let decision = hub.wait_break(id, BreakSide::Request).await;
-                    if decision.drop {
-                        if let Some(left) = incoming.take() {
-                            let _ =
-                                drain_and_record_request(&hub, id, left, encoding.as_deref()).await;
-                        }
-                        hub.set_error(id, "断点丢弃");
-                        hub.mark_finished(id);
-                        anyhow::bail!("断点丢弃");
-                    }
-                    if let Some(next) = decision.headers {
-                        replace_header_map(&mut parts.headers, &next);
-                        headers_replaced = true;
-                    }
-                    if let Some(b) = decision.body {
-                        body_override = Some(b);
-                        break_overrode_body = true;
-                        strip_request_encoding = true;
-                    }
+                if let Some(next) = decision.headers {
+                    replace_header_map(&mut parts.headers, &next);
+                    headers_replaced = true;
+                }
+                if let Some(b) = decision.body {
+                    body_override = Some(b);
+                    break_overrode_body = true;
+                    strip_request_encoding = true;
                 }
             }
             Some(Action::MapRemote { url, path_prefix }) => {
@@ -496,6 +513,9 @@ pub(super) async fn forward_request(
                     false,
                 );
                 rules::apply_header_ops(&mut resp_headers, &expanded_res);
+                if !response_delay.is_zero() {
+                    tokio::time::sleep(response_delay).await;
+                }
                 return synthetic_headers(&hub, id, code, resp_headers, Vec::new());
             }
             None => {}
@@ -735,6 +755,9 @@ pub(super) async fn forward_request(
                             && !name.eq_ignore_ascii_case("content-length")
                     });
                     resp_headers.push(("Content-Length".into(), resp.body.len().to_string()));
+                    if !response_delay.is_zero() {
+                        tokio::time::sleep(response_delay).await;
+                    }
                     return synthetic_headers(&hub, id, code, resp_headers, resp.body)
                         .map(|res| res.map(|b| b.with_throttle(throttle_down_bps)));
                 }
@@ -911,7 +934,8 @@ pub(super) async fn forward_request(
             return Err(err);
         }
     };
-    if websocket && response.status() == StatusCode::SWITCHING_PROTOCOLS {
+    let ws_switching = websocket && response.status() == StatusCode::SWITCHING_PROTOCOLS;
+    if ws_switching {
         hub.mark_protocol(id, Protocol::WebSocket);
         if let Some(upgrade) = upgrade {
             let server_up = hyper::upgrade::on(&mut response);
@@ -920,6 +944,8 @@ pub(super) async fn forward_request(
                 splice_upgrades(upgrade, server_up, hub_up, id).await;
             });
         }
+    } else if !response_delay.is_zero() {
+        tokio::time::sleep(response_delay).await;
     }
     let resp_encoding = response
         .headers()

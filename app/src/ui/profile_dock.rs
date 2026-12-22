@@ -5,20 +5,10 @@ fn profile_export_current_snapshot(
     profiles: ProfileSignals,
     draft: QuickRuleDraftSignals,
 ) -> Option<config::SavedProfile> {
-    let kind_now = draft.kind.get();
     let rules_now = if profiles.editing_group.with(|g| g.is_some()) {
         profiles.rules.get()
     } else {
-        draft_rules_with_op(
-            &profiles.rules.get(),
-            &draft.host.get(),
-            &draft.path.get(),
-            &draft.op.get(),
-            &draft.from.get(),
-            &draft.to.get(),
-            draft.modes.mode_for(kind_now),
-            kind_now,
-        )
+        draft_rules_from_signals(&profiles.rules.get(), draft, true)
     };
     let (name_now, f, b, u) = (
         profiles.name.get(),
@@ -530,27 +520,9 @@ pub(crate) fn profile_dock(
     };
     setup_profile_dock_effects(profiles, draft, adopted, dropdown_open, history_open);
     let save_ready = computed(move || {
-        let kind_now = draft.kind.get();
-        profiles.saved.with(|saved_list| {
-            profile_save_ready(
-                saved_list,
-                &profiles.name.get(),
-                &profiles.filter.get(),
-                &profiles.bypass.get(),
-                &profiles.rules.get(),
-                &profiles.upstream.get(),
-                profiles.rules_on.get(),
-                profiles.breaks_on.get(),
-                profiles.show_tunnels.get(),
-                &draft.host.get(),
-                &draft.path.get(),
-                &draft.op.get(),
-                &draft.from.get(),
-                &draft.to.get(),
-                draft.modes.mode_for(kind_now),
-                kind_now,
-            )
-        })
+        profiles
+            .saved
+            .with(|saved_list| profile_save_ready_for_draft(saved_list, profiles, draft))
     });
 
     ui_col()
