@@ -1011,7 +1011,7 @@ impl Hub {
         if flow.protocol == Protocol::Tunnel || flow.method.eq_ignore_ascii_case("CONNECT") {
             return Err(anyhow!("隧道不能重放"));
         }
-        if flow.relay_source.is_some() {
+        if flow.relay_source().is_some() {
             return Err(anyhow!("中继流量只能查看"));
         }
         Ok(())

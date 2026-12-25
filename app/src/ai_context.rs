@@ -177,8 +177,8 @@ fn write_request_section(out: &mut String, flow: &Flow) {
         &flow.request_body,
         req_ct,
         flow.request_truncated,
-        flow.request_expired,
-        flow.request_encoding_error.as_deref(),
+        flow.request_expired(),
+        flow.request_encoding_error(),
     );
 }
 
@@ -186,7 +186,7 @@ fn write_response_section(out: &mut String, flow: &Flow) {
     if flow.status.is_none()
         && flow.response_headers.is_empty()
         && flow.response_body.is_empty()
-        && flow.response_expired.is_none()
+        && flow.response_expired().is_none()
     {
         return;
     }
@@ -209,8 +209,8 @@ fn write_response_section(out: &mut String, flow: &Flow) {
         &flow.response_body,
         res_ct,
         flow.response_truncated,
-        flow.response_expired,
-        flow.response_encoding_error.as_deref(),
+        flow.response_expired(),
+        flow.response_encoding_error(),
     );
 }
 
@@ -396,7 +396,8 @@ mod tests {
             tls_version: "TLSv1.3".into(),
             client_cert: String::new(),
             dialed_before_start: false,
-        };
+        }
+        .into();
         flow.response_at = Some(flow.started + Duration::from_millis(180));
         flow.finished_at = Some(flow.started + Duration::from_millis(220));
         flow.rule_hits = vec![RuleHit {

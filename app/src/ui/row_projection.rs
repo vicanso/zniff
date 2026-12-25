@@ -556,8 +556,7 @@ fn build_row_line(
         rule_marker,
         rule_summary,
         relay_short: flow
-            .relay_source
-            .as_deref()
+            .relay_source()
             .map(session::relay_short)
             .unwrap_or_default(),
     })

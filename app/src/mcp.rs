@@ -520,13 +520,13 @@ fn tool_get_flow_detail(hub: &Hub, args: &Value) -> Value {
     let req_body = crate::mcp_tools::format_body_preview(
         &flow.request_body,
         flow.request_truncated,
-        flow.request_expired,
+        flow.request_expired(),
         req_ct,
     );
     let res_body = crate::mcp_tools::format_body_preview(
         &flow.response_body,
         flow.response_truncated,
-        flow.response_expired,
+        flow.response_expired(),
         res_ct,
     );
     let messages: Vec<Value> = flow
@@ -556,8 +556,8 @@ fn tool_get_flow_detail(hub: &Hub, args: &Value) -> Value {
         "elapsed_ms": flow.elapsed_ms(),
         "request_bytes": flow.req_bytes(),
         "response_bytes": flow.res_bytes(),
-        "request_expired": flow.request_expired,
-        "response_expired": flow.response_expired,
+        "request_expired": flow.request_expired(),
+        "response_expired": flow.response_expired(),
         "graphql_op": graphql_op,
         "rule_hit": flow.rule_hit,
         "rule_hits": flow

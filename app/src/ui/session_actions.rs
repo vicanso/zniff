@@ -909,7 +909,7 @@ pub(crate) fn refuse_relay(controls: &Controls, id: Option<u64>) -> bool {
     let locked = controls.hub.with_session(|session| {
         session
             .get(id)
-            .is_some_and(|flow| flow.relay_source.is_some())
+            .is_some_and(|flow| flow.relay_source().is_some())
     });
     if locked {
         set_status(controls, StatusMsg::RelayViewOnly);

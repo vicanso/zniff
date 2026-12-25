@@ -294,11 +294,11 @@ pub(crate) fn request_deferred_mobile_body_if_missing(hub: &Hub, id: u64) {
             let req_missing = flow.req_bytes() > 0
                 && flow.request_body.is_empty()
                 && flow.request_spill.is_none()
-                && flow.request_expired.is_none();
+                && flow.request_expired().is_none();
             let res_missing = flow.res_bytes() > 0
                 && flow.response_body.is_empty()
                 && flow.response_spill.is_none()
-                && flow.response_expired.is_none();
+                && flow.response_expired().is_none();
             req_missing || res_missing
         })
     });

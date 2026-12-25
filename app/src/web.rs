@@ -1735,9 +1735,9 @@ fn flow_summary(flow: &Flow) -> Value {
         "client_ip": flow.client_ip,
         "conn_info": conn_info_json(&flow.conn_info),
         "response_bytes": flow.res_bytes() as u64,
-        "relay": flow.relay_source.as_deref().map(session::relay_short).unwrap_or_default(),
+        "relay": flow.relay_source().map(session::relay_short).unwrap_or_default(),
         "rev": flow.rev,
-        "relay_source": flow.relay_source,
+        "relay_source": flow.relay_source(),
         "url": flow.url,
         "pinned": flow.pinned,
         "rule_hit": flow.rule_hit,
@@ -1777,21 +1777,21 @@ async fn flow_detail(hub: &Hub, id: u64) -> Option<Value> {
         "conn_info": conn_info_json(&flow.conn_info),
         "rule_hit": flow.rule_hit,
         "rule_hits": rule_hits_json(&flow.rule_hits),
-        "relay": flow.relay_source.as_deref().map(session::relay_short).unwrap_or_default(),
+        "relay": flow.relay_source().map(session::relay_short).unwrap_or_default(),
         "request_headers": pairs(&flow.request_headers),
         "response_headers": pairs(&flow.response_headers),
         "request_body": request_body,
         "request_body_b64": request_body_b64,
         "request_truncated": request_truncated || flow.request_truncated,
         "request_binary": request_binary,
-        "request_encoding_error": flow.request_encoding_error,
-        "request_expired": flow.request_expired,
+        "request_encoding_error": flow.request_encoding_error(),
+        "request_expired": flow.request_expired(),
         "response_body": response_body,
         "response_body_b64": response_body_b64,
         "response_truncated": response_truncated || flow.response_truncated,
         "response_binary": response_binary,
-        "response_encoding_error": flow.response_encoding_error,
-        "response_expired": flow.response_expired,
+        "response_encoding_error": flow.response_encoding_error(),
+        "response_expired": flow.response_expired(),
         "messages_truncated": flow.messages_truncated,
         "messages": flow.messages.iter().map(|message| json!({
             "direction": match message.direction {
@@ -2001,7 +2001,7 @@ fn export_collection_reply(
                 let bytes = plan.finish();
                 if bytes.is_empty() {
                     if let Some(sref) = flow.request_spill {
-                        flow.request_expired = Some(sref.len as usize);
+                        flow.set_request_expired(Some(sref.len as usize));
                     }
                 } else {
                     flow.request_body = bytes;

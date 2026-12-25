@@ -81,13 +81,13 @@ impl DeferredFlowHydration {
         if let Some((sref, io)) = self.req_spill {
             match io.try_read() {
                 Some(bytes) => self.flow.request_body = bytes,
-                None => self.flow.request_expired = Some(sref.len as usize),
+                None => self.flow.set_request_expired(Some(sref.len as usize)),
             }
         }
         if let Some((sref, io)) = self.res_spill {
             match io.try_read() {
                 Some(bytes) => self.flow.response_body = bytes,
-                None => self.flow.response_expired = Some(sref.len as usize),
+                None => self.flow.set_response_expired(Some(sref.len as usize)),
             }
         }
         self.flow
@@ -510,6 +510,101 @@ impl ConnInfo {
     }
 }
 
+static EMPTY_CONN_INFO: ConnInfo = ConnInfo {
+    dns_ms: None,
+    tcp_ms: None,
+    tls_ms: None,
+    reused: false,
+    server_addr: String::new(),
+    tls_version: String::new(),
+    client_cert: String::new(),
+    dialed_before_start: false,
+};
+
+/// Lazily boxed [`ConnInfo`] so local/empty flows pay only 8 bytes on [`Flow`] and 0 heap allocations.
+#[derive(Debug, Default, Eq)]
+pub struct LazyConnInfo(Option<Box<ConnInfo>>);
+
+impl Clone for LazyConnInfo {
+    fn clone(&self) -> Self {
+        Self(
+            self.0
+                .as_ref()
+                .filter(|info| !info.is_empty() || info.dialed_before_start)
+                .cloned(),
+        )
+    }
+}
+
+impl std::ops::Deref for LazyConnInfo {
+    type Target = ConnInfo;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_deref().unwrap_or(&EMPTY_CONN_INFO)
+    }
+}
+
+impl std::ops::DerefMut for LazyConnInfo {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0.get_or_insert_with(Box::default)
+    }
+}
+
+impl PartialEq for LazyConnInfo {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl PartialEq<ConnInfo> for LazyConnInfo {
+    fn eq(&self, other: &ConnInfo) -> bool {
+        **self == *other
+    }
+}
+
+impl PartialEq<LazyConnInfo> for ConnInfo {
+    fn eq(&self, other: &LazyConnInfo) -> bool {
+        *self == **other
+    }
+}
+
+impl From<ConnInfo> for LazyConnInfo {
+    fn from(info: ConnInfo) -> Self {
+        if info.is_empty() && !info.dialed_before_start {
+            Self(None)
+        } else {
+            Self(Some(Box::new(info)))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct FlowCold {
+    request_expired: Option<usize>,
+    response_expired: Option<usize>,
+    request_encoding_error: Option<String>,
+    response_encoding_error: Option<String>,
+    relay_source: Option<String>,
+    relay_remote_id: Option<u64>,
+    cached_server_rev: u64,
+    cached_detail_rev: Option<u64>,
+    cached_view: bool,
+}
+
+impl FlowCold {
+    fn is_default(&self) -> bool {
+        self.request_expired.is_none()
+            && self.response_expired.is_none()
+            && self.request_encoding_error.is_none()
+            && self.response_encoding_error.is_none()
+            && self.relay_source.is_none()
+            && self.relay_remote_id.is_none()
+            && self.cached_server_rev == 0
+            && self.cached_detail_rev.is_none()
+            && !self.cached_view
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Flow {
     #[allow(dead_code)]
@@ -520,7 +615,7 @@ pub struct Flow {
     pub path: String,
     pub url: String,
     pub client_ip: String,
-    pub conn_info: ConnInfo,
+    pub conn_info: LazyConnInfo,
     pub status: Option<u16>,
     pub error: Option<String>,
     pub request_headers: Vec<(String, String)>,
@@ -529,12 +624,8 @@ pub struct Flow {
     pub response_body: Vec<u8>,
     pub request_spill: Option<SpillRef>,
     pub response_spill: Option<SpillRef>,
-    pub request_expired: Option<usize>,
-    pub response_expired: Option<usize>,
     pub request_truncated: bool,
     pub response_truncated: bool,
-    pub request_encoding_error: Option<String>,
-    pub response_encoding_error: Option<String>,
     /// When the request headers were recorded.
     pub started: SystemTime,
     /// When the response headers arrived. `None` until then.
@@ -556,15 +647,9 @@ pub struct Flow {
     pub rule_hits: Vec<RuleHit>,
     /// User-supplied note/comment attached to this flow.
     pub comment: String,
-    /// Share id when another zniff pushed this row. Local captures stay `None`.
-    pub relay_source: Option<String>,
-    /// Id inside that share document. A later body upload finds the row with this.
-    pub relay_remote_id: Option<u64>,
     /// Monotonic revision bumped whenever this flow is created or modified.
     pub rev: u64,
-    cached_view: bool,
-    cached_server_rev: u64,
-    cached_detail_rev: Option<u64>,
+    cold: Option<Box<FlowCold>>,
     accounted: usize,
 }
 
@@ -1094,7 +1179,7 @@ impl Flow {
             self.request_bytes as usize
         } else if let Some(sref) = self.request_spill {
             sref.len as usize
-        } else if let Some(exp) = self.request_expired {
+        } else if let Some(exp) = self.request_expired() {
             exp
         } else {
             self.request_body.len()
@@ -1106,7 +1191,7 @@ impl Flow {
             self.response_bytes as usize
         } else if let Some(sref) = self.response_spill {
             sref.len as usize
-        } else if let Some(exp) = self.response_expired {
+        } else if let Some(exp) = self.response_expired() {
             exp
         } else {
             self.response_body.len()
@@ -1117,15 +1202,111 @@ impl Flow {
         self.req_bytes().saturating_add(self.res_bytes())
     }
 
+    fn collapse_cold_if_default(&mut self) {
+        if self.cold.as_deref().is_some_and(FlowCold::is_default) {
+            self.cold = None;
+        }
+    }
+
+    fn set_cold_option<T>(
+        &mut self,
+        value: Option<T>,
+        field: impl FnOnce(&mut FlowCold) -> &mut Option<T>,
+    ) {
+        if value.is_none() && self.cold.is_none() {
+            return;
+        }
+        let cold = self.cold.get_or_insert_with(Box::default);
+        *field(cold) = value;
+        self.collapse_cold_if_default();
+    }
+
+    pub fn request_expired(&self) -> Option<usize> {
+        self.cold.as_deref().and_then(|c| c.request_expired)
+    }
+
+    pub fn set_request_expired(&mut self, value: Option<usize>) {
+        self.set_cold_option(value, |c| &mut c.request_expired);
+    }
+
+    pub fn response_expired(&self) -> Option<usize> {
+        self.cold.as_deref().and_then(|c| c.response_expired)
+    }
+
+    pub fn set_response_expired(&mut self, value: Option<usize>) {
+        self.set_cold_option(value, |c| &mut c.response_expired);
+    }
+
+    pub fn request_encoding_error(&self) -> Option<&str> {
+        self.cold
+            .as_deref()
+            .and_then(|c| c.request_encoding_error.as_deref())
+    }
+
+    pub fn set_request_encoding_error(&mut self, value: Option<String>) {
+        self.set_cold_option(value, |c| &mut c.request_encoding_error);
+    }
+
+    pub fn response_encoding_error(&self) -> Option<&str> {
+        self.cold
+            .as_deref()
+            .and_then(|c| c.response_encoding_error.as_deref())
+    }
+
+    pub fn set_response_encoding_error(&mut self, value: Option<String>) {
+        self.set_cold_option(value, |c| &mut c.response_encoding_error);
+    }
+
+    pub fn relay_source(&self) -> Option<&str> {
+        self.cold.as_deref().and_then(|c| c.relay_source.as_deref())
+    }
+
+    pub fn set_relay_source(&mut self, value: Option<String>) {
+        self.set_cold_option(value, |c| &mut c.relay_source);
+    }
+
+    pub fn relay_remote_id(&self) -> Option<u64> {
+        self.cold.as_deref().and_then(|c| c.relay_remote_id)
+    }
+
+    pub fn set_relay_remote_id(&mut self, value: Option<u64>) {
+        self.set_cold_option(value, |c| &mut c.relay_remote_id);
+    }
+
+    fn is_cached_view(&self) -> bool {
+        self.cold.as_deref().is_some_and(|c| c.cached_view)
+    }
+
+    fn cached_server_rev(&self) -> u64 {
+        self.cold.as_deref().map_or(0, |c| c.cached_server_rev)
+    }
+
+    fn set_cached_server_rev(&mut self, rev: u64) {
+        if rev == 0 && self.cold.is_none() {
+            return;
+        }
+        let cold = self.cold.get_or_insert_with(Box::default);
+        cold.cached_server_rev = rev;
+        self.collapse_cold_if_default();
+    }
+
+    fn cached_detail_rev(&self) -> Option<u64> {
+        self.cold.as_deref().and_then(|c| c.cached_detail_rev)
+    }
+
+    fn set_cached_detail_rev(&mut self, rev: Option<u64>) {
+        self.set_cold_option(rev, |c| &mut c.cached_detail_rev);
+    }
+
     pub fn detail_unloaded(&self) -> bool {
-        self.cached_view && self.cached_detail_rev.is_none()
+        self.is_cached_view() && self.cached_detail_rev().is_none()
     }
 
     pub fn detail_pending(&self) -> bool {
-        self.cached_view
+        self.is_cached_view()
             && self
-                .cached_detail_rev
-                .is_none_or(|detail_rev| detail_rev < self.cached_server_rev)
+                .cached_detail_rev()
+                .is_none_or(|detail_rev| detail_rev < self.cached_server_rev())
     }
 
     pub fn elapsed_ms(&self) -> Option<u64> {
@@ -1252,7 +1433,7 @@ fn blank_cached_flow(id: u64) -> Flow {
         path: String::new(),
         url: String::new(),
         client_ip: String::new(),
-        conn_info: ConnInfo::default(),
+        conn_info: LazyConnInfo::default(),
         status: None,
         error: None,
         request_headers: Vec::new(),
@@ -1261,12 +1442,8 @@ fn blank_cached_flow(id: u64) -> Flow {
         response_body: Vec::new(),
         request_spill: None,
         response_spill: None,
-        request_expired: None,
-        response_expired: None,
         request_truncated: false,
         response_truncated: false,
-        request_encoding_error: None,
-        response_encoding_error: None,
         started: SystemTime::UNIX_EPOCH,
         response_at: None,
         finished_at: None,
@@ -1278,19 +1455,18 @@ fn blank_cached_flow(id: u64) -> Flow {
         rule_hit: String::new(),
         rule_hits: Vec::new(),
         comment: String::new(),
-        relay_source: None,
-        relay_remote_id: None,
         rev: 0,
-        cached_view: true,
-        cached_server_rev: 0,
-        cached_detail_rev: None,
+        cold: Some(Box::new(FlowCold {
+            cached_view: true,
+            ..Default::default()
+        })),
         accounted: 0,
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 fn same_cached_view(flow: &Flow, row: &CachedFlowView) -> bool {
-    flow.cached_server_rev == row.rev
+    flow.cached_server_rev() == row.rev
         && flow.protocol == row.protocol
         && flow.method == row.method
         && flow.host == row.host
@@ -1309,7 +1485,7 @@ fn same_cached_view(flow: &Flow, row: &CachedFlowView) -> bool {
         && flow.rule_hit == row.rule_hit
         && flow.rule_hits == row.rule_hits
         && flow.comment == row.comment
-        && flow.relay_source == row.relay_source
+        && flow.relay_source() == row.relay_source.as_deref()
 }
 
 /// How long cleared flows remain recoverable in the temporary undo slot.
@@ -1478,7 +1654,7 @@ impl Session {
             path: draft.path,
             url: draft.url,
             client_ip: String::new(),
-            conn_info: ConnInfo::default(),
+            conn_info: LazyConnInfo::default(),
             status: None,
             error: None,
             request_headers: draft.request_headers,
@@ -1487,12 +1663,8 @@ impl Session {
             response_body: Vec::new(),
             request_spill: None,
             response_spill: None,
-            request_expired: None,
-            response_expired: None,
             request_truncated: false,
             response_truncated: false,
-            request_encoding_error: None,
-            response_encoding_error: None,
             started: now,
             response_at: None,
             finished_at: None,
@@ -1504,12 +1676,8 @@ impl Session {
             rule_hit: String::new(),
             rule_hits: Vec::new(),
             comment: String::new(),
-            relay_source: None,
-            relay_remote_id: None,
             rev,
-            cached_view: false,
-            cached_server_rev: 0,
-            cached_detail_rev: None,
+            cold: None,
             accounted: headers_size,
         };
         self.bytes += headers_size;
@@ -1539,7 +1707,7 @@ impl Session {
             path: label,
             url: String::new(),
             client_ip: String::new(),
-            conn_info: ConnInfo::default(),
+            conn_info: LazyConnInfo::default(),
             status: None,
             error: None,
             request_headers: Vec::new(),
@@ -1548,12 +1716,8 @@ impl Session {
             response_body: Vec::new(),
             request_spill: None,
             response_spill: None,
-            request_expired: None,
-            response_expired: None,
             request_truncated: false,
             response_truncated: false,
-            request_encoding_error: None,
-            response_encoding_error: None,
             started,
             response_at: None,
             finished_at: Some(started),
@@ -1565,12 +1729,8 @@ impl Session {
             rule_hit: String::new(),
             rule_hits: Vec::new(),
             comment: String::new(),
-            relay_source: None,
-            relay_remote_id: None,
             rev,
-            cached_view: false,
-            cached_server_rev: 0,
-            cached_detail_rev: None,
+            cold: None,
             accounted: 0,
         };
         self.push_flow(flow);
@@ -1648,7 +1808,7 @@ impl Session {
                     verb: "client-cert".to_string(),
                 });
             }
-            flow.conn_info = conn_info;
+            flow.conn_info = conn_info.into();
             flow.rev = rev;
         }
     }
@@ -1785,7 +1945,7 @@ impl Session {
         flow.request_headers = headers;
         flow.request_body = body;
         flow.request_spill = None;
-        flow.request_expired = None;
+        flow.set_request_expired(None);
         flow.rev = rev;
         flow.accounted = flow.accounted.saturating_sub(old) + new_size;
         self.bytes = self.bytes.saturating_sub(old) + new_size;
@@ -1810,7 +1970,7 @@ impl Session {
         flow.response_headers = headers;
         flow.response_body = body;
         flow.response_spill = None;
-        flow.response_expired = None;
+        flow.set_response_expired(None);
         flow.response_truncated = false;
         if flow.response_at.is_none() {
             flow.response_at = Some(crate::clock::now());
@@ -1834,9 +1994,9 @@ impl Session {
         flow.response_headers.clear();
         flow.response_body.clear();
         flow.response_spill = None;
-        flow.response_expired = None;
+        flow.set_response_expired(None);
         flow.response_truncated = false;
-        flow.response_encoding_error = None;
+        flow.set_response_encoding_error(None);
         flow.response_bytes = 0;
         flow.rev = rev;
         flow.accounted = flow.accounted.saturating_sub(old);
@@ -1848,7 +2008,7 @@ impl Session {
         let doomed: Vec<u64> = self
             .flows
             .iter()
-            .filter(|flow| flow.relay_source.as_deref() == Some(source))
+            .filter(|flow| flow.relay_source() == Some(source))
             .map(|flow| flow.id)
             .collect();
         let count = doomed.len();
@@ -1864,9 +2024,9 @@ impl Session {
             .flows
             .iter()
             .filter(|flow| {
-                flow.relay_source.as_deref() == Some(source)
+                flow.relay_source() == Some(source)
                     && flow
-                        .relay_remote_id
+                        .relay_remote_id()
                         .is_some_and(|remote| !incoming.contains(&remote))
             })
             .map(|flow| flow.id)
@@ -1935,9 +2095,8 @@ impl Session {
 
     fn relay_local_id(&self, source: &str, remote_id: u64) -> Option<u64> {
         self.flows.iter().find_map(|flow| {
-            (flow.relay_source.as_deref() == Some(source)
-                && flow.relay_remote_id == Some(remote_id))
-            .then_some(flow.id)
+            (flow.relay_source() == Some(source) && flow.relay_remote_id() == Some(remote_id))
+                .then_some(flow.id)
         })
     }
 
@@ -1999,8 +2158,8 @@ impl Session {
                 draft.url
             };
             flow.client_ip = label.to_string();
-            flow.relay_source = Some(source.to_string());
-            flow.relay_remote_id = Some(draft.remote_id);
+            flow.set_relay_source(Some(source.to_string()));
+            flow.set_relay_remote_id(Some(draft.remote_id));
             flow.status = draft.status;
             flow.error = draft.error.filter(|text| !text.is_empty());
             flow.request_headers = draft.request_headers;
@@ -2009,8 +2168,8 @@ impl Session {
             flow.response_body = draft.response_body;
             flow.request_spill = None;
             flow.response_spill = None;
-            flow.request_expired = None;
-            flow.response_expired = None;
+            flow.set_request_expired(None);
+            flow.set_response_expired(None);
             flow.request_truncated = false;
             flow.response_truncated = false;
             flow.request_bytes = draft.request_bytes;
@@ -2076,7 +2235,7 @@ impl Session {
                         self.flows[idx].request_body = bytes;
                     }
                     None => {
-                        self.flows[idx].request_expired = Some(sref.len as usize);
+                        self.flows[idx].set_request_expired(Some(sref.len as usize));
                     }
                 }
             }
@@ -2087,7 +2246,7 @@ impl Session {
                         self.flows[idx].response_body = bytes;
                     }
                     None => {
-                        self.flows[idx].response_expired = Some(sref.len as usize);
+                        self.flows[idx].set_response_expired(Some(sref.len as usize));
                     }
                 }
             }
@@ -2699,11 +2858,11 @@ impl Session {
             return;
         };
         flow.rev = rev;
-        let slot = match direction {
-            Direction::Request => &mut flow.request_encoding_error,
-            Direction::Response => &mut flow.response_encoding_error,
-        };
-        *slot = Some(error.into());
+        let err = Some(error.into());
+        match direction {
+            Direction::Request => flow.set_request_encoding_error(err),
+            Direction::Response => flow.set_response_encoding_error(err),
+        }
     }
 
     /// Appends decompressed bytes. Returns whether this direction is now truncated.
@@ -2773,7 +2932,7 @@ impl Session {
             match self.spill.reader(sref) {
                 Some(io) => Some((sref, io)),
                 None => {
-                    flow.request_expired = Some(sref.len as usize);
+                    flow.set_request_expired(Some(sref.len as usize));
                     None
                 }
             }
@@ -2784,7 +2943,7 @@ impl Session {
             match self.spill.reader(sref) {
                 Some(io) => Some((sref, io)),
                 None => {
-                    flow.response_expired = Some(sref.len as usize);
+                    flow.set_response_expired(Some(sref.len as usize));
                     None
                 }
             }
@@ -2806,13 +2965,13 @@ impl Session {
         if let Some(sref) = flow.request_spill {
             match self.spill.read(sref) {
                 Some(bytes) => flow.request_body = bytes,
-                None => flow.request_expired = Some(sref.len as usize),
+                None => flow.set_request_expired(Some(sref.len as usize)),
             }
         }
         if let Some(sref) = flow.response_spill {
             match self.spill.read(sref) {
                 Some(bytes) => flow.response_body = bytes,
-                None => flow.response_expired = Some(sref.len as usize),
+                None => flow.set_response_expired(Some(sref.len as usize)),
             }
         }
         Some(flow)
@@ -2889,14 +3048,14 @@ impl Session {
                 flow.rev = self.next_rev;
                 any_rev_changed = true;
             }
-            flow.cached_server_rev = row.rev;
+            flow.set_cached_server_rev(row.rev);
             flow.protocol = row.protocol;
             flow.method = row.method;
             flow.host = row.host;
             flow.path = row.path;
             flow.url = row.url;
             flow.client_ip = row.client_ip;
-            flow.conn_info = row.conn_info;
+            flow.conn_info = row.conn_info.into();
             flow.status = row.status;
             flow.error = row.error;
             flow.started = row.started;
@@ -2908,7 +3067,7 @@ impl Session {
             flow.rule_hit = row.rule_hit;
             flow.rule_hits = row.rule_hits;
             flow.comment = row.comment;
-            flow.relay_source = row.relay_source;
+            flow.set_relay_source(row.relay_source);
             next.push_back(flow);
         }
         if !order_same {
@@ -2945,7 +3104,7 @@ impl Session {
         let Some(idx) = self.index_of(id) else {
             return false;
         };
-        if !self.flows[idx].cached_view {
+        if !self.flows[idx].is_cached_view() {
             return false;
         }
         let was_marker = self.flows[idx].is_marker();
@@ -2967,7 +3126,11 @@ impl Session {
         let detail_changed;
         {
             let flow = &mut self.flows[idx];
-            if detail.rev > 0 && flow.cached_detail_rev.is_some_and(|prev| detail.rev < prev) {
+            if detail.rev > 0
+                && flow
+                    .cached_detail_rev()
+                    .is_some_and(|prev| detail.rev < prev)
+            {
                 return Some(flow.rev);
             }
             let same = flow.request_headers == detail.request_headers
@@ -2976,19 +3139,21 @@ impl Session {
                 && flow.response_body == detail.response_body
                 && flow.request_truncated == detail.request_truncated
                 && flow.response_truncated == detail.response_truncated
-                && flow.request_encoding_error == detail.request_encoding_error
-                && flow.response_encoding_error == detail.response_encoding_error
-                && flow.request_expired == detail.request_expired
-                && flow.response_expired == detail.response_expired
+                && flow.request_encoding_error() == detail.request_encoding_error.as_deref()
+                && flow.response_encoding_error() == detail.response_encoding_error.as_deref()
+                && flow.request_expired() == detail.request_expired
+                && flow.response_expired() == detail.response_expired
                 && flow.messages == detail.messages
                 && flow.messages_truncated == detail.messages_truncated;
             let was_unloaded = flow.detail_unloaded();
             let was_pending = flow.detail_pending();
             if detail.rev > 0 {
-                flow.cached_server_rev = flow.cached_server_rev.max(detail.rev);
-                flow.cached_detail_rev = Some(detail.rev);
+                let next_server_rev = flow.cached_server_rev().max(detail.rev);
+                flow.set_cached_server_rev(next_server_rev);
+                flow.set_cached_detail_rev(Some(detail.rev));
             } else {
-                flow.cached_detail_rev = Some(flow.cached_server_rev);
+                let server_rev = flow.cached_server_rev();
+                flow.set_cached_detail_rev(Some(server_rev));
             }
             let now_unloaded = flow.detail_unloaded();
             let now_pending = flow.detail_pending();
@@ -2999,10 +3164,10 @@ impl Session {
                 flow.response_body = detail.response_body;
                 flow.request_truncated = detail.request_truncated;
                 flow.response_truncated = detail.response_truncated;
-                flow.request_encoding_error = detail.request_encoding_error;
-                flow.response_encoding_error = detail.response_encoding_error;
-                flow.request_expired = detail.request_expired;
-                flow.response_expired = detail.response_expired;
+                flow.set_request_encoding_error(detail.request_encoding_error);
+                flow.set_response_encoding_error(detail.response_encoding_error);
+                flow.set_request_expired(detail.request_expired);
+                flow.set_response_expired(detail.response_expired);
                 flow.messages = detail.messages;
                 flow.messages_truncated = detail.messages_truncated;
             }
@@ -5068,7 +5233,7 @@ mod tests {
         // Hydrated flow restores the full spilled payload and `body:` search still matches it.
         let hydrated1 = session.hydrated(first_large).unwrap();
         assert_eq!(hydrated1.response_body, payload1);
-        assert_eq!(hydrated1.response_expired, None);
+        assert_eq!(hydrated1.response_expired(), None);
         assert_eq!(session.ids_matching("body:needle-one"), vec![first_large]);
 
         // 3. Pinning promotes a spilled body back to inline memory so it survives rotation.
@@ -5094,7 +5259,7 @@ mod tests {
         let expired1 = session.hydrated(first_large).unwrap();
         assert_eq!(expired1.host, "bundle1.test");
         assert!(expired1.response_body.is_empty());
-        assert_eq!(expired1.response_expired, Some(payload1.len()));
+        assert_eq!(expired1.response_expired(), Some(payload1.len()));
         // Pinned flow and newer segments remain intact.
         assert_eq!(
             session.hydrated(pinned_large).unwrap().response_body,
@@ -5109,7 +5274,7 @@ mod tests {
         assert!(session.gc_spill(now + Duration::from_secs(120)));
         let expired3 = session.hydrated(third_large).unwrap();
         assert!(expired3.response_body.is_empty());
-        assert_eq!(expired3.response_expired, Some(3000));
+        assert_eq!(expired3.response_expired(), Some(3000));
         // Pinned flow is still in memory.
         assert_eq!(
             session.hydrated(pinned_large).unwrap().response_body,
@@ -5746,10 +5911,10 @@ mod tests {
         assert_eq!(flow.conn_info.tls_version, "TLSv1.3");
         assert_eq!(flow.request_body, vec![0xff, 0x00, 0xfe]);
         assert_eq!(flow.response_body, vec![0x89, 0x50, 0x4e, 0x47]);
-        assert_eq!(flow.request_encoding_error.as_deref(), Some("bad req gzip"));
-        assert_eq!(flow.response_encoding_error.as_deref(), Some("bad res br"));
-        assert_eq!(flow.request_expired, Some(32768));
-        assert_eq!(flow.response_expired, Some(65536));
+        assert_eq!(flow.request_encoding_error(), Some("bad req gzip"));
+        assert_eq!(flow.response_encoding_error(), Some("bad res br"));
+        assert_eq!(flow.request_expired(), Some(32768));
+        assert_eq!(flow.response_expired(), Some(65536));
         assert!(flow.messages_truncated);
 
         // When server rev advances (e.g. new WS frame), cached_needs_detail becomes true again.
@@ -6746,7 +6911,7 @@ mod tests {
                 format!("https://{host}{path}")
             },
             client_ip: String::new(),
-            conn_info: ConnInfo::default(),
+            conn_info: LazyConnInfo::default(),
             status: (protocol != Protocol::Marker).then_some(200),
             error: None,
             request_headers: Vec::new(),
@@ -6755,12 +6920,8 @@ mod tests {
             response_body: Vec::new(),
             request_spill: None,
             response_spill: None,
-            request_expired: None,
-            response_expired: None,
             request_truncated: false,
             response_truncated: false,
-            request_encoding_error: None,
-            response_encoding_error: None,
             started: now,
             response_at: None,
             finished_at: Some(now),
@@ -6772,12 +6933,8 @@ mod tests {
             rule_hit: String::new(),
             rule_hits: Vec::new(),
             comment: String::new(),
-            relay_source: None,
-            relay_remote_id: None,
             rev: id,
-            cached_view: false,
-            cached_server_rev: 0,
-            cached_detail_rev: None,
+            cold: None,
             accounted: 0,
         };
 
@@ -6823,5 +6980,66 @@ mod tests {
             .map(|(id, _)| id)
             .collect();
         assert_eq!(ids_deferred, vec![10, 20]);
+    }
+
+    #[test]
+    fn lazy_conn_info_and_cold_metadata_shrink_flow_footprint() {
+        assert!(
+            std::mem::size_of::<Flow>() <= 512,
+            "Flow size grew unexpectedly: {} bytes",
+            std::mem::size_of::<Flow>()
+        );
+        assert_eq!(
+            std::mem::size_of::<LazyConnInfo>(),
+            std::mem::size_of::<usize>()
+        );
+        assert_eq!(
+            std::mem::size_of::<Option<Box<FlowCold>>>(),
+            std::mem::size_of::<usize>()
+        );
+
+        let empty: LazyConnInfo = ConnInfo::default().into();
+        assert!(empty.0.is_none());
+        assert_eq!(empty, ConnInfo::default());
+
+        let dialed_only: LazyConnInfo = ConnInfo {
+            dialed_before_start: true,
+            ..Default::default()
+        }
+        .into();
+        assert!(dialed_only.0.is_some());
+        assert!(dialed_only.dialed_before_start);
+
+        let mut lazy = LazyConnInfo::default();
+        let _ = &mut *lazy;
+        assert!(lazy.0.is_some());
+        assert_eq!(lazy, LazyConnInfo::default());
+        assert!(lazy.clone().0.is_none());
+
+        let mut session = Session::default();
+        let id = session.open(draft("api.vicanso.dev"));
+        session.set_conn_info(
+            id,
+            ConnInfo {
+                tls_version: "TLSv1.3".into(),
+                ..Default::default()
+            },
+        );
+        session.replace_request(id, Vec::new(), Vec::new());
+        session.clear_response(id);
+
+        let flow = session.flows.back_mut().unwrap();
+        assert!(flow.cold.is_none());
+        assert_eq!(flow.conn_info.tls_version, "TLSv1.3");
+
+        flow.set_request_expired(Some(42));
+        flow.set_relay_source(Some("share-1".into()));
+        assert!(flow.cold.is_some());
+        assert_eq!(flow.request_expired(), Some(42));
+        assert_eq!(flow.relay_source(), Some("share-1"));
+
+        flow.set_request_expired(None);
+        flow.set_relay_source(None);
+        assert!(flow.cold.is_none());
     }
 }

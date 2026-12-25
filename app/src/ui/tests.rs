@@ -2824,7 +2824,7 @@ fn web_cached_flow_detail_publishes_loading_then_hydrates_cleanly() {
                 path: empty_v.path.clone(),
                 url: empty_v.url.clone(),
                 client_ip: empty_v.client_ip.clone(),
-                conn_info: empty_v.conn_info.clone(),
+                conn_info: (*empty_v.conn_info).clone(),
                 status: empty_v.status,
                 error: empty_v.error.clone(),
                 started: empty_v.started,
@@ -2836,7 +2836,7 @@ fn web_cached_flow_detail_publishes_loading_then_hydrates_cleanly() {
                 rule_hit: empty_v.rule_hit.clone(),
                 rule_hits: empty_v.rule_hits.clone(),
                 comment: empty_v.comment.clone(),
-                relay_source: empty_v.relay_source.clone(),
+                relay_source: empty_v.relay_source().map(str::to_string),
             };
             session.replace_cached_views(vec![inflight_v2, empty_summary]);
         });

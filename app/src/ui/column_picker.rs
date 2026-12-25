@@ -453,7 +453,7 @@ impl RowMenuCtx {
                 s.get(id).is_some_and(|f| {
                     !f.is_marker()
                         && f.protocol != session::Protocol::Tunnel
-                        && f.relay_source.is_none()
+                        && f.relay_source().is_none()
                 })
             })
         })

@@ -463,14 +463,14 @@ pub fn flow_body_document_with_redact(flow: &Flow, redact: &RedactOptions) -> St
     let (request_body, request_body_pretty, request_body_kind, req_json) = share_body_bundle(
         &target.request_body,
         target.request_truncated,
-        target.request_expired,
+        target.request_expired(),
         req_ct,
         redact_ref,
     );
     let (response_body, response_body_pretty, response_body_kind, _) = share_body_bundle(
         &target.response_body,
         target.response_truncated,
-        target.response_expired,
+        target.response_expired(),
         res_ct,
         redact_ref,
     );
@@ -514,10 +514,10 @@ pub fn flow_body_document_with_redact(flow: &Flow, redact: &RedactOptions) -> St
         },
         request_truncated: target.request_truncated,
         response_truncated: target.response_truncated,
-        request_expired: target.request_expired,
-        response_expired: target.response_expired,
-        request_encoding_error: target.request_encoding_error.clone(),
-        response_encoding_error: target.response_encoding_error.clone(),
+        request_expired: target.request_expired(),
+        response_expired: target.response_expired(),
+        request_encoding_error: target.request_encoding_error().map(str::to_string),
+        response_encoding_error: target.response_encoding_error().map(str::to_string),
         response_image_data_url,
         response_image_dims,
         message_items,
@@ -778,10 +778,10 @@ fn share_flow(
     let res_ct = crate::present::content_type(&flow.response_headers);
     let request_body_spilled = flow.request_spill.is_some()
         && flow.request_body.is_empty()
-        && flow.request_expired.is_none();
+        && flow.request_expired().is_none();
     let response_body_spilled = flow.response_spill.is_some()
         && flow.response_body.is_empty()
-        && flow.response_expired.is_none();
+        && flow.response_expired().is_none();
     let (
         request_body,
         request_body_pretty,
@@ -804,7 +804,7 @@ fn share_flow(
         let (rb, rbp, kind, parsed_json) = share_body_bundle(
             &flow.request_body,
             flow.request_truncated,
-            flow.request_expired,
+            flow.request_expired(),
             req_ct,
             redact,
         );
@@ -854,7 +854,7 @@ fn share_flow(
         let (rb, rbp, kind, _) = share_body_bundle(
             &flow.response_body,
             flow.response_truncated,
-            flow.response_expired,
+            flow.response_expired(),
             res_ct,
             redact,
         );
@@ -892,7 +892,7 @@ fn share_flow(
     let res_bytes = flow.res_bytes() as u64;
     let client_ip = if !flow.client_ip.is_empty() {
         flow.client_ip.clone()
-    } else if let Some(src) = flow.relay_source.as_deref() {
+    } else if let Some(src) = flow.relay_source() {
         crate::session::relay_label(src)
     } else {
         String::new()
@@ -927,7 +927,7 @@ fn share_flow(
         rule_hit: flow.rule_hit.clone(),
         comment: flow.comment.clone(),
         client_ip,
-        relay_source: flow.relay_source.clone(),
+        relay_source: flow.relay_source().map(str::to_string),
         graphql_op,
         conn_info: share_conn_info(flow),
         query: crate::present::query_pairs(&flow.url),
@@ -952,10 +952,10 @@ fn share_flow(
         response_raw_len,
         request_truncated: flow.request_truncated,
         response_truncated: flow.response_truncated,
-        request_expired: flow.request_expired,
-        response_expired: flow.response_expired,
-        request_encoding_error: flow.request_encoding_error.clone(),
-        response_encoding_error: flow.response_encoding_error.clone(),
+        request_expired: flow.request_expired(),
+        response_expired: flow.response_expired(),
+        request_encoding_error: flow.request_encoding_error().map(str::to_string),
+        response_encoding_error: flow.response_encoding_error().map(str::to_string),
         response_image_data_url,
         response_image_dims,
         messages,
@@ -5100,7 +5100,7 @@ mod tests {
 
         // Simulated rotated spill ring (expired) marks request_body_spilled = false and surfaces note
         let mut evicted = raw_flow;
-        evicted.request_expired = Some(big_json.len());
+        evicted.set_request_expired(Some(big_json.len()));
         let ev_doc = document_since_with_redact(
             &[evicted],
             SystemTime::now(),

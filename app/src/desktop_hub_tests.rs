@@ -362,8 +362,8 @@ async fn relay_accept_puts_shares_in_the_session() {
     let flow = hub
         .with_session(|session| session.get(local_id).cloned())
         .unwrap();
-    assert_eq!(flow.relay_source.as_deref(), Some(id));
-    assert_eq!(flow.relay_remote_id, Some(7));
+    assert_eq!(flow.relay_source(), Some(id));
+    assert_eq!(flow.relay_remote_id(), Some(7));
     assert_eq!(flow.response_body, b"ready");
     assert!(flow.comment.is_empty());
     assert_eq!(flow.messages.len(), 1);

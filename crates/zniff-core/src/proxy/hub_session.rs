@@ -803,7 +803,7 @@ impl Hub {
             on_done(Err(anyhow!("隧道不能重放")));
             return;
         }
-        if flow.relay_source.is_some() {
+        if flow.relay_source().is_some() {
             on_done(Err(anyhow!("中继流量只能查看")));
             return;
         }
@@ -847,7 +847,7 @@ impl Hub {
             on_done(Err(anyhow!("隧道不能重放")));
             return;
         }
-        if flow.relay_source.is_some() {
+        if flow.relay_source().is_some() {
             on_done(Err(anyhow!("中继流量只能查看")));
             return;
         }

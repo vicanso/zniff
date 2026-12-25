@@ -4721,7 +4721,8 @@ mod tests {
             tls_version: "TLS 1.3".into(),
             client_cert: String::new(),
             dialed_before_start: false,
-        };
+        }
+        .into();
         f.response_at = Some(f.started + std::time::Duration::from_millis(100));
         f.finished_at = Some(f.started + std::time::Duration::from_millis(125));
         let tb = flow_timing_breakdown(&f);

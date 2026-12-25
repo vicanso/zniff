@@ -304,7 +304,7 @@ impl MobileSessionStore {
             if rf.request_spilled {
                 match reader.read_body(ring_id, Direction::Request) {
                     Ok(bytes) => flow.request_body = bytes,
-                    Err(_) => flow.request_expired = Some(rf.request_body_len),
+                    Err(_) => flow.set_request_expired(Some(rf.request_body_len)),
                 }
             } else if flow.request_body.is_empty() && !rf.request_body.is_empty() {
                 flow.request_body = rf.request_body.clone();
@@ -312,7 +312,7 @@ impl MobileSessionStore {
             if rf.response_spilled {
                 match reader.read_body(ring_id, Direction::Response) {
                     Ok(bytes) => flow.response_body = bytes,
-                    Err(_) => flow.response_expired = Some(rf.response_body_len),
+                    Err(_) => flow.set_response_expired(Some(rf.response_body_len)),
                 }
             } else if flow.response_body.is_empty() && !rf.response_body.is_empty() {
                 flow.response_body = rf.response_body.clone();

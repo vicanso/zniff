@@ -258,16 +258,16 @@ fn publish_loading_and_diff(
         pending
             && flow.req_bytes() > 0
             && flow.request_body.is_empty()
-            && flow.request_expired.is_none()
-            && flow.request_encoding_error.is_none(),
+            && flow.request_expired().is_none()
+            && flow.request_encoding_error().is_none(),
     );
     sync_if_changed(
         shown.res_body_loading,
         pending
             && flow.res_bytes() > 0
             && flow.response_body.is_empty()
-            && flow.response_expired.is_none()
-            && flow.response_encoding_error.is_none(),
+            && flow.response_expired().is_none()
+            && flow.response_encoding_error().is_none(),
     );
     sync_if_changed(
         shown.messages_loading,
@@ -296,8 +296,8 @@ fn build_side_body_view(
             &flow.response_body,
             flow.res_bytes(),
             flow.response_truncated,
-            flow.response_expired,
-            flow.response_encoding_error.as_deref(),
+            flow.response_expired(),
+            flow.response_encoding_error(),
             &flow.response_headers,
         )
     } else {
@@ -305,8 +305,8 @@ fn build_side_body_view(
             &flow.request_body,
             flow.req_bytes(),
             flow.request_truncated,
-            flow.request_expired,
-            flow.request_encoding_error.as_deref(),
+            flow.request_expired(),
+            flow.request_encoding_error(),
             &flow.request_headers,
         )
     };
@@ -544,6 +544,10 @@ fn publish_summary_and_messages(shown: &Shown, flow: session::Flow, lang: Lang) 
         shown.query,
         indexed_annotated_lines(present::query_pairs(&flow.url)),
     );
+    let relay = flow
+        .relay_source()
+        .map(session::relay_short)
+        .unwrap_or_default();
     let mut badges = flow.rule_hit;
     let gql_badge = present::graphql_operation_label(&flow.path, &flow.request_body).map_or_else(
         String::new,
@@ -573,13 +577,7 @@ fn publish_summary_and_messages(shown: &Shown, flow: session::Flow, lang: Lang) 
         header_lines(&flow.response_headers, pretty),
     );
     sync_if_changed(shown.pinned, flow.pinned);
-    sync_if_changed(
-        shown.relay,
-        flow.relay_source
-            .as_deref()
-            .map(session::relay_short)
-            .unwrap_or_default(),
-    );
+    sync_if_changed(shown.relay, relay);
     if !shown.editing_comment.get() {
         sync_if_changed(shown.comment, flow.comment);
     }
