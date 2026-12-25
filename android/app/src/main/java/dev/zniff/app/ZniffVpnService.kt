@@ -10,6 +10,7 @@ import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.SystemClock
 import android.system.Os
 import android.system.OsConstants
@@ -100,13 +101,44 @@ class ZniffVpnService : VpnService() {
         Thread(r, "zniff-vpn-tick").apply { isDaemon = true }
     }
 
+    private data class NotificationDigest(
+        val active: Boolean,
+        val mode: String,
+        val memoryPressure: Boolean,
+        val flowsCount: Long,
+        val formattedBytesIn: String,
+        val formattedBytesOut: String,
+    )
+
+    private data class EmittedStateKey(
+        val active: Boolean,
+        val mode: String,
+        val error: String?,
+    )
+
     private val handleLock = Any()
+    private val notificationLock = Any()
     private var tunHandle: Long = 0L
     private var tickerFuture: ScheduledFuture<*>? = null
     private var startedElapsedMs: Long = 0L
     private var lastRingEpoch: Long = 0L
     private var lastRingBytes: Long = -1L
+    private var lastPollPacketsIn: Long = -1L
+    private var lastPollPacketsOut: Long = -1L
+    private var ticksSinceMemoryPoll: Int = 0
+    private var lastNotificationAtMs: Long = 0L
+    private var lastNotificationDigest: NotificationDigest? = null
+    private var lastEmittedState: EmittedStateKey? = null
     private val ringRevCounter = AtomicLong(0L)
+    private val activityManager: ActivityManager? by lazy {
+        getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+    }
+    private val powerManager: PowerManager? by lazy {
+        getSystemService(Context.POWER_SERVICE) as? PowerManager
+    }
+    private val pageSizeBytes: Long by lazy {
+        Os.sysconf(OsConstants._SC_PAGESIZE)
+    }
 
     override fun onBind(intent: Intent?): IBinder {
         return if (intent?.action == SERVICE_INTERFACE) {
@@ -202,6 +234,9 @@ class ZniffVpnService : VpnService() {
                 startedElapsedMs = SystemClock.elapsedRealtime()
                 lastRingEpoch = 0L
                 lastRingBytes = -1L
+                lastPollPacketsIn = -1L
+                lastPollPacketsOut = -1L
+                ticksSinceMemoryPoll = 0
             }
 
             val initialState = VpnRuntimeSnapshot(
@@ -303,9 +338,10 @@ class ZniffVpnService : VpnService() {
     private fun setModeInternal(mode: String, modeJson: String) {
         val handle = synchronized(handleLock) { tunHandle }
         if (handle == 0L) {
-            val next = snapshotRef.get().copy(mode = mode, error = null)
+            val prev = snapshotRef.get()
+            val next = prev.copy(mode = mode, error = null)
             snapshotRef.set(next)
-            emitState(next)
+            emitStateIfChanged(next)
             return
         }
         try {
@@ -314,7 +350,7 @@ class ZniffVpnService : VpnService() {
             updateSnapshotAndNotify(next)
         } catch (t: Throwable) {
             Log.e(TAG, "nativeSetMode failed", t)
-            emitState(snapshotRef.get().copy(error = t.message ?: "Mode switch failed"))
+            emitStateIfChanged(snapshotRef.get().copy(error = t.message ?: "Mode switch failed"))
         }
     }
 
@@ -371,7 +407,11 @@ class ZniffVpnService : VpnService() {
         if (prev.active || error != null) {
             val stopped = prev.copy(active = false, error = error)
             snapshotRef.set(stopped)
-            emitState(stopped)
+            synchronized(notificationLock) {
+                lastNotificationDigest = null
+                lastNotificationAtMs = 0L
+            }
+            emitStateIfChanged(stopped)
             if (prev.mode == TunJsonPayloads.MODE_DESKTOP_BRIDGE && !error.isNullOrBlank()) {
                 emitBridgeDisconnected(error)
             }
@@ -400,9 +440,27 @@ class ZniffVpnService : VpnService() {
         if (handle == 0L) return
 
         try {
-            val (availBytes, rssBytes) = readProcessMemoryBytes()
-            val underPressure = ZniffTunBridge.nativeReportMemory(handle, availBytes, rssBytes)
             val stats = ZniffTunBridge.parseStats(ZniffTunBridge.nativeStatsJson(handle))
+            val shouldMeasureMemory = synchronized(handleLock) {
+                val trafficActive = lastPollPacketsIn < 0L ||
+                    stats.packetsIn != lastPollPacketsIn ||
+                    stats.packetsOut != lastPollPacketsOut
+                lastPollPacketsIn = stats.packetsIn
+                lastPollPacketsOut = stats.packetsOut
+                if (trafficActive || ticksSinceMemoryPoll >= IDLE_MEMORY_POLL_TICKS) {
+                    ticksSinceMemoryPoll = 0
+                    true
+                } else {
+                    ticksSinceMemoryPoll++
+                    false
+                }
+            }
+            val underPressure = if (shouldMeasureMemory) {
+                val (availBytes, rssBytes) = readProcessMemoryBytes()
+                ZniffTunBridge.nativeReportMemory(handle, availBytes, rssBytes)
+            } else {
+                stats.memoryPressureActive
+            }
             val uptimeSecs = if (startedMs > 0L) {
                 ((SystemClock.elapsedRealtime() - startedMs) / 1000L).coerceAtLeast(0L)
             } else {
@@ -433,7 +491,7 @@ class ZniffVpnService : VpnService() {
 
     private fun readProcessMemoryBytes(): Pair<Long, Long> {
         val avail = runCatching {
-            val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val am = activityManager
             if (am != null) {
                 val info = ActivityManager.MemoryInfo()
                 am.getMemoryInfo(info)
@@ -444,9 +502,8 @@ class ZniffVpnService : VpnService() {
         }.getOrDefault(-1L)
 
         val rss = runCatching {
-            val statm = File("/proc/self/statm").readText().trim().split(Regex("\\s+"))
-            val pages = statm.getOrNull(1)?.toLongOrNull() ?: 0L
-            val pageSize = Os.sysconf(OsConstants._SC_PAGESIZE)
+            val pages = parseStatmResidentPages(File("/proc/self/statm").readText())
+            val pageSize = pageSizeBytes
             if (pages > 0L && pageSize > 0L) pages * pageSize else -1L
         }.getOrDefault(-1L)
 
@@ -456,16 +513,69 @@ class ZniffVpnService : VpnService() {
     private fun updateSnapshotAndNotify(state: VpnRuntimeSnapshot) {
         snapshotRef.set(state)
         if (state.active) {
+            maybeUpdateNotification(state)
+        } else {
+            synchronized(notificationLock) {
+                lastNotificationDigest = null
+                lastNotificationAtMs = 0L
+            }
+        }
+        emitStateIfChanged(state)
+    }
+
+    private fun maybeUpdateNotification(state: VpnRuntimeSnapshot) {
+        if (powerManager?.isInteractive == false) {
+            return
+        }
+        val digest = buildNotificationDigest(state)
+        val nowMs = SystemClock.elapsedRealtime()
+        val shouldNotify = synchronized(notificationLock) {
+            val changed = digest != lastNotificationDigest
+            val due = lastNotificationAtMs == 0L || (nowMs - lastNotificationAtMs) >= NOTIFICATION_THROTTLE_MS
+            if (changed && due) {
+                lastNotificationDigest = digest
+                lastNotificationAtMs = nowMs
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldNotify) {
             VpnNotificationHelper.update(this, state)
         }
-        emitState(state)
+    }
+
+    private fun buildNotificationDigest(state: VpnRuntimeSnapshot): NotificationDigest = NotificationDigest(
+        active = state.active,
+        mode = state.mode,
+        memoryPressure = state.memoryPressure,
+        flowsCount = state.flowsCount,
+        formattedBytesIn = VpnNotificationHelper.formatByteCount(state.bytesIn),
+        formattedBytesOut = VpnNotificationHelper.formatByteCount(state.bytesOut),
+    )
+
+    private fun emitStateIfChanged(state: VpnRuntimeSnapshot) {
+        val key = EmittedStateKey(state.active, state.mode, state.error)
+        val changed = synchronized(handleLock) {
+            if (key != lastEmittedState) {
+                lastEmittedState = key
+                true
+            } else {
+                false
+            }
+        }
+        if (changed) {
+            emitState(state)
+        }
     }
 
     private fun promoteForegroundNotification(mode: String) {
-        val notification = VpnNotificationHelper.build(
-            this,
-            snapshotRef.get().copy(active = true, mode = mode),
-        )
+        val initial = snapshotRef.get().copy(active = true, mode = mode)
+        val notification = VpnNotificationHelper.build(this, initial)
+        synchronized(notificationLock) {
+            lastNotificationDigest = buildNotificationDigest(initial)
+            lastNotificationAtMs = SystemClock.elapsedRealtime()
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 VpnNotificationHelper.NOTIFICATION_ID,
@@ -489,6 +599,27 @@ class ZniffVpnService : VpnService() {
     companion object {
         private const val TAG = "ZniffVpnService"
         private const val TICK_INTERVAL_MS = 500L
+        private const val NOTIFICATION_THROTTLE_MS = 2000L
+        private const val IDLE_MEMORY_POLL_TICKS = 6
+
+        private fun parseStatmResidentPages(statmText: String): Long {
+            val len = statmText.length
+            var idx = 0
+            while (idx < len && statmText[idx].isWhitespace()) idx++
+            while (idx < len && !statmText[idx].isWhitespace()) idx++
+            while (idx < len && statmText[idx].isWhitespace()) idx++
+            if (idx >= len) return 0L
+            var pages = 0L
+            var sawDigit = false
+            while (idx < len) {
+                val ch = statmText[idx]
+                if (ch !in '0'..'9') break
+                sawDigit = true
+                pages = pages * 10L + (ch - '0')
+                idx++
+            }
+            return if (sawDigit) pages else 0L
+        }
 
         const val DEFAULT_TUN_MTU = 1500
         const val TUN_IPV4_CLIENT = "10.0.0.2"

@@ -22,6 +22,7 @@ import dev.zniff.tun.TunJsonPayloads
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.Executors
 
 /**
  * Dispatches all `zniff-mobile` [HostCommand] methods from `crates/zniff-mobile/src/host_bridge.rs`
@@ -35,6 +36,11 @@ class HostBridgeDispatcher(
 ) : ZniffVpnService.VpnEventListener {
 
     private val mdnsHelper = MdnsDiscoveryHelper(activity)
+    private val caProbeExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "zniff-ca-probe").apply { isDaemon = true }
+    }
+    @Volatile
+    private var released = false
 
     private var pendingVpnStart: PendingVpnStart? = null
     private var pendingCaReply: NshHostReply? = null
@@ -177,18 +183,28 @@ class HostBridgeDispatcher(
     }
 
     fun refreshCaTrustOnResume() {
-        val probe = CaTrustHelper.probeAndroidCaStore(caDir)
-        if (probe.trusted) {
-            sendEvent(
-                EVENT_CA_TRUST_CHANGED,
-                linkedMapOf("trusted" to true, "detail" to probe.detail),
-            )
+        if (released) return
+        caProbeExecutor.execute {
+            val probe = CaTrustHelper.probeAndroidCaStore(caDir)
+            if (!probe.trusted || released || activity.isDestroyed) {
+                return@execute
+            }
+            activity.runOnUiThread {
+                if (!released && !activity.isDestroyed) {
+                    sendEvent(
+                        EVENT_CA_TRUST_CHANGED,
+                        linkedMapOf("trusted" to true, "detail" to probe.detail),
+                    )
+                }
+            }
         }
     }
 
     fun release() {
+        released = true
         ZniffVpnService.removeListener(this)
         mdnsHelper.shutdown()
+        caProbeExecutor.shutdownNow()
     }
 
     override fun onVpnStateChanged(state: ZniffVpnService.VpnRuntimeSnapshot) {

@@ -45,18 +45,14 @@ private final class SendableTimer: @unchecked Sendable {
 
 private final class TunnelCleanupBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var statusObserver: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
     private var pollTimer: SendableTimer?
     private var darwinBox: DarwinNotificationBox?
 
-    func setStatusObserver(_ observer: NSObjectProtocol) {
+    func addObserver(_ observer: NSObjectProtocol) {
         lock.lock()
-        let previous = statusObserver
-        statusObserver = observer
+        observers.append(observer)
         lock.unlock()
-        if let previous {
-            NotificationCenter.default.removeObserver(previous)
-        }
     }
 
     func replacePollTimer(_ next: Timer?) {
@@ -75,15 +71,15 @@ private final class TunnelCleanupBox: @unchecked Sendable {
 
     func cleanup() {
         lock.lock()
-        let observer = statusObserver
+        let currentObservers = observers
         let timer = pollTimer
         let box = darwinBox
-        statusObserver = nil
+        observers.removeAll()
         pollTimer = nil
         darwinBox = nil
         lock.unlock()
 
-        if let observer {
+        for observer in currentObservers {
             NotificationCenter.default.removeObserver(observer)
         }
         if let timer {
@@ -114,6 +110,9 @@ private final class TunnelCleanupBox: @unchecked Sendable {
 final class TunnelManager {
     typealias EventEmitter = @MainActor (String, [String: Any]) -> Void
 
+    static let sceneDidEnterBackgroundNotification = Notification.Name("dev.zniff.app.sceneDidEnterBackground")
+    static let sceneDidBecomeActiveNotification = Notification.Name("dev.zniff.app.sceneDidBecomeActive")
+
     private let logger = Logger(subsystem: "dev.zniff.app", category: "TunnelManager")
     private let emitEvent: EventEmitter
 
@@ -122,11 +121,15 @@ final class TunnelManager {
     private var lastMode: String = "local_mitm"
     private var lastRingEpoch: UInt64 = 0
     private var lastRingRev: UInt64 = 0
+    private var lastPolledEpoch: UInt64 = 0
+    private var lastPolledStatsRev: UInt64 = 0
     private var lastWasConnected = false
+    private var isAppInBackground = false
 
     init(emitEvent: @escaping EventEmitter) {
         self.emitEvent = emitEvent
         observeVpnStatus()
+        observeAppLifecycle()
         observeDarwinRingNotification()
     }
 
@@ -361,6 +364,8 @@ final class TunnelManager {
             }
             self.lastRingEpoch &+= 1
             self.lastRingRev = 0
+            self.lastPolledEpoch = self.lastRingEpoch
+            self.lastPolledStatsRev = 0
             self.emitRingUpdated(epoch: self.lastRingEpoch, rev: 0)
             completion(.success(["ok": true, "ring_epoch": self.lastRingEpoch]))
         }
@@ -508,7 +513,35 @@ final class TunnelManager {
                 self?.handleStatusDidChange(connection)
             }
         }
-        cleanupBox.setStatusObserver(observer)
+        cleanupBox.addObserver(observer)
+    }
+
+    private func observeAppLifecycle() {
+        let bgObserver = NotificationCenter.default.addObserver(
+            forName: Self.sceneDidEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.isAppInBackground = true
+                self?.stopRingPollingTimer()
+            }
+        }
+        let fgObserver = NotificationCenter.default.addObserver(
+            forName: Self.sceneDidBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.isAppInBackground = false
+                if self.cachedManager?.connection.status == .connected || self.lastWasConnected {
+                    self.startRingPollingTimer()
+                }
+            }
+        }
+        cleanupBox.addObserver(bgObserver)
+        cleanupBox.addObserver(fgObserver)
     }
 
     private func handleStatusDidChange(_ connection: NEVPNConnection?) {
@@ -550,6 +583,7 @@ final class TunnelManager {
 
     private func startRingPollingTimer() {
         stopRingPollingTimer()
+        guard !isAppInBackground else { return }
         let timer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.pollExtensionStatsForEvents()
@@ -573,9 +607,11 @@ final class TunnelManager {
                 case .success(let stats):
                     let epoch = (stats["ring_epoch"] as? NSNumber)?.uint64Value ?? self.lastRingEpoch
                     let totalBytes = (stats["ring_total_bytes"] as? NSNumber)?.uint64Value ?? 0
-                    let packetsOut = (stats["packets_out"] as? NSNumber)?.uint64Value ?? 0
-                    let rev = totalBytes ^ packetsOut
-                    if forceEmitOnFallback || epoch != self.lastRingEpoch || rev != self.lastRingRev {
+                    let mitmFlows = (stats["mitm_flows"] as? NSNumber)?.uint64Value ?? 0
+                    let rev = totalBytes ^ (mitmFlows &* 0x9e37_79b9_7f4a_7c15)
+                    if forceEmitOnFallback || epoch != self.lastPolledEpoch || rev != self.lastPolledStatsRev {
+                        self.lastPolledEpoch = epoch
+                        self.lastPolledStatsRev = rev
                         self.emitRingUpdated(epoch: epoch, rev: rev)
                     }
                 case .failure:
@@ -589,7 +625,8 @@ final class TunnelManager {
 
     private func observeDarwinRingNotification() {
         let box = DarwinNotificationBox { [weak self] in
-            self?.pollExtensionStatsForEvents(forceEmitOnFallback: true)
+            guard let self else { return }
+            self.emitRingUpdated(epoch: self.lastRingEpoch, rev: self.lastRingRev &+ 1)
         }
         cleanupBox.setDarwinBox(box)
 

@@ -9,6 +9,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     private let controlQueue = DispatchQueue(label: "dev.zniff.app.tunnel.control")
     private let engineBox = TunEngineBox()
     private let monitorState = TunnelMonitorState()
+    private let idleTracker = IdleMonitorTracker()
 
     override func startTunnel(
         options: [String: NSObject]?,
@@ -176,22 +177,27 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
     // MARK: - Packet Pumping
 
+    private static let ipv4ProtocolNumber = NSNumber(value: AF_INET)
+    private static let ipv6ProtocolNumber = NSNumber(value: AF_INET6)
+
     private static let outboundPacketCallback: ZniffTunPacketCallback = { ctx, data, len in
         guard let ctx, let data, len > 0 else { return }
-        let provider = Unmanaged<PacketTunnelProvider>.fromOpaque(ctx).takeUnretainedValue()
         let firstByte = data.pointee
         let version = firstByte >> 4
         let protoNumber: NSNumber
         switch version {
         case 4:
-            protoNumber = NSNumber(value: AF_INET)
+            protoNumber = ipv4ProtocolNumber
         case 6:
-            protoNumber = NSNumber(value: AF_INET6)
+            protoNumber = ipv6ProtocolNumber
         default:
             return
         }
-        let packet = Data(bytes: data, count: len)
-        provider.packetFlow.writePackets([packet], withProtocols: [protoNumber])
+        autoreleasepool {
+            let provider = Unmanaged<PacketTunnelProvider>.fromOpaque(ctx).takeUnretainedValue()
+            let packet = Data(bytes: data, count: len)
+            provider.packetFlow.writePackets([packet], withProtocols: [protoNumber])
+        }
     }
 
     private func readNextPacketBatch() {
@@ -340,7 +346,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         pressure.resume()
 
         let timer = DispatchSource.makeTimerSource(queue: controlQueue)
-        timer.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(500))
+        timer.schedule(
+            deadline: .now() + .milliseconds(250),
+            repeating: .milliseconds(500),
+            leeway: .milliseconds(200)
+        )
         timer.setEventHandler { [weak self] in
             self?.pollAndReportMemoryAndRing(forceLowAvailable: false)
         }
@@ -349,10 +359,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     }
 
     private func stopMonitors() {
+        idleTracker.reset()
         monitorState.stop()
     }
 
     private func pollAndReportMemoryAndRing(forceLowAvailable: Bool) {
+        guard idleTracker.shouldRunFullPoll(force: forceLowAvailable) else {
+            return
+        }
+
         // `os_proc_available_memory()` returns 0 when Jetsam headroom is unavailable (e.g. simulator);
         // pass `UINT64_MAX` in that case so `zniff_tun_report_memory` relies on RSS rather than treating 0 as OOM.
         let rawAvail = os_proc_available_memory()
@@ -386,6 +401,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         }
 
         if hasStats {
+            idleTracker.record(packetsIn: stats.packets_in, packetsOut: stats.packets_out)
             let flowTotal = stats.mitm_flows &+ stats.bridge_flows
             if monitorState.shouldNotifyRing(
                 totalBytes: stats.ring_total_bytes,
@@ -571,5 +587,49 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
     private func encodeJSON(_ object: [String: Any]) -> Data? {
         try? JSONSerialization.data(withJSONObject: object)
+    }
+}
+
+private final class IdleMonitorTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var hasPolled = false
+    private var isIdle = false
+    private var lastPacketsIn: UInt64 = 0
+    private var lastPacketsOut: UInt64 = 0
+    private var skippedTicks = 0
+
+    func shouldRunFullPoll(force: Bool) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if !hasPolled || force || !isIdle {
+            skippedTicks = 0
+            return true
+        }
+        if skippedTicks >= 5 {
+            skippedTicks = 0
+            return true
+        }
+        skippedTicks += 1
+        return false
+    }
+
+    func record(packetsIn: UInt64, packetsOut: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        isIdle = hasPolled && packetsIn == lastPacketsIn && packetsOut == lastPacketsOut
+        hasPolled = true
+        lastPacketsIn = packetsIn
+        lastPacketsOut = packetsOut
+        skippedTicks = 0
+    }
+
+    func reset() {
+        lock.lock()
+        hasPolled = false
+        isIdle = false
+        lastPacketsIn = 0
+        lastPacketsOut = 0
+        skippedTicks = 0
+        lock.unlock()
     }
 }

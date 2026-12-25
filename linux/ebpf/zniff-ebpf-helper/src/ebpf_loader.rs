@@ -18,7 +18,7 @@ use zniff_ebpf_common::{CommKey, Config, OrigDst, SrcPortKey};
 #[cfg(target_os = "linux")]
 use crate::proc_scan::{
     detect_excluded_system_pids, detect_fork_child_pid_offset, expand_targets_with_desktop,
-    list_proc_entries, load_desktop_map, resolve_display_label, scan_matching_pids, DesktopMap,
+    list_proc_entries_for_mode, scan_matching_pids, DesktopMap,
 };
 #[cfg(target_os = "linux")]
 use crate::protocol::HelperConfig;
@@ -27,9 +27,63 @@ use crate::protocol::HelperConfig;
 static EBPF_BYTES: &[u8] = include_bytes_aligned!(concat!(env!("OUT_DIR"), "/zniff-ebpf-prog"));
 
 #[cfg(target_os = "linux")]
+pub struct PreparedConfigUpdate {
+    excluded_pids: Vec<u32>,
+    matched_pids: Vec<u32>,
+    target_comms: Vec<CommKey>,
+}
+
+#[cfg(target_os = "linux")]
+pub struct PreparedRefreshUpdate {
+    excluded_pids: Vec<u32>,
+    matched_pids: Option<Vec<u32>>,
+}
+
+#[cfg(target_os = "linux")]
+pub fn prepare_config_update(
+    cfg: &HelperConfig,
+    desktop_map: &DesktopMap,
+    self_pid: u32,
+) -> PreparedConfigUpdate {
+    let procs = list_proc_entries_for_mode(cfg.capture_all);
+    let excluded_pids = detect_excluded_system_pids(&procs, self_pid, cfg.zniff_pid);
+    let (matched_pids, target_comms) = if cfg.capture_all {
+        (Vec::new(), Vec::new())
+    } else {
+        let expanded = expand_targets_with_desktop(&cfg.targets, desktop_map);
+        scan_matching_pids(&procs, &expanded, &excluded_pids)
+    };
+    PreparedConfigUpdate {
+        excluded_pids,
+        matched_pids,
+        target_comms,
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn prepare_refresh_update(
+    cfg: &HelperConfig,
+    desktop_map: &DesktopMap,
+    self_pid: u32,
+) -> PreparedRefreshUpdate {
+    let procs = list_proc_entries_for_mode(cfg.capture_all);
+    let excluded_pids = detect_excluded_system_pids(&procs, self_pid, cfg.zniff_pid);
+    let matched_pids = if cfg.capture_all {
+        None
+    } else {
+        let expanded = expand_targets_with_desktop(&cfg.targets, desktop_map);
+        let (pids, _) = scan_matching_pids(&procs, &expanded, &excluded_pids);
+        Some(pids)
+    };
+    PreparedRefreshUpdate {
+        excluded_pids,
+        matched_pids,
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub struct EbpfController {
     ebpf: Ebpf,
-    desktop_map: DesktopMap,
     fork_child_pid_offset: u32,
     applied_pids: Vec<u32>,
     applied_comms: Vec<CommKey>,
@@ -74,7 +128,6 @@ impl EbpfController {
 
         Ok(Self {
             ebpf,
-            desktop_map: load_desktop_map(),
             fork_child_pid_offset,
             applied_pids: Vec::new(),
             applied_comms: Vec::new(),
@@ -82,26 +135,17 @@ impl EbpfController {
         })
     }
 
-    pub fn apply_config(
+    pub fn apply_prepared_config(
         &mut self,
         cfg: &HelperConfig,
+        prepared: &PreparedConfigUpdate,
         bridge_port_v4: u16,
         bridge_port_v6: u16,
+        self_pid: u32,
     ) -> anyhow::Result<()> {
-        self.desktop_map = load_desktop_map();
-        let procs = list_proc_entries();
-        let self_pid = std::process::id();
-        let excluded = detect_excluded_system_pids(&procs, self_pid, cfg.zniff_pid);
-        self.sync_excluded_pids(&excluded)?;
-
-        let expanded = expand_targets_with_desktop(&cfg.targets, &self.desktop_map);
-        let (matched_pids, target_comms) = if cfg.capture_all {
-            (Vec::new(), Vec::new())
-        } else {
-            scan_matching_pids(&procs, &expanded, &excluded)
-        };
-        self.sync_target_comms(&target_comms)?;
-        self.sync_target_pids(&matched_pids)?;
+        self.sync_excluded_pids(&prepared.excluded_pids)?;
+        self.sync_target_comms(&prepared.target_comms)?;
+        self.sync_target_pids(&prepared.matched_pids)?;
 
         let bpf_cfg = Config {
             bridge_port_v4_be: bridge_port_v4.to_be(),
@@ -123,14 +167,13 @@ impl EbpfController {
         Ok(())
     }
 
-    pub fn refresh_proc_pids(&mut self, cfg: &HelperConfig) -> anyhow::Result<()> {
-        let procs = list_proc_entries();
-        let excluded = detect_excluded_system_pids(&procs, std::process::id(), cfg.zniff_pid);
-        self.sync_excluded_pids(&excluded)?;
-        if !cfg.capture_all {
-            let expanded = expand_targets_with_desktop(&cfg.targets, &self.desktop_map);
-            let (matched_pids, _) = scan_matching_pids(&procs, &expanded, &excluded);
-            self.sync_target_pids(&matched_pids)?;
+    pub fn apply_prepared_refresh(
+        &mut self,
+        prepared: &PreparedRefreshUpdate,
+    ) -> anyhow::Result<()> {
+        self.sync_excluded_pids(&prepared.excluded_pids)?;
+        if let Some(ref matched_pids) = prepared.matched_pids {
+            self.sync_target_pids(matched_pids)?;
         }
         Ok(())
     }
@@ -146,10 +189,6 @@ impl EbpfController {
         let orig = hash.get(&key, 0).ok()?;
         let _ = hash.remove(&key);
         Some(orig)
-    }
-
-    pub fn resolve_label(&self, pid: u32, comm: &[u8; 16]) -> String {
-        resolve_display_label(pid, comm, &self.desktop_map)
     }
 
     pub fn disable(&mut self) {

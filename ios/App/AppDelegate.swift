@@ -55,7 +55,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
+        NotificationCenter.default.post(name: TunnelManager.sceneDidBecomeActiveNotification, object: nil)
         appHost?.dispatcher.refreshStatusAndTrust()
+    }
+
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        NotificationCenter.default.post(name: TunnelManager.sceneDidEnterBackgroundNotification, object: nil)
     }
 
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {

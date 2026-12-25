@@ -128,6 +128,11 @@ fn extract_exec_basename(exec_line: &str) -> Option<String> {
 
 #[cfg(target_os = "linux")]
 pub fn list_proc_entries() -> Vec<ProcEntry> {
+    list_proc_entries_for_mode(false)
+}
+
+#[cfg(target_os = "linux")]
+pub fn list_proc_entries_for_mode(capture_all: bool) -> Vec<ProcEntry> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir("/proc") else {
         return out;
@@ -141,21 +146,26 @@ pub fn list_proc_entries() -> Vec<ProcEntry> {
         let comm = fs::read_to_string(proc_dir.join("comm"))
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
-        let stat = fs::read_to_string(proc_dir.join("stat")).unwrap_or_default();
-        let ppid = parse_ppid_from_stat(&stat).unwrap_or(0);
         let exe_name = fs::read_link(proc_dir.join("exe"))
             .ok()
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_default();
-        let cmdline = fs::read(proc_dir.join("cmdline"))
-            .map(|raw| {
-                raw.split(|&b| b == 0)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| String::from_utf8_lossy(s).into_owned())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .unwrap_or_default();
+        let (ppid, cmdline) = if capture_all {
+            (0, String::new())
+        } else {
+            let stat = fs::read_to_string(proc_dir.join("stat")).unwrap_or_default();
+            let ppid = parse_ppid_from_stat(&stat).unwrap_or(0);
+            let cmdline = fs::read(proc_dir.join("cmdline"))
+                .map(|raw| {
+                    raw.split(|&b| b == 0)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| String::from_utf8_lossy(s).into_owned())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default();
+            (ppid, cmdline)
+        };
         out.push(ProcEntry {
             pid,
             ppid,
@@ -169,6 +179,11 @@ pub fn list_proc_entries() -> Vec<ProcEntry> {
 
 #[cfg(not(target_os = "linux"))]
 pub fn list_proc_entries() -> Vec<ProcEntry> {
+    Vec::new()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn list_proc_entries_for_mode(_capture_all: bool) -> Vec<ProcEntry> {
     Vec::new()
 }
 
@@ -455,5 +470,27 @@ Type=Application
         assert!(comms
             .iter()
             .any(|c| &c.bytes[..12] == b"google chrome" || &c.bytes[..15] == b"google-chrome-s"));
+    }
+
+    #[test]
+    fn excluded_system_pids_detected_without_stat_or_cmdline() {
+        let minimal = vec![
+            ProcEntry {
+                pid: 42,
+                ppid: 0,
+                comm: "zniff-ebpf-helper".into(),
+                exe_name: String::new(),
+                cmdline: String::new(),
+            },
+            ProcEntry {
+                pid: 314,
+                ppid: 0,
+                comm: "curl".into(),
+                exe_name: "curl".into(),
+                cmdline: String::new(),
+            },
+        ];
+        let excluded = detect_excluded_system_pids(&minimal, 999, 888);
+        assert_eq!(excluded, vec![999, 888, 42]);
     }
 }

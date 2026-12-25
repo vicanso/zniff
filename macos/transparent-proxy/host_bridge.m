@@ -105,18 +105,19 @@ static void zniff_add_catalog_entry(
     }];
 }
 
-static void zniff_scan_bundle_path(
+static BOOL zniff_scan_bundle_path(
     NSString *appPath,
     NSString *fallbackName,
+    NSDictionary *preloadedInfo,
     NSMutableArray<NSDictionary *> *catalog
 ) {
-    NSDictionary *info = zniff_read_app_plist(appPath);
+    NSDictionary *info = preloadedInfo ?: zniff_read_app_plist(appPath);
     if (!info) {
-        return;
+        return NO;
     }
     NSString *bundleId = [info[@"CFBundleIdentifier"] isKindOfClass:[NSString class]] ? info[@"CFBundleIdentifier"] : @"";
     if (bundleId.length == 0) {
-        return;
+        return NO;
     }
     NSString *cfDisplay = [info[@"CFBundleDisplayName"] isKindOfClass:[NSString class]] ? info[@"CFBundleDisplayName"] : @"";
     NSString *cfName = [info[@"CFBundleName"] isKindOfClass:[NSString class]] ? info[@"CFBundleName"] : @"";
@@ -141,6 +142,7 @@ static void zniff_scan_bundle_path(
     zniff_add_alias(aliases, cfName);
     zniff_add_alias(aliases, execName);
     zniff_add_catalog_entry(catalog, bundleId, displayName, execName, aliases);
+    return YES;
 }
 
 static NSArray<NSDictionary *> *zniff_collect_app_catalog(void) {
@@ -155,14 +157,13 @@ static NSArray<NSDictionary *> *zniff_collect_app_catalog(void) {
         NSString *name = app.localizedName ?: @"";
         NSString *execName = app.executableURL.lastPathComponent ?: @"";
         NSString *bundlePath = app.bundleURL.path ?: @"";
-        if (bundlePath.length > 0) {
-            zniff_scan_bundle_path(bundlePath, name, catalog);
+        if (bundlePath.length == 0 || !zniff_scan_bundle_path(bundlePath, name, nil, catalog)) {
+            NSMutableSet<NSString *> *aliases = [NSMutableSet set];
+            zniff_add_alias(aliases, bundleId);
+            zniff_add_alias(aliases, name);
+            zniff_add_alias(aliases, execName);
+            zniff_add_catalog_entry(catalog, bundleId, name, execName, aliases);
         }
-        NSMutableSet<NSString *> *aliases = [NSMutableSet set];
-        zniff_add_alias(aliases, bundleId);
-        zniff_add_alias(aliases, name);
-        zniff_add_alias(aliases, execName);
-        zniff_add_catalog_entry(catalog, bundleId, name, execName, aliases);
         [seenBundleIds addObject:bundleId.lowercaseString];
     }
 
@@ -184,9 +185,7 @@ static NSArray<NSDictionary *> *zniff_collect_app_catalog(void) {
             NSString *bid = [info[@"CFBundleIdentifier"] isKindOfClass:[NSString class]] ? info[@"CFBundleIdentifier"] : @"";
             if (bid.length > 0 && ![seenBundleIds containsObject:bid.lowercaseString]) {
                 [seenBundleIds addObject:bid.lowercaseString];
-                zniff_scan_bundle_path(fullPath, @"", catalog);
-            } else if (bid.length > 0) {
-                zniff_scan_bundle_path(fullPath, @"", catalog);
+                zniff_scan_bundle_path(fullPath, @"", info, catalog);
             }
         }
     }

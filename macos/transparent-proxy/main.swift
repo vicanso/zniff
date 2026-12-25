@@ -93,24 +93,65 @@ private final class ProxyConfigStore {
     }
 }
 
-private func extractSourceProcessInfo(from metaData: NEFlowMetaData?) -> (pid: Int32?, signingId: String, execName: String, appBundleNames: [String]) {
-    let signingId = metaData?.sourceAppSigningIdentifier ?? ""
-    var pid: Int32?
-    if let token = metaData?.sourceAppAuditToken, token.count >= 24 {
-        let rawPid = token.withUnsafeBytes { raw -> Int32 in
-            raw.load(fromByteOffset: 20, as: Int32.self)
+private struct PidCacheKey: Hashable {
+    let pid: Int32
+    let pidVersion: Int32
+}
+
+private struct CachedProcessInfo {
+    let execName: String
+    let appBundleNames: [String]
+}
+
+private final class ProcessPathCache {
+    private let lock = NSLock()
+    private let maxEntries = 512
+    private var entries: [PidCacheKey: CachedProcessInfo] = [:]
+    private var insertionOrder: [PidCacheKey] = []
+
+    func lookup(pid: Int32, pidVersion: Int32) -> (execName: String, appBundleNames: [String]) {
+        let key = PidCacheKey(pid: pid, pidVersion: pidVersion)
+        lock.lock()
+        if let cached = entries[key] {
+            lock.unlock()
+            return (cached.execName, cached.appBundleNames)
         }
-        if rawPid > 0 {
-            pid = rawPid
+        lock.unlock()
+
+        let resolved = resolveProcessPathUncached(pid: pid)
+        lock.lock()
+        if entries[key] == nil {
+            if entries.count >= maxEntries {
+                let evictCount = entries.count / 4
+                let dropped = insertionOrder.prefix(evictCount)
+                for oldKey in dropped {
+                    entries.removeValue(forKey: oldKey)
+                }
+                insertionOrder.removeFirst(min(evictCount, insertionOrder.count))
+            }
+            entries[key] = CachedProcessInfo(
+                execName: resolved.execName,
+                appBundleNames: resolved.appBundleNames
+            )
+            insertionOrder.append(key)
         }
+        lock.unlock()
+        return resolved
     }
+}
+
+private let processPathCache = ProcessPathCache()
+
+private func resolveProcessPathUncached(pid: Int32) -> (execName: String, appBundleNames: [String]) {
     var execName = ""
     var appBundleNames: [String] = []
-    if let p = pid {
-        var buf = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
-        let len = zniffProcPidPath(p, &buf, UInt32(buf.count))
-        if len > 0 {
-            let path = String(cString: buf)
+    let capacity = Int(MAXPATHLEN) * 4
+    withUnsafeTemporaryAllocation(of: CChar.self, capacity: capacity) { buf in
+        let len = zniffProcPidPath(pid, buf.baseAddress, UInt32(capacity))
+        if len > 0, let base = buf.baseAddress {
+            let safeLen = min(Int(len), capacity - 1)
+            base[safeLen] = 0
+            let path = String(cString: base)
             let url = URL(fileURLWithPath: path)
             execName = url.lastPathComponent
             for component in url.pathComponents where component.hasSuffix(".app") {
@@ -118,7 +159,27 @@ private func extractSourceProcessInfo(from metaData: NEFlowMetaData?) -> (pid: I
             }
         }
     }
-    return (pid, signingId, execName, appBundleNames)
+    return (execName, appBundleNames)
+}
+
+private func extractPidAndSigningId(from metaData: NEFlowMetaData?) -> (pid: Int32?, pidVersion: Int32, signingId: String) {
+    let signingId = metaData?.sourceAppSigningIdentifier ?? ""
+    var pid: Int32?
+    var pidVersion: Int32 = 0
+    if let token = metaData?.sourceAppAuditToken, token.count >= 24 {
+        let rawPid = token.withUnsafeBytes { raw -> Int32 in
+            raw.load(fromByteOffset: 20, as: Int32.self)
+        }
+        if rawPid > 0 {
+            pid = rawPid
+            if token.count >= 32 {
+                pidVersion = token.withUnsafeBytes { raw -> Int32 in
+                    raw.load(fromByteOffset: 28, as: Int32.self)
+                }
+            }
+        }
+    }
+    return (pid, pidVersion, signingId)
 }
 
 private func isHardExcluded(pid: Int32?, signingId: String, execName: String) -> Bool {
@@ -518,12 +579,21 @@ final class TransparentProxyProvider: NETransparentProxyProvider {
     }
 
     override func handleNewFlow(_ flow: NEAppProxyFlow) -> Bool {
-        let info = extractSourceProcessInfo(from: flow.metaData)
-        if isHardExcluded(pid: info.pid, signingId: info.signingId, execName: info.execName) {
+        let identity = extractPidAndSigningId(from: flow.metaData)
+        if let pid = identity.pid, pid == selfPid {
+            return false
+        }
+        if hardExcludedSigningIds.contains(identity.signingId) {
+            return false
+        }
+        let (execName, appBundleNames) = identity.pid.map {
+            processPathCache.lookup(pid: $0, pidVersion: identity.pidVersion)
+        } ?? ("", [])
+        if isHardExcluded(pid: identity.pid, signingId: identity.signingId, execName: execName) {
             return false
         }
         let snapshot = configStore.snapshot()
-        guard matchesTargets(snapshot, signingId: info.signingId, execName: info.execName, appBundleNames: info.appBundleNames) else {
+        guard matchesTargets(snapshot, signingId: identity.signingId, execName: execName, appBundleNames: appBundleNames) else {
             return false
         }
 
@@ -547,7 +617,7 @@ final class TransparentProxyProvider: NETransparentProxyProvider {
         }
 
         let authority = formatAuthority(host: host, port: port)
-        let sourceApp = resolveDisplayLabel(snapshot: snapshot, signingId: info.signingId, execName: info.execName, appBundleNames: info.appBundleNames)
+        let sourceApp = resolveDisplayLabel(snapshot: snapshot, signingId: identity.signingId, execName: execName, appBundleNames: appBundleNames)
 
         relaysLock.lock()
         let relayId = nextRelayId

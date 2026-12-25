@@ -51,14 +51,21 @@ object CaTrustHelper {
         }
 
         return runCatching {
+            val targetBytes = parseSha256ColonHex(targetFp)
+            val digest = MessageDigest.getInstance("SHA-256")
             val store = KeyStore.getInstance("AndroidCAStore")
             store.load(null, null)
             val aliases = store.aliases()
             while (aliases.hasMoreElements()) {
                 val alias = aliases.nextElement()
                 val cert = store.getCertificate(alias) as? X509Certificate ?: continue
-                val fp = sha256Fingerprint(cert.encoded)
-                if (fp.equals(targetFp, ignoreCase = true)) {
+                val matched = if (targetBytes != null) {
+                    digest.reset()
+                    digest.digest(cert.encoded).contentEquals(targetBytes)
+                } else {
+                    sha256Fingerprint(cert.encoded).equals(targetFp, ignoreCase = true)
+                }
+                if (matched) {
                     val scope = if (alias.startsWith("system:")) "system CA store" else "user CA store"
                     return TrustProbeResult(
                         trusted = true,
@@ -192,6 +199,27 @@ object CaTrustHelper {
     fun sha256Fingerprint(der: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(der)
         return digest.joinToString(":") { b -> String.format(Locale.US, "%02X", b) }
+    }
+
+    private fun parseSha256ColonHex(colonHex: String): ByteArray? {
+        val clean = colonHex.trim()
+        if (clean.length != 95) return null
+        val out = ByteArray(32)
+        var i = 0
+        var byteIdx = 0
+        while (byteIdx < 32 && i + 1 < clean.length) {
+            if (byteIdx > 0) {
+                if (clean[i] != ':') return null
+                i++
+                if (i + 1 >= clean.length) return null
+            }
+            val hi = Character.digit(clean[i], 16)
+            val lo = Character.digit(clean[i + 1], 16)
+            if (hi < 0 || lo < 0) return null
+            out[byteIdx++] = ((hi shl 4) or lo).toByte()
+            i += 2
+        }
+        return if (byteIdx == 32 && i == clean.length) out else null
     }
 
     private fun wrapPem(label: String, der: ByteArray): String {
