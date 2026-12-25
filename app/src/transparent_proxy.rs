@@ -7,9 +7,7 @@
 //! On non-macOS targets, headless builds, or unsigned local builds without the
 //! embedded extension, it safely reports `embedded: false` and remains hidden.
 
-use std::sync::atomic::AtomicBool;
-#[cfg(all(target_os = "macos", feature = "desktop", not(target_arch = "wasm32")))]
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -137,6 +135,19 @@ fn running_apps_cache() -> &'static Mutex<Vec<RunningApp>> {
 #[allow(dead_code)]
 static OP_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
+static STATUS_REV: AtomicU64 = AtomicU64::new(1);
+static RUNNING_APPS_REV: AtomicU64 = AtomicU64::new(1);
+
+#[allow(dead_code)]
+pub fn status_revision() -> u64 {
+    STATUS_REV.load(Ordering::Acquire)
+}
+
+#[allow(dead_code)]
+pub fn running_apps_revision() -> u64 {
+    RUNNING_APPS_REV.load(Ordering::Acquire)
+}
+
 pub fn cached_status() -> TransparentProxyStatus {
     status_cache()
         .lock()
@@ -145,7 +156,11 @@ pub fn cached_status() -> TransparentProxyStatus {
 }
 
 fn store_status(next: TransparentProxyStatus) {
-    *status_cache().lock().unwrap_or_else(|err| err.into_inner()) = next;
+    let mut guard = status_cache().lock().unwrap_or_else(|err| err.into_inner());
+    if *guard != next {
+        *guard = next;
+        STATUS_REV.fetch_add(1, Ordering::Release);
+    }
 }
 
 pub fn cached_running_apps() -> Vec<RunningApp> {
@@ -157,9 +172,13 @@ pub fn cached_running_apps() -> Vec<RunningApp> {
 
 #[allow(dead_code)]
 fn store_running_apps(apps: Vec<RunningApp>) {
-    *running_apps_cache()
+    let mut guard = running_apps_cache()
         .lock()
-        .unwrap_or_else(|err| err.into_inner()) = apps;
+        .unwrap_or_else(|err| err.into_inner());
+    if *guard != apps {
+        *guard = apps;
+        RUNNING_APPS_REV.fetch_add(1, Ordering::Release);
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -596,5 +615,36 @@ mod tests {
                 Some("广发易淘金")
             );
         }
+    }
+
+    #[test]
+    fn status_and_running_apps_revisions_advance_only_on_actual_changes() {
+        let rev0 = status_revision();
+        let st = TransparentProxyStatus {
+            embedded: true,
+            in_applications: true,
+            state: TpState::Running,
+            active: true,
+            error: String::new(),
+            passwordless_ready: false,
+            setcap_command: String::new(),
+        };
+        store_status(st.clone());
+        let rev1 = status_revision();
+        assert!(rev1 > rev0);
+        store_status(st);
+        assert_eq!(status_revision(), rev1);
+
+        let apps_rev0 = running_apps_revision();
+        let apps = vec![RunningApp {
+            name: "Demo".into(),
+            bundle_id: "dev.vicanso.demo".into(),
+            exec_name: "demo".into(),
+        }];
+        store_running_apps(apps.clone());
+        let apps_rev1 = running_apps_revision();
+        assert!(apps_rev1 > apps_rev0);
+        store_running_apps(apps);
+        assert_eq!(running_apps_revision(), apps_rev1);
     }
 }

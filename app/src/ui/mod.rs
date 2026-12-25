@@ -189,6 +189,7 @@ mod transparent_proxy_card;
 mod tray;
 mod watch_popover;
 mod web_poll;
+mod workspace_tick;
 
 pub(crate) use self::a11y::*;
 pub(crate) use self::about_modal::*;
@@ -299,6 +300,7 @@ pub(crate) use self::tray::*;
 pub(crate) use self::watch_popover::*;
 #[allow(unused_imports)]
 pub(crate) use self::web_poll::*;
+pub(crate) use self::workspace_tick::install_workspace_tick;
 
 #[cfg(test)]
 mod tests;

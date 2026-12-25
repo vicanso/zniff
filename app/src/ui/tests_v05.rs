@@ -706,6 +706,7 @@ pub(super) fn make_empty_filter_state(
 pub(super) fn make_row(id: u64, host: &str, path: &str) -> RowLine {
     RowLine {
         id,
+        id_str: SharedString::from(id.to_string()),
         method: "GET".into(),
         status: Some(200),
         time: "0 ms".into(),
@@ -9481,6 +9482,7 @@ fn flow_table_toggles_column_visibility_via_hidden_prop_without_remounting() {
         let controls = make_controls("flow-table-hidden-cols");
         let rows = signal(vec![Arc::new(RowLine {
             id: 1,
+            id_str: SharedString::new_static("1"),
             method: "GET".into(),
             status: Some(200),
             time: "0".into(),

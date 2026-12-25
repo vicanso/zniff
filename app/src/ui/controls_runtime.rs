@@ -145,6 +145,44 @@ pub(crate) fn lock_config_error(controls: &Controls) -> Option<String> {
     lock_get(&controls.config_error)
 }
 
+pub(crate) fn sync_locked_val<T: PartialEq + Clone + 'static>(
+    slot: &Mutex<T>,
+    sig: Signal<T>,
+) -> bool {
+    let guard = slot.lock().unwrap_or_else(|err| err.into_inner());
+    if sig.with_untracked(|cur| cur != &*guard) {
+        let next = guard.clone();
+        drop(guard);
+        sig.set(next);
+        true
+    } else {
+        false
+    }
+}
+
+pub(crate) fn sync_config_error(
+    controls: &Controls,
+    sig: Signal<Option<String>>,
+    dismissed: Signal<bool>,
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] probe_at: &mut SystemTime,
+) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if clock::elapsed(*probe_at) >= Duration::from_millis(500) {
+        *probe_at = clock::now();
+        let err = config::last_load_error_for(&ca::data_dir(), config::is_dev_mode());
+        let mut guard = controls
+            .config_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *guard != err {
+            *guard = err;
+        }
+    }
+    if sync_locked_val(&controls.config_error, sig) && sig.with_untracked(Option::is_some) {
+        dismissed.set(false);
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn current_config_error(controls: &Controls) -> Option<String> {
     let err = config::last_load_error_for(&ca::data_dir(), config::is_dev_mode());

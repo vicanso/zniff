@@ -379,6 +379,21 @@ struct TableCtx {
     table: ComponentRef<DataTable>,
 }
 
+fn find_row_index(rows: &[Arc<RowLine>], id: u64, sort: Option<ListSort>) -> Option<usize> {
+    match sort {
+        None
+        | Some(ListSort {
+            column: ListColumn::Id,
+            desc: false,
+        }) => rows.binary_search_by_key(&id, |row| row.id).ok(),
+        Some(ListSort {
+            column: ListColumn::Id,
+            desc: true,
+        }) => rows.binary_search_by(|row| id.cmp(&row.id)).ok(),
+        Some(_) => rows.iter().position(|row| row.id == id),
+    }
+}
+
 fn bind_table_effects(ctx: TableCtx) {
     effect(move || {
         if !ctx.menu_open.get()
@@ -401,9 +416,10 @@ fn bind_table_effects(ctx: TableCtx) {
             clear();
             return;
         };
+        let sort = ctx.sort.get_untracked();
         let (idx, count) = ctx.rows.with_untracked(|rows| {
             (
-                rows.iter().position(|r| r.id == id).map(|i| i as u32),
+                find_row_index(rows, id, sort).map(|i| i as u32),
                 rows.len() as u32,
             )
         });
@@ -584,10 +600,11 @@ fn mount_data_table(
         .loop_selection(false)
         .stripe(true)
         .selection(move || {
-            table_selection_for_row(
-                ctx.rows
-                    .with(|r| r.iter().position(|row| Some(row.id) == ctx.selected.get())),
-            )
+            let Some(sel_id) = ctx.selected.get() else {
+                return table_selection_for_row(None);
+            };
+            let sort = ctx.sort.get_untracked();
+            table_selection_for_row(ctx.rows.with(|r| find_row_index(r, sel_id, sort)))
         })
         .render_cell(move |cell: &DataTableCell| {
             flow_cell(
@@ -639,14 +656,16 @@ fn hover_tip_overlay(hover: CellHover) -> impl IntoElement {
     )
 }
 
-fn initial_follow_state(selected: Signal<Option<u64>>, rows: Signal<Vec<Arc<RowLine>>>) -> bool {
-    selected.get_untracked().is_none_or(|id| {
-        rows.with_untracked(|r| {
-            r.iter()
-                .position(|row| row.id == id)
-                .is_none_or(|i| i + 1 >= r.len())
-        })
-    })
+fn initial_follow_state(
+    selected: Signal<Option<u64>>,
+    rows: Signal<Vec<Arc<RowLine>>>,
+    sort: Signal<Option<ListSort>>,
+) -> bool {
+    let Some(id) = selected.get_untracked() else {
+        return true;
+    };
+    let sort = sort.get_untracked();
+    rows.with_untracked(|r| find_row_index(r, id, sort).is_none_or(|i| i + 1 >= r.len()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -688,7 +707,7 @@ pub(crate) fn flow_table(
             at: signal(Default::default()),
             intent: stored(None),
         },
-        follow: stored(initial_follow_state(selected, rows)),
+        follow: stored(initial_follow_state(selected, rows, sort)),
         followed_count: stored(0_u32),
         save_job: stored(None),
         table,
@@ -753,5 +772,65 @@ pub(crate) fn show_cell_hover(hover: CellHover, event: &MouseEvent, text: String
             .replace(Some(set_timeout(Duration::from_millis(280), move || {
                 hover.text.set(Some(text));
             })));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row_with_id(id: u64) -> Arc<RowLine> {
+        Arc::new(super::super::tests_v05::make_row(
+            id,
+            "api.vicanso.dev",
+            &format!("/{id}"),
+        ))
+    }
+
+    #[test]
+    fn find_row_index_handles_none_id_asc_desc_and_custom_sort() {
+        let asc = vec![
+            row_with_id(1),
+            row_with_id(4),
+            row_with_id(9),
+            row_with_id(15),
+        ];
+        assert_eq!(find_row_index(&asc, 1, None), Some(0));
+        assert_eq!(find_row_index(&asc, 9, None), Some(2));
+        assert_eq!(find_row_index(&asc, 7, None), None);
+
+        let id_asc = Some(ListSort {
+            column: ListColumn::Id,
+            desc: false,
+        });
+        assert_eq!(find_row_index(&asc, 15, id_asc), Some(3));
+
+        let desc = vec![
+            row_with_id(15),
+            row_with_id(9),
+            row_with_id(4),
+            row_with_id(1),
+        ];
+        let id_desc = Some(ListSort {
+            column: ListColumn::Id,
+            desc: true,
+        });
+        assert_eq!(find_row_index(&desc, 15, id_desc), Some(0));
+        assert_eq!(find_row_index(&desc, 4, id_desc), Some(2));
+        assert_eq!(find_row_index(&desc, 10, id_desc), None);
+
+        let custom_order = vec![
+            row_with_id(9),
+            row_with_id(1),
+            row_with_id(15),
+            row_with_id(4),
+        ];
+        let by_method = Some(ListSort {
+            column: ListColumn::Method,
+            desc: false,
+        });
+        assert_eq!(find_row_index(&custom_order, 1, by_method), Some(1));
+        assert_eq!(find_row_index(&custom_order, 4, by_method), Some(3));
+        assert_eq!(find_row_index(&custom_order, 99, by_method), None);
     }
 }

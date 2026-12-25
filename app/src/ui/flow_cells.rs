@@ -1,9 +1,19 @@
 #[allow(unused_imports)]
 use super::*;
 
+#[derive(Clone)]
+struct PtrEqRow(Arc<RowLine>);
+
+impl PartialEq for PtrEqRow {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct CellCtx {
     rows: Signal<Vec<Arc<RowLine>>>,
+    row: Memo<Option<PtrEqRow>>,
     selected: Signal<Option<u64>>,
     baseline: Signal<Option<u64>>,
     columns: Signal<ListColumns>,
@@ -18,8 +28,10 @@ impl CellCtx {
         columns: Signal<ListColumns>,
         index: usize,
     ) -> Self {
+        let row = computed(move || rows.with(|rows| rows.get(index).cloned().map(PtrEqRow)));
         Self {
             rows,
+            row,
             selected,
             baseline,
             columns,
@@ -28,13 +40,18 @@ impl CellCtx {
     }
 
     fn text(self, get: fn(&RowLine) -> SharedString) -> SharedString {
-        self.rows
-            .with(|rows| rows.get(self.index).map(|r| get(r)).unwrap_or_default())
+        self.row
+            .with(|slot| slot.as_ref().map(|r| get(&r.0)).unwrap_or_default())
     }
 
     fn tip_text(self, get: fn(&RowLine) -> String) -> String {
+        self.row
+            .with(|slot| slot.as_ref().map(|r| get(&r.0)).unwrap_or_default())
+    }
+
+    fn hover_text(self, get: fn(&RowLine) -> String) -> String {
         self.rows
-            .with(|rows| rows.get(self.index).map(|r| get(r)).unwrap_or_default())
+            .with_untracked(|rows| rows.get(self.index).map(|r| get(r)).unwrap_or_default())
     }
 }
 
@@ -47,27 +64,18 @@ pub(crate) fn flow_cell(
     hover: CellHover,
     cell: &DataTableCell,
 ) -> AnyElement {
-    let i = cell.row as usize;
+    let ctx = CellCtx::new(rows, selected, baseline, columns, cell.row as usize);
     match cell.key.as_ref() {
-        "id" => id_cell(rows, selected, baseline, columns, i).into_element(),
-        "method" => method_cell(rows, selected, baseline, columns, i).into_element(),
-        "path" => path_cell(
-            rows,
-            selected,
-            baseline,
-            columns,
-            effective_filter,
-            hover,
-            i,
-        )
-        .into_element(),
-        "status" => status_cell(rows, selected, baseline, columns, i).into_element(),
-        "protocol" => protocol_cell(rows, selected, baseline, columns, i).into_element(),
-        "gap" => time_cell(rows, selected, baseline, columns, hover, i).into_element(),
-        "elapsed" => elapsed_cell(rows, selected, baseline, columns, i).into_element(),
-        "host" => host_cell(rows, selected, baseline, columns, hover, i).into_element(),
-        "client_ip" => client_ip_cell(rows, selected, baseline, columns, hover, i).into_element(),
-        "size" => size_cell(rows, selected, baseline, columns, i).into_element(),
+        "id" => id_cell_ctx(ctx).into_element(),
+        "method" => method_cell_ctx(ctx).into_element(),
+        "path" => path_cell_ctx(ctx, effective_filter, hover).into_element(),
+        "status" => status_cell_ctx(ctx).into_element(),
+        "protocol" => protocol_cell_ctx(ctx).into_element(),
+        "gap" => time_cell_ctx(ctx, hover).into_element(),
+        "elapsed" => elapsed_cell_ctx(ctx).into_element(),
+        "host" => host_cell_ctx(ctx, hover).into_element(),
+        "client_ip" => client_ip_cell_ctx(ctx, hover).into_element(),
+        "size" => size_cell_ctx(ctx).into_element(),
         _ => view().into_element(),
     }
 }
@@ -162,13 +170,12 @@ pub(crate) fn flow_header(
     }))
 }
 
-pub(crate) fn row_edge_mark(
-    rows: Signal<Vec<Arc<RowLine>>>,
+fn row_edge_mark_color(
+    row: Memo<Option<PtrEqRow>>,
     selected: Signal<Option<u64>>,
     baseline: Signal<Option<u64>>,
-    index: usize,
 ) -> AdaptiveColor {
-    match rows.with(|rows| rows.get(index).map(|r| (r.id, r.is_marker))) {
+    match row.with(|slot| slot.as_ref().map(|r| (r.0.id, r.0.is_marker))) {
         Some((id, _)) if selected.get() == Some(id) => accent_blue(),
         Some((_, true)) => accent_blue_border(),
         Some((id, _)) if baseline.get() == Some(id) => baseline_mark(),
@@ -176,37 +183,53 @@ pub(crate) fn row_edge_mark(
     }
 }
 
-fn marker_row_color(
-    rows: Signal<Vec<Arc<RowLine>>>,
-    index: usize,
-    active: AdaptiveColor,
-) -> AdaptiveColor {
-    ui_pick(
-        rows.with(|rows| rows.get(index).is_some_and(|r| r.is_marker)),
-        active,
-        AdaptiveColor::TRANSPARENT,
-    )
+fn cell_frame_edge_mark(ctx: CellCtx, col: ListColumn) -> (Memo<bool>, Memo<AdaptiveColor>) {
+    let is_first_col = computed(move || ctx.columns.get().first_visible() == Some(col));
+    let edge_mark = computed(move || {
+        if !is_first_col.get() {
+            return AdaptiveColor::TRANSPARENT;
+        }
+        row_edge_mark_color(ctx.row, ctx.selected, ctx.baseline)
+    });
+    (is_first_col, edge_mark)
 }
 
 fn cell_frame(ctx: CellCtx, col: ListColumn, align_right: bool) -> View {
+    let (is_first_col, edge_mark) = cell_frame_edge_mark(ctx, col);
+    let is_marker = computed(move || {
+        ctx.row
+            .with(|slot| slot.as_ref().is_some_and(|r| r.0.is_marker))
+    });
     let v = ui_row()
         .size_full()
         .min_w(px(0.0))
-        .bg(move || marker_row_color(ctx.rows, ctx.index, accent_blue_soft()))
-        .border_t_1()
-        .border_b_1()
-        .border_t_color(move || marker_row_color(ctx.rows, ctx.index, accent_blue_border()))
-        .border_b_color(move || marker_row_color(ctx.rows, ctx.index, accent_blue_border()))
-        .pl(move || column_cell_pad_left(col, ctx.columns.get()))
-        .pr(move || column_pad_right(Some(col), align_right, ctx.columns.get()))
-        .border_l(move || {
+        .bg(move || {
             ui_pick(
-                ctx.columns.get().first_visible() == Some(col),
-                px(2.0),
-                px(0.0),
+                is_marker.get(),
+                accent_blue_soft(),
+                AdaptiveColor::TRANSPARENT,
             )
         })
-        .border_l_color(move || row_edge_mark(ctx.rows, ctx.selected, ctx.baseline, ctx.index))
+        .border_t_1()
+        .border_b_1()
+        .border_t_color(move || {
+            ui_pick(
+                is_marker.get(),
+                accent_blue_border(),
+                AdaptiveColor::TRANSPARENT,
+            )
+        })
+        .border_b_color(move || {
+            ui_pick(
+                is_marker.get(),
+                accent_blue_border(),
+                AdaptiveColor::TRANSPARENT,
+            )
+        })
+        .pl(move || column_cell_pad_left(col, ctx.columns.get()))
+        .pr(move || column_pad_right(Some(col), align_right, ctx.columns.get()))
+        .border_l(move || ui_pick(is_first_col.get(), px(2.0), px(0.0)))
+        .border_l_color(move || edge_mark.get())
         .overflow_hidden();
     if align_right { v.justify_end() } else { v }
 }
@@ -248,18 +271,11 @@ fn ellip_hover_cell(
         .text_overflow(move || ctx.columns.get().ellipsize_mode())
         .text_color(fg_secondary());
     with_cell_hover(cell_frame(ctx, col, false).child(txt), hover, move || {
-        ctx.tip_text(tip)
+        ctx.hover_text(tip)
     })
 }
 
-pub(crate) fn method_cell(
-    rows: Signal<Vec<Arc<RowLine>>>,
-    selected: Signal<Option<u64>>,
-    baseline: Signal<Option<u64>>,
-    columns: Signal<ListColumns>,
-    index: usize,
-) -> impl IntoElement {
-    let ctx = CellCtx::new(rows, selected, baseline, columns, index);
+fn method_cell_ctx(ctx: CellCtx) -> View {
     cell_frame(ctx, ListColumn::Method, false)
         .child(
             ui_row()
@@ -268,7 +284,7 @@ pub(crate) fn method_cell(
                 .flex_shrink_0()
                 .justify_center()
                 .child(when(
-                    move || rows.with(|rows| rows.get(index).is_some_and(|r| r.pinned)),
+                    move || ctx.row.with(|r| r.as_ref().is_some_and(|row| row.0.pinned)),
                     || {
                         view()
                             .w(px(6.0))
@@ -285,10 +301,10 @@ pub(crate) fn method_cell(
                 .py_0p5()
                 .rounded(px(RADIUS_SM))
                 .bg(move || {
-                    rows.with(|r| {
-                        r.get(index)
+                    ctx.row.with(|r| {
+                        r.as_ref()
                             .map(|row| {
-                                ui_pick(row.is_marker, accent_blue(), method_bg(&row.method))
+                                ui_pick(row.0.is_marker, accent_blue(), method_bg(&row.0.method))
                             })
                             .unwrap_or_else(bg_control)
                     })
@@ -299,13 +315,13 @@ pub(crate) fn method_cell(
                         .text_size(move || scaled_px(10.5))
                         .font_weight(FontWeight::BOLD)
                         .text_color(move || {
-                            rows.with(|r| {
-                                r.get(index)
+                            ctx.row.with(|r| {
+                                r.as_ref()
                                     .map(|row| {
                                         ui_pick(
-                                            row.is_marker,
+                                            row.0.is_marker,
                                             fg_on_accent(),
-                                            method_fg(&row.method),
+                                            method_fg(&row.0.method),
                                         )
                                     })
                                     .unwrap_or_else(fg_secondary)
@@ -315,60 +331,38 @@ pub(crate) fn method_cell(
         )
 }
 
-pub(crate) fn id_cell(
-    rows: Signal<Vec<Arc<RowLine>>>,
-    selected: Signal<Option<u64>>,
-    baseline: Signal<Option<u64>>,
-    columns: Signal<ListColumns>,
-    index: usize,
-) -> impl IntoElement {
-    simple_cell(
-        CellCtx::new(rows, selected, baseline, columns, index),
-        ListColumn::Id,
-        false,
-        fg_muted(),
-        true,
-        |r| {
-            if r.is_marker {
-                SharedString::new_static("—")
-            } else {
-                SharedString::from(r.id.to_string())
-            }
-        },
-    )
+fn id_cell_ctx(ctx: CellCtx) -> View {
+    simple_cell(ctx, ListColumn::Id, false, fg_muted(), true, |r| {
+        if r.is_marker {
+            SharedString::new_static("—")
+        } else {
+            r.id_str.clone()
+        }
+    })
 }
 
-pub(crate) fn status_cell(
-    rows: Signal<Vec<Arc<RowLine>>>,
-    selected: Signal<Option<u64>>,
-    baseline: Signal<Option<u64>>,
-    columns: Signal<ListColumns>,
-    index: usize,
-) -> impl IntoElement {
-    let (ctx, langs) = (
-        CellCtx::new(rows, selected, baseline, columns, index),
-        ui_langs(),
-    );
+fn status_cell_ctx(ctx: CellCtx) -> View {
+    let langs = ui_langs();
     let txt = cell_mono(move || {
         let lang = ui_lang(langs);
-        rows.with(|r| {
-            r.get(index)
-                .map(|row| list_status_for_row(row, lang))
+        ctx.row.with(|r| {
+            r.as_ref()
+                .map(|row| list_status_for_row(&row.0, lang))
                 .unwrap_or_default()
         })
     })
     .tabular_nums()
     .font_weight(FontWeight::SEMIBOLD)
     .text_color(move || {
-        rows.with(|r| {
-            r.get(index)
+        ctx.row.with(|r| {
+            r.as_ref()
                 .map(|row| {
-                    if row.tunnel_open {
+                    if row.0.tunnel_open {
                         accent_blue_text()
-                    } else if row.tunnel_passthrough {
+                    } else if row.0.tunnel_passthrough {
                         fg_secondary()
                     } else {
-                        http_status_fg(row.status, row.failed)
+                        http_status_fg(row.0.status, row.0.failed)
                     }
                 })
                 .unwrap_or_else(fg_muted)
@@ -377,37 +371,23 @@ pub(crate) fn status_cell(
     cell_frame(ctx, ListColumn::Status, false).child(txt)
 }
 
-pub(crate) fn time_cell(
-    rows: Signal<Vec<Arc<RowLine>>>,
-    selected: Signal<Option<u64>>,
-    baseline: Signal<Option<u64>>,
-    columns: Signal<ListColumns>,
-    hover: CellHover,
-    index: usize,
-) -> impl IntoElement {
-    let ctx = CellCtx::new(rows, selected, baseline, columns, index);
+fn time_cell_ctx(ctx: CellCtx, hover: CellHover) -> View {
     with_cell_hover(
         simple_cell(ctx, ListColumn::Gap, true, fg_muted(), true, |r| {
             r.time.clone()
         }),
         hover,
-        move || ctx.tip_text(RowLine::clock_label),
+        move || ctx.hover_text(RowLine::clock_label),
     )
 }
 
-pub(crate) fn elapsed_cell(
-    rows: Signal<Vec<Arc<RowLine>>>,
-    selected: Signal<Option<u64>>,
-    baseline: Signal<Option<u64>>,
-    columns: Signal<ListColumns>,
-    index: usize,
-) -> impl IntoElement {
-    let ctx = CellCtx::new(rows, selected, baseline, columns, index);
+fn elapsed_cell_ctx(ctx: CellCtx) -> View {
     let txt = cell_mono(move || ctx.text(|r| r.elapsed.clone()))
         .tabular_nums()
         .text_color(move || {
             ui_pick(
-                rows.with(|r| r.get(index).is_some_and(|row| row.elapsed_slow)),
+                ctx.row
+                    .with(|r| r.as_ref().is_some_and(|row| row.0.elapsed_slow)),
                 status_warn_fg(),
                 fg_muted(),
             )
@@ -415,16 +395,9 @@ pub(crate) fn elapsed_cell(
     cell_frame(ctx, ListColumn::Elapsed, true).child(txt)
 }
 
-pub(crate) fn host_cell(
-    rows: Signal<Vec<Arc<RowLine>>>,
-    selected: Signal<Option<u64>>,
-    baseline: Signal<Option<u64>>,
-    columns: Signal<ListColumns>,
-    hover: CellHover,
-    index: usize,
-) -> impl IntoElement {
+fn host_cell_ctx(ctx: CellCtx, hover: CellHover) -> View {
     ellip_hover_cell(
-        CellCtx::new(rows, selected, baseline, columns, index),
+        ctx,
         ListColumn::Host,
         hover,
         |r| r.host.clone(),
@@ -432,16 +405,9 @@ pub(crate) fn host_cell(
     )
 }
 
-pub(crate) fn client_ip_cell(
-    rows: Signal<Vec<Arc<RowLine>>>,
-    selected: Signal<Option<u64>>,
-    baseline: Signal<Option<u64>>,
-    columns: Signal<ListColumns>,
-    hover: CellHover,
-    index: usize,
-) -> impl IntoElement {
+fn client_ip_cell_ctx(ctx: CellCtx, hover: CellHover) -> View {
     ellip_hover_cell(
-        CellCtx::new(rows, selected, baseline, columns, index),
+        ctx,
         ListColumn::ClientIp,
         hover,
         |r| r.client_ip.clone(),
@@ -455,15 +421,9 @@ pub(crate) fn client_ip_cell(
     )
 }
 
-pub(crate) fn protocol_cell(
-    rows: Signal<Vec<Arc<RowLine>>>,
-    selected: Signal<Option<u64>>,
-    baseline: Signal<Option<u64>>,
-    columns: Signal<ListColumns>,
-    index: usize,
-) -> impl IntoElement {
+fn protocol_cell_ctx(ctx: CellCtx) -> View {
     simple_cell(
-        CellCtx::new(rows, selected, baseline, columns, index),
+        ctx,
         ListColumn::Protocol,
         false,
         fg_secondary(),
@@ -472,21 +432,10 @@ pub(crate) fn protocol_cell(
     )
 }
 
-pub(crate) fn size_cell(
-    rows: Signal<Vec<Arc<RowLine>>>,
-    selected: Signal<Option<u64>>,
-    baseline: Signal<Option<u64>>,
-    columns: Signal<ListColumns>,
-    index: usize,
-) -> impl IntoElement {
-    simple_cell(
-        CellCtx::new(rows, selected, baseline, columns, index),
-        ListColumn::Size,
-        true,
-        fg_muted(),
-        true,
-        |r| r.size.clone(),
-    )
+fn size_cell_ctx(ctx: CellCtx) -> View {
+    simple_cell(ctx, ListColumn::Size, true, fg_muted(), true, |r| {
+        r.size.clone()
+    })
 }
 
 fn path_badge_pill(px_pad: f32) -> View {
@@ -505,12 +454,15 @@ fn path_hover_text(
     effective_filter: Signal<String>,
     langs: Signal<Option<Lang>>,
 ) -> String {
-    let (cols, eff_filter) = (ctx.columns.get(), effective_filter.get());
+    let (cols, eff_filter) = (
+        ctx.columns.get_untracked(),
+        effective_filter.get_untracked(),
+    );
     let (shown_display, tip_display) = (
         effective_path_display(cols, &eff_filter),
         effective_path_hover_display(cols, &eff_filter),
     );
-    ctx.rows.with(|rows| {
+    ctx.rows.with_untracked(|rows| {
         let Some(row) = rows.get(ctx.index) else {
             return String::new();
         };
@@ -524,7 +476,7 @@ fn path_hover_text(
             row_target_display(row, effective),
         );
         let with_relay = if row.relay_short.is_empty() {
-            target
+            target.to_string()
         } else {
             format!(
                 "{} {} · {target}",
@@ -540,7 +492,7 @@ fn path_hover_text(
         if !row.is_marker
             && row.relay_short.is_empty()
             && row.rule_summary.is_empty()
-            && full == shown
+            && full == shown.as_ref()
             && shown.chars().count() <= 18
         {
             String::new()
@@ -550,22 +502,15 @@ fn path_hover_text(
     })
 }
 
-pub(crate) fn path_cell(
-    rows: Signal<Vec<Arc<RowLine>>>,
-    selected: Signal<Option<u64>>,
-    baseline: Signal<Option<u64>>,
-    columns: Signal<ListColumns>,
-    effective_filter: Signal<String>,
-    hover: CellHover,
-    index: usize,
-) -> impl IntoElement {
-    let (ctx, langs) = (
-        CellCtx::new(rows, selected, baseline, columns, index),
-        ui_langs(),
-    );
+fn path_cell_ctx(ctx: CellCtx, effective_filter: Signal<String>, hover: CellHover) -> View {
+    let langs = ui_langs();
+    let columns = ctx.columns;
     let frame = cell_frame(ctx, ListColumn::Path, false)
         .child(when(
-            move || rows.with(|r| r.get(index).is_some_and(|row| !row.relay_short.is_empty())),
+            move || {
+                ctx.row
+                    .with(|r| r.as_ref().is_some_and(|row| !row.0.relay_short.is_empty()))
+            },
             move || {
                 path_badge_pill(4.0).child(
                     text(move || {
@@ -583,15 +528,18 @@ pub(crate) fn path_cell(
             },
         ))
         .child(when(
-            move || rows.with(|r| r.get(index).is_some_and(|row| !row.rule_marker.is_empty())),
+            move || {
+                ctx.row
+                    .with(|r| r.as_ref().is_some_and(|row| !row.0.rule_marker.is_empty()))
+            },
             move || {
                 path_badge_pill(5.0).child(icon::glyph_strip(
                     move || scaled_px(12.0).0,
                     move || scaled_px(3.5).0,
                     move || {
-                        rows.with(|r| {
-                            r.get(index)
-                                .map(|row| rule_marker_glyphs(&row.rule_marker))
+                        ctx.row.with(|r| {
+                            r.as_ref()
+                                .map(|row| rule_marker_glyphs(&row.0.rule_marker))
                                 .unwrap_or_default()
                         })
                     },
@@ -602,18 +550,18 @@ pub(crate) fn path_cell(
         .child(
             cell_mono(move || {
                 let display = effective_path_display(columns.get(), &effective_filter.get());
-                rows.with(|r| {
-                    r.get(index)
-                        .map(|row| row_target_display(row, display))
+                ctx.row.with(|r| {
+                    r.as_ref()
+                        .map(|row| row_target_display(&row.0, display))
                         .unwrap_or_default()
                 })
             })
             .flex_1()
             .text_overflow(move || columns.get().ellipsize_mode())
             .text_color(move || {
-                rows.with(|r| match r.get(index) {
-                    Some(row) if row.is_marker => accent_blue_text(),
-                    Some(row) if row.failed => status_err_fg(),
+                ctx.row.with(|r| match r.as_ref() {
+                    Some(row) if row.0.is_marker => accent_blue_text(),
+                    Some(row) if row.0.failed => status_err_fg(),
                     _ => fg_secondary(),
                 })
             }),
@@ -623,7 +571,28 @@ pub(crate) fn path_cell(
     })
 }
 
+#[cfg(test)]
+pub(crate) fn path_cell(
+    rows: Signal<Vec<Arc<RowLine>>>,
+    selected: Signal<Option<u64>>,
+    baseline: Signal<Option<u64>>,
+    columns: Signal<ListColumns>,
+    effective_filter: Signal<String>,
+    hover: CellHover,
+    index: usize,
+) -> impl IntoElement {
+    path_cell_ctx(
+        CellCtx::new(rows, selected, baseline, columns, index),
+        effective_filter,
+        hover,
+    )
+}
+
 pub(crate) fn row_target_text(row: &RowLine, display: EffectivePathDisplay) -> &str {
+    row_target_shared(row, display).as_str()
+}
+
+pub(crate) fn row_target_shared(row: &RowLine, display: EffectivePathDisplay) -> &SharedString {
     match display {
         EffectivePathDisplay::PathOnly => &row.path,
         EffectivePathDisplay::HostAndPath => &row.host_path,
@@ -637,15 +606,15 @@ pub(crate) fn row_target_text(row: &RowLine, display: EffectivePathDisplay) -> &
     }
 }
 
-pub(crate) fn row_target_display(row: &RowLine, display: EffectivePathDisplay) -> String {
+pub(crate) fn row_target_display(row: &RowLine, display: EffectivePathDisplay) -> SharedString {
     if row.is_marker {
-        return format!("── {} ──", row.path);
+        return SharedString::from(format!("── {} ──", row.path));
     }
-    let base = row_target_text(row, display);
+    let base = row_target_shared(row, display);
     if row.comment.is_empty() {
-        base.to_string()
+        base.clone()
     } else {
-        format!("{base} · #{}", row.comment)
+        SharedString::from(format!("{base} · #{}", row.comment))
     }
 }
 
@@ -668,3 +637,179 @@ pub(crate) fn cell_tip(full: impl Fn() -> String + 'static) -> impl IntoElement 
 }
 
 pub(crate) use zniff_ui::primitives::{guard_culled_pointer_events, uncull_nested_scroll};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_target_display_shares_backing_str_and_formats_comments_and_markers() {
+        let mut row = super::super::tests_v05::make_row(7, "api.vicanso.dev", "/v1/orders");
+        let path_only = row_target_display(&row, EffectivePathDisplay::PathOnly);
+        assert_eq!(path_only, "/v1/orders");
+        assert_eq!(path_only.as_ptr(), row.path.as_ptr());
+
+        let host_path = row_target_display(&row, EffectivePathDisplay::HostAndPath);
+        assert_eq!(host_path, "api.vicanso.dev/v1/orders");
+        assert_eq!(host_path.as_ptr(), row.host_path.as_ptr());
+
+        let full_url = row_target_display(&row, EffectivePathDisplay::FullUrl);
+        assert_eq!(full_url, "https://api.vicanso.dev/v1/orders");
+        assert_eq!(full_url.as_ptr(), row.url.as_ptr());
+
+        row.comment = "retry".to_string();
+        assert_eq!(
+            row_target_display(&row, EffectivePathDisplay::PathOnly),
+            "/v1/orders · #retry"
+        );
+
+        row.is_marker = true;
+        row.path = "checkout".into();
+        assert_eq!(
+            row_target_display(&row, EffectivePathDisplay::PathOnly),
+            "── checkout ──"
+        );
+    }
+
+    #[test]
+    fn ptr_eq_row_compares_by_arc_pointer_identity() {
+        let base = super::super::tests_v05::make_row(1, "api.vicanso.dev", "/v1/ping");
+        let a = Arc::new(base.clone());
+        let a_clone = Arc::clone(&a);
+        let b_same_value = Arc::new(base);
+        assert!(PtrEqRow(a) == PtrEqRow(a_clone));
+        assert!(PtrEqRow(Arc::clone(&b_same_value)) != PtrEqRow(Arc::new((*b_same_value).clone())));
+    }
+
+    #[test]
+    fn flow_cell_isolates_unchanged_rows_and_guards_non_first_column_edge_mark() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        #[component]
+        fn FlowCellHarness() -> impl IntoElement {
+            super::super::tests_v05::provide_base_contexts(Lang::En);
+            let row1 = Arc::new(super::super::tests_v05::make_row(
+                1,
+                "api.vicanso.dev",
+                "/v1/first",
+            ));
+            let row2 = Arc::new(super::super::tests_v05::make_row(
+                2,
+                "api.vicanso.dev",
+                "/v1/second",
+            ));
+            let rows = signal(vec![row1, row2]);
+            let selected = signal(None::<u64>);
+            let baseline = signal(None::<u64>);
+            let columns = signal(ListColumns::from_config(&config::Config::default()));
+            let effective_filter = signal(String::new());
+            let hover = CellHover {
+                text: signal(None),
+                at: signal(Point::<Points>::default()),
+                intent: stored(None),
+            };
+            let cell_for = |row: u32, key: &'static str| {
+                let mut cell = DataTableCell::default();
+                cell.row = row;
+                cell.key = SharedString::new_static(key);
+                cell
+            };
+            let non_first_ctx = CellCtx::new(rows, selected, baseline, columns, 0);
+            let (_, path_edge_mark) = cell_frame_edge_mark(non_first_ctx, ListColumn::Path);
+            let path_edge_evals = Rc::new(Cell::new(0_usize));
+            let eval_count = Rc::clone(&path_edge_evals);
+            let path_edge_tracker = computed(move || {
+                let _ = path_edge_mark.get();
+                let n = eval_count.get() + 1;
+                eval_count.set(n);
+                n
+            });
+            let first_ctx = CellCtx::new(rows, selected, baseline, columns, 0);
+            let (_, id_edge_mark) = cell_frame_edge_mark(first_ctx, ListColumn::Id);
+            let id_repaint_count = Rc::new(Cell::new(0_usize));
+            let id_repaints = Rc::clone(&id_repaint_count);
+            let id_edge_tracker = computed(move || {
+                let _ = id_edge_mark.get();
+                let n = id_repaints.get() + 1;
+                id_repaints.set(n);
+                n
+            });
+
+            view()
+                .w(px(400.0))
+                .h(px(120.0))
+                .flex_col()
+                .child(
+                    button()
+                        .accessibility_label(Some(SharedString::from("APPEND_ROW")))
+                        .on_press(move || {
+                            rows.update(|list| {
+                                list.push(Arc::new(super::super::tests_v05::make_row(
+                                    3,
+                                    "api.vicanso.dev",
+                                    "/v1/third",
+                                )));
+                            });
+                        }),
+                )
+                .child(
+                    button()
+                        .accessibility_label(Some(SharedString::from("SELECT_ROW_2")))
+                        .on_press(move || selected.set(Some(2))),
+                )
+                .child(
+                    button()
+                        .accessibility_label(Some(SharedString::from("SELECT_ROW_1")))
+                        .on_press(move || selected.set(Some(1))),
+                )
+                .child(text(move || {
+                    format!("PATH_EDGE_EVALS={}", path_edge_tracker.get())
+                }))
+                .child(text(move || {
+                    format!("ID_REPAINTS={}", id_edge_tracker.get())
+                }))
+                .child(flow_cell(
+                    rows,
+                    selected,
+                    baseline,
+                    columns,
+                    effective_filter,
+                    hover,
+                    &cell_for(0, "id"),
+                ))
+                .child(flow_cell(
+                    rows,
+                    selected,
+                    baseline,
+                    columns,
+                    effective_filter,
+                    hover,
+                    &cell_for(0, "path"),
+                ))
+        }
+
+        let (mut core, mut tree) = super::super::tests_v05::mount_desktop::<FlowCellHarness>(
+            Size::new(px(400.0), px(120.0)),
+        );
+        assert!(tree.has_text("api.vicanso.dev/v1/first"));
+        assert!(tree.has_text("PATH_EDGE_EVALS=1"));
+        assert!(tree.has_text("ID_REPAINTS=1"));
+
+        // Appending row 3 keeps row 0's path intact and neither edge_mark re-evaluates!
+        assert!(tree.press_label(&mut core, "APPEND_ROW"));
+        assert!(tree.has_text("api.vicanso.dev/v1/first"));
+        assert!(tree.has_text("PATH_EDGE_EVALS=1"));
+        assert!(tree.has_text("ID_REPAINTS=1"));
+
+        // Selecting row 2: non-first column (Path) does NOT re-evaluate; unaffected row 0 (Id) does NOT repaint!
+        assert!(tree.press_label(&mut core, "SELECT_ROW_2"));
+        assert!(tree.has_text("PATH_EDGE_EVALS=1"));
+        assert!(tree.has_text("ID_REPAINTS=1"));
+
+        // Selecting row 1: unaffected non-first Path still 1; row 0 Id repaints once (count=2)!
+        assert!(tree.press_label(&mut core, "SELECT_ROW_1"));
+        assert!(tree.has_text("PATH_EDGE_EVALS=1"));
+        assert!(tree.has_text("ID_REPAINTS=2"));
+    }
+}

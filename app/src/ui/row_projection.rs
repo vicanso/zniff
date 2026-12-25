@@ -1,23 +1,44 @@
 #[allow(unused_imports)]
 use super::*;
 
-pub(crate) fn list_status(status: Option<u16>, failed: bool) -> String {
+pub(crate) fn list_status(status: Option<u16>, failed: bool) -> SharedString {
     match status {
-        Some(code) => code.to_string(),
-        None if failed => "ERR".to_string(),
-        None => "—".to_string(),
+        Some(200) => SharedString::new_static("200"),
+        Some(201) => SharedString::new_static("201"),
+        Some(202) => SharedString::new_static("202"),
+        Some(204) => SharedString::new_static("204"),
+        Some(206) => SharedString::new_static("206"),
+        Some(301) => SharedString::new_static("301"),
+        Some(302) => SharedString::new_static("302"),
+        Some(304) => SharedString::new_static("304"),
+        Some(307) => SharedString::new_static("307"),
+        Some(308) => SharedString::new_static("308"),
+        Some(400) => SharedString::new_static("400"),
+        Some(401) => SharedString::new_static("401"),
+        Some(403) => SharedString::new_static("403"),
+        Some(404) => SharedString::new_static("404"),
+        Some(409) => SharedString::new_static("409"),
+        Some(422) => SharedString::new_static("422"),
+        Some(429) => SharedString::new_static("429"),
+        Some(500) => SharedString::new_static("500"),
+        Some(502) => SharedString::new_static("502"),
+        Some(503) => SharedString::new_static("503"),
+        Some(504) => SharedString::new_static("504"),
+        Some(code) => SharedString::from(code.to_string()),
+        None if failed => SharedString::new_static("ERR"),
+        None => SharedString::new_static("—"),
     }
 }
 
-pub(crate) fn list_status_for_row(row: &RowLine, lang: Lang) -> String {
+pub(crate) fn list_status_for_row(row: &RowLine, lang: Lang) -> SharedString {
     if row.is_marker {
-        return String::new();
+        return SharedString::new_static("");
     }
     if row.tunnel_open {
-        return t(lang, "隧道…", "TUNNEL…").to_string();
+        return SharedString::new_static(t(lang, "隧道…", "TUNNEL…"));
     }
     if row.tunnel_passthrough {
-        return t(lang, "隧道", "TUNNEL").to_string();
+        return SharedString::new_static(t(lang, "隧道", "TUNNEL"));
     }
     list_status(row.status, row.failed)
 }
@@ -307,7 +328,7 @@ pub(crate) fn same_row_arcs(current: &[Arc<RowLine>], next: &[Arc<RowLine>]) -> 
             .all(|(left, right)| Arc::ptr_eq(left, right))
 }
 
-struct FlowCursor<'a> {
+pub(super) struct FlowCursor<'a> {
     first: &'a [session::Flow],
     second: &'a [session::Flow],
     idx: usize,
@@ -315,7 +336,7 @@ struct FlowCursor<'a> {
 
 impl<'a> FlowCursor<'a> {
     #[inline(always)]
-    fn new(session: &'a session::Session) -> Self {
+    pub(super) fn new(session: &'a session::Session) -> Self {
         let (first, second) = session.as_slices();
         Self {
             first,
@@ -334,7 +355,7 @@ impl<'a> FlowCursor<'a> {
     }
 
     #[inline(always)]
-    fn next_flow(&mut self, id: u64) -> Option<&'a session::Flow> {
+    pub(super) fn next_flow(&mut self, id: u64) -> Option<&'a session::Flow> {
         for _ in 0..8 {
             let flow = self.flow_at(self.idx)?;
             if flow.id == id {
@@ -496,6 +517,11 @@ fn build_row_line(
     };
     Arc::new(RowLine {
         id,
+        id_str: if is_marker {
+            SharedString::new_static("—")
+        } else {
+            SharedString::from(id.to_string())
+        },
         method: static_method_str(&flow.method),
         status: flow.status,
         time,
@@ -922,6 +948,7 @@ mod tests {
         );
         assert_eq!(rows.len(), 5);
 
+        assert_eq!(rows[0].id_str, rows[0].id.to_string().as_str());
         assert_eq!(rows[0].size_bytes, 41);
         assert_eq!(rows[0].size, "41 B");
 
@@ -934,7 +961,29 @@ mod tests {
         assert_eq!(rows[3].size_bytes, 10_600);
         assert_eq!(rows[3].size, "10.4 KB");
 
+        assert_eq!(rows[4].id_str, "—");
         assert_eq!(rows[4].size_bytes, 0);
         assert!(rows[4].size.is_empty());
+    }
+
+    #[test]
+    fn list_status_returns_static_shared_strings_for_common_codes_and_labels() {
+        for code in [
+            200_u16, 201, 202, 204, 206, 301, 302, 304, 307, 308, 400, 401, 403, 404, 409, 422,
+            429, 500, 502, 503, 504,
+        ] {
+            let a = list_status(Some(code), false);
+            let b = list_status(Some(code), false);
+            assert_eq!(a.as_ptr(), b.as_ptr(), "status {code} should be static");
+        }
+        assert_eq!(
+            list_status(None, false).as_ptr(),
+            list_status(None, false).as_ptr()
+        );
+        assert_eq!(
+            list_status(None, true).as_ptr(),
+            list_status(None, true).as_ptr()
+        );
+        assert_eq!(list_status(Some(418), false), "418");
     }
 }

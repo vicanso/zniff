@@ -4,6 +4,7 @@ use super::*;
 #[derive(Clone, PartialEq)]
 pub(crate) struct RowLine {
     pub(crate) id: u64,
+    pub(crate) id_str: SharedString,
     pub(crate) method: SharedString,
     pub(crate) status: Option<u16>,
     pub(crate) time: SharedString,

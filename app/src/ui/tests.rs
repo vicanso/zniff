@@ -5843,3 +5843,170 @@ fn connect_hub_pairing_trigger_and_two_step_device_revoke() {
     assert!(!tree.has_text("Mobile Sync Pairing"));
     assert!(tree.has_text("MODE:1:OPEN:true:PEND:false"));
 }
+
+#[test]
+fn project_runtime_list_single_pass_filters_non_http_and_keeps_primary_facets() {
+    use super::tests_v05::TempCleanup;
+
+    #[component]
+    fn ProjSinglePassHarness() -> impl IntoElement {
+        let _ctx = super::tests_v05::provide_base_contexts(Lang::En);
+        let controls = make_test_controls("proj-single-pass");
+        let _cleanup = TempCleanup(controls.hub.ca.dir().to_path_buf());
+        controls.hub.with_session(|s| {
+            let h1 = s.open(crate::session::FlowDraft {
+                protocol: crate::session::Protocol::Http11,
+                method: "GET".into(),
+                host: "api.vicanso.dev".into(),
+                path: "/v1/ok".into(),
+                url: "https://api.vicanso.dev/v1/ok".into(),
+                request_headers: vec![("User-Agent".into(), "curl/8.0".into())],
+            });
+            s.set_response(h1, 200, vec![], Some(crate::session::Protocol::Http11));
+            let _ = s.begin_finish(h1, crate::clock::now());
+
+            let h2 = s.open(crate::session::FlowDraft {
+                protocol: crate::session::Protocol::Http11,
+                method: "POST".into(),
+                host: "api.vicanso.dev".into(),
+                path: "/v1/fail".into(),
+                url: "https://api.vicanso.dev/v1/fail".into(),
+                request_headers: vec![("User-Agent".into(), "curl/8.0".into())],
+            });
+            s.set_response(h2, 502, vec![], Some(crate::session::Protocol::Http11));
+            let _ = s.begin_finish(h2, crate::clock::now());
+
+            let t1 = s.open(crate::session::FlowDraft {
+                protocol: crate::session::Protocol::Tunnel,
+                method: "TCP".into(),
+                host: "api.vicanso.dev".into(),
+                path: "api.vicanso.dev:9000".into(),
+                url: "tcp://api.vicanso.dev:9000".into(),
+                request_headers: vec![],
+            });
+            let _ = s.begin_finish(t1, crate::clock::now());
+        });
+
+        let rt = AppRuntime {
+            controls,
+            langs: signal(Some(Lang::En)),
+            show_tray: signal(false),
+            minimize_to_tray: signal(false),
+            main_open: signal(true),
+            show_non_http: signal(false),
+            filter: signal("host:api.vicanso.dev".to_string()),
+            filter_enabled: signal(true),
+            list_filter: signal("status:200".to_string()),
+            selected: signal(None),
+            baseline: signal(None),
+            sort: signal(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            main_win: signal(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            last_placement: stored(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            has_mounted_once: stored(false),
+            running: signal(false),
+            listen: signal(String::new()),
+            use_system_proxy: signal(false),
+            about_open: signal(false),
+            settings_open: signal(false),
+            scripts_open: signal(false),
+            watch_rules: signal(Vec::new()),
+            watch_eval: signal(crate::watch::WatchEvaluation::default()),
+            watch_tracker: stored(crate::watch::WatchTracker::default()),
+            seen_watch_rules: stored(Vec::new()),
+            seen_watch_gen: stored(u64::MAX),
+            spill_gc_at: stored(crate::clock::now()),
+            #[cfg(not(target_arch = "wasm32"))]
+            update_probe_at: stored(crate::clock::now()),
+            tray_clear_rev: signal(0),
+            cached_active_layout: stored(None),
+        };
+        let eff = crate::session::combine_filters("host:api.vicanso.dev", "status:200");
+        let mut cache = RowCache::new(Lang::En);
+        let proj = project_runtime_list(
+            &rt,
+            &eff,
+            (Lang::En, EffectivePathDisplay::HostAndPath),
+            (true, true, true),
+            &mut cache,
+        );
+        assert_eq!(proj.rows.len(), 1);
+        assert_eq!(proj.rows[0].status, Some(200));
+        assert_eq!(proj.hidden_non_http, 0);
+        let stats = proj.stats.expect("stats");
+        assert_eq!(stats.total_count, 1);
+        let facets = proj.facets.expect("facets");
+        assert_eq!(facets.domains[0].count, 2);
+
+        // Without secondary filter, the tunnel connection is counted in hidden_non_http.
+        rt.list_filter.set(String::new());
+        let proj_primary = project_runtime_list(
+            &rt,
+            "host:api.vicanso.dev",
+            (Lang::En, EffectivePathDisplay::HostAndPath),
+            (true, true, true),
+            &mut cache,
+        );
+        assert_eq!(proj_primary.rows.len(), 2);
+        assert_eq!(proj_primary.hidden_non_http, 1);
+        assert_eq!(proj_primary.stats.expect("stats").total_count, 2);
+
+        view().w(px(100.0)).h(px(40.0)).child(text("PROJ_OK"))
+    }
+
+    let (_core, tree) =
+        mount_headless_component::<ProjSinglePassHarness>(Size::new(px(100.0), px(40.0)));
+    assert!(tree.has_text("PROJ_OK"));
+}
+
+#[test]
+fn sync_locked_val_skips_redundant_writes_on_unchanged_values() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    #[component]
+    fn SyncLockedHarness() -> impl IntoElement {
+        let slot = Arc::new(Mutex::new("initial".to_string()));
+        let sig = signal("initial".to_string());
+        let writes = Rc::new(Cell::new(0_usize));
+        let writes_obs = Rc::clone(&writes);
+        let tracked = computed(move || {
+            let val = sig.get();
+            let n = writes_obs.get() + 1;
+            writes_obs.set(n);
+            format!("{val}:{n}")
+        });
+        let slot_same = Arc::clone(&slot);
+        let slot_diff = slot;
+        view()
+            .w(px(200.0))
+            .h(px(80.0))
+            .flex_col()
+            .child(text(move || tracked.get()))
+            .child(
+                button()
+                    .accessibility_label(Some(SharedString::from("SYNC_SAME")))
+                    .on_press(move || {
+                        assert!(!sync_locked_val(&slot_same, sig));
+                    }),
+            )
+            .child(
+                button()
+                    .accessibility_label(Some(SharedString::from("SYNC_DIFF")))
+                    .on_press(move || {
+                        *slot_diff.lock().unwrap() = "updated".to_string();
+                        assert!(sync_locked_val(&slot_diff, sig));
+                    }),
+            )
+    }
+
+    let (mut core, mut tree) =
+        mount_headless_component::<SyncLockedHarness>(Size::new(px(200.0), px(80.0)));
+    assert!(tree.has_text("initial:1"));
+    assert!(tree.press_label(&mut core, "SYNC_SAME"));
+    assert!(tree.has_text("initial:1"));
+    assert!(tree.press_label(&mut core, "SYNC_DIFF"));
+    assert!(tree.has_text("updated:2"));
+}
