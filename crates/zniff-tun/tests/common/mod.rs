@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::{ClientConfig, ClientConnection, RootCertStore};
+use rustls::{ClientConnection, RootCertStore};
 use smoltcp::iface::{Config as IfaceConfig, Interface, PollResult, SocketSet};
 use smoltcp::phy::{ChecksumCapabilities, Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::tcp::{self, SocketBuffer, State};
@@ -286,7 +286,7 @@ impl VirtualTunClient {
         let mut roots = RootCertStore::empty();
         roots.add(CertificateDer::from(ca_der.to_vec())).unwrap();
         let config = Arc::new(
-            ClientConfig::builder()
+            zniff_core::tls_provider::tls_client_config_builder()
                 .with_root_certificates(roots)
                 .with_no_client_auth(),
         );

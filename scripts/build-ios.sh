@@ -134,7 +134,7 @@ ensure_rust_target() {
 generate_ios_rust_runner() {
   local mobile_version
   mobile_version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$WORKSPACE_MANIFEST" | head -1)
-  local nsh_crate_version="${NSH_VERSION:-0.10.1}"
+  local nsh_crate_version="${NSH_VERSION:-0.11.0}"
   nsh_crate_version="${nsh_crate_version#v}"
   mkdir -p "$RUNNER_DIR/src"
   if [ -f "$ROOT_DIR/Cargo.lock" ]; then

@@ -732,12 +732,9 @@ async fn tls_probe_endpoint_verifies_ca_trust_and_bypasses_allow_hosts() {
     // Build a rustls client trusting our test CA.
     let mut roots = RootCertStore::empty();
     roots.add(ca.cert_der()).unwrap();
-    let client_cfg =
-        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+    let client_cfg = crate::tls_provider::tls_client_config_builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
 
     let mut sock = TcpStream::connect(proxy_addr).await.unwrap();
     sock.write_all(b"CONNECT zniff.local:443 HTTP/1.1\r\nHost: zniff.local:443\r\n\r\n")
@@ -770,12 +767,9 @@ async fn tls_probe_endpoint_verifies_ca_trust_and_bypasses_allow_hosts() {
     );
 
     // A client without our CA in its trust store must fail TLS verification.
-    let empty_cfg =
-        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_root_certificates(RootCertStore::empty())
-            .with_no_client_auth();
+    let empty_cfg = crate::tls_provider::tls_client_config_builder()
+        .with_root_certificates(RootCertStore::empty())
+        .with_no_client_auth();
     let mut sock2 = TcpStream::connect(proxy_addr).await.unwrap();
     sock2
         .write_all(b"CONNECT zniff.local:443 HTTP/1.1\r\nHost: zniff.local:443\r\n\r\n")
@@ -893,7 +887,7 @@ async fn replace_rewrites_a_plain_response_body() {
 
 #[tokio::test]
 async fn https_follows_origin_alpn_and_records_the_body() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("snoop-mitm-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -920,7 +914,7 @@ async fn https_follows_origin_alpn_and_records_the_body() {
     hub.add_trust_anchor(origin_ca.der().clone());
     let hub = Arc::new(hub);
 
-    let mut server_config = rustls::ServerConfig::builder()
+    let mut server_config = crate::tls_provider::tls_server_config_builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![origin_leaf.der().clone(), origin_ca.der().clone()],
@@ -975,7 +969,7 @@ async fn https_follows_origin_alpn_and_records_the_body() {
 
     let mut roots = RootCertStore::empty();
     roots.add(ca.cert_der()).unwrap();
-    let mut client_config = ClientConfig::builder()
+    let mut client_config = crate::tls_provider::tls_client_config_builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
     client_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
@@ -1022,7 +1016,7 @@ async fn socket_from(listener: TcpListener) -> TcpStream {
 
 #[tokio::test]
 async fn https_follows_h2_when_the_origin_selects_it() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("snoop-h2-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -1031,7 +1025,7 @@ async fn https_follows_h2_when_the_origin_selects_it() {
     hub.add_trust_anchor(origin_ca.der().clone());
     let hub = Arc::new(hub);
 
-    let mut server_config = rustls::ServerConfig::builder()
+    let mut server_config = crate::tls_provider::tls_server_config_builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![origin_leaf.der().clone(), origin_ca.der().clone()],
@@ -1073,7 +1067,7 @@ async fn https_follows_h2_when_the_origin_selects_it() {
 
     let mut roots = RootCertStore::empty();
     roots.add(ca.cert_der()).unwrap();
-    let mut client_config = ClientConfig::builder()
+    let mut client_config = crate::tls_provider::tls_client_config_builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
     client_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
@@ -1327,14 +1321,14 @@ async fn upstream_proxy_receives_absolute_form() {
 
 #[tokio::test]
 async fn bypass_tunnels_tls_without_a_leaf() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-bypass-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
     let hub = Arc::new(Hub::new(ca).unwrap());
     hub.set_bypass("127.0.0.1");
     let (origin_ca, origin_leaf, leaf_key) = test_origin_cert();
-    let mut server_config = rustls::ServerConfig::builder()
+    let mut server_config = crate::tls_provider::tls_server_config_builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![origin_leaf.der().clone(), origin_ca.der().clone()],
@@ -1374,7 +1368,7 @@ async fn bypass_tunnels_tls_without_a_leaf() {
     read_http_head(&mut tcp).await;
     let mut roots = RootCertStore::empty();
     roots.add(origin_ca.der().clone()).unwrap();
-    let client_config = ClientConfig::builder()
+    let client_config = crate::tls_provider::tls_client_config_builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(client_config));
@@ -1462,7 +1456,7 @@ async fn websocket_text_frame_is_recorded_beside_the_handshake() {
 
 #[tokio::test]
 async fn wss_websocket_echoes_and_records_frames() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-wss-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -1471,7 +1465,7 @@ async fn wss_websocket_echoes_and_records_frames() {
     hub.add_trust_anchor(origin_ca.der().clone());
     let hub = Arc::new(hub);
 
-    let mut server_config = rustls::ServerConfig::builder()
+    let mut server_config = crate::tls_provider::tls_server_config_builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![origin_leaf.der().clone(), origin_ca.der().clone()],
@@ -1532,7 +1526,7 @@ async fn wss_websocket_echoes_and_records_frames() {
 
     let mut roots = RootCertStore::empty();
     roots.add(ca.cert_der()).unwrap();
-    let mut client_config = ClientConfig::builder()
+    let mut client_config = crate::tls_provider::tls_client_config_builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
     client_config.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -1769,7 +1763,7 @@ async fn response_break_can_replace_status_and_body() {
 
 #[tokio::test]
 async fn https_response_break_can_replace_status_and_marks_finished() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-https-break-res-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -1778,7 +1772,7 @@ async fn https_response_break_can_replace_status_and_marks_finished() {
     hub.add_trust_anchor(origin_ca.der().clone());
     let hub = Arc::new(hub);
 
-    let mut server_config = rustls::ServerConfig::builder()
+    let mut server_config = crate::tls_provider::tls_server_config_builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![origin_leaf.der().clone(), origin_ca.der().clone()],
@@ -1843,7 +1837,7 @@ async fn https_response_break_can_replace_status_and_marks_finished() {
 
     let mut roots = RootCertStore::empty();
     roots.add(ca.cert_der()).unwrap();
-    let mut client_config = ClientConfig::builder()
+    let mut client_config = crate::tls_provider::tls_client_config_builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
     client_config.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -2422,7 +2416,7 @@ async fn replay_override_recalculates_content_length_and_skips_rules() {
 
 #[tokio::test]
 async fn h2_sender_cache_reuses_the_origin_connection() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-h2-cache-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -2448,7 +2442,7 @@ async fn h2_sender_cache_reuses_the_origin_connection() {
 
 #[tokio::test]
 async fn h2_sender_cache_misses_after_idle() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-h2-idle-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -2474,7 +2468,7 @@ async fn h2_sender_cache_misses_after_idle() {
 
 #[tokio::test]
 async fn h2_lane_redials_on_the_same_client_connection() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-h2-redial-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -2503,7 +2497,7 @@ async fn h2_lane_redials_on_the_same_client_connection() {
 
 #[tokio::test]
 async fn https_map_local_answers_from_the_file() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-https-map-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -2543,7 +2537,7 @@ async fn https_map_local_answers_from_the_file() {
 
 #[tokio::test]
 async fn https_map_remote_fetches_the_other_origin() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-https-remote-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -2595,7 +2589,7 @@ async fn https_map_remote_fetches_the_other_origin() {
 
 #[tokio::test]
 async fn https_map_remote_preserves_subpath_query_host_and_origin_form() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir =
         std::env::temp_dir().join(format!("zniff-https-remote-subpath-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -2728,7 +2722,7 @@ async fn plain_http_map_remote_preserves_subpath_query_and_rewrites_host() {
 
 #[tokio::test]
 async fn https_break_continue_rewrites_the_request() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-https-break-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -2806,7 +2800,7 @@ async fn https_break_continue_rewrites_the_request() {
 
 #[tokio::test]
 async fn https_h2_break_drop_does_not_reach_the_origin() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-h2-break-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -2882,7 +2876,7 @@ async fn https_h2_break_drop_does_not_reach_the_origin() {
 
 #[tokio::test]
 async fn https_h2_map_local_answers_from_the_file() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-h2-map-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -2954,7 +2948,7 @@ fn origin_tls_config(
     leaf_key: &rcgen::KeyPair,
     alpn: Vec<Vec<u8>>,
 ) -> rustls::ServerConfig {
-    let mut server = rustls::ServerConfig::builder()
+    let mut server = crate::tls_provider::tls_server_config_builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![origin_leaf.der().clone(), origin_ca.der().clone()],
@@ -3005,7 +2999,7 @@ async fn connect_mitm(
     read_http_head(&mut tcp).await;
     let mut roots = RootCertStore::empty();
     roots.add(ca.cert_der()).unwrap();
-    let mut client_config = ClientConfig::builder()
+    let mut client_config = crate::tls_provider::tls_client_config_builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
     client_config.alpn_protocols = alpn;
@@ -3516,7 +3510,7 @@ async fn promote_break_selects_that_slot_without_releasing_the_others() {
 
 #[tokio::test]
 async fn replay_batch_repeats_sequentially_and_records_each_flow() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-repeat-batch-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -3676,7 +3670,7 @@ async fn replay_batch_repeats_sequentially_and_records_each_flow() {
 
 #[tokio::test]
 async fn https_upstream_mtls_authenticates_with_client_cert_rule() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-mtls-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -3712,14 +3706,14 @@ async fn https_upstream_mtls_authenticates_with_client_cert_rule() {
     // Configure an origin server that requires client certificate authentication
     let mut client_roots = RootCertStore::empty();
     client_roots.add(client_ca.der().clone()).unwrap();
-    let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(client_roots))
+    let verifier = crate::tls_provider::webpki_client_verifier_builder(Arc::new(client_roots))
         .build()
         .unwrap();
     let cert_der = rustls::pki_types::CertificateDer::from(origin_leaf.der().to_vec());
     let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
         rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()),
     );
-    let mut server_cfg = rustls::ServerConfig::builder()
+    let mut server_cfg = crate::tls_provider::tls_server_config_builder()
         .with_client_cert_verifier(verifier)
         .with_single_cert(vec![cert_der], key_der)
         .unwrap();
@@ -3762,7 +3756,7 @@ async fn https_upstream_mtls_authenticates_with_client_cert_rule() {
 
 #[tokio::test]
 async fn https_mtls_broken_or_mismatched_client_cert_fails_closed_with_502_and_paths() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-mtls-failclosed-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -3868,7 +3862,7 @@ async fn https_mtls_broken_or_mismatched_client_cert_fails_closed_with_502_and_p
     let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
         rustls::pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()),
     );
-    let mut server_cfg = rustls::ServerConfig::builder()
+    let mut server_cfg = crate::tls_provider::tls_server_config_builder()
         .with_no_client_auth()
         .with_single_cert(vec![cert_der], key_der)
         .unwrap();
@@ -3907,7 +3901,7 @@ async fn https_mtls_broken_or_mismatched_client_cert_fails_closed_with_502_and_p
 
 #[tokio::test]
 async fn https_h2_map_local_directory_serves_assets_and_falls_back_to_upstream() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-h2-mapdir-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let dist = dir.join("dist");
@@ -3974,7 +3968,7 @@ async fn https_h2_map_local_directory_serves_assets_and_falls_back_to_upstream()
 
 #[tokio::test]
 async fn https_h2_records_conn_info_and_marks_subsequent_streams_reused() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-h2-conninfo-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -4017,7 +4011,7 @@ async fn https_h2_records_conn_info_and_marks_subsequent_streams_reused() {
 
 #[tokio::test]
 async fn https_h2_applies_no_cache_and_block_rules() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-h2-nocache-block-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -4096,7 +4090,7 @@ async fn https_h2_applies_no_cache_and_block_rules() {
 
 #[tokio::test]
 async fn https_h1_redials_on_the_same_client_connection_when_origin_closes_idle() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-h1-redial-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -4161,7 +4155,7 @@ async fn https_h1_redials_on_the_same_client_connection_when_origin_closes_idle(
 
     let mut roots = RootCertStore::empty();
     roots.add(ca.cert_der()).unwrap();
-    let mut client_cfg = ClientConfig::builder()
+    let mut client_cfg = crate::tls_provider::tls_client_config_builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
     client_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -4214,7 +4208,7 @@ async fn https_h1_redials_on_the_same_client_connection_when_origin_closes_idle(
 
 #[tokio::test]
 async fn map_remote_http_and_https_preserve_post_body_and_apply_req_res_rules() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-map-remote-post-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -4495,7 +4489,7 @@ async fn head_and_204_without_content_length_do_not_hang_keep_alive_and_replay_s
 
 #[tokio::test]
 async fn switching_upstream_invalidates_pools_and_https_h1_preserves_header_case() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-pool-inval-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -4646,7 +4640,7 @@ async fn head_local_routes_preserve_method_and_omit_wire_body() {
 async fn replay_batch_and_compose_support_pure_h2_origin_without_pooling() {
     use std::io::Write as _;
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-h2-replay-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -5022,7 +5016,7 @@ async fn https_h2_streaming_without_content_length_applies_replace_and_json_rule
         }
     }
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-h2-stream-json-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -5163,7 +5157,7 @@ fn parse_upstream_supports_optional_scheme_and_basic_auth() {
 
 #[tokio::test]
 async fn proxy_auth_enforces_407_exempts_local_routes_and_chains_authenticated_upstream() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-proxy-auth-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -5327,7 +5321,7 @@ async fn proxy_auth_enforces_407_exempts_local_routes_and_chains_authenticated_u
 
         let mut roots = RootCertStore::empty();
         roots.add(ca.cert_der()).unwrap();
-        let mut client_cfg = ClientConfig::builder()
+        let mut client_cfg = crate::tls_provider::tls_client_config_builder()
             .with_root_certificates(roots)
             .with_no_client_auth();
         client_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -5405,7 +5399,7 @@ async fn pool_evicts_single_entry_at_cap_and_capped_collect_enforces_limit() {
 
 #[tokio::test]
 async fn https_resolve_dials_custom_ip_preserving_sni_and_host() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-https-resolve-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -5484,7 +5478,7 @@ async fn https_resolve_dials_custom_ip_preserving_sni_and_host() {
     read_http_head(&mut tcp).await;
     let mut roots = RootCertStore::empty();
     roots.add(ca.cert_der()).unwrap();
-    let client_config = ClientConfig::builder()
+    let client_config = crate::tls_provider::tls_client_config_builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
     let mut tls = timeout(
@@ -5999,7 +5993,7 @@ async fn rule_groups_stack_toggle_and_respect_workspace_precedence() {
 
 #[tokio::test]
 async fn socks5_and_socks5h_upstream_plain_http_https_and_auth() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-socks5-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -6204,7 +6198,7 @@ async fn socks5_and_socks5h_upstream_plain_http_https_and_auth() {
     assert!(String::from_utf8_lossy(&conn_head).contains("200"));
     let mut roots = RootCertStore::empty();
     roots.add(hub.ca.cert_der()).unwrap();
-    let client_config = ClientConfig::builder()
+    let client_config = crate::tls_provider::tls_client_config_builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
     let tls_connector = TlsConnector::from(Arc::new(client_config));
@@ -6299,7 +6293,7 @@ async fn pac_route_serves_dynamic_script_without_proxy_auth() {
 
 #[tokio::test]
 async fn allow_hosts_enforces_connect_plain_http_map_remote_replay_and_exempts_local_routes() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-allow-hosts-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -6448,7 +6442,7 @@ async fn allow_hosts_enforces_connect_plain_http_map_remote_replay_and_exempts_l
 
 #[tokio::test]
 async fn connect_with_plain_http_and_source_app_header_records_flow_and_app_label() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-tp-connect-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -6680,14 +6674,14 @@ async fn server_speaks_first_tcp_on_non_https_port_falls_back_after_idle_probe()
 
 #[tokio::test]
 async fn tls_non_http_alpn_passthrough_preserves_end_to_end_tls_without_body_sample() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-tls-alpn-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
     let hub = Arc::new(Hub::new(ca).unwrap());
 
     let (origin_ca, origin_leaf, leaf_key) = test_origin_cert_for_hosts(&["mqtt.vicanso.dev"]);
-    let mut server_config = rustls::ServerConfig::builder()
+    let mut server_config = crate::tls_provider::tls_server_config_builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![origin_leaf.der().clone(), origin_ca.der().clone()],
@@ -6727,7 +6721,7 @@ async fn tls_non_http_alpn_passthrough_preserves_end_to_end_tls_without_body_sam
     // Trust origin_ca directly (NOT zniff CA), proving true un-decrypted passthrough.
     let mut roots = RootCertStore::empty();
     roots.add(origin_ca.der().clone()).unwrap();
-    let mut client_cfg = ClientConfig::builder()
+    let mut client_cfg = crate::tls_provider::tls_client_config_builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
     client_cfg.alpn_protocols = vec![b"mqtt".to_vec()];
@@ -6767,14 +6761,14 @@ async fn tls_non_http_alpn_passthrough_preserves_end_to_end_tls_without_body_sam
 
 #[tokio::test]
 async fn decrypted_tls_non_http_payload_relays_with_4kb_sample_and_tls_metadata() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-tls-decoded-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
     let mut hub = Hub::new(ca.clone()).unwrap();
 
     let (origin_ca, origin_leaf, leaf_key) = test_origin_cert_for_hosts(&["tls.vicanso.dev"]);
-    let mut server_config = rustls::ServerConfig::builder()
+    let mut server_config = crate::tls_provider::tls_server_config_builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![origin_leaf.der().clone(), origin_ca.der().clone()],
@@ -6818,7 +6812,7 @@ async fn decrypted_tls_non_http_payload_relays_with_4kb_sample_and_tls_metadata(
 
     let mut roots = RootCertStore::empty();
     roots.add(ca.cert_der()).unwrap();
-    let client_cfg = ClientConfig::builder()
+    let client_cfg = crate::tls_provider::tls_client_config_builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(client_cfg));
@@ -6859,14 +6853,14 @@ async fn decrypted_tls_non_http_payload_relays_with_4kb_sample_and_tls_metadata(
 
 #[tokio::test]
 async fn fragmented_http1_over_tls_stays_http11_not_tunnel() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-tls-split-h1-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
     let mut hub = Hub::new(ca.clone()).unwrap();
 
     let (origin_ca, origin_leaf, leaf_key) = test_origin_cert_for_hosts(&["api.vicanso.dev"]);
-    let mut server_config = rustls::ServerConfig::builder()
+    let mut server_config = crate::tls_provider::tls_server_config_builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![origin_leaf.der().clone(), origin_ca.der().clone()],
@@ -6910,7 +6904,7 @@ async fn fragmented_http1_over_tls_stays_http11_not_tunnel() {
 
     let mut roots = RootCertStore::empty();
     roots.add(ca.cert_der()).unwrap();
-    let client_cfg = ClientConfig::builder()
+    let client_cfg = crate::tls_provider::tls_client_config_builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(client_cfg));
@@ -6964,7 +6958,7 @@ async fn send_proxy_https_h1(proxy_addr: SocketAddr, ca: &Ca, host: &str, req: &
     read_http_head(&mut sock).await;
     let mut roots = RootCertStore::empty();
     roots.add(ca.cert_der()).unwrap();
-    let mut client_cfg = ClientConfig::builder()
+    let mut client_cfg = crate::tls_provider::tls_client_config_builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
     client_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -7121,7 +7115,7 @@ async fn map_local_http_file_and_static_dir_record_response_bytes() {
 
 #[tokio::test]
 async fn map_local_https_file_and_static_dir_record_response_bytes() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir =
         std::env::temp_dir().join(format!("zniff-map-local-https-size-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -7136,7 +7130,7 @@ async fn map_local_https_file_and_static_dir_record_response_bytes() {
 
     let ca = Arc::new(Ca::open(&dir).unwrap());
     let (origin_ca, origin_leaf, leaf_key) = test_origin_cert_for_hosts(&["api.vicanso.dev"]);
-    let mut server_config = rustls::ServerConfig::builder()
+    let mut server_config = crate::tls_provider::tls_server_config_builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![origin_leaf.der().clone(), origin_ca.der().clone()],
@@ -7295,7 +7289,7 @@ async fn response_header_timeout_enforces_configured_limit_and_allows_unlimited(
 
 #[tokio::test]
 async fn https_mitm_legacy_tls12_cbc_only_origin_succeeds_instead_of_tunneling() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-mitm-cbc-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -7371,7 +7365,7 @@ async fn https_mitm_legacy_tls12_cbc_only_origin_succeeds_instead_of_tunneling()
 
     let mut client_roots = RootCertStore::empty();
     client_roots.add(ca.cert_der()).unwrap();
-    let mut client_cfg = ClientConfig::builder()
+    let mut client_cfg = crate::tls_provider::tls_client_config_builder()
         .with_root_certificates(client_roots)
         .with_no_client_auth();
     client_cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
@@ -7522,7 +7516,7 @@ async fn websocket_coalesced_101_and_initial_frame_recorded_before_client_reads(
 
 #[tokio::test]
 async fn wss_coalesced_101_and_initial_frame_recorded_before_client_reads() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-ws-coal-wss-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -7531,7 +7525,7 @@ async fn wss_coalesced_101_and_initial_frame_recorded_before_client_reads() {
     hub.add_trust_anchor(origin_ca.der().clone());
     let hub = Arc::new(hub);
 
-    let mut server_config = rustls::ServerConfig::builder()
+    let mut server_config = crate::tls_provider::tls_server_config_builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![origin_leaf.der().clone(), origin_ca.der().clone()],
@@ -7578,7 +7572,7 @@ async fn wss_coalesced_101_and_initial_frame_recorded_before_client_reads() {
 
     let mut roots = RootCertStore::empty();
     roots.add(ca.cert_der()).unwrap();
-    let mut client_config = ClientConfig::builder()
+    let mut client_config = crate::tls_provider::tls_client_config_builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
     client_config.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -7747,7 +7741,7 @@ async fn plain_http_post_body_and_gzip_chunked_match_delay_and_map_local() {
 
 #[tokio::test]
 async fn https_mitm_delay_res_waits_after_origin_response_for_matching_body() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-delay-res-mitm-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -7756,7 +7750,7 @@ async fn https_mitm_delay_res_waits_after_origin_response_for_matching_body() {
     hub.add_trust_anchor(origin_ca.der().clone());
     let hub = Arc::new(hub);
 
-    let mut server_config = rustls::ServerConfig::builder()
+    let mut server_config = crate::tls_provider::tls_server_config_builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![origin_leaf.der().clone(), origin_ca.der().clone()],
@@ -7811,7 +7805,7 @@ async fn https_mitm_delay_res_waits_after_origin_response_for_matching_body() {
 
     let mut roots = RootCertStore::empty();
     roots.add(ca.cert_der()).unwrap();
-    let mut client_cfg = ClientConfig::builder()
+    let mut client_cfg = crate::tls_provider::tls_client_config_builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
     client_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];

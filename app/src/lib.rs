@@ -220,7 +220,7 @@ pub fn ensure_desktop_runtime_init() {
     static DESKTOP_INIT: std::sync::Once = std::sync::Once::new();
     DESKTOP_INIT.call_once(|| {
         mark_process_start();
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        zniff_core::tls_provider::install_default_crypto_provider();
         #[cfg(not(test))]
         {
             apply_runtime_cli_flags_best_effort();

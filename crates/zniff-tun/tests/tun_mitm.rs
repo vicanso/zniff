@@ -309,7 +309,7 @@ fn make_tls_origin_acceptor(domain: &str) -> (Vec<u8>, TlsAcceptor) {
     leaf_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
     let leaf_cert = leaf_params.signed_by(&leaf_key, &issuer).unwrap();
 
-    let server_cfg = rustls::ServerConfig::builder()
+    let server_cfg = zniff_core::tls_provider::tls_server_config_builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![leaf_cert.der().clone(), ca_cert.der().clone()],

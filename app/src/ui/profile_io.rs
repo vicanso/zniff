@@ -390,13 +390,10 @@ pub(crate) fn import_dropped(
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn prompt_import_migration(controls: Arc<Controls>, profiles: ProfileSignals) {
     spawn_detached(async move {
-        let dialog =
-            open_files_dialog()
-                .multiple(true)
-                .filter(nsh_core::file_dialog::FileFilter::new(
-                    "HAR / Charles / Whistle / TOML",
-                    IMPORT_EXTS,
-                ));
+        let dialog = open_files_dialog().filter(nsh_core::file_dialog::FileFilter::new(
+            "HAR / Charles / Whistle / TOML",
+            IMPORT_EXTS,
+        ));
         match pick_paths_after_paint(dialog).await {
             DialogOutcome::Picked(paths) => {
                 for path in paths {

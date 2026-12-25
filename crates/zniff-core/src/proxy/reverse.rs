@@ -406,7 +406,7 @@ mod tests {
 
     #[tokio::test]
     async fn reverse_preserve_host_https_and_wss_with_rules_pipeline() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::tls_provider::install_default_crypto_provider();
         let dir = temp_dir("https");
         let ca = Arc::new(Ca::open(&dir).unwrap());
         let mut hub = Hub::new(ca).unwrap();
@@ -426,7 +426,7 @@ mod tests {
         hub.add_trust_anchor(origin_ca.der().clone());
         let hub = Arc::new(hub);
 
-        let mut server_cfg = rustls::ServerConfig::builder()
+        let mut server_cfg = crate::tls_provider::tls_server_config_builder()
             .with_no_client_auth()
             .with_single_cert(
                 vec![origin_leaf.der().clone(), origin_ca.der().clone()],
@@ -601,7 +601,7 @@ mod tests {
 
     #[tokio::test]
     async fn reverse_https_legacy_tls12_cbc_only_upstream_succeeds_and_caches_fallback() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::tls_provider::install_default_crypto_provider();
         let dir = temp_dir("legacy-cbc");
         let ca = Arc::new(Ca::open(&dir).unwrap());
         let mut hub = Hub::new(ca).unwrap();
@@ -704,7 +704,7 @@ mod tests {
 
     #[tokio::test]
     async fn reverse_https_tls_failure_returns_502_with_diagnostic_guess() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::tls_provider::install_default_crypto_provider();
         let dir = temp_dir("reverse-tls-502");
         let ca = Arc::new(Ca::open(&dir).unwrap());
         let hub = Arc::new(Hub::new(ca).unwrap());
@@ -716,7 +716,7 @@ mod tests {
         leaf_params.is_ca = rcgen::IsCa::NoCa;
         leaf_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
         let origin_cert = leaf_params.self_signed(&leaf_key).unwrap();
-        let server_cfg = rustls::ServerConfig::builder()
+        let server_cfg = crate::tls_provider::tls_server_config_builder()
             .with_no_client_auth()
             .with_single_cert(
                 vec![origin_cert.der().clone()],

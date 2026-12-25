@@ -309,8 +309,8 @@ pub(crate) fn default_save_dir_from(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn save_dialog_with_default_dir() -> nsh_core::file_dialog::SaveDialog {
-    let dialog = nsh_core::file_dialog::SaveDialog::new();
+pub(crate) fn save_dialog_with_default_dir() -> nsh_core::file_dialog::FileDialog {
+    let dialog = nsh_core::file_dialog::FileDialog::new();
     match default_save_dir() {
         Some(dir) => dialog.directory(dir),
         None => dialog,
@@ -320,8 +320,8 @@ pub(crate) fn save_dialog_with_default_dir() -> nsh_core::file_dialog::SaveDialo
 /// Builds a file-open dialog leaving the initial folder unset so the OS remembers the user's
 /// last browsed directory instead of enumerating `~/Downloads` on every import.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn open_files_dialog() -> nsh_core::file_dialog::OpenDialog {
-    nsh_core::file_dialog::OpenDialog::files()
+pub(crate) fn open_files_dialog() -> nsh_core::file_dialog::FileDialog {
+    nsh_core::file_dialog::FileDialog::new()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -379,20 +379,34 @@ where
     }
 }
 
+/// Shows a single-file open dialog after giving the UI a frame to finish closing menus or pressed states.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn pick_file_after_paint(
+    dialog: nsh_core::file_dialog::FileDialog,
+) -> DialogOutcome<std::path::PathBuf> {
+    run_dialog_after_paint(|| dialog.open_file()).await
+}
+
 /// Shows an open-file dialog after giving the UI a frame to finish closing menus or pressed states.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn pick_paths_after_paint(
-    dialog: nsh_core::file_dialog::OpenDialog,
+    dialog: nsh_core::file_dialog::FileDialog,
 ) -> DialogOutcome<Vec<std::path::PathBuf>> {
-    run_dialog_after_paint(|| pick_paths(dialog)).await
+    run_dialog_after_paint(|| async move {
+        dialog
+            .open_files()
+            .await
+            .map(|paths| (!paths.is_empty()).then_some(paths))
+    })
+    .await
 }
 
 /// Shows a save dialog after giving the UI a frame to finish closing menus or pressed states.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn pick_save_path_after_paint(
-    dialog: nsh_core::file_dialog::SaveDialog,
+    dialog: nsh_core::file_dialog::FileDialog,
 ) -> DialogOutcome<std::path::PathBuf> {
-    run_dialog_after_paint(|| pick_save_path(dialog)).await
+    run_dialog_after_paint(|| dialog.save_file()).await
 }
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
@@ -408,7 +422,7 @@ pub(crate) fn write_export_file(path: &std::path::Path, bytes: &[u8]) -> std::io
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn spawn_save_bytes_dialog(
     controls: Arc<Controls>,
-    dialog: nsh_core::file_dialog::SaveDialog,
+    dialog: nsh_core::file_dialog::FileDialog,
     bytes: Vec<u8>,
     is_export: bool,
 ) {

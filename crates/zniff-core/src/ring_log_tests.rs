@@ -634,7 +634,7 @@ async fn spawn_h2_dummy_origin(
     origin_leaf: &rcgen::Certificate,
     leaf_key: &rcgen::KeyPair,
 ) -> std::net::SocketAddr {
-    let mut cfg = rustls::ServerConfig::builder()
+    let mut cfg = crate::tls_provider::tls_server_config_builder()
         .with_no_client_auth()
         .with_single_cert(
             vec![origin_leaf.der().clone(), origin_ca.der().clone()],
@@ -726,7 +726,7 @@ async fn mobile_limits_stream_large_mapped_remote_without_content_length() {
 
     let mut roots = rustls::RootCertStore::empty();
     roots.add(ca.cert_der()).unwrap();
-    let mut client_cfg = rustls::ClientConfig::builder()
+    let mut client_cfg = crate::tls_provider::tls_client_config_builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
     client_cfg.alpn_protocols = vec![b"h2".to_vec()];

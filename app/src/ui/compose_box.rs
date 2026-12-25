@@ -650,13 +650,10 @@ pub(crate) fn lan_toggle(on: Signal<bool>, controls: Arc<Controls>) -> impl Into
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn prompt_import_har(controls: Arc<Controls>) {
     spawn_detached(async move {
-        let dialog =
-            open_files_dialog()
-                .multiple(true)
-                .filter(nsh_core::file_dialog::FileFilter::new(
-                    "HAR / Charles (.chlsj)",
-                    ["har", "chlsj"],
-                ));
+        let dialog = open_files_dialog().filter(nsh_core::file_dialog::FileFilter::new(
+            "HAR / Charles (.chlsj)",
+            ["har", "chlsj"],
+        ));
         match pick_paths_after_paint(dialog).await {
             DialogOutcome::Picked(paths) => {
                 for path in paths {

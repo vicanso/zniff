@@ -479,14 +479,13 @@ pub(super) static LEGACY_CBC_SUITES: &[SupportedCipherSuite] = &[
 ];
 
 fn ring_provider() -> Arc<CryptoProvider> {
-    static RING: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
-    Arc::clone(RING.get_or_init(|| Arc::new(rustls::crypto::ring::default_provider())))
+    crate::tls_provider::default_crypto_provider()
 }
 
 pub(super) fn legacy_compat_provider() -> Arc<CryptoProvider> {
     static COMPAT: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
     Arc::clone(COMPAT.get_or_init(|| {
-        let mut provider = rustls::crypto::ring::default_provider();
+        let mut provider = crate::tls_provider::ring_crypto_provider_raw();
         provider.cipher_suites.extend_from_slice(LEGACY_CBC_SUITES);
         Arc::new(provider)
     }))
@@ -603,7 +602,7 @@ pub(super) fn tls_error_guess(err: &anyhow::Error, label: &str) -> Option<&'stat
 
 #[cfg(test)]
 pub(super) fn cbc_only_provider_for_tests(suite: SupportedCipherSuite) -> Arc<CryptoProvider> {
-    let mut provider = rustls::crypto::ring::default_provider();
+    let mut provider = crate::tls_provider::ring_crypto_provider_raw();
     provider.cipher_suites = vec![suite];
     Arc::new(provider)
 }

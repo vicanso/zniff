@@ -137,7 +137,7 @@ async fn share_export_tracks_revision_and_returns_unchanged() {
 
 #[tokio::test]
 async fn local_mcp_security_checks() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    zniff_core::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-mcp-sec-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());
@@ -874,7 +874,7 @@ fn share_document_supports_incremental_since_and_lazy_spilled_body() {
 
 #[tokio::test]
 async fn local_mcp_endpoint_serves_jsonrpc_without_recording_flow() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    zniff_core::tls_provider::install_default_crypto_provider();
     let dir = std::env::temp_dir().join(format!("zniff-mcp-http-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ca = Arc::new(Ca::open(&dir).unwrap());

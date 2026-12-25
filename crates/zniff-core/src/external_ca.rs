@@ -639,7 +639,7 @@ mod tests {
 
     #[test]
     fn valid_ca_and_hot_switch_lifecycle() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::tls_provider::install_default_crypto_provider();
         let (cert_pem, key_pem, _) = make_test_ca_pem("Whistle Test CA", true);
         let loaded = validate_external_ca_pem(
             ExternalCaKind::Whistle,
@@ -686,7 +686,7 @@ mod tests {
 
     #[test]
     fn combined_mitmproxy_pem_both_orders_and_sec1_ec_key() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::tls_provider::install_default_crypto_provider();
         let (cert_pem, key_pem, key) = make_test_ca_pem("mitmproxy Test CA", true);
         let now = now_unix_secs();
 
@@ -722,7 +722,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_external_ca_pems() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::tls_provider::install_default_crypto_provider();
         let now = now_unix_secs();
         let (leaf_cert, leaf_key, _) = make_test_ca_pem("Leaf Only", false);
         assert!(

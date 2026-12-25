@@ -1,4 +1,4 @@
-//! Adaptive Phone + Tablet NSH 0.10 root shell (`NavStack`, `TabBar`, `SplitView`, `ToastStack`).
+//! Adaptive Phone + Tablet NSH 0.11 root shell (`NavStack`, `TabBar`, `SplitView`, `ToastStack`).
 //!
 //! ## Motion Inventory (Design Guides)
 //! - Tab switch & press feedback: `MOTION_PRESS_MS` (90ms) ease-out background/opacity, `ui_sliding_indicator` (`apple_spring_snappy`) on tablet split switcher; `reduce_motion()` instant.

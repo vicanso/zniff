@@ -324,7 +324,7 @@ impl Ca {
     }
 
     fn from_pem(dir: PathBuf, cert_pem: String, key_pem: String) -> Result<Self> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::tls_provider::install_default_crypto_provider();
         let active = build_builtin_root(&dir, &cert_pem, &key_pem)?;
         let leaf_key = KeyPair::generate().context("生成叶子证书密钥")?;
         let leaf_key_der = leaf_key.serialize_der();
@@ -491,7 +491,7 @@ impl Ca {
         };
         if let Some((cert_path, key_path)) = effective_custom {
             let (certs, key) = self.load_cached_custom_cert_pair(cert_path, key_path)?;
-            let mut config = ServerConfig::builder()
+            let mut config = crate::tls_provider::tls_server_config_builder()
                 .with_no_client_auth()
                 .with_single_cert(certs, key)
                 .with_context(|| format!("组装自定义证书 {}", cert_path.display()))?;
@@ -702,7 +702,7 @@ impl Ca {
             .context("签发叶子证书")?;
         let leaf_der = CertificateDer::from(cert.der().to_vec());
         let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.leaf_key_der.clone()));
-        let mut base = ServerConfig::builder()
+        let mut base = crate::tls_provider::tls_server_config_builder()
             .with_no_client_auth()
             .with_single_cert(vec![leaf_der, active.ca_der.clone()], key_der)
             .context("组装叶子证书")?;
@@ -1993,7 +1993,7 @@ mod tests {
 
     #[test]
     fn generates_a_leaf_for_a_host() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::tls_provider::install_default_crypto_provider();
         let dir = std::env::temp_dir().join(format!("snoop-ca-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let ca = Ca::open(&dir).unwrap();

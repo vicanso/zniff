@@ -672,9 +672,8 @@ fn quick_file_picker_button(
         .px_2p5()
         .on_press(move |_: &()| {
             spawn(async move {
-                if let DialogOutcome::Picked(paths) =
-                    pick_paths_after_paint(open_files_dialog()).await
-                    && let Some(path) = paths.first()
+                if let DialogOutcome::Picked(path) =
+                    pick_file_after_paint(open_files_dialog()).await
                 {
                     target_input.set(path.display().to_string());
                 }

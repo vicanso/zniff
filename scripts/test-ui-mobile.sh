@@ -7,7 +7,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 MOBILE_CRATE_DIR="$REPO_ROOT/crates/zniff-mobile"
-NSH_VERSION="0.10.1"
+NSH_VERSION="0.11.0"
 
 usage() {
   cat <<'EOF'

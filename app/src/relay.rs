@@ -1580,10 +1580,10 @@ async fn connect(base: &RelayBase) -> Result<Io, PushError> {
     if !base.tls {
         return Ok(Io::Plain(tcp));
     }
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    zniff_core::tls_provider::install_default_crypto_provider();
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config = rustls::ClientConfig::builder()
+    let config = zniff_core::tls_provider::tls_client_config_builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
     let name = server_name(&base.host)?;

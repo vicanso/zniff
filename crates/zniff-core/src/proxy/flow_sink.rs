@@ -643,7 +643,7 @@ impl Hub {
         session: Arc<Mutex<Session>>,
         flow_sink: Arc<dyn FlowSink>,
     ) -> Result<Self> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::tls_provider::install_default_crypto_provider();
         let mut roots = RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         let default_client_config = legacy_tls::build_client_config(&roots, false);

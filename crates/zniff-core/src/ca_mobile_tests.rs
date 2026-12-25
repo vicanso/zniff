@@ -95,7 +95,7 @@ fn decode_base64_ws(input: &str) -> Vec<u8> {
 
 #[test]
 fn p12_export_validates_password_policy() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = TempDirGuard::new("pw-policy");
     let ca = Ca::open_in_dir(dir.path()).expect("open ca");
 
@@ -110,7 +110,7 @@ fn p12_export_validates_password_policy() {
 
 #[test]
 fn p12_roundtrip_preserves_ca_fingerprint_spki_and_signs_leaves() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let src_dir = TempDirGuard::new("roundtrip-src");
     let dst_dir = TempDirGuard::new("roundtrip-dst");
     let src_ca = Ca::open_in_dir(src_dir.path()).expect("open src ca");
@@ -159,7 +159,7 @@ fn p12_roundtrip_preserves_ca_fingerprint_spki_and_signs_leaves() {
 
 #[test]
 fn p12_import_rejects_wrong_password_tamper_and_preserves_existing_files() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let src_dir = TempDirGuard::new("wrong-pw-src");
     let dst_dir = TempDirGuard::new("wrong-pw-dst");
     let src_ca = Ca::open_in_dir(src_dir.path()).expect("open src ca");
@@ -198,7 +198,7 @@ fn p12_import_rejects_wrong_password_tamper_and_preserves_existing_files() {
 
 #[test]
 fn p12_import_rejects_non_ca_leaf_mismatched_key_unencrypted_key_and_expired_cert() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dst_dir = TempDirGuard::new("validate-constraints");
     let pw = "valid-pass-123";
 
@@ -269,7 +269,7 @@ fn find_openssl_bins() -> Vec<PathBuf> {
 
 #[test]
 fn p12_openssl_cli_interop_if_available() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let bins = find_openssl_bins();
     if bins.is_empty() {
         return;
@@ -438,7 +438,7 @@ fn p12_openssl_cli_interop_if_available() {
 
 #[test]
 fn ios_mobileconfig_xml_der_roundtrip_bilingual_and_escaping() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = TempDirGuard::new("mobileconfig");
     let key = KeyPair::generate().expect("keygen");
     let mut params = CertificateParams::default();
@@ -530,7 +530,7 @@ fn ios_mobileconfig_xml_der_roundtrip_bilingual_and_escaping() {
 
 #[test]
 fn mobile_platform_isolation_and_data_dir_override() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let sandbox = TempDirGuard::new("mobile-sandbox");
     let injected = sandbox.path().join("app-group-container");
 
@@ -603,7 +603,7 @@ fn mobile_platform_isolation_and_data_dir_override() {
 
 #[test]
 fn p12_validation_and_import_localize_errors_in_english() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default_crypto_provider();
     let dir = TempDirGuard::new("pw-en");
     let ca = Ca::open_in_dir(dir.path()).expect("open ca");
 

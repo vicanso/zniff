@@ -1,5 +1,5 @@
 //! Shared toast surface primitives built on `nsh_base::toast()` and
-//! NSH 0.10 semantic `AccessibilityRole::Alert` / `AccessibilityRole::Status` roles.
+//! NSH 0.11 semantic `AccessibilityRole::Alert` / `AccessibilityRole::Status` roles.
 
 #[allow(unused_imports)]
 use crate::prelude::*;

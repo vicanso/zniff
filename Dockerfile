@@ -5,7 +5,7 @@
 # address as their HTTP proxy. This image does not change the system proxy.
 #
 # Both the headless server binary (built with `--no-default-features`, without
-# GTK/GStreamer) and the shared `nsh 0.10` Wasm UI (`/usr/share/zniff/web`) are
+# GTK/GStreamer) and the shared `nsh 0.11` Wasm UI (`/usr/share/zniff/web`) are
 # baked into the image out of the box:
 #
 #   mkdir -p "$PWD/zniff-data"
@@ -52,7 +52,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && rustup target add wasm32-unknown-unknown
 
-ARG NSH_VERSION=v0.10.1
+ARG NSH_VERSION=v0.11.0
 RUN set -eux; \
     case "$(uname -m)" in \
       x86_64|amd64) nsh_arch="linux-x86_64" ;; \

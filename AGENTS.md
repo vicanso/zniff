@@ -1,6 +1,6 @@
 # zniff
 
-桌面与移动端 HTTP(S) 抓包工具。界面基于 NSH 0.10 Rust 根组件：桌面端抓包代理与窗口同进程运行；`zniff --web` 复用同一套界面（编译为 `wasm`），但抓包只在服务端进程执行，仅记录把该进程设为 HTTP 代理的客户端；iOS / Android 移动客户端共享 `crates/` 纯核心、跨端 UI 套件与 TUN 引擎并宿主于原生壳。产品名全小写为 `zniff`。
+桌面与移动端 HTTP(S) 抓包工具。界面基于 NSH 0.11 Rust 根组件：桌面端抓包代理与窗口同进程运行；`zniff --web` 复用同一套界面（编译为 `wasm`），但抓包只在服务端进程执行，仅记录把该进程设为 HTTP 代理的客户端；iOS / Android 移动客户端共享 `crates/` 纯核心、跨端 UI 套件与 TUN 引擎并宿主于原生壳。产品名全小写为 `zniff`。
 
 `zniff-dev-plan.md` 仅为历史早期草案（gpui / hudsucker / 多 crate / SQLite / cyberapi），已废弃；实际实现与约束以 `app/`、`crates/`、`ios/`、`android/` 代码、`.agents/rules/`、`docs/product-spec.md` 与 `docs/known-issues.md` 为准。
 
@@ -9,7 +9,7 @@
 ## 文档与规则索引
 
 - **项目作用域规则（自动加载）**：
-  - `.agents/rules/ui-ux.md`：UI 组件、NSH 0.10 陷阱、动效与文案、性能、`ui_zoom` 与 `/zniff` / `/s/{uuid}` 移动端规范
+  - `.agents/rules/ui-ux.md`：UI 组件、NSH 0.11 陷阱、动效与文案、性能、`ui_zoom` 与 `/zniff` / `/s/{uuid}` 移动端规范
   - `.agents/rules/proxy-core.md`：代理内核、TLS/ALPN、内存与盘溢环、准入/规则、`zniff CA` 与系统代理保护
   - `.agents/rules/web-wasm.md`：`zniff --web` / `--relay` 端口与鉴权隔离、`wasm32` 禁区与测试约束
   - `.agents/rules/scripting-perf.md`：NSH 脚本性能、QuickJS 懒加载池/配额/熔断、热路径隔离与体积红线
@@ -35,13 +35,13 @@
     - `app`（`app/Cargo.toml`，`zniff` 桌面 / Web Wasm / 无界面服务端 CLI 壳；入口 `app/src/main.rs`，根组件 `app/src/lib.rs::App`，清单 `app/nsh.json`）：仅在此处通过 `not(target_arch = "wasm32")` 链接 `quickjs-jit` 与桌面平台 crate，保持 `nsh check` / `nsh package` 兼容。
     - `crates/zniff-core`：跨端共享核心（`proxy/`、`session.rs`、`ring_log.rs`、`rules.rs`、`rule_vars.rs`、`ca.rs`、`ca_mobile.rs`、`bypass.rs`、`allow_hosts.rs`、`client_hello.rs`、`decompress.rs`、`external_ca.rs`、`har.rs`、`present.rs`、`proto_schema.rs`、`redact.rs`、`reverse_proxy.rs`、`copy_formats.rs`、`llm_stream.rs`、`ws.rs`、`config.rs`、`i18n.rs`、`lan_addrs.rs`、`clock.rs`）。**零 `nsh-*` / `quickjs-jit` / 桌面平台依赖**。
     - `crates/zniff-tun`：轻量移动 TUN 拦截引擎（`smoltcp` 用户态 TCP/IP + FakeDNS + 内存压力回落 + `RingLogSink` + `DesktopBridge` + C-ABI `include/zniff_tun.h` 与 Android JNI `jni_bridge.rs`，输出 `rlib`/`staticlib`/`cdylib`）。仅依赖 `zniff-core` 与轻量异步/网络库，**零 `nsh-*` / `quickjs-jit` / `qrcode`**。
-    - `crates/zniff-ui`：四端（Desktop / Web `wasm32` / iOS / Android）共享的 L2 NSH 0.10 UI 套件与领域组件（`kit/` 含 `Density` `Compact`/`Touch`、`TypeRole`、`MaterialTier`、`InsideModalSurface`、`tokens.rs`、`button.rs`、`surface.rs`、`modal.rs`、`popup.rs`、`segmented.rs`、`controls.rs`；`detail_cards.rs`、`detail_diff.rs`、`detail_timing.rs`、`json_tree/`、`llm_view.rs`、`code_highlight/`、`filter_tokens.rs`、`filter_autocomplete/`、`body_search.rs`、`allow_denied_summary.rs`、`rule_badges.rs`、`theme.rs`、`appearance.rs`、`a11y.rs`、`font.rs`、`icon.rs`、`primitives.rs`）。**零 `quickjs-jit` / 桌面平台 crate（`nsh-platform-*`）**。
-    - `crates/zniff-mobile`：iOS / Android 共享 NSH 0.10 移动/平板薄导航壳与状态桥接（`MobileApp`、`shell.rs`、`capture_tab.rs`、`detail_page.rs`、`rules_tab.rs`、`sync_tab.rs`、`settings_tab.rs`、`session_store.rs`、`sync_client.rs`、`ca_manager.rs`、`replay.rs`、`host_bridge.rs` 12 命令 / 6 事件契约）。**零 `quickjs-jit` / 桌面平台 crate（`nsh-platform-*`）**。
+    - `crates/zniff-ui`：四端（Desktop / Web `wasm32` / iOS / Android）共享的 L2 NSH 0.11 UI 套件与领域组件（`kit/` 含 `Density` `Compact`/`Touch`、`TypeRole`、`MaterialTier`、`InsideModalSurface`、`tokens.rs`、`button.rs`、`surface.rs`、`modal.rs`、`popup.rs`、`segmented.rs`、`controls.rs`；`detail_cards.rs`、`detail_diff.rs`、`detail_timing.rs`、`json_tree/`、`llm_view.rs`、`code_highlight/`、`filter_tokens.rs`、`filter_autocomplete/`、`body_search.rs`、`allow_denied_summary.rs`、`rule_badges.rs`、`theme.rs`、`appearance.rs`、`a11y.rs`、`font.rs`、`icon.rs`、`primitives.rs`）。**零 `quickjs-jit` / 桌面平台 crate（`nsh-platform-*`）**。
+    - `crates/zniff-mobile`：iOS / Android 共享 NSH 0.11 移动/平板薄导航壳与状态桥接（`MobileApp`、`shell.rs`、`capture_tab.rs`、`detail_page.rs`、`rules_tab.rs`、`sync_tab.rs`、`settings_tab.rs`、`session_store.rs`、`sync_client.rs`、`ca_manager.rs`、`replay.rs`、`host_bridge.rs` 12 命令 / 6 事件契约）。**零 `quickjs-jit` / 桌面平台 crate（`nsh-platform-*`）**。
 - **移动端原生壳与验证脚本**：
   - `ios/`：XcodeGen 工程（`ios/project.yml`），包含主 App Target `ZniffApp`（`dev.zniff.app`，静态链接 `libzniff_mobile.a`（`zniff-mobile` + `nsh-platform-ios`））与 `ZniffPacketTunnel` 扩展 Target（`dev.zniff.app.tunnel` `NEPacketTunnelProvider`，静态链接 `libzniff_tun.a`，通过 App Group `group.dev.zniff.app` 共享 CA 与环形日志）。
   - `android/`：Gradle Kotlin DSL 工程（`dev.zniff.app`，`minSdk = 26`、`targetSdk = 35`），嵌入 `nsh.aar` + `libnsh.so`（`zniff-mobile`）+ `libzniff_tun.so` + `ZniffVpnService`，拆分 `play`（无 `QUERY_ALL_PACKAGES`、纯非 Root 合规）与 `github`（全量应用选择器与可选 Root/Magisk/Shizuku `/apex/com.android.conscrypt/cacerts` 系统证书助手）双 Product Flavor。
   - `scripts/build-ios.sh`、`scripts/verify-ios-shell.sh`、`scripts/build-android.sh`、`scripts/verify-android-shell.sh`：移动端 Rust 交叉编译、壳工程构建及无外部 runtime/SDK 的静态/契约一致性校验脚本。
-- **NSH 版本联动**：依赖 `nsh 0.10`（`0.10.1`）与 `quickjs-jit =0.15.1`，Edition `2024`（`gen` 为保留字）。升级根 `Cargo.toml` `[workspace.dependencies]` 中的 `nsh-*` 版本时，必须同步核对并对齐 `nsh-testing` / `nsh-js` 锁定的 `quickjs-jit`（`rquickjs`）精确版本（`nsh package` 生成的 `.nsh/rust-describe` 会同时解析两者），并同步更新 `Makefile` 的 `NSH_VERSION`、`Dockerfile` 的 `ARG NSH_VERSION`、`.github/workflows/*.yml` 的 `NSH_VERSION`、`scripts/build-ios.sh` 中的 `nsh-platform-ios` 等 `nsh-*` 版本及 `scripts/build-android.sh` 中的 `nsh-platform-android` 版本。
+- **NSH 版本联动**：依赖 `nsh 0.11`（`0.11.0`）与 `quickjs-jit =0.15.3`，Edition `2024`（`gen` 为保留字）。升级根 `Cargo.toml` `[workspace.dependencies]` 中的 `nsh-*` 版本时，必须同步核对并对齐 `nsh-testing` / `nsh-js` 锁定的 `quickjs-jit`（`rquickjs`）精确版本（`nsh package` 生成的 `.nsh/rust-describe` 会同时解析两者），并同步更新 `Makefile` 的 `NSH_VERSION`、`Dockerfile` 的 `ARG NSH_VERSION`、`.github/workflows/*.yml` 的 `NSH_VERSION`、`scripts/build-ios.sh` 中的 `nsh-platform-ios` 等 `nsh-*` 版本及 `scripts/build-android.sh` 中的 `nsh-platform-android` 版本。
 - **桌面 / Web / 服务端专属模块分布（`app/src/`）**：
   - `app/src/ui/` 与 `app/src/ui/kit/`：桌面/Web 壳层界面（`app_shell.rs`、`toolbar.rs`、`flow_table.rs`、`facet_sidebar.rs`、`settings_window.rs`、`scripts_*.rs`、`mobile_pair_qr.rs`、`connect_hub.rs` 等；`ui/kit/` 重导出 `zniff_ui::kit::*` 并叠加桌面窗口材质与配置持久化）。
   - `app/src/local_proc.rs`、`desktop_hub*.rs`、`desktop_routes.rs`、`macos/transparent-proxy/`、`linux/ebpf/`、`app/src/transparent_proxy*.rs`：桌面回环进程识别、桌面端 Hub/本地路由与按进程透明抓包后端。
