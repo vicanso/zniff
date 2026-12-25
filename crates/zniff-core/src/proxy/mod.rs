@@ -225,10 +225,10 @@ pub use self::wire::{
     read_header_block_with_timeout, request_target, split_host_port,
 };
 
-fn local_app_cache() -> &'static Mutex<HashMap<u16, (String, Instant)>> {
+fn local_app_cache() -> &'static Mutex<rustc_hash::FxHashMap<u16, (String, Instant)>> {
     use std::sync::OnceLock;
-    static CACHE: OnceLock<Mutex<HashMap<u16, (String, Instant)>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+    static CACHE: OnceLock<Mutex<rustc_hash::FxHashMap<u16, (String, Instant)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(rustc_hash::FxHashMap::default()))
 }
 
 fn cached_local_app(port: u16) -> Option<String> {
