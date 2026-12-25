@@ -656,7 +656,7 @@ impl Hub {
             limits,
             memory_pressure: AtomicBool::new(false),
             pressure_tripped: AtomicBool::new(false),
-            memory_pressure_hook: Mutex::new(None),
+            memory_pressure_hook: arc_swap::ArcSwapOption::from(None),
             generation: Arc::new(AtomicU64::new(1)),
             preview_rev: Arc::new(AtomicU64::new(0)),
             state_tx,
@@ -665,6 +665,7 @@ impl Hub {
             roots,
             default_client_config,
             legacy_client_config,
+            has_legacy_tls_hosts: AtomicBool::new(false),
             legacy_tls_hosts: Mutex::new(std::collections::VecDeque::new()),
             cfg_snap: arc_swap::ArcSwap::from_pointee(cfg_init.clone()),
             cfg_write: Mutex::new(cfg_init),
@@ -682,7 +683,7 @@ impl Hub {
             #[cfg(test)]
             refresh_h2: AtomicBool::new(false),
             break_queue: Mutex::new(std::collections::VecDeque::new()),
-            hooks: Mutex::new(None),
+            hooks: arc_swap::ArcSwapOption::from(None),
         })
     }
 
@@ -709,10 +710,7 @@ impl Hub {
     /// Installs an optional RSS bytes probe evaluated against `limits.memory_pressure_threshold_bytes`.
     #[allow(dead_code)]
     pub fn set_memory_pressure_probe(&self, probe: Option<MemoryPressureHook>) {
-        *self
-            .memory_pressure_hook
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = probe;
+        self.memory_pressure_hook.store(probe.map(Arc::new));
     }
 
     /// Returns true when explicit memory pressure is active or RSS exceeds the configured threshold.
@@ -723,12 +721,8 @@ impl Hub {
         let Some(threshold) = self.limits.memory_pressure_threshold_bytes else {
             return false;
         };
-        let probe = self
-            .memory_pressure_hook
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some(hook) = probe
+        let probe = self.memory_pressure_hook.load();
+        if let Some(hook) = probe.as_deref()
             && let Some(rss) = hook()
         {
             if rss >= threshold {

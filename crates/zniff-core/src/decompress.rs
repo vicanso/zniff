@@ -191,20 +191,36 @@ impl Decoder {
     }
 
     fn pump(&mut self, input: &[u8], finish: bool) -> Result<Vec<u8>, String> {
+        if matches!(self.layers.as_slice(), [Layer::Identity]) {
+            if finish || input.is_empty() {
+                return Ok(Vec::new());
+            }
+            let room = BODY_CAP.saturating_sub(self.emitted);
+            if room == 0 {
+                self.truncated = true;
+                return Ok(Vec::new());
+            }
+            let take_len = input.len().min(room);
+            if input.len() > room {
+                self.truncated = true;
+            }
+            self.emitted += take_len;
+            return Ok(input[..take_len].to_vec());
+        }
         let room = BODY_CAP.saturating_sub(self.emitted);
-        let mut current = input.to_vec();
+        let mut current = std::borrow::Cow::Borrowed(input);
         let last = self.layers.len().saturating_sub(1);
         let mut final_hit_limit = false;
         for (index, layer) in self.layers.iter_mut().enumerate() {
             let is_last = index == last;
             let layer_limit = if is_last { room } else { BODY_CAP + 64 * 1024 };
             let (out, hit_limit) = layer.consume(&current, finish, layer_limit)?;
-            current = out;
+            current = std::borrow::Cow::Owned(out);
             if is_last && hit_limit {
                 final_hit_limit = true;
             }
         }
-        let out = self.take(current)?;
+        let out = self.take(current.into_owned())?;
         if final_hit_limit {
             self.truncated = true;
         }
@@ -469,9 +485,15 @@ mod tests {
     #[test]
     fn identity_stops_at_the_body_cap() {
         let mut decoder = Decoder::from_header(None);
+        assert_eq!(decoder.push(b"hello"), b"hello");
+        assert!(decoder.finish().is_empty());
+        assert!(decoder.push(b"after-finish").is_empty());
+
+        let mut capped = Decoder::from_header(Some("identity"));
         let chunk = vec![1u8; BODY_CAP + 10];
-        let out = decoder.push(&chunk);
+        let out = capped.push(&chunk);
         assert_eq!(out.len(), BODY_CAP);
-        assert!(decoder.truncated());
+        assert!(capped.truncated());
+        assert!(capped.finish().is_empty());
     }
 }

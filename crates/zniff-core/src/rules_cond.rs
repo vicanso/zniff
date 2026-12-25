@@ -152,10 +152,9 @@ fn header_cond_matches(cond: Option<&(String, String)>, headers: &[(String, Stri
     let Some((name, val_sub)) = cond else {
         return true;
     };
-    let needle = val_sub.to_ascii_lowercase();
     headers.iter().any(|(k, v)| {
         k.eq_ignore_ascii_case(name)
-            && (needle.is_empty() || v.to_ascii_lowercase().contains(&needle))
+            && (val_sub.is_empty() || crate::session::contains_ascii_ignore_case(v, val_sub))
     })
 }
 
@@ -168,7 +167,7 @@ fn body_cond_matches(substr: Option<&str>, body: &[u8]) -> bool {
     } else {
         body
     };
-    String::from_utf8_lossy(capped).contains(substr)
+    memchr::memmem::find(capped, substr.as_bytes()).is_some()
 }
 
 pub(crate) fn parse_op_opt(text: &str) -> Option<String> {
@@ -333,4 +332,58 @@ pub(crate) fn split_trailing_req_cond(text: &str) -> Option<(&str, ReqCond)> {
         }
     }
     Some((cur, cond))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::{JsonOp, apply_json_ops, host_matches, op_matches, path_matches};
+
+    #[test]
+    fn zero_alloc_cond_host_path_op_and_json_noop_checks() {
+        let cond = BreakCondition {
+            header: Some(("X-Env".into(), "Staging".into())),
+            body: Some("needle_42".into()),
+        };
+        assert!(cond.matches_headers(&[("x-env".into(), "prod-staging-us".into())]));
+        assert!(!cond.matches_headers(&[("x-env".into(), "prod".into())]));
+        assert!(cond.matches_body(b"\xff\x00prefix-needle_42-suffix\xfe"));
+        assert!(!cond.matches_body(b"\xff\x00NEEDLE_42\xfe"));
+
+        assert!(host_matches("*.VICANSO.DEV", "api.vicanso.dev."));
+        assert!(!host_matches("*.vicanso.dev", "vicanso.dev"));
+        assert!(host_matches("[::1]", "::1"));
+        assert!(!host_matches("a.vicanso.dev", "测".repeat(4).as_str()));
+
+        assert!(path_matches("/v1/orders/", "/v1/orders?page=2"));
+        assert!(path_matches("v1/orders", "/v1/orders/99"));
+        assert!(!path_matches("/v1/orders", "/v1/orders2"));
+        assert!(path_matches("/", "/anything"));
+
+        assert!(op_matches("*Cart*|GetUser", &["MutateCart".into()]));
+        assert!(!op_matches("GetUser", &["MutateCart".into()]));
+
+        let body = br#"{"a":{"b":1},"arr":[10,20]}"#;
+        let noop_ops = [
+            JsonOp::Set {
+                path: "/a/b".into(),
+                value: serde_json::json!(1),
+            },
+            JsonOp::Set {
+                path: "/arr/0".into(),
+                value: serde_json::json!(10),
+            },
+            JsonOp::Remove {
+                path: "/missing".into(),
+            },
+        ];
+        assert_eq!(apply_json_ops(body, &noop_ops).unwrap(), None);
+        let change_ops = [JsonOp::Set {
+            path: "/a/b".into(),
+            value: serde_json::json!(2),
+        }];
+        let updated = apply_json_ops(body, &change_ops).unwrap().unwrap();
+        let val: serde_json::Value = serde_json::from_slice(&updated).unwrap();
+        assert_eq!(val["a"]["b"], 2);
+    }
 }

@@ -3,13 +3,13 @@
 //! An empty list intercepts every host. Listed hosts are tunneled.
 //! `only:` flips the list into an allow-list: every other host is tunneled.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BypassRules {
     only: bool,
     all: bool,
-    exact: HashSet<String>,
+    exact: FxHashSet<String>,
     /// Suffixes including the leading dot, for `*.example.com`.
     suffixes: Vec<String>,
 }
@@ -24,7 +24,7 @@ impl BypassRules {
     pub fn parse(text: &str) -> Self {
         let mut only = false;
         let mut all = false;
-        let mut exact = HashSet::new();
+        let mut exact = FxHashSet::default();
         let mut suffixes = Vec::new();
         for raw in text.split(|ch: char| ch.is_whitespace() || ch == ',' || ch == ';' || ch == '|')
         {
@@ -66,6 +66,9 @@ impl BypassRules {
 
     /// Whether this host should be tunneled instead of decrypted.
     pub fn skips(&self, host: &str) -> bool {
+        if !self.only && !self.all && self.exact.is_empty() && self.suffixes.is_empty() {
+            return false;
+        }
         let host = normalize_host(host);
         if host.is_empty() {
             return false;

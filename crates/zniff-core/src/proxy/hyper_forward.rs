@@ -222,14 +222,21 @@ pub(super) async fn forward_request(
     let mut port = port;
     let mut scheme = scheme.to_string();
     let authority = display_authority(&host, port, &scheme);
-    let init_req_headers = header_pairs(&parts.headers);
+    let mut init_req_headers = if !websocket && hub.has_active_rules() {
+        Some(header_pairs(&parts.headers))
+    } else {
+        None
+    };
+    let open_headers = init_req_headers
+        .clone()
+        .unwrap_or_else(|| header_pairs(&parts.headers));
     let id = hub.open(FlowDraft {
         protocol,
         method: parts.method.to_string(),
         host: host.clone(),
         path: path.clone(),
         url: format!("{scheme}://{authority}{path}"),
-        request_headers: init_req_headers.clone(),
+        request_headers: open_headers,
     });
     let mut req_method = parts.method.clone();
     let mut body_override: Option<Vec<u8>> = None;
@@ -252,7 +259,12 @@ pub(super) async fn forward_request(
     let mut throttle_up_bps = None;
     let mut throttle_down_bps = None;
     if !websocket {
-        let mut ops = crate::present::graphql_operations(&path, &[]);
+        let has_op_rules = hub.has_op_rules();
+        let mut ops = if has_op_rules {
+            crate::present::graphql_operations(&path, &[])
+        } else {
+            Vec::new()
+        };
         let known = parts
             .headers
             .get(http::header::CONTENT_LENGTH)
@@ -268,7 +280,9 @@ pub(super) async fn forward_request(
                         let decoded =
                             note_decoded(&hub, id, Direction::Request, &bytes, encoding.as_deref());
                         request_recorded = true;
-                        ops = crate::present::graphql_operations(&path, &decoded);
+                        if has_op_rules {
+                            ops = crate::present::graphql_operations(&path, &decoded);
+                        }
                         decoded_for_match = Some(decoded);
                         body_override = Some(bytes.to_vec());
                     }
@@ -296,29 +310,37 @@ pub(super) async fn forward_request(
         } else {
             None
         };
-        let req_ctx = rules::ReqMatchCtx {
-            host: &host,
-            path: &path,
-            headers: &init_req_headers,
-            body: match_body,
-            ops: &ops,
+        let mut plan = if hub.has_active_rules() {
+            let match_headers =
+                init_req_headers.get_or_insert_with(|| header_pairs(&parts.headers));
+            let req_ctx = rules::ReqMatchCtx {
+                host: &host,
+                path: &path,
+                headers: match_headers,
+                body: match_body,
+                ops: &ops,
+            };
+            hub.note_rules_with_req(id, &req_ctx);
+            hub.plan_with_req(&req_ctx)
+        } else {
+            rules::Effect::default()
         };
-        hub.note_rules_with_req(id, &req_ctx);
-        let plan = hub.plan_with_req(&req_ctx);
         if !plan.delay.is_zero() {
             tokio::time::sleep(plan.delay).await;
         }
         response_delay = plan.response_delay;
-        response_ops = plan.response_headers.clone();
-        req_header_ops = plan.request_headers.clone();
-        response_replaces = plan.response_replaces.clone();
-        response_json_ops = plan.response_json_ops.clone();
-        req_hooks = plan.hooks.clone();
+        response_ops = std::mem::take(&mut plan.response_headers);
+        req_header_ops = std::mem::take(&mut plan.request_headers);
+        response_replaces = std::mem::take(&mut plan.response_replaces);
+        response_json_ops = std::mem::take(&mut plan.response_json_ops);
+        req_hooks = std::mem::take(&mut plan.hooks);
         cors = plan.cors;
         throttle_up_bps = plan.throttle_up_bps;
         throttle_down_bps = plan.throttle_down_bps;
         if !req_header_ops.is_empty() {
-            let mut pairs = header_pairs(&parts.headers);
+            let mut pairs = init_req_headers
+                .take()
+                .unwrap_or_else(|| header_pairs(&parts.headers));
             let init_body = current_decoded_request_body(
                 &hub,
                 id,
@@ -370,13 +392,13 @@ pub(super) async fn forward_request(
             }
             return synthetic_headers(&hub, id, StatusCode::NO_CONTENT, resp_headers, Vec::new());
         }
-        match &plan.action {
+        match plan.action.take() {
             Some(Action::MapLocal {
                 path_prefix,
                 file,
                 status,
                 fallback,
-            }) => match rules::resolve_map_local_target(file.as_deref(), path_prefix, &path) {
+            }) => match rules::resolve_map_local_target(file.as_deref(), &path_prefix, &path) {
                 Ok(resolved) => {
                     if let Some(left) = incoming.take() {
                         drain_and_record_request(&hub, id, left, encoding.as_deref()).await?;
@@ -389,7 +411,7 @@ pub(super) async fn forward_request(
                             target: &path,
                             headers: &[],
                             body: &[],
-                            status: Some(*status),
+                            status: Some(status),
                             now_ms: flow_now_ms,
                         },
                         false,
@@ -401,13 +423,13 @@ pub(super) async fn forward_request(
                         &hub,
                         id,
                         resolved.as_deref(),
-                        *status,
+                        status,
                         &expanded_res,
                         cors,
                     )
                     .map(|res| res.map(|b| b.with_throttle(throttle_down_bps)));
                 }
-                Err(rules::MapLocalError::NotFound(_)) if *fallback => {
+                Err(rules::MapLocalError::NotFound(_)) if fallback => {
                     hub.append_comment(id, "map-local(fallback)");
                 }
                 Err(err) => {
@@ -450,7 +472,7 @@ pub(super) async fn forward_request(
                 }
             }
             Some(Action::MapRemote { url, path_prefix }) => {
-                if let Some((next_scheme, next_host, next_port, next_path)) = parse_http_url(url) {
+                if let Some((next_scheme, next_host, next_port, next_path)) = parse_http_url(&url) {
                     if !hub.host_allowed(&next_host) {
                         hub.record_allow_denied(&next_host);
                         if let Some(left) = incoming.take() {
@@ -464,7 +486,7 @@ pub(super) async fn forward_request(
                     let same = next_scheme == scheme && next_host == host && next_port == port;
                     host = next_host;
                     port = next_port;
-                    path = rules::map_remote_path(&next_path, path_prefix, &path);
+                    path = rules::map_remote_path(&next_path, &path_prefix, &path);
                     scheme = next_scheme.to_string();
                     let authority = display_authority(&host, port, &scheme);
                     hub.retarget(
@@ -484,17 +506,17 @@ pub(super) async fn forward_request(
                     }
                 }
             }
-            Some(Action::BreakResponse(cond)) => break_response = Some(cond.clone()),
+            Some(Action::BreakResponse(cond)) => break_response = Some(cond),
             Some(Action::Block { drop_conn, status }) => {
                 if let Some(left) = incoming.take() {
                     let _ = drain_and_record_request(&hub, id, left, encoding.as_deref()).await;
                 }
-                if *drop_conn {
+                if drop_conn {
                     hub.set_error(id, "规则阻断 (连接已断开)");
                     hub.mark_finished(id);
                     anyhow::bail!("规则阻断 (连接已断开)");
                 }
-                let code = StatusCode::from_u16(*status).unwrap_or(StatusCode::FORBIDDEN);
+                let code = StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN);
                 let mut resp_headers = vec![("Content-Length".into(), "0".into())];
                 if cors {
                     rules::ensure_cors(&mut resp_headers);
@@ -507,7 +529,7 @@ pub(super) async fn forward_request(
                         target: &path,
                         headers: &resp_headers,
                         body: &[],
-                        status: Some(*status),
+                        status: Some(status),
                         now_ms: flow_now_ms,
                     },
                     false,

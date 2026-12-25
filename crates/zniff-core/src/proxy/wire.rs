@@ -153,6 +153,7 @@ where
     } else {
         16 * 1024
     };
+    let mut buf = Vec::new();
     loop {
         let size_line = read_line(from).await?;
         to.write_all(&size_line).await?;
@@ -164,8 +165,10 @@ where
             to.write_all(&trailer).await?;
             break;
         }
+        if buf.is_empty() {
+            buf.resize(chunk_cap, 0);
+        }
         let mut left = size;
-        let mut buf = vec![0u8; chunk_cap];
         while left > 0 {
             let want = left.min(buf.len());
             let n = from.read(&mut buf[..want]).await?;
@@ -487,11 +490,14 @@ pub(super) async fn read_header_block_prefixed_with_timeout<R: AsyncRead + Unpin
     step_timeout: Option<Duration>,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut tmp = [0u8; 2048];
+    let mut scanned = 0usize;
     loop {
-        if let Some(end) = header_end(&buf) {
-            let rest = buf.split_off(end);
+        let start = scanned.saturating_sub(3);
+        if let Some(rel) = header_end(&buf[start..]) {
+            let rest = buf.split_off(start + rel);
             return Ok((buf, rest));
         }
+        scanned = buf.len();
         if buf.len() > 64 * 1024 {
             anyhow::bail!("请求头超过 64KB");
         }
@@ -509,9 +515,7 @@ pub(super) async fn read_header_block_prefixed_with_timeout<R: AsyncRead + Unpin
 }
 
 pub(super) fn header_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .map(|index| index + 4)
+    memchr::memmem::find(buf, b"\r\n\r\n").map(|index| index + 4)
 }
 
 pub(super) async fn read_line<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Vec<u8>> {

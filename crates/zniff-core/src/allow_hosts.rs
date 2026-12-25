@@ -4,7 +4,8 @@
 //! non-excluded hosts. When `strict` is true (Docker default), an empty or exclusion-only list
 //! denies all hosts until an explicit positive rule (`example.com`, `*.example.com`, or `*`) is set.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::FxHashSet;
+use std::collections::HashMap;
 
 /// Maximum number of distinct denied hosts tracked in memory at once.
 pub const DENIED_HOST_CAP: usize = 64;
@@ -95,11 +96,11 @@ pub fn append_allow_host(existing: &str, host: &str) -> String {
 pub struct AllowHostRules {
     strict: bool,
     allow_all: bool,
-    allow_exact: HashSet<String>,
+    allow_exact: FxHashSet<String>,
     /// Subdomain suffixes with leading dot (e.g. `".vicanso.dev"` for `*.vicanso.dev`).
     allow_suffixes: Vec<String>,
     deny_all: bool,
-    deny_exact: HashSet<String>,
+    deny_exact: FxHashSet<String>,
     deny_suffixes: Vec<String>,
 }
 
@@ -170,6 +171,16 @@ impl AllowHostRules {
 
     /// Returns whether `host` is permitted by this policy.
     pub fn allows(&self, host: &str) -> bool {
+        if self.denies_all() {
+            return false;
+        }
+        if !self.is_restricted() {
+            return !host
+                .trim()
+                .trim_matches(|ch| ch == '[' || ch == ']')
+                .trim_end_matches('.')
+                .is_empty();
+        }
         let host = normalize_host(host);
         if host.is_empty() {
             return false;
@@ -229,11 +240,11 @@ impl AllowHostRules {
     }
 }
 
-fn matches_host_set(host: &str, all: bool, exact: &HashSet<String>, suffixes: &[String]) -> bool {
+fn matches_host_set(host: &str, all: bool, exact: &FxHashSet<String>, suffixes: &[String]) -> bool {
     all || exact.contains(host) || suffixes.iter().any(|suffix| host.ends_with(suffix))
 }
 
-fn pac_match_expr(exact: &HashSet<String>, suffixes: &[String]) -> String {
+fn pac_match_expr(exact: &FxHashSet<String>, suffixes: &[String]) -> String {
     let mut checks = Vec::new();
     let mut exact_list: Vec<&str> = exact.iter().map(String::as_str).collect();
     exact_list.sort_unstable();

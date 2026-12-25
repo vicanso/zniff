@@ -322,6 +322,7 @@ where
             left -= n;
         }
     } else if is_chunked(headers) {
+        let mut buf = Vec::new();
         loop {
             let size_line = read_line(client).await?;
             let text = String::from_utf8_lossy(&size_line);
@@ -332,8 +333,10 @@ where
                 let _ = read_line(client).await?;
                 break;
             }
+            if buf.is_empty() {
+                buf.resize(16 * 1024, 0);
+            }
             let mut left = size;
-            let mut buf = vec![0u8; 16 * 1024];
             while left > 0 {
                 let want = left.min(buf.len());
                 let n = client.read(&mut buf[..want]).await?;

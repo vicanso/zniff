@@ -414,7 +414,7 @@ impl Hub {
             let after = session.rev();
             (out, after != before)
         };
-        if rev_changed {
+        if rev_changed && self.state_tx.receiver_count() > 0 {
             self.state_tx.send_modify(|v| *v = v.wrapping_add(1));
         }
         out
@@ -432,7 +432,9 @@ impl Hub {
 
     pub fn touch(&self) {
         self.generation.fetch_add(1, Ordering::Relaxed);
-        self.state_tx.send_modify(|v| *v = v.wrapping_add(1));
+        if self.state_tx.receiver_count() > 0 {
+            self.state_tx.send_modify(|v| *v = v.wrapping_add(1));
+        }
     }
 
     pub fn append_body_bytes_for_test(&self, id: u64, dir: Direction, data: &[u8]) {
@@ -700,12 +702,16 @@ impl Hub {
         redact: &crate::redact::RedactOptions,
     ) -> serde_json::Value {
         let (matched, _) = self.matching_ids(filter);
-        let flows = self.with_session(|session| {
+        let plans = self.with_session(|session| {
             matched
                 .into_iter()
-                .filter_map(|(id, _)| session.hydrated(id))
+                .filter_map(|(id, _)| session.deferred_hydration(id))
                 .collect::<Vec<_>>()
         });
+        let flows: Vec<crate::session::Flow> = plans
+            .into_iter()
+            .map(crate::session::DeferredFlowHydration::hydrate)
+            .collect();
         crate::har::export_har_with_redact(&flows, redact)
     }
 
@@ -944,5 +950,69 @@ impl Hub {
 
     pub(super) fn request_body_snapshot(&self, id: u64) -> Option<Vec<u8>> {
         self.flow_sink.request_body_snapshot(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hub_rule_capability_flags_legacy_guard_and_deferred_har_export() {
+        let dir = std::env::temp_dir().join(format!(
+            "zniff-hub-perf-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ca = Arc::new(Ca::open(&dir).unwrap());
+        let hub = Hub::new(ca).unwrap();
+
+        assert!(!hub.has_active_rules());
+        assert!(!hub.has_op_rules());
+        assert!(!hub.needs_request_body_buffer("api.vicanso.dev", "/v1"));
+        assert!(!hub.is_legacy_tls_host("legacy.vicanso.dev", 443));
+
+        hub.remember_legacy_tls_host("legacy.vicanso.dev", 443);
+        assert!(hub.is_legacy_tls_host("LEGACY.VICANSO.DEV", 443));
+        assert!(!hub.is_legacy_tls_host("other.vicanso.dev", 443));
+
+        hub.set_rules(
+            "header api.vicanso.dev/v1 req set X-Digest {{req.body}}\n\
+             block gql.vicanso.dev/graphql 403 op=Introspection\n",
+        );
+        assert!(hub.has_active_rules());
+        assert!(hub.has_op_rules());
+        assert!(hub.needs_request_body_buffer("api.vicanso.dev", "/v1"));
+        assert!(hub.needs_request_body_buffer("gql.vicanso.dev", "/graphql"));
+        assert!(!hub.needs_request_body_buffer("other.vicanso.dev", "/v1"));
+
+        hub.set_rules_enabled(false);
+        assert!(!hub.has_active_rules());
+        assert!(!hub.has_op_rules());
+        assert!(!hub.needs_request_body_buffer("api.vicanso.dev", "/v1"));
+
+        let id = hub.open(FlowDraft {
+            protocol: Protocol::Http11,
+            method: "POST".into(),
+            host: "har.vicanso.dev".into(),
+            path: "/big".into(),
+            url: "https://har.vicanso.dev/big".into(),
+            request_headers: Vec::new(),
+        });
+        let big = vec![b'x'; crate::session::INLINE_BODY_CAP + 512];
+        hub.append_body(id, Direction::Response, &big);
+        hub.set_response(id, 200, Vec::new(), None);
+        hub.mark_finished(id);
+
+        assert!(hub.with_session(|s| s.get(id).unwrap().response_spill.is_some()));
+        let har = hub.export_har_matching_with_redact("", &crate::redact::RedactOptions::default());
+        let text = har["log"]["entries"][0]["response"]["content"]["text"]
+            .as_str()
+            .unwrap();
+        assert_eq!(text.len(), big.len());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

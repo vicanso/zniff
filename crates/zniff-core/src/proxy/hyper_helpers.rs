@@ -622,49 +622,61 @@ pub(super) fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
+const STATIC_HOP_ALWAYS: [HeaderName; 7] = [
+    HeaderName::from_static("proxy-connection"),
+    HeaderName::from_static("keep-alive"),
+    http::header::TRANSFER_ENCODING,
+    http::header::TE,
+    http::header::TRAILER,
+    http::header::PROXY_AUTHENTICATE,
+    http::header::PROXY_AUTHORIZATION,
+];
+
+fn is_static_hop(name: &HeaderName, websocket: bool) -> bool {
+    STATIC_HOP_ALWAYS.contains(name)
+        || (!websocket && (name == http::header::CONNECTION || name == http::header::UPGRADE))
+}
+
 pub(super) fn strip_hop_by_hop(headers: &mut HeaderMap, websocket: bool) {
-    let listed = connection_tokens(headers);
-    let names: Vec<HeaderName> = headers.keys().cloned().collect();
-    for name in names {
-        if hop_by_hop(&name, &listed, websocket) {
-            headers.remove(&name);
+    if headers.contains_key(http::header::CONNECTION) {
+        let mut stack: [Option<HeaderName>; 8] = [const { None }; 8];
+        let mut stack_len = 0usize;
+        let mut overflow = Vec::new();
+        for value in headers.get_all(http::header::CONNECTION) {
+            let Ok(text) = value.to_str() else {
+                continue;
+            };
+            for raw in text.split(',') {
+                let Ok(name) = HeaderName::from_bytes(raw.trim().as_bytes()) else {
+                    continue;
+                };
+                if name == http::header::CONNECTION
+                    || is_static_hop(&name, websocket)
+                    || (websocket
+                        && (name == http::header::UPGRADE
+                            || name.as_str().starts_with("sec-websocket-")))
+                {
+                    continue;
+                }
+                if stack_len < stack.len() {
+                    stack[stack_len] = Some(name);
+                    stack_len += 1;
+                } else {
+                    overflow.push(name);
+                }
+            }
+        }
+        for name in stack[..stack_len].iter().flatten().chain(overflow.iter()) {
+            headers.remove(name);
         }
     }
-}
-
-pub(super) fn connection_tokens(headers: &HeaderMap) -> Vec<HeaderName> {
-    headers
-        .get_all(http::header::CONNECTION)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .filter_map(|token| HeaderName::from_bytes(token.trim().as_bytes()).ok())
-        .collect()
-}
-
-pub(super) fn hop_by_hop(name: &HeaderName, listed: &[HeaderName], websocket: bool) -> bool {
-    if websocket
-        && (name == http::header::CONNECTION
-            || name == http::header::UPGRADE
-            || name.as_str().starts_with("sec-websocket-"))
-    {
-        return false;
+    for name in &STATIC_HOP_ALWAYS {
+        headers.remove(name);
     }
-    if listed.iter().any(|token| token == name) && name != http::header::CONNECTION {
-        return true;
+    if !websocket {
+        headers.remove(http::header::CONNECTION);
+        headers.remove(http::header::UPGRADE);
     }
-    matches!(
-        name.as_str(),
-        "connection"
-            | "proxy-connection"
-            | "keep-alive"
-            | "transfer-encoding"
-            | "te"
-            | "trailer"
-            | "upgrade"
-            | "proxy-authenticate"
-            | "proxy-authorization"
-    )
 }
 
 pub(super) fn absolute_uri(scheme: &str, host: &str, path: &str) -> Result<Uri> {
@@ -693,4 +705,56 @@ pub(super) async fn splice_upgrades(
     let mut server = TokioIo::new(server);
     let _ = copy_with_messages(&mut client, &mut server, &hub, id, &[]).await;
     hub.mark_finished(id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_hop_by_hop_removes_static_and_connection_listed_headers() {
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, "api.vicanso.dev".parse().unwrap());
+        h.insert(
+            http::header::CONNECTION,
+            "keep-alive, x-custom-hop".parse().unwrap(),
+        );
+        h.insert(
+            HeaderName::from_static("keep-alive"),
+            "timeout=5".parse().unwrap(),
+        );
+        h.insert(
+            HeaderName::from_static("x-custom-hop"),
+            "secret".parse().unwrap(),
+        );
+        h.insert(
+            HeaderName::from_static("proxy-connection"),
+            "keep-alive".parse().unwrap(),
+        );
+        h.insert(http::header::UPGRADE, "h2c".parse().unwrap());
+        strip_hop_by_hop(&mut h, false);
+        assert!(h.contains_key(http::header::HOST));
+        assert!(!h.contains_key(http::header::CONNECTION));
+        assert!(!h.contains_key("keep-alive"));
+        assert!(!h.contains_key("x-custom-hop"));
+        assert!(!h.contains_key("proxy-connection"));
+        assert!(!h.contains_key(http::header::UPGRADE));
+
+        let mut ws = HeaderMap::new();
+        ws.insert(
+            http::header::CONNECTION,
+            "Upgrade, x-ws-hop".parse().unwrap(),
+        );
+        ws.insert(http::header::UPGRADE, "websocket".parse().unwrap());
+        ws.insert(
+            HeaderName::from_static("sec-websocket-key"),
+            "abc".parse().unwrap(),
+        );
+        ws.insert(HeaderName::from_static("x-ws-hop"), "drop".parse().unwrap());
+        strip_hop_by_hop(&mut ws, true);
+        assert!(ws.contains_key(http::header::CONNECTION));
+        assert!(ws.contains_key(http::header::UPGRADE));
+        assert!(ws.contains_key("sec-websocket-key"));
+        assert!(!ws.contains_key("x-ws-hop"));
+    }
 }

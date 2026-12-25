@@ -57,21 +57,33 @@ where
         pos: 0,
         inner: client,
     };
-    let sanitized_headers: Vec<(String, String)> = head
+    let has_proxy_auth = head
         .headers
         .iter()
-        .filter(|(name, _)| !name.eq_ignore_ascii_case("proxy-authorization"))
-        .cloned()
-        .collect();
+        .any(|(name, _)| name.eq_ignore_ascii_case("proxy-authorization"));
+    let open_headers = if has_proxy_auth {
+        head.headers
+            .iter()
+            .filter(|(name, _)| !name.eq_ignore_ascii_case("proxy-authorization"))
+            .cloned()
+            .collect()
+    } else {
+        head.headers.clone()
+    };
+    let req_headers = if has_proxy_auth {
+        Some(open_headers.clone())
+    } else {
+        None
+    };
     let id = hub.open(FlowDraft {
         protocol: Protocol::Http11,
         method: method.clone(),
         host: host.clone(),
         path: path.clone(),
         url: format!("http://{}{path}", display_authority(&host, port, "http")),
-        request_headers: sanitized_headers.clone(),
+        request_headers: open_headers,
     });
-    let res = plain_http_inner(
+    let res = plain_http_inner_cow(
         client,
         head,
         Arc::clone(&hub),
@@ -81,9 +93,10 @@ where
             host,
             port,
             path,
-            headers: sanitized_headers,
+            headers: Vec::new(),
             opts: PlainHttpOpts::default(),
         },
+        req_headers,
     )
     .await;
     if let Err(ref err) = res {
@@ -93,17 +106,28 @@ where
 }
 
 pub(super) async fn plain_http_inner(
+    client: Prefixed<&mut dyn AsyncStream>,
+    head: &Head,
+    hub: Arc<Hub>,
+    id: u64,
+    mut req: PlainHttpReq,
+) -> Result<()> {
+    let headers = std::mem::take(&mut req.headers);
+    plain_http_inner_cow(client, head, hub, id, req, Some(headers)).await
+}
+
+async fn plain_http_inner_cow(
     mut client: Prefixed<&mut dyn AsyncStream>,
     head: &Head,
     hub: Arc<Hub>,
     id: u64,
     req: PlainHttpReq,
+    mut headers_owned: Option<Vec<(String, String)>>,
 ) -> Result<()> {
     let mut method = req.method;
     let mut host = req.host;
     let mut port = req.port;
     let mut path = req.path;
-    let mut headers = req.headers;
     let mut scheme = req.opts.initial_scheme;
     let mut dial_override = req.opts.dial_override;
     let force_close_client = req.opts.force_close_client;
@@ -114,14 +138,19 @@ pub(super) async fn plain_http_inner(
     let mut break_overrode_body = false;
     let mut strip_request_encoding = false;
     let has_expect = header_has_expect_100_continue(&head.headers);
-    let websocket = header_is_websocket(&headers);
+    let websocket = header_is_websocket(headers_owned.as_deref().unwrap_or(&head.headers));
     let flow_now_ms = crate::rule_vars::VarContext::current_ms();
     let req_encoding_header = header_value(&head.headers, "content-encoding");
-    let plan = if websocket {
+    let mut plan = if websocket {
         hub.note_resolve_hit(id, &host);
         rules::Effect::default()
     } else {
-        let mut ops = crate::present::graphql_operations(&path, &[]);
+        let has_op_rules = hub.has_op_rules();
+        let mut ops = if has_op_rules {
+            crate::present::graphql_operations(&path, &[])
+        } else {
+            Vec::new()
+        };
         let req_has_body =
             content_length(&head.headers).is_some_and(|l| l > 0) || is_chunked(&head.headers);
         let mut decoded_for_match: Option<Vec<u8>> = None;
@@ -139,7 +168,9 @@ pub(super) async fn plain_http_inner(
                         req_encoding_header.as_deref(),
                     );
                     request_recorded = true;
-                    ops = crate::present::graphql_operations(&path, &decoded);
+                    if has_op_rules {
+                        ops = crate::present::graphql_operations(&path, &decoded);
+                    }
                     decoded_for_match = Some(decoded);
                     body_override = Some(raw);
                 } else if len > req_cap {
@@ -157,7 +188,9 @@ pub(super) async fn plain_http_inner(
                             req_encoding_header.as_deref(),
                         );
                         request_recorded = true;
-                        ops = crate::present::graphql_operations(&path, &decoded);
+                        if has_op_rules {
+                            ops = crate::present::graphql_operations(&path, &decoded);
+                        }
                         decoded_for_match = Some(decoded);
                         body_override = Some(raw);
                     }
@@ -182,20 +215,26 @@ pub(super) async fn plain_http_inner(
         } else {
             None
         };
-        let req_ctx = rules::ReqMatchCtx {
-            host: &host,
-            path: &path,
-            headers: &headers,
-            body: match_body,
-            ops: &ops,
-        };
-        hub.note_rules_with_req(id, &req_ctx);
-        hub.plan_with_req(&req_ctx)
+        if hub.has_active_rules() {
+            let match_headers = headers_owned.as_deref().unwrap_or(&head.headers);
+            let req_ctx = rules::ReqMatchCtx {
+                host: &host,
+                path: &path,
+                headers: match_headers,
+                body: match_body,
+                ops: &ops,
+            };
+            hub.note_rules_with_req(id, &req_ctx);
+            hub.plan_with_req(&req_ctx)
+        } else {
+            rules::Effect::default()
+        }
     };
     if !plan.delay.is_zero() {
         tokio::time::sleep(plan.delay).await;
     }
     if !plan.request_headers.is_empty() {
+        let headers = headers_owned.get_or_insert_with(|| head.headers.clone());
         let init_body = current_decoded_request_body(
             &hub,
             id,
@@ -209,32 +248,34 @@ pub(super) async fn plain_http_inner(
                 method: &method,
                 host: &host,
                 target: &path,
-                headers: &headers,
+                headers,
                 body: &init_body,
                 status: None,
                 now_ms: flow_now_ms,
             },
             false,
         );
-        rules::apply_header_ops(&mut headers, &expanded);
+        rules::apply_header_ops(headers, &expanded);
         hub.replace_request_headers(id, headers.clone());
     }
-    let response_ops = plan.response_headers.clone();
     let cors = plan.cors;
     let throttle_up_bps = plan.throttle_up_bps;
     let throttle_down_bps = plan.throttle_down_bps;
-    let break_response: Option<rules::BreakCondition> = match &plan.action {
-        Some(Action::BreakResponse(cond)) => Some(cond.clone()),
-        _ => None,
-    };
+    let mut break_response: Option<rules::BreakCondition> = None;
     if cors && method.eq_ignore_ascii_case("OPTIONS") && plan.action.is_none() {
         if !request_taken {
-            let _ = drain_request(&mut client, &headers, &hub, id).await;
+            let _ = drain_request(
+                &mut client,
+                headers_owned.as_deref().unwrap_or(&head.headers),
+                &hub,
+                id,
+            )
+            .await;
         }
         let mut resp_headers = Vec::new();
         rules::ensure_cors(&mut resp_headers);
         let expanded_res = expand_header_ops_for_flow(
-            &response_ops,
+            &plan.response_headers,
             &crate::rule_vars::VarContext {
                 method: &method,
                 host: &host,
@@ -253,26 +294,32 @@ pub(super) async fn plain_http_inner(
         write_static(&mut client, &hub, id, 204, "No Content", &resp_headers, &[]).await?;
         return Ok(());
     }
-    match &plan.action {
+    match plan.action.take() {
         Some(Action::MapLocal {
             path_prefix,
             file,
             status,
             fallback,
-        }) => match rules::resolve_map_local_target(file.as_deref(), path_prefix, &path) {
+        }) => match rules::resolve_map_local_target(file.as_deref(), &path_prefix, &path) {
             Ok(resolved) => {
                 if !request_taken {
-                    let _ = drain_request(&mut client, &headers, &hub, id).await;
+                    let _ = drain_request(
+                        &mut client,
+                        headers_owned.as_deref().unwrap_or(&head.headers),
+                        &hub,
+                        id,
+                    )
+                    .await;
                 }
                 let expanded_res = expand_header_ops_for_flow(
-                    &response_ops,
+                    &plan.response_headers,
                     &crate::rule_vars::VarContext {
                         method: &method,
                         host: &host,
                         target: &path,
                         headers: &[],
                         body: &[],
-                        status: Some(*status),
+                        status: Some(status),
                         now_ms: flow_now_ms,
                     },
                     false,
@@ -285,19 +332,25 @@ pub(super) async fn plain_http_inner(
                     &hub,
                     id,
                     resolved.as_deref(),
-                    *status,
+                    status,
                     &expanded_res,
                     cors,
                     throttle_down_bps,
                 )
                 .await;
             }
-            Err(rules::MapLocalError::NotFound(_)) if *fallback => {
+            Err(rules::MapLocalError::NotFound(_)) if fallback => {
                 hub.append_comment(id, "map-local(fallback)");
             }
             Err(err) => {
                 if !request_taken {
-                    let _ = drain_request(&mut client, &headers, &hub, id).await;
+                    let _ = drain_request(
+                        &mut client,
+                        headers_owned.as_deref().unwrap_or(&head.headers),
+                        &hub,
+                        id,
+                    )
+                    .await;
                 }
                 let body = err.message();
                 hub.set_error(id, body.clone());
@@ -321,7 +374,13 @@ pub(super) async fn plain_http_inner(
             let decision = hub.wait_break(id, BreakSide::Request).await;
             if decision.drop {
                 if !request_taken && !has_expect {
-                    let _ = drain_request(&mut client, &headers, &hub, id).await;
+                    let _ = drain_request(
+                        &mut client,
+                        headers_owned.as_deref().unwrap_or(&head.headers),
+                        &hub,
+                        id,
+                    )
+                    .await;
                 }
                 hub.set_error(id, "断点丢弃");
                 hub.mark_finished(id);
@@ -330,7 +389,7 @@ pub(super) async fn plain_http_inner(
             }
             if let Some(next) = decision.headers {
                 hub.replace_request_headers(id, next.clone());
-                headers = next;
+                headers_owned = Some(next);
             }
             if let Some(b) = decision.body {
                 body_override = Some(b);
@@ -339,11 +398,17 @@ pub(super) async fn plain_http_inner(
             }
         }
         Some(Action::MapRemote { url, path_prefix }) => {
-            if let Some((next_scheme, next_host, next_port, next_path)) = parse_http_url(url) {
+            if let Some((next_scheme, next_host, next_port, next_path)) = parse_http_url(&url) {
                 if !hub.host_allowed(&next_host) {
                     hub.record_allow_denied(&next_host);
                     if !request_taken {
-                        let _ = drain_request(&mut client, &headers, &hub, id).await;
+                        let _ = drain_request(
+                            &mut client,
+                            headers_owned.as_deref().unwrap_or(&head.headers),
+                            &hub,
+                            id,
+                        )
+                        .await;
                     }
                     hub.set_error(id, format!("目标域名未在允许列表中: {next_host}"));
                     hub.mark_finished(id);
@@ -362,7 +427,7 @@ pub(super) async fn plain_http_inner(
                 host = next_host;
                 port = next_port;
                 dial_override = None;
-                path = rules::map_remote_path(&next_path, path_prefix, &path);
+                path = rules::map_remote_path(&next_path, &path_prefix, &path);
                 let authority = display_authority(&host, port, scheme);
                 hub.retarget(
                     id,
@@ -370,6 +435,7 @@ pub(super) async fn plain_http_inner(
                     path.clone(),
                     format!("{scheme}://{authority}{path}"),
                 );
+                let headers = headers_owned.get_or_insert_with(|| head.headers.clone());
                 if let Some(pos) = headers
                     .iter()
                     .position(|(k, _)| k.eq_ignore_ascii_case("host"))
@@ -381,12 +447,19 @@ pub(super) async fn plain_http_inner(
                 hub.replace_request_headers(id, headers.clone());
             }
         }
-        Some(Action::BreakResponse(_)) | None => {}
+        Some(Action::BreakResponse(cond)) => break_response = Some(cond),
+        None => {}
         Some(Action::Block { drop_conn, status }) => {
             if !request_taken {
-                let _ = drain_request(&mut client, &headers, &hub, id).await;
+                let _ = drain_request(
+                    &mut client,
+                    headers_owned.as_deref().unwrap_or(&head.headers),
+                    &hub,
+                    id,
+                )
+                .await;
             }
-            if *drop_conn {
+            if drop_conn {
                 hub.set_error(id, "规则阻断 (连接已断开)");
                 hub.mark_finished(id);
                 let _ = client.shutdown().await;
@@ -397,14 +470,14 @@ pub(super) async fn plain_http_inner(
                 rules::ensure_cors(&mut resp_headers);
             }
             let expanded_res = expand_header_ops_for_flow(
-                &response_ops,
+                &plan.response_headers,
                 &crate::rule_vars::VarContext {
                     method: &method,
                     host: &host,
                     target: &path,
                     headers: &resp_headers,
                     body: &[],
-                    status: Some(*status),
+                    status: Some(status),
                     now_ms: flow_now_ms,
                 },
                 false,
@@ -417,8 +490,8 @@ pub(super) async fn plain_http_inner(
                 &mut client,
                 &hub,
                 id,
-                *status,
-                reason_phrase(*status),
+                status,
+                reason_phrase(status),
                 &resp_headers,
                 &[],
             )
@@ -438,7 +511,7 @@ pub(super) async fn plain_http_inner(
             method: &method,
             host: &host,
             target: &path,
-            headers: &headers,
+            headers: headers_owned.as_deref().unwrap_or(&head.headers),
             body: &cur_body,
             status: None,
             now_ms: flow_now_ms,
@@ -469,7 +542,7 @@ pub(super) async fn plain_http_inner(
             method: &method,
             host: &host,
             target: &path,
-            headers: &headers,
+            headers: headers_owned.as_deref().unwrap_or(&head.headers),
             body: &cur_body,
             status: None,
             now_ms: flow_now_ms,
@@ -512,7 +585,14 @@ pub(super) async fn plain_http_inner(
                     encoding.as_deref(),
                     &plan.request_replaces,
                     &plan.request_json_ops,
-                    Some((&method, &host, &path, &headers, None, flow_now_ms)),
+                    Some((
+                        &method,
+                        &host,
+                        &path,
+                        headers_owned.as_deref().unwrap_or(&head.headers),
+                        None,
+                        flow_now_ms,
+                    )),
                 ) {
                     strip_request_encoding = true;
                     body_override = Some(next);
@@ -536,7 +616,14 @@ pub(super) async fn plain_http_inner(
                     encoding.as_deref(),
                     &plan.request_replaces,
                     &plan.request_json_ops,
-                    Some((&method, &host, &path, &headers, None, flow_now_ms)),
+                    Some((
+                        &method,
+                        &host,
+                        &path,
+                        headers_owned.as_deref().unwrap_or(&head.headers),
+                        None,
+                        flow_now_ms,
+                    )),
                 ) {
                     strip_request_encoding = true;
                     body_override = Some(next);
@@ -559,7 +646,14 @@ pub(super) async fn plain_http_inner(
                             encoding.as_deref(),
                             &plan.request_replaces,
                             &plan.request_json_ops,
-                            Some((&method, &host, &path, &headers, None, flow_now_ms)),
+                            Some((
+                                &method,
+                                &host,
+                                &path,
+                                headers_owned.as_deref().unwrap_or(&head.headers),
+                                None,
+                                flow_now_ms,
+                            )),
                         )
                     {
                         strip_request_encoding = true;
@@ -603,7 +697,7 @@ pub(super) async fn plain_http_inner(
                 host: &host,
                 authority: &authority,
                 path: &path,
-                headers: &headers,
+                headers: headers_owned.as_deref().unwrap_or(&head.headers),
                 body: &cur_body,
             })
             .await
@@ -611,11 +705,17 @@ pub(super) async fn plain_http_inner(
             match outcome {
                 RequestHookOutcome::RespondWith(resp) => {
                     if !request_taken {
-                        let _ = drain_request(&mut client, &headers, &hub, id).await;
+                        let _ = drain_request(
+                            &mut client,
+                            headers_owned.as_deref().unwrap_or(&head.headers),
+                            &hub,
+                            id,
+                        )
+                        .await;
                     }
                     let mut resp_headers = resp.headers;
                     let expanded_res = expand_header_ops_for_flow(
-                        &response_ops,
+                        &plan.response_headers,
                         &crate::rule_vars::VarContext {
                             method: &method,
                             host: &host,
@@ -666,7 +766,7 @@ pub(super) async fn plain_http_inner(
                         );
                     }
                     if let Some(next_headers) = hook_mut.headers {
-                        headers = next_headers;
+                        headers_owned = Some(next_headers);
                     }
                     if let Some(next_body) = hook_mut.body {
                         body_override = Some(next_body);
@@ -679,12 +779,17 @@ pub(super) async fn plain_http_inner(
                         strip_request_encoding,
                         req_encoding_header.as_deref(),
                     );
-                    hub.replace_request(id, headers.clone(), synced_body);
+                    hub.replace_request(
+                        id,
+                        headers_owned.as_deref().unwrap_or(&head.headers).to_vec(),
+                        synced_body,
+                    );
                 }
             }
         }
     }
     if crate::rule_vars::header_ops_use_req_context(&plan.request_headers) {
+        let headers = headers_owned.get_or_insert_with(|| head.headers.clone());
         let signed_body = current_decoded_request_body(
             &hub,
             id,
@@ -698,7 +803,7 @@ pub(super) async fn plain_http_inner(
                 method: &method,
                 host: &host,
                 target: &path,
-                headers: &headers,
+                headers,
                 body: &signed_body,
                 status: None,
                 now_ms: flow_now_ms,
@@ -706,7 +811,7 @@ pub(super) async fn plain_http_inner(
             true,
         );
         if !expanded.is_empty() {
-            rules::apply_header_ops(&mut headers, &expanded);
+            rules::apply_header_ops(headers, &expanded);
             if body_override.is_some()
                 && (strip_request_encoding || break_overrode_body || !request_recorded)
             {
@@ -722,6 +827,7 @@ pub(super) async fn plain_http_inner(
     }
     if scheme == "https" {
         let body = if let Some(body) = body_override {
+            let headers = headers_owned.get_or_insert_with(|| head.headers.clone());
             headers.retain(|(name, _)| {
                 !name.eq_ignore_ascii_case("transfer-encoding")
                     && !(strip_request_encoding && name.eq_ignore_ascii_case("content-encoding"))
@@ -749,7 +855,7 @@ pub(super) async fn plain_http_inner(
                 host: &host,
                 port,
                 path: &path,
-                headers: &headers,
+                headers: headers_owned.as_deref().unwrap_or(&head.headers),
                 body: &body,
             },
             TlsExchangeOpts {
@@ -797,6 +903,7 @@ pub(super) async fn plain_http_inner(
     };
     origin.set_nodelay(true).ok();
     if let Some(body) = &body_override {
+        let headers = headers_owned.get_or_insert_with(|| head.headers.clone());
         headers.retain(|(name, _)| {
             !name.eq_ignore_ascii_case("transfer-encoding")
                 && !(strip_request_encoding && name.eq_ignore_ascii_case("content-encoding"))
@@ -818,7 +925,7 @@ pub(super) async fn plain_http_inner(
     let mut has_host = false;
     let mut has_connection = false;
     let mut connection_close = false;
-    for (name, value) in &headers {
+    for (name, value) in headers_owned.as_deref().unwrap_or(&head.headers) {
         if name.eq_ignore_ascii_case("proxy-connection")
             || name.eq_ignore_ascii_case("proxy-authorization")
             || name.eq_ignore_ascii_case("proxy-authenticate")
@@ -877,12 +984,19 @@ pub(super) async fn plain_http_inner(
         origin.write_all(outbound.as_bytes()).await?;
     }
     hub.set_conn_info(id, conn_info);
-    let encoding = header_value(&headers, "content-encoding");
+    let encoding = header_value(
+        headers_owned.as_deref().unwrap_or(&head.headers),
+        "content-encoding",
+    );
     let mut request_body_copied = false;
     if let Some(body) = &body_override {
         write_all_throttled(&mut origin, body, throttle_up_bps).await?;
         if strip_request_encoding || break_overrode_body || !request_recorded {
-            hub.replace_request(id, headers.clone(), body.clone());
+            hub.replace_request(
+                id,
+                headers_owned.as_deref().unwrap_or(&head.headers).to_vec(),
+                body.clone(),
+            );
         }
         if !request_taken {
             let _ = discard_request(&mut client, &head.headers).await;
@@ -949,7 +1063,7 @@ pub(super) async fn plain_http_inner(
     let mut resp_headers = resp.headers.clone();
     if !websocket {
         let expanded_res = expand_header_ops_for_flow(
-            &response_ops,
+            &plan.response_headers,
             &crate::rule_vars::VarContext {
                 method: &method,
                 host: &host,
@@ -967,7 +1081,8 @@ pub(super) async fn plain_http_inner(
         }
     }
     hub.set_response(id, status, resp_headers.clone(), None);
-    let ws_upgrade = status == 101 && header_is_websocket(&headers);
+    let ws_upgrade =
+        status == 101 && header_is_websocket(headers_owned.as_deref().unwrap_or(&head.headers));
     if ws_upgrade {
         hub.mark_protocol(id, Protocol::WebSocket);
     }

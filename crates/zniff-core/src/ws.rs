@@ -27,16 +27,17 @@ impl FrameFeed {
         }
         self.buf.extend_from_slice(data);
         let mut frames = Vec::new();
+        let mut offset = 0usize;
         loop {
-            match take_frame(&self.buf) {
+            match take_frame(&self.buf[offset..]) {
                 Ok(Some((consumed, fin, mut frame))) => {
-                    self.buf.drain(..consumed);
+                    offset += consumed;
                     match frame.opcode {
                         0x1 | 0x2 => {
                             if self.fragment_opcode.is_some() {
                                 self.gave_up = true;
                                 self.buf.clear();
-                                break;
+                                return frames;
                             }
                             if !fin {
                                 self.fragment_opcode = Some(frame.opcode);
@@ -58,8 +59,15 @@ impl FrameFeed {
                 Err(()) => {
                     self.gave_up = true;
                     self.buf.clear();
-                    break;
+                    return frames;
                 }
+            }
+        }
+        if offset > 0 {
+            if offset >= self.buf.len() {
+                self.buf.clear();
+            } else {
+                self.buf.drain(..offset);
             }
         }
         if self.buf.len() > MAX_FRAME_BUF {
@@ -256,5 +264,21 @@ mod tests {
         let mut rsv = FrameFeed::default();
         assert!(rsv.push(&[0xc1, 0x01, b'x']).is_empty());
         assert!(rsv.push(&[0x81, 0x01, b'y']).is_empty());
+
+        // Multiple frames in one push drain once, keep valid prefix before an invalid frame,
+        // and carry partial trailing bytes across pushes.
+        let mut batch = Vec::new();
+        batch.extend_from_slice(&[0x81, 0x01, b'a']);
+        batch.extend_from_slice(&[0x81, 0x02, b'b', b'c']);
+        batch.extend_from_slice(&[0x81, 0x02, b'd']); // incomplete trailing frame
+        let mut multi = FrameFeed::default();
+        let first = multi.push(&batch);
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].payload, b"a");
+        assert_eq!(first[1].payload, b"bc");
+        let second = multi.push(&[b'e', 0xc1, 0x01, b'z']);
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].payload, b"de");
+        assert!(multi.push(&[0x81, 0x01, b'f']).is_empty());
     }
 }

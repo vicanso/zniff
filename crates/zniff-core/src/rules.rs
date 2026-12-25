@@ -2100,24 +2100,24 @@ pub fn apply_json_ops(body: &[u8], ops: &[JsonOp]) -> Result<Option<Vec<u8>>, &'
     let text = std::str::from_utf8(body).map_err(|_| "non-UTF-8 body")?;
     let mut root: serde_json::Value =
         serde_json::from_str(text.trim()).map_err(|_| "non-JSON body")?;
-    let original = root.clone();
+    let mut changed = false;
     for op in ops {
         match op {
             JsonOp::Set { path, value } => {
                 let segs = parse_json_path(path);
                 if !segs.is_empty() {
-                    json_set_at(&mut root, &segs, value.clone());
+                    changed |= json_set_at(&mut root, &segs, value.clone());
                 }
             }
             JsonOp::Remove { path } => {
                 let segs = parse_json_path(path);
                 if !segs.is_empty() {
-                    json_remove_at(&mut root, &segs);
+                    changed |= json_remove_at(&mut root, &segs);
                 }
             }
         }
     }
-    if root == original {
+    if !changed {
         return Ok(None);
     }
     serde_json::to_vec(&root)
@@ -2125,85 +2125,104 @@ pub fn apply_json_ops(body: &[u8], ops: &[JsonOp]) -> Result<Option<Vec<u8>>, &'
         .map_err(|_| "JSON serialization failed")
 }
 
-fn json_set_at(node: &mut serde_json::Value, segs: &[String], val: serde_json::Value) {
+fn json_set_at(node: &mut serde_json::Value, segs: &[String], val: serde_json::Value) -> bool {
     let Some((first, rest)) = segs.split_first() else {
-        return;
+        return false;
     };
     if rest.is_empty() {
         match node {
             serde_json::Value::Object(map) => {
+                if let Some(existing) = map.get_mut(first) {
+                    if *existing == val {
+                        return false;
+                    }
+                    *existing = val;
+                    return true;
+                }
                 map.insert(first.clone(), val);
+                return true;
             }
             serde_json::Value::Array(arr) => {
                 if first == "-" {
                     arr.push(val);
-                } else if let Ok(idx) = first.parse::<usize>() {
+                    return true;
+                }
+                if let Ok(idx) = first.parse::<usize>() {
                     if idx < arr.len() {
+                        if arr[idx] == val {
+                            return false;
+                        }
                         arr[idx] = val;
-                    } else if idx == arr.len() {
+                        return true;
+                    }
+                    if idx == arr.len() {
                         arr.push(val);
+                        return true;
                     }
                 }
             }
             _ => {}
         }
-        return;
+        return false;
     }
     match node {
         serde_json::Value::Object(map) => {
-            let entry = map
-                .entry(first.clone())
-                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-            if entry.is_null() {
-                *entry = serde_json::Value::Object(serde_json::Map::new());
+            if let Some(entry) = map.get_mut(first) {
+                if entry.is_null() {
+                    let mut obj = serde_json::Value::Object(serde_json::Map::new());
+                    let _ = json_set_at(&mut obj, rest, val);
+                    *entry = obj;
+                    return true;
+                }
+                return json_set_at(entry, rest, val);
             }
-            json_set_at(entry, rest, val);
+            let mut obj = serde_json::Value::Object(serde_json::Map::new());
+            let _ = json_set_at(&mut obj, rest, val);
+            map.insert(first.clone(), obj);
+            true
         }
         serde_json::Value::Array(arr) => {
             if let Ok(idx) = first.parse::<usize>()
                 && let Some(child) = arr.get_mut(idx)
             {
-                json_set_at(child, rest, val);
+                return json_set_at(child, rest, val);
             }
+            false
         }
-        _ => {}
+        _ => false,
     }
 }
 
-fn json_remove_at(node: &mut serde_json::Value, segs: &[String]) {
+fn json_remove_at(node: &mut serde_json::Value, segs: &[String]) -> bool {
     let Some((first, rest)) = segs.split_first() else {
-        return;
+        return false;
     };
     if rest.is_empty() {
-        match node {
-            serde_json::Value::Object(map) => {
-                map.shift_remove(first);
-            }
+        return match node {
+            serde_json::Value::Object(map) => map.shift_remove(first).is_some(),
             serde_json::Value::Array(arr) => {
                 if let Ok(idx) = first.parse::<usize>()
                     && idx < arr.len()
                 {
                     arr.remove(idx);
+                    true
+                } else {
+                    false
                 }
             }
-            _ => {}
-        }
-        return;
+            _ => false,
+        };
     }
     match node {
-        serde_json::Value::Object(map) => {
-            if let Some(child) = map.get_mut(first) {
-                json_remove_at(child, rest);
-            }
-        }
-        serde_json::Value::Array(arr) => {
-            if let Ok(idx) = first.parse::<usize>()
-                && let Some(child) = arr.get_mut(idx)
-            {
-                json_remove_at(child, rest);
-            }
-        }
-        _ => {}
+        serde_json::Value::Object(map) => map
+            .get_mut(first)
+            .is_some_and(|child| json_remove_at(child, rest)),
+        serde_json::Value::Array(arr) => first
+            .parse::<usize>()
+            .ok()
+            .and_then(|idx| arr.get_mut(idx))
+            .is_some_and(|child| json_remove_at(child, rest)),
+        _ => false,
     }
 }
 
@@ -3022,47 +3041,70 @@ fn normalize_host_list(rule: &str) -> String {
         .join("|")
 }
 
+fn normalize_host_slice(host: &str) -> &str {
+    host.trim()
+        .trim_matches(|ch| ch == '[' || ch == ']')
+        .trim_end_matches('.')
+}
+
 pub fn host_matches(rule: &str, host: &str) -> bool {
-    let host = normalize_host(host);
+    let host = normalize_host_slice(host);
+    let host_bytes = host.as_bytes();
     rule.split(['|', ','])
-        .map(normalize_host)
+        .map(normalize_host_slice)
         .filter(|part| !part.is_empty())
         .any(|part| {
             if part == "*" {
                 true
             } else if let Some(rest) = part.strip_prefix("*.") {
-                host.ends_with(&format!(".{rest}"))
+                let rest_bytes = rest.as_bytes();
+                host_bytes.len() > rest_bytes.len()
+                    && host_bytes[host_bytes.len() - rest_bytes.len() - 1] == b'.'
+                    && host_bytes[host_bytes.len() - rest_bytes.len()..]
+                        .eq_ignore_ascii_case(rest_bytes)
             } else {
-                part == host
+                part.eq_ignore_ascii_case(host)
             }
         })
 }
 
 pub fn path_matches(prefix: &str, path: &str) -> bool {
-    let path = path.split('?').next().unwrap_or(path);
+    let path = path.split('?').next().unwrap_or(path).as_bytes();
     prefix
         .split(['|', ','])
         .map(str::trim)
         .filter(|part| !part.is_empty())
         .any(|part| {
-            let p = if part.starts_with('/') {
-                part.to_string()
+            let pb = part.as_bytes();
+            let core = if pb.first() == Some(&b'/') {
+                &pb[1..]
             } else {
-                format!("/{part}")
+                pb
             };
-            if p == "/" {
+            if core.is_empty() {
                 return true;
             }
-            let trimmed = p.trim_end_matches('/');
-            path == p || path == trimmed || path.starts_with(&format!("{trimmed}/"))
+            let mut end = core.len();
+            while end > 0 && core[end - 1] == b'/' {
+                end -= 1;
+            }
+            let trimmed_core = &core[..end];
+            if trimmed_core.is_empty() {
+                return path == b"//" || path.is_empty() || path.starts_with(b"/");
+            }
+            path.first() == Some(&b'/') && {
+                let rest = &path[1..];
+                rest == core
+                    || rest == trimmed_core
+                    || (rest.len() > trimmed_core.len()
+                        && rest.starts_with(trimmed_core)
+                        && rest[trimmed_core.len()] == b'/')
+            }
         })
 }
 
 fn normalize_host(host: &str) -> String {
-    host.trim()
-        .trim_matches(|ch| ch == '[' || ch == ']')
-        .trim_end_matches('.')
-        .to_ascii_lowercase()
+    normalize_host_slice(host).to_ascii_lowercase()
 }
 
 pub fn op_matches(pattern: &str, ops: &[String]) -> bool {
@@ -3073,43 +3115,37 @@ pub fn op_matches(pattern: &str, ops: &[String]) -> bool {
         .split(['|', ','])
         .map(str::trim)
         .filter(|part| !part.is_empty())
-        .any(|part| {
-            let pat_lower = part.to_ascii_lowercase();
-            ops.iter()
-                .any(|op| wildcard_matches(&pat_lower, &op.to_ascii_lowercase()))
-        })
+        .any(|part| ops.iter().any(|op| wildcard_matches(part, op)))
 }
 
 fn wildcard_matches(pattern: &str, text: &str) -> bool {
-    if pattern == "*" {
+    let p = pattern.as_bytes();
+    let t = text.as_bytes();
+    if p == b"*" {
         return true;
     }
-    if !pattern.contains('*') {
-        return pattern == text;
-    }
-    let parts: Vec<&str> = pattern.split('*').collect();
-    let mut pos = 0usize;
-    for (idx, part) in parts.iter().enumerate() {
-        if part.is_empty() {
-            continue;
-        }
-        if idx == 0 {
-            if !text.starts_with(part) {
-                return false;
-            }
-            pos = part.len();
-        } else if idx + 1 == parts.len() {
-            if !text[pos..].ends_with(part) {
-                return false;
-            }
-            pos = text.len();
-        } else if let Some(found) = text[pos..].find(part) {
-            pos += found + part.len();
+    let (mut ti, mut pi) = (0usize, 0usize);
+    let (mut star_pi, mut match_ti) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == b'*' {
+            star_pi = Some(pi);
+            pi += 1;
+            match_ti = ti;
+        } else if pi < p.len() && t[ti].eq_ignore_ascii_case(&p[pi]) {
+            ti += 1;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            match_ti += 1;
+            ti = match_ti;
         } else {
             return false;
         }
     }
-    true
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 #[derive(Debug)]

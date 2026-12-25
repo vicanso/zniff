@@ -3,7 +3,7 @@
 //! The root is installed into the current user's trust store and kept when
 //! the app exits. The private key stays in that directory.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::fs;
 use std::io::Write;
 use std::net::IpAddr;
@@ -34,6 +34,18 @@ const LEGACY_CA_NAME: &str = "Snoop CA";
 
 const MAX_CACHED_LEAVES: usize = 512;
 const MAX_CACHED_CUSTOM_CERTS: usize = 64;
+const CUSTOM_CERT_DIR_TTL: std::time::Duration = if cfg!(test) {
+    std::time::Duration::ZERO
+} else {
+    std::time::Duration::from_secs(2)
+};
+
+#[derive(Default)]
+struct DirCertCache {
+    checked_at: Option<std::time::Instant>,
+    dir_mtime: Option<std::time::SystemTime>,
+    files: FxHashSet<String>,
+}
 
 struct CachedLeaf {
     base: ServerConfig,
@@ -73,6 +85,8 @@ pub struct Ca {
     leaf_seq: AtomicU64,
     leaves: RwLock<FxHashMap<String, CachedLeaf>>,
     custom_certs: Mutex<Vec<CachedCustomCert>>,
+    server_cert_dir: RwLock<DirCertCache>,
+    client_cert_dir: RwLock<DirCertCache>,
 }
 
 static DATA_DIR_OVERRIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -327,6 +341,8 @@ impl Ca {
             leaf_seq: AtomicU64::new(0),
             leaves: RwLock::new(FxHashMap::default()),
             custom_certs: Mutex::new(Vec::new()),
+            server_cert_dir: RwLock::new(DirCertCache::default()),
+            client_cert_dir: RwLock::new(DirCertCache::default()),
         })
     }
 
@@ -589,36 +605,44 @@ impl Ca {
 
     fn dir_custom_cert_in(&self, subdir: &str, host: &str) -> Option<(PathBuf, Option<PathBuf>)> {
         let certs_dir = self.dir.join(subdir);
-        if !certs_dir.is_dir() {
-            return None;
-        }
-        let lower = normalize_ca_host(host);
-        if lower.is_empty() {
-            return None;
-        }
-        let mut stems = vec![lower.clone()];
-        if let Some((_, parent)) = lower.split_once('.')
-            && !parent.is_empty()
-        {
-            stems.push(format!("_wildcard.{parent}"));
-            stems.push(format!("*.{parent}"));
-        }
-        for stem in stems {
-            let key_candidate = certs_dir.join(format!("{stem}.key"));
-            let has_key = key_candidate.is_file();
-            for ext in ["crt", "pem"] {
-                let cert_candidate = certs_dir.join(format!("{stem}.{ext}"));
-                if cert_candidate.is_file() {
-                    if has_key {
-                        return Some((cert_candidate, Some(key_candidate)));
-                    }
-                    if ext == "pem" {
-                        return Some((cert_candidate, None));
-                    }
+        let cache = match subdir {
+            "client-certs" => &self.client_cert_dir,
+            _ => &self.server_cert_dir,
+        };
+        if !CUSTOM_CERT_DIR_TTL.is_zero() {
+            let guard = cache.read().unwrap_or_else(|err| err.into_inner());
+            if guard
+                .checked_at
+                .is_some_and(|at| at.elapsed() < CUSTOM_CERT_DIR_TTL)
+            {
+                if guard.files.is_empty() {
+                    return None;
                 }
+                return lookup_custom_cert_in_set(&certs_dir, &guard.files, host);
             }
         }
-        None
+        let now = std::time::Instant::now();
+        let meta = fs::metadata(&certs_dir).ok();
+        let is_dir = meta.as_ref().is_some_and(fs::Metadata::is_dir);
+        let mut guard = cache.write().unwrap_or_else(|err| err.into_inner());
+        if !is_dir {
+            guard.checked_at = Some(now);
+            guard.dir_mtime = None;
+            guard.files.clear();
+            return None;
+        }
+        let mtime = meta.and_then(|m| m.modified().ok());
+        let unchanged =
+            !CUSTOM_CERT_DIR_TTL.is_zero() && guard.dir_mtime.is_some() && guard.dir_mtime == mtime;
+        if !unchanged {
+            guard.files = scan_cert_dir_files(&certs_dir);
+            guard.dir_mtime = mtime;
+        }
+        guard.checked_at = Some(now);
+        if guard.files.is_empty() {
+            return None;
+        }
+        lookup_custom_cert_in_set(&certs_dir, &guard.files, host)
     }
 
     fn leaf_config_arc(&self, host: &str, alpn: &[u8]) -> Result<Arc<ServerConfig>> {
@@ -954,6 +978,59 @@ pub fn extract_ca_common_name(ca_der: &CertificateDer<'_>) -> Option<String> {
                     if !trimmed.is_empty() {
                         return Some(trimmed.to_string());
                     }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn scan_cert_dir_files(dir: &Path) -> FxHashSet<String> {
+    let mut files = FxHashSet::default();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let is_file = entry
+                .file_type()
+                .ok()
+                .is_some_and(|ft| ft.is_file() || (ft.is_symlink() && entry.path().is_file()));
+            if is_file && let Some(name) = entry.file_name().to_str() {
+                files.insert(name.to_string());
+            }
+        }
+    }
+    files
+}
+
+fn lookup_custom_cert_in_set(
+    certs_dir: &Path,
+    files: &FxHashSet<String>,
+    host: &str,
+) -> Option<(PathBuf, Option<PathBuf>)> {
+    let lower = normalize_ca_host(host);
+    if lower.is_empty() {
+        return None;
+    }
+    let parent = lower
+        .split_once('.')
+        .map(|(_, p)| p)
+        .filter(|p| !p.is_empty());
+    let mut stems = [Some(lower.clone()), None, None];
+    if let Some(p) = parent {
+        stems[1] = Some(format!("_wildcard.{p}"));
+        stems[2] = Some(format!("*.{p}"));
+    }
+    for stem in stems.into_iter().flatten() {
+        let key_name = format!("{stem}.key");
+        let has_key = files.contains(&key_name);
+        for ext in ["crt", "pem"] {
+            let cert_name = format!("{stem}.{ext}");
+            if files.contains(&cert_name) {
+                let cert_path = certs_dir.join(cert_name);
+                if has_key {
+                    return Some((cert_path, Some(certs_dir.join(key_name))));
+                }
+                if ext == "pem" {
+                    return Some((cert_path, None));
                 }
             }
         }

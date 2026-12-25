@@ -27,6 +27,8 @@ pub(super) struct HubConfigSnap {
     pub(super) allow_hosts: Arc<AllowHostRules>,
     pub(super) allow_hosts_text: Arc<str>,
     pub(super) has_origin_dial_rules: bool,
+    pub(super) has_op_rules: bool,
+    pub(super) has_req_body_rules: bool,
     pub(super) timeouts: crate::config::ProxyTimeouts,
 }
 
@@ -48,6 +50,8 @@ impl Clone for HubConfigSnap {
             allow_hosts: Arc::clone(&self.allow_hosts),
             allow_hosts_text: Arc::clone(&self.allow_hosts_text),
             has_origin_dial_rules: self.has_origin_dial_rules,
+            has_op_rules: self.has_op_rules,
+            has_req_body_rules: self.has_req_body_rules,
             timeouts: self.timeouts,
         }
     }
@@ -71,6 +75,8 @@ impl Default for HubConfigSnap {
             allow_hosts: Arc::new(AllowHostRules::default()),
             allow_hosts_text: Arc::from(""),
             has_origin_dial_rules: false,
+            has_op_rules: false,
+            has_req_body_rules: false,
             timeouts: crate::config::ProxyTimeouts::default(),
         }
     }
@@ -82,7 +88,7 @@ pub struct Hub {
     pub(super) limits: ProxyLimits,
     pub(super) memory_pressure: AtomicBool,
     pub(super) pressure_tripped: AtomicBool,
-    pub(super) memory_pressure_hook: Mutex<Option<MemoryPressureHook>>,
+    pub(super) memory_pressure_hook: arc_swap::ArcSwapOption<MemoryPressureHook>,
     pub(super) generation: Arc<AtomicU64>,
     pub(super) preview_rev: Arc<AtomicU64>,
     pub(super) state_tx: watch::Sender<u64>,
@@ -92,6 +98,7 @@ pub struct Hub {
     pub(super) roots: RootCertStore,
     pub(super) default_client_config: ClientConfig,
     pub(super) legacy_client_config: ClientConfig,
+    pub(super) has_legacy_tls_hosts: AtomicBool,
     pub(super) legacy_tls_hosts: Mutex<std::collections::VecDeque<(String, u16)>>,
     pub(super) cfg_snap: arc_swap::ArcSwap<HubConfigSnap>,
     pub(super) cfg_write: Mutex<HubConfigSnap>,
@@ -115,7 +122,7 @@ pub struct Hub {
     #[cfg(test)]
     pub(super) refresh_h2: AtomicBool,
     pub(super) break_queue: Mutex<std::collections::VecDeque<BreakSlot>>,
-    pub(super) hooks: Mutex<Option<Arc<dyn ProxyHooks>>>,
+    pub(super) hooks: arc_swap::ArcSwapOption<Arc<dyn ProxyHooks>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,16 +180,12 @@ pub struct ReplayOverride {
 impl Hub {
     /// Attaches host extension hooks (`local_proc`, webhooks/scripts, desktop routes).
     pub fn set_hooks(&self, hooks: Arc<dyn ProxyHooks>) {
-        *self.hooks.lock().unwrap_or_else(|e| e.into_inner()) = Some(hooks);
+        self.hooks.store(Some(Arc::new(hooks)));
     }
 
     /// Returns installed host extension hooks, if any.
     pub fn hooks(&self) -> Option<Arc<dyn ProxyHooks>> {
-        self.hooks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(Arc::clone)
+        self.hooks.load().as_deref().map(Arc::clone)
     }
 
     pub fn session_arc(&self) -> &Arc<Mutex<Session>> {
@@ -246,6 +249,8 @@ impl Hub {
                 rules::Rule::ClientCert { .. } | rules::Rule::Resolve { .. }
             )
         });
+        snap.has_op_rules = next_rules.iter().any(|r| r.op().is_some());
+        snap.has_req_body_rules = next_rules.iter().any(rule_uses_request_body);
         snap.rules = Arc::from(next_rules);
         snap.attributed_rules = Arc::from(attributed);
         origin_rules_changed
@@ -589,16 +594,25 @@ impl Hub {
         hooks.run_response_hooks(self, input).await
     }
 
+    pub fn has_op_rules(&self) -> bool {
+        self.apply_rules.load(Ordering::Relaxed) && self.cfg_snap.load().has_op_rules
+    }
+
+    pub(super) fn has_active_rules(&self) -> bool {
+        self.apply_rules.load(Ordering::Relaxed) && !self.cfg_snap.load().rules.is_empty()
+    }
+
     pub(super) fn needs_request_body_buffer(&self, host: &str, path: &str) -> bool {
         if self.is_memory_pressure_active() || !self.apply_rules.load(Ordering::Relaxed) {
             return false;
         }
         let snap = self.cfg_snap.load();
-        rules::has_op_rules(&snap.rules, host, path)
-            || crate::rule_vars::rules_need_request_body(&snap.rules, host, path)
-            || rules::has_request_hooks(&snap.rules, host, path)
-            || rules::has_request_body_cond(&snap.rules, host, path)
-            || self.has_request_interceptors(host, path)
+        let rule_needs = snap.has_req_body_rules
+            && snap
+                .rules
+                .iter()
+                .any(|rule| rule_uses_request_body(rule) && rule.matches_location(host, path));
+        rule_needs || self.has_request_interceptors(host, path)
     }
 
     pub(super) fn has_req_body_break(&self, host: &str, path: &str) -> bool {
@@ -664,6 +678,9 @@ impl Hub {
     }
 
     pub(super) fn is_legacy_tls_host(&self, host: &str, port: u16) -> bool {
+        if !self.has_legacy_tls_hosts.load(Ordering::Acquire) {
+            return false;
+        }
         let key = (host.to_ascii_lowercase(), port);
         self.legacy_tls_hosts
             .lock()
@@ -684,8 +701,10 @@ impl Hub {
             cache.pop_front();
         }
         cache.push_back(key);
+        self.has_legacy_tls_hosts.store(true, Ordering::Release);
     }
 
+    #[cfg(test)]
     pub(super) fn client_config_for_host(
         &self,
         host: &str,
@@ -782,5 +801,52 @@ impl Hub {
             self.flow_sink.append_rule_hit(id, &hit);
             self.touch();
         }
+    }
+}
+
+fn rule_uses_request_body(rule: &Rule) -> bool {
+    let has_var = |s: &str| s.contains("{{") && s.contains("req.body");
+    fn json_has_var(val: &serde_json::Value) -> bool {
+        match val {
+            serde_json::Value::String(s) => s.contains("{{") && s.contains("req.body"),
+            serde_json::Value::Array(items) => items.iter().any(json_has_var),
+            serde_json::Value::Object(map) => map.values().any(json_has_var),
+            _ => false,
+        }
+    }
+    if rule.op().is_some()
+        || rule.req_cond().is_some_and(rules::ReqCond::needs_body)
+        || matches!(
+            rule,
+            Rule::Hook {
+                phase,
+                mode: rules::HookMode::Mutate,
+                ..
+            } if phase.runs_request()
+        )
+    {
+        return true;
+    }
+    match rule {
+        Rule::Header {
+            response: false,
+            name,
+            value,
+            ..
+        } => has_var(name) || has_var(value),
+        Rule::Query { name, value, .. } => has_var(name) || has_var(value),
+        Rule::Replace {
+            response: false,
+            from,
+            to,
+            ..
+        } => has_var(from) || has_var(to),
+        Rule::Json {
+            response: false,
+            json_path,
+            value,
+            ..
+        } => has_var(json_path) || json_has_var(value),
+        _ => false,
     }
 }

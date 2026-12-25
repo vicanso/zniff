@@ -156,12 +156,21 @@ where
     } else {
         hello.alpn.clone()
     };
-    if let Err(err) = hub.client_config_for_host(&sni_host, &alpn) {
-        return fail_client_cert_connect(client, hello.raw, &sni_host, port, &alpn, err, hub).await;
-    }
+    let allow_legacy = legacy_tls::allows_legacy_cbc_alpn(&alpn);
+    let initial_legacy = allow_legacy && hub.is_legacy_tls_host(&sni_host, port);
+    let prefetched_cfg =
+        match hub.client_config_for_host_with_legacy(&sni_host, &alpn, initial_legacy) {
+            Ok((cfg, cert)) => (Arc::new(cfg), cert),
+            Err(err) => {
+                return fail_client_cert_connect(
+                    client, hello.raw, &sni_host, port, &alpn, err, hub,
+                )
+                .await;
+            }
+        };
     match timeout(
         hub.connect_timeout(),
-        connect_origin(&sni_host, port, &alpn, &hub),
+        connect_origin_with_config(&sni_host, port, &alpn, &hub, initial_legacy, prefetched_cfg),
     )
     .await
     {
@@ -218,6 +227,43 @@ pub(super) async fn connect_origin(
     connect_origin_with_dial(host, host, port, alpn, hub).await
 }
 
+async fn connect_origin_with_config(
+    host: &str,
+    port: u16,
+    alpn: &[Vec<u8>],
+    hub: &Hub,
+    initial_legacy: bool,
+    prefetched: (Arc<rustls::ClientConfig>, Option<String>),
+) -> Result<(
+    tokio_rustls::client::TlsStream<TcpStream>,
+    Vec<u8>,
+    crate::session::ConnInfo,
+)> {
+    if initial_legacy {
+        return connect_origin_once(host, host, port, alpn, hub, true, Some(prefetched)).await;
+    }
+    let allow_legacy = legacy_tls::allows_legacy_cbc_alpn(alpn);
+    match connect_origin_once(host, host, port, alpn, hub, false, Some(prefetched)).await {
+        Ok(ok) => Ok(ok),
+        Err(err) if allow_legacy && legacy_tls::should_retry_with_legacy_cbc(&err) => {
+            log::debug!("源站拒绝 AEAD TLS 握手，尝试 TLS 1.2 CBC 回退 {host}:{port} ({err:#})");
+            match connect_origin_once(host, host, port, alpn, hub, true, None).await {
+                Ok((tls, selected, info)) => {
+                    if legacy_tls::is_legacy_cbc_suite(tls.get_ref().1.negotiated_cipher_suite()) {
+                        hub.remember_legacy_tls_host(host, port);
+                    }
+                    Ok((tls, selected, info))
+                }
+                Err(retry_err) if !legacy_tls::should_retry_with_legacy_cbc(&retry_err) => {
+                    Err(retry_err)
+                }
+                Err(_) => Err(err),
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
+
 pub(super) async fn connect_origin_with_dial(
     sni_host: &str,
     dial_host: &str,
@@ -231,15 +277,15 @@ pub(super) async fn connect_origin_with_dial(
 )> {
     let allow_legacy = legacy_tls::allows_legacy_cbc_alpn(alpn);
     if allow_legacy && hub.is_legacy_tls_host(sni_host, dial_port) {
-        return connect_origin_once(sni_host, dial_host, dial_port, alpn, hub, true).await;
+        return connect_origin_once(sni_host, dial_host, dial_port, alpn, hub, true, None).await;
     }
-    match connect_origin_once(sni_host, dial_host, dial_port, alpn, hub, false).await {
+    match connect_origin_once(sni_host, dial_host, dial_port, alpn, hub, false, None).await {
         Ok(ok) => Ok(ok),
         Err(err) if allow_legacy && legacy_tls::should_retry_with_legacy_cbc(&err) => {
             log::debug!(
                 "源站拒绝 AEAD TLS 握手，尝试 TLS 1.2 CBC 回退 {sni_host}:{dial_port} ({err:#})"
             );
-            match connect_origin_once(sni_host, dial_host, dial_port, alpn, hub, true).await {
+            match connect_origin_once(sni_host, dial_host, dial_port, alpn, hub, true, None).await {
                 Ok((tls, selected, info)) => {
                     if legacy_tls::is_legacy_cbc_suite(tls.get_ref().1.negotiated_cipher_suite()) {
                         hub.remember_legacy_tls_host(sni_host, dial_port);
@@ -263,13 +309,19 @@ async fn connect_origin_once(
     alpn: &[Vec<u8>],
     hub: &Hub,
     legacy_cbc: bool,
+    prefetched: Option<(Arc<rustls::ClientConfig>, Option<String>)>,
 ) -> Result<(
     tokio_rustls::client::TlsStream<TcpStream>,
     Vec<u8>,
     crate::session::ConnInfo,
 )> {
-    let (config, presented_cert) =
-        hub.client_config_for_host_with_legacy(sni_host, alpn, legacy_cbc)?;
+    let (config, presented_cert) = match prefetched {
+        Some(pair) => pair,
+        None => {
+            let (cfg, cert) = hub.client_config_for_host_with_legacy(sni_host, alpn, legacy_cbc)?;
+            (Arc::new(cfg), cert)
+        }
+    };
     let (tcp, mut info) = timeout(
         hub.connect_timeout(),
         dial_timed(dial_host, dial_port, hub, true),
@@ -280,7 +332,7 @@ async fn connect_origin_once(
     if let Some(cert_path) = presented_cert {
         info.client_cert = cert_path;
     }
-    let connector = TlsConnector::from(Arc::new(config));
+    let connector = TlsConnector::from(config);
     let name = server_name(sni_host)?;
     let tls_start = Instant::now();
     let tls = connector.connect(name, tcp).await.context("源站 TLS")?;

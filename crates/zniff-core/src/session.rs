@@ -3368,7 +3368,7 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
 }
 
 #[inline(always)]
-fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+pub(crate) fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
     contains_bytes_ascii_ignore_case(haystack.as_bytes(), needle.as_bytes())
 }
 
