@@ -177,6 +177,7 @@ mod session_actions;
 mod session_tabs;
 mod settings_tabs;
 mod settings_window;
+mod shortcut_bindings;
 mod shortcuts_modal;
 mod theme;
 mod timeout_settings;
@@ -284,6 +285,7 @@ pub(crate) use self::session_actions::*;
 pub(crate) use self::session_tabs::*;
 pub(crate) use self::settings_tabs::*;
 pub(crate) use self::settings_window::*;
+pub(crate) use self::shortcut_bindings::*;
 pub(crate) use self::shortcuts_modal::*;
 pub(crate) use self::theme::*;
 pub(crate) use self::timeout_settings::*;
@@ -302,5 +304,7 @@ pub(crate) use self::web_poll::*;
 mod tests;
 #[cfg(test)]
 mod tests_apple_design;
+#[cfg(test)]
+mod tests_nsh011;
 #[cfg(test)]
 mod tests_v05;

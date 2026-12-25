@@ -174,12 +174,16 @@ test(
     await app.wait(150);
     await maybeShot(app, "10b-mobile-zh-dark.png");
 
+    let seenDialogTitle = "";
+    app.onDialog((d) => {
+      seenDialogTitle = d.title ?? "";
+      return "清空";
+    });
     await app.press("id:capture-more");
     await app.waitFor("清空会话…");
     await app.press("清空会话…");
-    await app.waitFor("清空当前会话？");
-    await app.press("清空");
     await app.waitFor("暂无抓包记录");
+    expect(seenDialogTitle).toBe("清空当前会话？");
   },
   60_000,
 );

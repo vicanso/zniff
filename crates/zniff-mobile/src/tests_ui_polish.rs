@@ -176,12 +176,25 @@ fn mdns_spinner_expires_clear_cancel_preserves_flows_and_filter_empty_recovers()
     assert_eq!(app.snap().flows_len, 1);
     assert!(app.tree.has_text("api.vicanso.dev"));
 
-    // Settings Clear Session… -> Cancel preserves all flows cleanly.
+    // Settings Clear Session… -> Cancel on native alert_dialog preserves all flows cleanly.
     app.run_on_state(|st| st.switch_tab(MobileTab::Settings));
     assert!(app.tree.press_text(&mut app.core, "Clear Session…"));
-    assert!(app.tree.has_text("Clear this session?"));
-    assert!(app.tree.press_text(&mut app.core, "Cancel"));
+    assert!(app.tree.has_dialog_titled("Clear this session?"));
+    assert!(app.tree.press_dialog_button(&mut app.core, "Cancel"));
     assert_eq!(app.snap().flows_len, 1);
+
+    // Dirty A -> B inside open RuleGroupSheet: Delete Group… -> Cancel keeps group -> Delete removes it.
+    app.run_on_state(|st| st.switch_tab(MobileTab::Rules));
+    assert!(app.tree.press_text(&mut app.core, "CORS Headers"));
+    assert!(app.tree.has_text("Edit Group"));
+    assert!(app.tree.press_text(&mut app.core, "Delete Group…"));
+    assert!(app.tree.has_dialog_titled("Delete group \"CORS Headers\"?"));
+    assert!(app.tree.press_dialog_button(&mut app.core, "Cancel"));
+    assert!(app.tree.has_text("Edit Group"));
+    assert!(app.tree.press_text(&mut app.core, "Delete Group…"));
+    assert!(app.tree.has_dialog_titled("Delete group \"CORS Headers\"?"));
+    assert!(app.tree.press_dialog_button(&mut app.core, "Delete"));
+    assert!(!app.tree.has_text("CORS Headers"));
 
     // mDNS discovery spinner auto-expires deterministically when no peers arrive.
     app.run_on_state(|st| st.switch_tab(MobileTab::Sync));

@@ -29,12 +29,12 @@ pub(super) struct HeadlessTree {
     text_selectable: HashMap<NodeId, Option<bool>>,
     placeholders: HashMap<NodeId, String>,
     pressed: HashMap<NodeId, Option<nsh_core::Checked>>,
-    roles: HashMap<NodeId, AccessibilityRole>,
+    pub(super) roles: HashMap<NodeId, AccessibilityRole>,
     pub(super) labels: HashMap<NodeId, Option<String>>,
     pub(super) elements_hidden: HashMap<NodeId, bool>,
     focusable: HashMap<NodeId, Option<bool>>,
     selectable_views: HashMap<NodeId, bool>,
-    blur_commands: Vec<NodeId>,
+    pub(super) blur_commands: Vec<NodeId>,
     keymap: Option<Arc<nsh_core::keymap::Keymap>>,
     pub(super) window_drag: HashMap<NodeId, Option<bool>>,
     pub(super) events: HashMap<NodeId, nsh_core::EventMask>,
@@ -520,6 +520,7 @@ pub(super) fn make_profiles() -> ProfileSignals {
         settings_tab: signal(SettingsTab::General),
         scripts_open: signal(false),
         shortcuts_open: signal(false),
+        shortcuts: ShortcutBindings::default_only(),
         marker_modal_open: signal(false),
         watch_open: signal(false),
         about_open: signal(false),
@@ -734,7 +735,13 @@ pub(super) fn make_row(id: u64, host: &str, path: &str) -> RowLine {
     }
 }
 
-fn seed_http_flow(controls: &Controls, host: &str, path: &str, status: u16, body: &[u8]) -> u64 {
+pub(super) fn seed_http_flow(
+    controls: &Controls,
+    host: &str,
+    path: &str,
+    status: u16,
+    body: &[u8],
+) -> u64 {
     let doc = serde_json::json!({
         "log": {
             "version": "1.2",

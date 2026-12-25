@@ -340,11 +340,31 @@ fn font_choice_select(
             let lang = ui_lang(langs);
             choices
                 .iter()
-                .map(|c| SelectItem::new(c.value, t(lang, c.zh, c.en)))
+                .map(|c| {
+                    SelectItem::new(c.value, t(lang, c.zh, c.en)).keywords([c.zh, c.en, c.value])
+                })
                 .collect()
         })
         .value(move || matching_choice_value(choices, &state.bound.get()))
         .open(move || Some(open.get()))
+        .searchable(true)
+        .search_placeholder(tr_opt("过滤字体…", "Filter fonts…"))
+        .search_accessibility_label(tr_opt(select_a11y.0, select_a11y.1))
+        .search_style(|s| {
+            s.w_full()
+                .h(px(26.0))
+                .px_2()
+                .text_size(scaled_px(TEXT_XS))
+                .text_color(fg_primary())
+                .placeholder_color(fg_muted())
+                .border_b_1()
+                .border_b_color(border_subtle())
+        })
+        .empty(
+            ui_muted_xs(tr("无匹配字体", "No matching fonts"))
+                .px_2()
+                .py_1p5(),
+        )
         .on_open_change(move |ev: &SelectEvent| {
             if let SelectEvent::OpenChange(next, _) = ev {
                 open.set(*next);

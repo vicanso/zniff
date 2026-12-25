@@ -21,6 +21,7 @@ pub use zniff_core::client_hello;
 pub use zniff_core::clock;
 mod collections;
 mod config;
+mod config_shortcuts;
 pub use zniff_core::copy_formats;
 #[cfg(not(target_arch = "wasm32"))]
 pub use zniff_core::decompress;

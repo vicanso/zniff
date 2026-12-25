@@ -5,7 +5,7 @@ use super::*;
 
 use std::collections::BTreeMap;
 
-use nsh_core::element::StyleRefinement;
+use nsh_base::{ResizeHandleContext, h_resizable, resizable_panel, v_resizable};
 
 use crate::layout_spec::{LayoutNode, LayoutSize, LayoutSpec, LayoutTopology, ViewModule};
 
@@ -56,15 +56,6 @@ pub(crate) struct WorkspaceLayoutHost {
     pub(crate) modules: WorkspaceModules,
     pub(crate) pane_overrides: Signal<BTreeMap<String, u32>>,
     pub(crate) on_save_pane_size: Rc<dyn Fn(String, u32)>,
-}
-
-#[derive(Clone, Copy)]
-struct SlotTrack {
-    measured: Signal<f32>,
-    drag_px: Signal<Option<f32>>,
-    slot_width: Option<Signal<f32>>,
-    is_sidebar: bool,
-    spec_size: Memo<LayoutSize>,
 }
 
 /// Standalone scrollable card pane for `ViewModule::Summary`.
@@ -177,34 +168,109 @@ fn render_builtin_layout(host: &WorkspaceLayoutHost, top_bottom: bool) -> View {
         .child((host.modules.detail)())
 }
 
-fn render_custom_node_view(
-    base: View,
-    node: &LayoutNode,
-    node_path: &str,
+#[derive(Clone)]
+struct CustomContainerCtx<'a> {
     slot_sizes: Memo<BTreeMap<String, LayoutSize>>,
     flow_slot_width: Option<Signal<f32>>,
-    host: &WorkspaceLayoutHost,
+    host: &'a WorkspaceLayoutHost,
+}
+
+fn custom_container_view(
+    axis: Axis,
+    workspace_ref: Option<ElementRef>,
+    node_path: &str,
+    children: &[LayoutNode],
+    ctx: &CustomContainerCtx<'_>,
+) -> View {
+    let container_extent = signal(0.0_f32);
+    let any_fixed_sibling = children
+        .iter()
+        .any(|c| matches!(c.size(), LayoutSize::Px(_) | LayoutSize::Percent(_)));
+    let handle_a11y = ui_pick(
+        axis == Axis::Horizontal,
+        tr_opt("调整分栏宽度", "Resize pane width"),
+        tr_opt("调整分栏高度", "Resize pane height"),
+    );
+
+    let mut group = if axis == Axis::Horizontal {
+        h_resizable()
+    } else {
+        v_resizable()
+    }
+    .size_full()
+    .min_w(px(0.0))
+    .min_h(px(0.0))
+    .handle_accessibility_label(handle_a11y)
+    .render_handle(custom_resize_handle);
+
+    for (idx, child) in children.iter().enumerate() {
+        let child_path = format!("{node_path}[{idx}]");
+        group = group.child(build_custom_panel(
+            child,
+            &child_path,
+            any_fixed_sibling,
+            container_extent,
+            ctx,
+        ));
+    }
+
+    let mut outer = view()
+        .flex_1()
+        .size_full()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            let extent = if axis == Axis::Horizontal {
+                bounds.size.width.0
+            } else {
+                bounds.size.height.0
+            };
+            if extent > 0.0 && (extent - container_extent.get_untracked()).abs() > 1.0 {
+                container_extent.set(extent);
+            }
+        });
+    if let Some(ws_ref) = workspace_ref {
+        outer = outer.element_ref(&ws_ref);
+    }
+    outer.child(group)
+}
+
+fn render_custom_node(
+    workspace_ref: Option<ElementRef>,
+    node: &LayoutNode,
+    node_path: &str,
+    ctx: &CustomContainerCtx<'_>,
 ) -> View {
     match node {
-        LayoutNode::Row { children, .. } => populate_custom_container(
-            base.flex_row(),
-            Axis::Horizontal,
-            node_path,
-            children,
-            slot_sizes,
-            flow_slot_width,
-            host,
-        ),
-        LayoutNode::Col { children, .. } => populate_custom_container(
-            base.flex_col(),
-            Axis::Vertical,
-            node_path,
-            children,
-            slot_sizes,
-            flow_slot_width,
-            host,
-        ),
-        LayoutNode::Pane { module, .. } => base.flex_col().child(host.modules.build(*module)),
+        LayoutNode::Row { children, .. } => {
+            custom_container_view(Axis::Horizontal, workspace_ref, node_path, children, ctx)
+        }
+        LayoutNode::Col { children, .. } => {
+            custom_container_view(Axis::Vertical, workspace_ref, node_path, children, ctx)
+        }
+        LayoutNode::Pane { module, .. } => {
+            let mut v = view()
+                .flex_1()
+                .size_full()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .flex_col()
+                .child(ctx.host.modules.build(*module));
+            if let Some(ws_ref) = workspace_ref {
+                v = v.element_ref(&ws_ref);
+            }
+            if *module == ViewModule::FlowList
+                && let Some(width_sig) = ctx.flow_slot_width
+            {
+                v = v.on_layout(move |bounds: &Bounds<Points>| {
+                    let w = bounds.size.width.0;
+                    if w > 0.0 && (w - width_sig.get_untracked()).abs() > 1.0 {
+                        width_sig.set(w);
+                    }
+                });
+            }
+            v
+        }
     }
 }
 
@@ -222,306 +288,158 @@ fn render_custom_root(
     if let Some(slot_width) = flow_slot_width {
         provide_context(FlowListSlotSizing { slot_width });
     }
-    let mut base = view()
-        .element_ref(&host.workspace_ref)
-        .flex_1()
-        .size_full()
-        .min_w(px(0.0))
-        .min_h(px(0.0));
-    if matches!(
-        root,
+    let ctx = CustomContainerCtx {
+        slot_sizes,
+        flow_slot_width,
+        host,
+    };
+    render_custom_node(Some(host.workspace_ref), root, "root", &ctx)
+}
+
+fn build_custom_panel(
+    child: &LayoutNode,
+    child_path: &str,
+    any_fixed_sibling: bool,
+    container_extent: Signal<f32>,
+    ctx: &CustomContainerCtx<'_>,
+) -> nsh_base::ResizablePanelElement {
+    let is_sidebar = matches!(
+        child,
         LayoutNode::Pane {
-            module: ViewModule::FlowList,
+            module: ViewModule::Sidebar,
             ..
         }
-    ) && let Some(width_sig) = flow_slot_width
-    {
-        base = base.on_layout(move |bounds: &Bounds<Points>| {
-            let w = bounds.size.width.0;
-            if w > 0.0 && (w - width_sig.get_untracked()).abs() > 1.0 {
-                width_sig.set(w);
-            }
-        });
-    }
-    render_custom_node_view(base, root, "root", slot_sizes, flow_slot_width, host)
-}
-
-fn render_custom_child(
-    node: &LayoutNode,
-    parent_axis: Axis,
-    node_path: &str,
-    track: SlotTrack,
-    slot_sizes: Memo<BTreeMap<String, LayoutSize>>,
-    flow_slot_width: Option<Signal<f32>>,
-    host: &WorkspaceLayoutHost,
-) -> View {
-    let base = view().min_w(px(0.0)).min_h(px(0.0));
-    let inner = render_custom_node_view(base, node, node_path, slot_sizes, flow_slot_width, host);
-    let (measured, slot_width) = (track.measured, track.slot_width);
-    apply_slot_layout(inner, parent_axis, track.spec_size, track.drag_px).on_layout(
-        move |bounds: &Bounds<Points>| {
-            let extent = ui_pick(
-                parent_axis == Axis::Horizontal,
-                bounds.size.width.0,
-                bounds.size.height.0,
-            );
-            if extent > 0.0 && (extent - measured.get_untracked()).abs() > 1.0 {
-                measured.set(extent);
-            }
-            if let Some(w_sig) = slot_width {
-                let w = bounds.size.width.0;
-                if w > 0.0 && (w - w_sig.get_untracked()).abs() > 1.0 {
-                    w_sig.set(w);
-                }
-            }
-        },
-    )
-}
-
-fn build_slot_tracks(
-    parent_path: &str,
-    children: &[LayoutNode],
-    slot_sizes: Memo<BTreeMap<String, LayoutSize>>,
-    flow_slot_width: Option<Signal<f32>>,
-    host: &WorkspaceLayoutHost,
-) -> Vec<(String, SlotTrack)> {
-    let tracks: Vec<(String, SlotTrack)> = children
-        .iter()
-        .enumerate()
-        .map(|(idx, child)| {
-            let child_path = format!("{parent_path}[{idx}]");
-            let init_drag = host
-                .pane_overrides
-                .with_untracked(|map| map.get(&child_path).copied().map(|v| v as f32));
-            let fallback_size = child.size();
-            let lookup_path = child_path.clone();
-            let track = SlotTrack {
-                measured: signal(0.0_f32),
-                drag_px: signal(init_drag),
-                slot_width: matches!(
-                    child,
-                    LayoutNode::Pane {
-                        module: ViewModule::FlowList,
-                        ..
-                    }
-                )
-                .then_some(flow_slot_width)
-                .flatten(),
-                is_sidebar: matches!(
-                    child,
-                    LayoutNode::Pane {
-                        module: ViewModule::Sidebar,
-                        ..
-                    }
-                ),
-                spec_size: computed(move || {
-                    slot_sizes.with(|map| map.get(&lookup_path).copied().unwrap_or(fallback_size))
-                }),
-            };
-            (child_path, track)
-        })
-        .collect();
-
-    let pane_overrides = host.pane_overrides;
-    let sync: Vec<(String, Signal<Option<f32>>)> =
-        tracks.iter().map(|(p, t)| (p.clone(), t.drag_px)).collect();
-    effect(move || {
-        pane_overrides.with(|map| {
-            untracked(|| {
-                for (path, drag_px) in &sync {
-                    let expected = map.get(path).copied().map(|v| v as f32);
-                    if drag_px.get_untracked() != expected {
-                        drag_px.set(expected);
-                    }
-                }
-            });
-        });
+    );
+    let fallback_size = child.size();
+    let slot_sizes = ctx.slot_sizes;
+    let sidebar_collapsed = ctx.host.profiles.sidebar_collapsed;
+    let path_for_size = child_path.to_string();
+    let path_for_min = child_path.to_string();
+    let path_for_save = child_path.to_string();
+    let pane_overrides = ctx.host.pane_overrides;
+    let spec_size = computed(move || {
+        slot_sizes.with(|map| map.get(&path_for_min).copied().unwrap_or(fallback_size))
     });
-    tracks
-}
+    let on_save = Rc::clone(&ctx.host.on_save_pane_size);
 
-fn maybe_sidebar_gated(
-    gated: bool,
-    collapsed: Signal<bool>,
-    build: impl Fn() -> AnyElement + 'static,
-) -> AnyElement {
-    if !gated {
-        return build();
-    }
-    when(
-        move || !sidebar_effectively_collapsed(collapsed.get(), window().width.0),
-        build,
-    )
-    .into_element()
-}
-
-fn populate_custom_container(
-    mut container: View,
-    axis: Axis,
-    parent_path: &str,
-    children: &[LayoutNode],
-    slot_sizes: Memo<BTreeMap<String, LayoutSize>>,
-    flow_slot_width: Option<Signal<f32>>,
-    host: &WorkspaceLayoutHost,
-) -> View {
-    let tracks = build_slot_tracks(parent_path, children, slot_sizes, flow_slot_width, host);
-    let sidebar_collapsed = host.profiles.sidebar_collapsed;
-
-    for (idx, child) in children.iter().enumerate() {
-        let (child_path, track) = (&tracks[idx].0, tracks[idx].1);
-        if idx > 0 {
-            let (prev_path, prev) = (&tracks[idx - 1].0, tracks[idx - 1].1);
-            let (leading_path, trailing_path) = (prev_path.clone(), child_path.clone());
-            let on_save = Rc::clone(&host.on_save_pane_size);
-            container = container.child(maybe_sidebar_gated(
-                prev.is_sidebar || track.is_sidebar,
-                sidebar_collapsed,
-                move || {
-                    custom_splitter(
-                        axis,
-                        prev,
-                        leading_path.clone(),
-                        track,
-                        trailing_path.clone(),
-                        Rc::clone(&on_save),
-                    )
-                    .into_element()
-                },
-            ));
-        }
-        let (child_c, path_c, host_c) = (child.clone(), child_path.clone(), host.clone());
-        container = container.child(maybe_sidebar_gated(
-            track.is_sidebar,
-            sidebar_collapsed,
-            move || {
-                render_custom_child(
-                    &child_c,
-                    axis,
-                    &path_c,
-                    track,
-                    slot_sizes,
-                    flow_slot_width,
-                    &host_c,
-                )
-                .into_element()
-            },
-        ));
-    }
-    container
-}
-
-fn axis_fixed(s: StyleRefinement, axis: Axis, len: Length) -> StyleRefinement {
-    let s = s.flex_grow(0.0).flex_shrink(0.0).basis(len);
-    match axis {
-        Axis::Horizontal => s.w(len),
-        Axis::Vertical => s.h(len),
-    }
-}
-
-fn apply_slot_layout(
-    slot: View,
-    axis: Axis,
-    spec_size: Memo<LayoutSize>,
-    drag_override: Signal<Option<f32>>,
-) -> View {
-    let cross = if axis == Axis::Horizontal {
-        slot.h_full()
-    } else {
-        slot.w_full()
-    };
-    cross
-        .min_w(px(0.0))
-        .min_h(px(0.0))
-        .overflow_hidden()
-        .style_with(move |s| {
-            if let Some(px_val) = drag_override.get() {
-                return axis_fixed(s, axis, Length::from(px(px_val)));
+    resizable_panel()
+        .visible(move || {
+            !is_sidebar || !sidebar_effectively_collapsed(sidebar_collapsed.get(), window().width.0)
+        })
+        .min_size(move || {
+            let base = match spec_size.get() {
+                LayoutSize::Px(v) if v > 0.0 => v.min(MIN_CUSTOM_PANE_PX),
+                _ => MIN_CUSTOM_PANE_PX,
+            };
+            px(base)
+        })
+        .size(move || {
+            if let Some(saved_px) = pane_overrides.with(|m| m.get(&path_for_size).copied()) {
+                return Some(px(saved_px as f32));
             }
             match spec_size.get() {
-                LayoutSize::Px(v) => axis_fixed(s, axis, Length::from(px(v))),
-                LayoutSize::Percent(p) => axis_fixed(
-                    s,
-                    axis,
-                    Length::from(relative((p / 100.0).clamp(0.01, 1.0))),
-                ),
-                LayoutSize::Fr(f) => s.flex_grow(f).flex_shrink(1.0).basis(px(0.0)),
-                LayoutSize::Auto => s.flex_1(),
+                LayoutSize::Px(v) => Some(px(v.max(1.0))),
+                LayoutSize::Percent(p) => {
+                    let extent = container_extent.get();
+                    (extent > 0.0).then(|| {
+                        let min_px = MIN_CUSTOM_PANE_PX.min(extent);
+                        px((extent * (p / 100.0).clamp(0.01, 0.99)).max(min_px))
+                    })
+                }
+                LayoutSize::Fr(_) | LayoutSize::Auto => None,
             }
         })
+        .on_resize(move |sz: &Points| {
+            let spec = spec_size.get_untracked();
+            if matches!(spec, LayoutSize::Fr(_) | LayoutSize::Auto) && any_fixed_sibling {
+                return;
+            }
+            let clamped = config::clamp_layout_pane_size(sz.0.round() as u32);
+            (on_save)(path_for_save.clone(), clamped);
+        })
+        .child(
+            view()
+                .size_full()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .overflow_hidden()
+                .child(render_custom_node(None, child, child_path, ctx)),
+        )
 }
 
-fn splitter_drag_next(
-    resize_trailing: Signal<bool>,
-    origin: Signal<f32>,
-    max_extent: Signal<f32>,
-    offset: f32,
-) -> (bool, f32) {
-    let trail_mode = resize_trailing.get_untracked();
-    let delta = ui_pick(trail_mode, -offset, offset);
-    (
-        trail_mode,
-        (origin.get() + delta).clamp(MIN_CUSTOM_PANE_PX, max_extent.get()),
-    )
+fn custom_resize_handle(ctx: &ResizeHandleContext) -> View {
+    let thickness = match ctx.state {
+        ResizeHandleState::Pressed | ResizeHandleState::Dragging => 3.5,
+        ResizeHandleState::Hovered => 2.0,
+        ResizeHandleState::Idle => 1.0,
+    };
+    let col = match ctx.state {
+        ResizeHandleState::Pressed | ResizeHandleState::Dragging => accent_blue(),
+        ResizeHandleState::Hovered => accent_blue_border(),
+        ResizeHandleState::Idle => border_strong(),
+    };
+    let line = match ctx.axis {
+        Axis::Horizontal => view().w(px(thickness)).h_full(),
+        Axis::Vertical => view().w_full().h(px(thickness)),
+    };
+    view()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .child(line.bg(col))
 }
 
-fn custom_splitter(
-    axis: Axis,
-    leading: SlotTrack,
-    leading_path: String,
-    trailing: SlotTrack,
-    trailing_path: String,
-    on_save: Rc<dyn Fn(String, u32)>,
-) -> impl IntoElement {
-    let (resize_trailing, origin, max_extent, state) = (
-        signal(false),
-        signal(0.0_f32),
-        signal(MIN_CUSTOM_PANE_PX),
-        signal(ResizeHandleState::Idle),
-    );
-    let a11y = ui_pick(
-        axis == Axis::Horizontal,
-        tr_opt("调整分栏宽度", "Resize pane width"),
-        tr_opt("调整分栏高度", "Resize pane height"),
-    );
-    let handle = resize_handle()
-        .axis(axis)
-        .accessibility_label(a11y)
-        .on_state_change(move |next: &ResizeHandleState| state.set(*next))
-        .on_drag_start(move || {
-            let lead_px = leading.measured.get_untracked().max(MIN_CUSTOM_PANE_PX);
-            let trail_px = trailing.measured.get_untracked().max(MIN_CUSTOM_PANE_PX);
-            let trail_mode = is_fixed_size(trailing.spec_size.get_untracked())
-                && !is_fixed_size(leading.spec_size.get_untracked());
-            resize_trailing.set(trail_mode);
-            max_extent.set((lead_px + trail_px - MIN_CUSTOM_PANE_PX).max(MIN_CUSTOM_PANE_PX));
-            origin.set(ui_pick(trail_mode, trail_px, lead_px));
-        })
-        .on_drag_move(move |offset: &Points| {
-            let (trail_mode, next) =
-                splitter_drag_next(resize_trailing, origin, max_extent, offset.0);
-            ui_pick(trail_mode, trailing.drag_px, leading.drag_px).set(Some(next));
-        })
-        .on_drag_end(move |offset: &Points| {
-            let (trail_mode, next) =
-                splitter_drag_next(resize_trailing, origin, max_extent, offset.0);
-            let clamped = config::clamp_layout_pane_size(next.round() as u32);
-            ui_pick(trail_mode, trailing.drag_px, leading.drag_px).set(Some(clamped as f32));
-            let path = if trail_mode {
-                &trailing_path
-            } else {
-                &leading_path
-            };
-            (on_save)(path.clone(), clamped);
-        })
-        .child(splitter_indicator(axis, state, 3.0));
-
-    let shell = view().relative().z_index(10).flex_shrink_0();
-    match axis {
-        Axis::Horizontal => shell.w(px(1.0)).self_stretch().child(handle),
-        Axis::Vertical => shell.w_full().h(px(1.0)).child(handle),
-    }
-}
-
-const fn is_fixed_size(size: LayoutSize) -> bool {
-    matches!(size, LayoutSize::Px(_) | LayoutSize::Percent(_))
+/// Synchronizes active custom layout evaluation and debounced resize recalculation on window changes.
+pub(crate) fn install_layout_resize_effect(
+    layout_ui: LayoutUiState,
+    layout_mode: Signal<config::LayoutMode>,
+    saved_active_layout: String,
+) {
+    let bounds0 = window();
+    let seen_spec = stored((saved_active_layout, layout_mode.get_untracked(), 0_u64));
+    let seen_size = stored((
+        (bounds0.width.0.max(320.0) / 20.0).round() as i32,
+        (bounds0.height.0.max(240.0) / 20.0).round() as i32,
+    ));
+    let booted = stored(false);
+    let target = if cfg!(target_arch = "wasm32") {
+        crate::layout_spec::LayoutTarget::Web
+    } else {
+        crate::layout_spec::LayoutTarget::Desktop
+    };
+    effect(move || {
+        let bounds = window();
+        let (w, h) = (bounds.width.0.max(320.0), bounds.height.0.max(240.0));
+        let id = layout_ui.active_id.get();
+        let mode = layout_mode.get();
+        let rev = layout_ui.reload_rev.get();
+        let ctx = crate::layout_spec::LayoutContext {
+            width: w,
+            height: h,
+            target,
+        };
+        let spec_key = (id.clone(), mode, rev);
+        let size_key = ((w / 20.0).round() as i32, (h / 20.0).round() as i32);
+        if !booted.replace(true) {
+            seen_spec.replace(spec_key);
+            seen_size.replace(size_key);
+            if !id.is_empty()
+                && ((w - config::WINDOW_WIDTH_DEFAULT as f32).abs() > 20.0
+                    || (h - config::WINDOW_HEIGHT_DEFAULT as f32).abs() > 20.0)
+            {
+                untracked(|| schedule_debounced_layout_resize(layout_ui, ctx));
+            }
+            return;
+        }
+        if seen_spec.with(|cur| *cur != spec_key) {
+            seen_spec.replace(spec_key);
+            seen_size.replace(size_key);
+            untracked(|| evaluate_active_layout(layout_ui, mode, ctx));
+        } else if seen_size.with(|cur| *cur != size_key) {
+            seen_size.replace(size_key);
+            if !id.is_empty() {
+                untracked(|| schedule_debounced_layout_resize(layout_ui, ctx));
+            }
+        }
+    });
 }

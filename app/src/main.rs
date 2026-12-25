@@ -34,6 +34,18 @@ fn main() -> impl std::process::Termination {
     platform::set_ui_sets(vec![nsh_base::registry_of([
         nsh_base::parts::core as nsh_base::parts::Part,
         nsh_base::parts::command as nsh_base::parts::Part,
+        nsh_base::parts::menu as nsh_base::parts::Part,
+        nsh_base::parts::overlays as nsh_base::parts::Part,
+        nsh_base::parts::select as nsh_base::parts::Part,
+        nsh_base::parts::combobox as nsh_base::parts::Part,
+        nsh_base::parts::fields as nsh_base::parts::Part,
+        nsh_base::parts::table as nsh_base::parts::Part,
+        nsh_base::parts::resizable as nsh_base::parts::Part,
+        nsh_base::parts::editor as nsh_base::parts::Part,
+        nsh_base::parts::diff as nsh_base::parts::Part,
+        nsh_base::parts::text_view as nsh_base::parts::Part,
+        nsh_base::parts::tree as nsh_base::parts::Part,
+        nsh_base::parts::toast as nsh_base::parts::Part,
     ])]);
     let result = platform::run_app(
         platform::AppSource::Rust(root),

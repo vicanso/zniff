@@ -68,7 +68,12 @@ pub(crate) fn marker_modal(open: Signal<bool>, controls: Arc<Controls>) -> impl 
             let controls_submit = controls.clone();
             let controls_enter = controls.clone();
             let controls_presets = controls.clone();
-            let badge = format_shortcut_badge("mod+shift+m", is_apple_platform());
+            let badge = use_context::<ProfileSignals>()
+                .map(|p| {
+                    p.shortcuts
+                        .effective_badge(ShortcutAction::InsertMarker, is_apple_platform())
+                })
+                .unwrap_or_else(|| format_shortcut_badge("mod+shift+m", is_apple_platform()));
             ui_modal_card()
                 .w(move || px((window().width.0 - 32.0).clamp(280.0, 420.0)))
                 .p_4()

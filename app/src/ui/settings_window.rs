@@ -100,14 +100,19 @@ pub(crate) fn settings_window(props: SettingsWindowProps) -> impl IntoElement {
         })
         .content(move || {
             on_key("escape", move |_| open.set(false));
-            on_key_with(
-                "mod+,",
-                KeyOptions {
-                    when: nsh_core::keymap::When::Always,
-                    ..KeyOptions::default()
-                },
-                move |_| open.set(false),
-            );
+            let shortcuts = props.profiles.shortcuts;
+            effect(move || {
+                if let Some(spec) = shortcuts.effective_spec(ShortcutAction::OpenSettings) {
+                    on_key_with(
+                        &spec,
+                        KeyOptions {
+                            when: nsh_core::keymap::When::Always,
+                            ..KeyOptions::default()
+                        },
+                        move |_| open.set(false),
+                    );
+                }
+            });
             view()
                 .w_full()
                 .h_full()
@@ -171,28 +176,48 @@ pub(crate) fn settings_shell(props: SettingsWindowProps, is_modal: bool) -> impl
         bg_sidebar(),
     )
     .child(when(
-        move || !is_modal && cfg!(target_os = "macos"),
-        || {
-            view()
-                .w_full()
-                .h(px(36.0))
-                .flex_shrink_0()
-                .window_drag(true)
-        },
+        move || !is_modal && desktop_has_left_window_controls(),
+        || nsh_base::title_bar().w_full().min_h(px(36.0)),
     ))
     .child(settings_sidebar(tab));
-    let mut header_bar = view()
-        .w_full()
-        .min_h(px(40.0))
-        .px_4()
-        .py_2p5()
-        .flex_row()
-        .items_center()
-        .border_b_1()
-        .border_b_color(border_subtle());
-    if !is_modal {
-        header_bar = header_bar.window_drag(true);
-    }
+    let header_title = apply_type_role(
+        text(move || -> SharedString {
+            let (zh, en) = tab.get().label();
+            t(ui_lang(langs), zh, en).into()
+        }),
+        TypeRole::Title,
+    )
+    .text_color(fg_primary());
+    let header_bar = if is_modal {
+        view()
+            .w_full()
+            .min_h(px(40.0))
+            .px_4()
+            .py_2p5()
+            .flex_row()
+            .items_center()
+            .border_b_1()
+            .border_b_color(border_subtle())
+            .child(header_title)
+            .into_element()
+    } else {
+        nsh_base::title_bar()
+            .w_full()
+            .min_h(px(40.0))
+            .border_b_1()
+            .border_b_color(border_subtle())
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .px_4()
+                    .py_2p5()
+                    .flex_row()
+                    .items_center()
+                    .child(header_title),
+            )
+            .into_element()
+    };
     view()
         .w_full()
         .h_full()
@@ -206,18 +231,7 @@ pub(crate) fn settings_shell(props: SettingsWindowProps, is_modal: bool) -> impl
                 .h_full()
                 .flex_col()
                 .bg(bg_canvas())
-                .child(
-                    header_bar.child(
-                        apply_type_role(
-                            text(move || -> SharedString {
-                                let (zh, en) = tab.get().label();
-                                t(ui_lang(langs), zh, en).into()
-                            }),
-                            TypeRole::Title,
-                        )
-                        .text_color(fg_primary()),
-                    ),
-                )
+                .child(header_bar)
                 .child(
                     view().flex_1().min_h(px(0.0)).w_full().child(
                         scroll()

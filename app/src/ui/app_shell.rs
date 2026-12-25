@@ -360,6 +360,7 @@ fn init_ws_subsystems(
     provide_context(filter_catalog);
     provide_context(SidebarLayoutRef(workspace_ref));
     provide_context(profiles);
+    provide_context(controls.clone());
     provide_context(layout_ui);
     provide_context(scripts_ui);
     provide_context(init_reverse_ui_state());
@@ -563,9 +564,102 @@ fn handle_escape_key(ws: Ws, selected: Signal<Option<u64>>) {
     }
 }
 
-fn bind_workspace_keys(rt: &AppRuntime, ws: Ws) {
-    let controls = &rt.controls;
-    let (selected, baseline, paused) = (rt.selected, rt.baseline, ws.paused);
+fn bind_capture_shortcuts(rt: &AppRuntime, ws: Ws) {
+    let sc = ws.profiles.shortcuts;
+    let (sel, base, c) = (rt.selected, rt.baseline, &rt.controls);
+    let (c1, c2, c3) = (c.clone(), c.clone(), c.clone());
+    let clear = Rc::new(move || {
+        clear_captured(&c1, sel, base, ws.compose, ws.seq_builder, ws.shown);
+    });
+    let replay = Rc::new(move || replay_flow(&c2, sel.get(), ReplayOverride::default()));
+    let marker = Rc::new(move || {
+        if !guard_read_only_tab(&c3) {
+            ws.profiles
+                .marker_modal_open
+                .set(!ws.profiles.marker_modal_open.get());
+        }
+    });
+    let (clr, rep, mrk) = (Rc::clone(&clear), Rc::clone(&replay), Rc::clone(&marker));
+    bind_slot(
+        sc,
+        ShortcutAction::ClearSession,
+        || on_key("mod+k", move |_| clear()),
+        move || clr(),
+    );
+    bind_slot(
+        sc,
+        ShortcutAction::FocusFilter,
+        || on_key("mod+f", move |_| ws.filter_focus.focus()),
+        move || ws.filter_focus.focus(),
+    );
+    bind_slot(
+        sc,
+        ShortcutAction::ReplayFlow,
+        || on_key("mod+r", move |_| replay()),
+        move || rep(),
+    );
+    bind_slot(
+        sc,
+        ShortcutAction::InsertMarker,
+        || on_key("mod+shift+m", move |_| marker()),
+        move || mrk(),
+    );
+}
+
+fn bind_global_shortcuts(rt: &AppRuntime, ws: Ws) {
+    let sc = ws.profiles.shortcuts;
+    let ak = || KeyOptions {
+        when: nsh_core::keymap::When::Always,
+        ..KeyOptions::default()
+    };
+    let toggle = |sig: Signal<bool>| sig.set(!sig.get());
+    let zoom = config::UI_ZOOM_STEP as i16;
+    let [c1, c1b, c2, c3, c3b, c4, c4b] = std::array::from_fn(|_| rt.controls.clone());
+    bind_slot(
+        sc,
+        ShortcutAction::OpenSettings,
+        || on_key_with("mod+,", ak(), move |_| toggle(ws.profiles.settings_open)),
+        move || toggle(ws.profiles.settings_open),
+    );
+    bind_slot(
+        sc,
+        ShortcutAction::CommandPalette,
+        || on_key_with("mod+shift+p", ak(), move |_| toggle(ws.palette_open)),
+        move || toggle(ws.palette_open),
+    );
+    on_key("shift+/", move |_| toggle(ws.profiles.shortcuts_open));
+    bind_slot(
+        sc,
+        ShortcutAction::OpenShortcuts,
+        || on_key_with("mod+/", ak(), move |_| toggle(ws.profiles.shortcuts_open)),
+        move || toggle(ws.profiles.shortcuts_open),
+    );
+    bind_slot(
+        sc,
+        ShortcutAction::ZoomIn,
+        || {
+            on_key_with("mod+=", ak(), move |_| step_ui_zoom(&c1, zoom));
+            on_key_with("mod+shift+=", ak(), move |_| step_ui_zoom(&c2, zoom));
+        },
+        move || step_ui_zoom(&c1b, zoom),
+    );
+    bind_slot(
+        sc,
+        ShortcutAction::ZoomOut,
+        || on_key_with("mod+-", ak(), move |_| step_ui_zoom(&c3, -zoom)),
+        move || step_ui_zoom(&c3b, -zoom),
+    );
+    bind_slot(
+        sc,
+        ShortcutAction::ZoomReset,
+        || on_key_with("mod+0", ak(), move |_| reset_ui_zoom(&c4)),
+        move || reset_ui_zoom(&c4b),
+    );
+}
+
+pub(crate) fn bind_workspace_keys(rt: &AppRuntime, ws: Ws) {
+    let controls = rt.controls.clone();
+    let (selected, paused) = (rt.selected, ws.paused);
     let ak = || KeyOptions {
         when: nsh_core::keymap::When::Always,
         ..KeyOptions::default()
@@ -574,103 +668,26 @@ fn bind_workspace_keys(rt: &AppRuntime, ws: Ws) {
         repeat: true,
         ..KeyOptions::default()
     };
-    let toggle = |sig: Signal<bool>| sig.set(!sig.get());
-    let zoom = config::UI_ZOOM_STEP as i16;
     on_key_with("up", rk(), move |_| {
-        step_selected(ws.rows, selected, ws.compose, -1)
+        step_selected(ws.rows, selected, ws.compose, -1);
     });
     on_key_with("down", rk(), move |_| {
-        step_selected(ws.rows, selected, ws.compose, 1)
-    });
-    let [c_clr, c_rep, c_mrk, c_sub, c1, c2, c3, c4] = std::array::from_fn(|_| controls.clone());
-    on_key("mod+k", move |_| {
-        clear_captured(
-            &c_clr,
-            selected,
-            baseline,
-            ws.compose,
-            ws.seq_builder,
-            ws.shown,
-        );
-    });
-    on_key("mod+f", move |_| ws.filter_focus.focus());
-    on_key("mod+r", move |_| {
-        replay_flow(&c_rep, selected.get(), ReplayOverride::default())
-    });
-    on_key("mod+shift+m", move |_| {
-        if !guard_read_only_tab(&c_mrk) {
-            toggle(ws.profiles.marker_modal_open);
-        }
+        step_selected(ws.rows, selected, ws.compose, 1);
     });
     on_key_with("mod+enter", ak(), move |_| {
         if ws.compose.composing.get() {
-            submit_compose(&c_sub, ws.compose, selected, paused);
+            submit_compose(&controls, ws.compose, selected, paused);
         } else if ws.compose.inline_mock.open.get() {
-            save_inline_mock(&c_sub, ws.compose, ws.profiles);
+            save_inline_mock(&controls, ws.compose, ws.profiles);
         }
     });
-    on_key_with("mod+,", ak(), move |_| toggle(ws.profiles.settings_open));
-    on_key_with("mod+shift+p", ak(), move |_| toggle(ws.palette_open));
-    on_key("shift+/", move |_| toggle(ws.profiles.shortcuts_open));
-    on_key_with("mod+/", ak(), move |_| toggle(ws.profiles.shortcuts_open));
-    on_key_with("mod+=", ak(), move |_| step_ui_zoom(&c1, zoom));
-    on_key_with("mod+shift+=", ak(), move |_| step_ui_zoom(&c2, zoom));
-    on_key_with("mod+-", ak(), move |_| step_ui_zoom(&c3, -zoom));
-    on_key_with("mod+0", ak(), move |_| reset_ui_zoom(&c4));
     on_key("escape", move |_| handle_escape_key(ws, selected));
-}
 
-fn install_layout_resize_effect(ws: Ws, saved_active_layout: String) {
-    let bounds0 = window();
-    let seen_spec = stored((
-        saved_active_layout,
-        ws.profiles.layout_mode.get_untracked(),
-        0_u64,
-    ));
-    let seen_size = stored((
-        (bounds0.width.0.max(320.0) / 20.0).round() as i32,
-        (bounds0.height.0.max(240.0) / 20.0).round() as i32,
-    ));
-    let booted = stored(false);
-    let target = if cfg!(target_arch = "wasm32") {
-        crate::layout_spec::LayoutTarget::Web
-    } else {
-        crate::layout_spec::LayoutTarget::Desktop
-    };
+    let rt_keys = rt.clone();
     effect(move || {
-        let bounds = window();
-        let (w, h) = (bounds.width.0.max(320.0), bounds.height.0.max(240.0));
-        let id = ws.layout_ui.active_id.get();
-        let mode = ws.profiles.layout_mode.get();
-        let rev = ws.layout_ui.reload_rev.get();
-        let ctx = crate::layout_spec::LayoutContext {
-            width: w,
-            height: h,
-            target,
-        };
-        let spec_key = (id.clone(), mode, rev);
-        let size_key = ((w / 20.0).round() as i32, (h / 20.0).round() as i32);
-        if !booted.replace(true) {
-            seen_spec.replace(spec_key);
-            seen_size.replace(size_key);
-            if !id.is_empty()
-                && ((w - config::WINDOW_WIDTH_DEFAULT as f32).abs() > 20.0
-                    || (h - config::WINDOW_HEIGHT_DEFAULT as f32).abs() > 20.0)
-            {
-                untracked(|| schedule_debounced_layout_resize(ws.layout_ui, ctx));
-            }
-            return;
-        }
-        if seen_spec.with(|cur| *cur != spec_key) {
-            seen_spec.replace(spec_key);
-            seen_size.replace(size_key);
-            untracked(|| evaluate_active_layout(ws.layout_ui, mode, ctx));
-        } else if seen_size.with(|cur| *cur != size_key) {
-            seen_size.replace(size_key);
-            if !id.is_empty() {
-                untracked(|| schedule_debounced_layout_resize(ws.layout_ui, ctx));
-            }
-        }
+        let _ = ws.profiles.shortcuts.overrides.get();
+        bind_capture_shortcuts(&rt_keys, ws);
+        bind_global_shortcuts(&rt_keys, ws);
     });
 }
 
@@ -907,7 +924,7 @@ fn workspace_body(
 ) -> impl IntoElement {
     let controls = &rt.controls;
     let active_layout = ws.layout_ui.active_spec;
-    install_layout_resize_effect(ws, saved_active_layout);
+    install_layout_resize_effect(ws.layout_ui, ws.profiles.layout_mode, saved_active_layout);
     provide_workspace_contexts(rt, ws, Rc::clone(&install_ca_cb));
     let onboarding_base = OnboardingProps {
         controls: controls.clone(),

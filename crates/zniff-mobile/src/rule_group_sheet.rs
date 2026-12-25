@@ -28,7 +28,7 @@ use zniff_ui::kit::{
 use zniff_ui::primitives::uncull_nested_scroll;
 use zniff_ui::theme::{accent_blue_text, backdrop_scrim, border_divider, fg_muted, fg_primary};
 
-use crate::header_actions::{confirm_destructive, mobile_sheet_confirm_dialog_host};
+use crate::header_actions::confirm_destructive;
 use crate::rules_tab::rule_status_copy;
 use crate::state::MobileAppState;
 use crate::toast_host::mobile_modal_toast_host;
@@ -38,8 +38,7 @@ pub fn rule_group_sheet_overlay(state: MobileAppState) -> impl IntoElement {
     let sheet_sig = state.rule_group_sheet;
     let open = sheet_sig.open;
     let body_state = state.clone();
-    let toast_state = state.clone();
-    let confirm_state = state;
+    let toast_state = state;
 
     bind_escape_while(move || open.get(), When::Auto, move || open.set(false));
 
@@ -85,9 +84,6 @@ pub fn rule_group_sheet_overlay(state: MobileAppState) -> impl IntoElement {
             })
         }))
         .child(mobile_modal_toast_host(toast_state, move || open.get()))
-        .child(mobile_sheet_confirm_dialog_host(confirm_state, move || {
-            open.get()
-        }))
 }
 
 fn rule_group_sheet_top_bar(state: MobileAppState) -> impl IntoElement {

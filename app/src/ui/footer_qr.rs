@@ -761,9 +761,50 @@ fn port_field_tooltip(
     })
 }
 
+fn apply_port_number_change(val: Option<f64>, port_text: Signal<String>, controls: &Arc<Controls>) {
+    let Some(n) = val else {
+        port_text.set(String::new());
+        return;
+    };
+    if n.is_finite() && n.fract() == 0.0 && (1.0..=65535.0).contains(&n) {
+        let port = n as u16;
+        port_text.set(port.to_string());
+        set_port(&controls.listen_port, port);
+        if let Err(err) = store_listen_port(port) {
+            set_status(
+                controls,
+                StatusMsg::PrefUnsaved {
+                    name: PrefName::Port,
+                    err: err.to_string(),
+                },
+            );
+        }
+    } else if n.is_finite() {
+        port_text.set(format!("{}", n.trunc() as i64));
+    }
+}
+
 pub(crate) fn port_field(port_text: Signal<String>, controls: Arc<Controls>) -> impl IntoElement {
     let dismiss = popover_dismiss_context();
+    let focused = signal(false);
     let port_invalid = move || !present::is_valid_port_input(&port_text.get());
+    let (change_controls, submit_controls, blur_controls) =
+        (controls.clone(), controls.clone(), controls);
+
+    let step_style = |s: nsh_core::element::StyleRefinement, is_top: bool| {
+        let s = s
+            .w(px(16.0))
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .bg(AdaptiveColor::TRANSPARENT);
+        if is_top {
+            s.border_b(px(0.5)).border_b_color(border_subtle())
+        } else {
+            s
+        }
+    };
+
     ui_row()
         .gap_1p5()
         .flex_shrink_0()
@@ -773,41 +814,93 @@ pub(crate) fn port_field(port_text: Signal<String>, controls: Arc<Controls>) -> 
                 .text_color(move || ui_pick(port_invalid(), status_err_fg(), fg_muted())),
         )
         .child(
-            ui_validated_input(
-                port_text,
-                tr("监听端口", "Listen port"),
-                config::default_listen_port(config::is_dev_mode()).to_string(),
-                port_invalid,
-                || false,
-                move |text| {
-                    port_text.set(text.to_string());
-                    if let Some(port) = present::parse_port(text) {
-                        set_port(&controls.listen_port, port);
-                        if let Err(err) = store_listen_port(port) {
-                            set_status(
-                                &controls,
-                                StatusMsg::PrefUnsaved {
-                                    name: PrefName::Port,
-                                    err: err.to_string(),
-                                },
-                            );
-                        }
+            nsh_base::number_input()
+                .w(px(88.0))
+                .h(move || scaled_px(ControlSize::Xs.height()))
+                .flex_row()
+                .items_center()
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(move || {
+                    if port_invalid() {
+                        status_err_fg()
+                    } else if focused.get() {
+                        accent_blue()
+                    } else {
+                        border_control()
                     }
-                },
-            )
-            .w(px(72.0))
-            .h(px(ControlSize::Xs.height()))
-            .px_2()
-            .rounded(px(RADIUS_SM))
-            .text_size(px(TEXT_XS))
-            .focus(move |s| {
-                s.border_color(move || ui_pick(port_invalid(), status_err_fg(), accent_blue()))
-            })
-            .on_focus(move || {
-                if let Some(d) = dismiss {
-                    d.dismiss();
-                }
-            }),
+                })
+                .bg(bg_control())
+                .overflow_hidden()
+                .controls_right(true)
+                .value(move || {
+                    port_text
+                        .get()
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                })
+                .min(Some(1.0))
+                .max(Some(65535.0))
+                .step(1.0)
+                .placeholder(Some(SharedString::from(
+                    config::default_listen_port(config::is_dev_mode()).to_string(),
+                )))
+                .accessibility_label(tr_opt("监听端口", "Listen port"))
+                .input_style(move |s| {
+                    s.flex_1()
+                        .min_w(px(0.0))
+                        .h_full()
+                        .px_1p5()
+                        .text_size(scaled_px(TEXT_XS))
+                        .text_color(fg_primary())
+                        .tabular_nums()
+                })
+                .controls_style(|s| {
+                    s.h_full()
+                        .flex_col()
+                        .border_l_1()
+                        .border_l_color(border_subtle())
+                })
+                .increment_button_class(Some(SharedString::new_static(
+                    "hover:opacity-80 active:opacity-60 disabled:opacity-35",
+                )))
+                .decrement_button_class(Some(SharedString::new_static(
+                    "hover:opacity-80 active:opacity-60 disabled:opacity-35",
+                )))
+                .increment_button_style(move |s| step_style(s, true))
+                .decrement_button_style(move |s| step_style(s, false))
+                .increment_button(
+                    text("+")
+                        .text_size(px(9.0))
+                        .line_height(px(9.0))
+                        .text_color(fg_secondary()),
+                )
+                .decrement_button(
+                    text("−")
+                        .text_size(px(9.0))
+                        .line_height(px(9.0))
+                        .text_color(fg_secondary()),
+                )
+                .on_focus(move || {
+                    focused.set(true);
+                    if let Some(d) = dismiss {
+                        d.dismiss();
+                    }
+                })
+                .on_blur(move || {
+                    focused.set(false);
+                    if !present::is_valid_port_input(&port_text.get_untracked()) {
+                        port_text.set(lock_port(&blur_controls.listen_port).to_string());
+                    }
+                })
+                .on_change(move |val: &Option<f64>| {
+                    apply_port_number_change(*val, port_text, &change_controls);
+                })
+                .on_submit(move |val: &Option<f64>| {
+                    apply_port_number_change(*val, port_text, &submit_controls);
+                }),
         )
 }
 

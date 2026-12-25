@@ -388,8 +388,8 @@ pub(crate) fn scripts_list_pane(
     controls: Arc<Controls>,
 ) -> impl IntoElement {
     ensure_scripts_loaded(state, &controls);
-    let is_desktop_macos =
-        use_context::<DesktopChildChrome>().is_some() && cfg!(target_os = "macos");
+    let has_left_chrome =
+        use_context::<DesktopChildChrome>().is_some() && desktop_has_left_window_controls();
     let list_controls = controls.clone();
     apply_macos_window_material(
         ui_col().w_full().h_full(),
@@ -397,8 +397,8 @@ pub(crate) fn scripts_list_pane(
         bg_chrome(),
     )
     .child(when(
-        move || is_desktop_macos,
-        || view().w_full().h(px(36.0)).flex_shrink_0().window_drag(true),
+        move || has_left_chrome,
+        || nsh_base::title_bar().w_full().min_h(px(36.0)),
     ))
     .child(scripts_dir_header(state, controls))
         .child(legacy_hooks_banner(state))

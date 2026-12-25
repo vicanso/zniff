@@ -5,7 +5,7 @@
 //! - Detail page push / pop: native `UINavigationController` / Android predictive-back inside `nav_stack()`.
 //! - Filter, replay, .p12, and action bottom sheets: native spring detent / swipe tracking via `nsh_base::sheet()`.
 //! - Master-Detail layout shift (`< 768pt` <-> `>= 768pt`): reactive branch preserving signal-owned selection & drafts.
-//! - Destructive alerts: 160ms `apple_spring_smooth()` enter / 110ms interruptible exit via `ui_alert_modal_shell`.
+//! - Destructive alerts: native `UIAlertController` / Android `AlertDialog` via `nsh_base::alert_dialog()`.
 //! - Toasts: `apple_spring_smooth()` critically damped enter/exit via `ui_toast_card`.
 
 use std::rc::Rc;
@@ -28,7 +28,7 @@ use crate::capture_tab::capture_tab_view;
 use crate::detail_page::detail_inspector_view;
 use crate::header_actions::{
     MobileHeaderButton, MobileMenuEntry, confirm_destructive, fallback_header_buttons,
-    mobile_confirm_dialog_host, mobile_menu_sheet_host, native_header_items,
+    mobile_menu_sheet_host, native_header_items,
 };
 use crate::rules_tab::rules_tab_view;
 use crate::settings_tab::settings_tab_view;
@@ -46,7 +46,6 @@ pub fn mobile_root_shell(state: MobileAppState) -> impl IntoElement {
     let bg_state = state.clone();
     let layout_state = state.clone();
     let menu_sheet_state = state.clone();
-    let confirm_state = state.clone();
     let toast_state = state.clone();
 
     view()
@@ -72,7 +71,6 @@ pub fn mobile_root_shell(state: MobileAppState) -> impl IntoElement {
             }
         }))
         .child(mobile_menu_sheet_host(menu_sheet_state))
-        .child(mobile_confirm_dialog_host(confirm_state))
         .child(mobile_root_toast_host(toast_state))
 }
 

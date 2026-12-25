@@ -45,6 +45,19 @@ fn status_has_error(status: StatusMsg) -> bool {
     )
 }
 
+pub(crate) fn toolbar_shows_sidebar_toggle(
+    layout_mode: Signal<config::LayoutMode>,
+    layout_ui: Option<LayoutUiState>,
+) -> bool {
+    match layout_ui {
+        Some(ui) => ui.active_spec.with(|s| {
+            s.root
+                .contains_module(crate::layout_spec::ViewModule::Sidebar)
+        }),
+        None => layout_mode.get() == config::LayoutMode::Split,
+    }
+}
+
 /// Title-bar toggle button for the left Domains & Apps sidebar in Split layout.
 pub(crate) fn toolbar_sidebar_toggle(
     layout_mode: Signal<config::LayoutMode>,
@@ -53,18 +66,13 @@ pub(crate) fn toolbar_sidebar_toggle(
 ) -> impl IntoElement {
     let layout_ui = use_context::<LayoutUiState>();
     when(
-        move || match layout_ui {
-            Some(ui) => ui.active_spec.with(|s| {
-                s.root
-                    .contains_module(crate::layout_spec::ViewModule::Sidebar)
-            }),
-            None => layout_mode.get() == config::LayoutMode::Split,
-        },
+        move || toolbar_shows_sidebar_toggle(layout_mode, layout_ui),
         move || {
             let ctrl = controls.clone();
             let c = move || sidebar_collapsed.get();
             view()
                 .window_drag(false)
+                .ml(move || px(toolbar_lead_gap()))
                 .mr_1()
                 .flex_shrink_0()
                 .tooltip(ui_tooltip(move || {
@@ -349,32 +357,49 @@ fn empty_quick_draft() -> QuickRuleDraftSignals {
     QuickRuleDraftSignals::new()
 }
 
-fn toolbar_edge_insets() -> (f32, f32, f32) {
+fn desktop_title_bar_edges() -> Edges<Points> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let e = nsh_core::element::desktop::title_bar();
-        let (l, r) = toolbar_side_padding(e.left.0, e.right.0);
-        (l, r, toolbar_bar_height(e.top.0))
+        nsh_core::element::desktop::title_bar()
     }
     #[cfg(target_arch = "wasm32")]
-    (LIST_INSET, TOOLBAR_PAD_END, TOOLBAR_H)
+    {
+        Edges::default()
+    }
 }
 
-fn toolbar_frame() -> View {
+pub(crate) fn desktop_has_left_window_controls() -> bool {
+    desktop_title_bar_edges().left.0 > 0.0 || cfg!(target_os = "macos")
+}
+
+fn toolbar_lead_gap() -> f32 {
+    let edges = desktop_title_bar_edges();
+    let (left, _) = toolbar_side_padding(edges.left.0, edges.right.0);
+    (left - edges.left.0).max(0.0)
+}
+
+fn toolbar_trail_gap() -> f32 {
+    let edges = desktop_title_bar_edges();
+    let (_, right) = toolbar_side_padding(edges.left.0, edges.right.0);
+    (right - edges.right.0).max(0.0)
+}
+
+fn toolbar_frame_shell(bar: nsh_base::TitleBarElement) -> View {
     apply_macos_window_material(
-        view()
-            .window_drag(true)
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .pl(move || px(toolbar_edge_insets().0))
-            .pr(move || px(toolbar_edge_insets().1))
-            .h(move || scaled_chrome_px(toolbar_edge_insets().2))
-            .border_b_1()
-            .border_b_color(border_subtle()),
+        view().w_full().flex_shrink_0().window_drag(true),
         nsh_core::MacOsBackdropMaterial::Titlebar,
         bg_chrome(),
     )
+    .child(bar)
+}
+
+fn toolbar_frame() -> nsh_base::TitleBarElement {
+    nsh_base::title_bar()
+        .w_full()
+        .gap_1()
+        .h(move || scaled_chrome_px(toolbar_bar_height(desktop_title_bar_edges().top.0)))
+        .border_b_1()
+        .border_b_color(border_subtle())
 }
 
 fn toolbar_start_button(running: Signal<bool>, toggle: impl Fn() + 'static) -> impl IntoElement {
@@ -390,6 +415,7 @@ fn toolbar_start_button(running: Signal<bool>, toggle: impl Fn() + 'static) -> i
         move || running.get(),
         toggle,
     )
+    .mr(move || px(toolbar_trail_gap()))
 }
 
 fn toolbar_lead_bar(
@@ -399,7 +425,7 @@ fn toolbar_lead_bar(
     controls: &Arc<Controls>,
     draft: QuickRuleDraftSignals,
     update_state: Signal<UpdateState>,
-) -> View {
+) -> nsh_base::TitleBarElement {
     let left = toolbar_frame()
         .child(toolbar_sidebar_toggle(
             profiles.layout_mode,
@@ -450,7 +476,7 @@ pub(crate) fn toolbar(
 ) -> impl IntoElement {
     let _ = (install, remove, toggle_proxy, pretty, flow_total);
     let (draft, ic, more_open) = (empty_quick_draft(), &import_controls, signal(false));
-    toolbar_lead_bar(status, profiles, filter, ic, draft, update_state)
+    let bar = toolbar_lead_bar(status, profiles, filter, ic, draft, update_state)
         .child(saved_filter_menu(profiles, ic.clone(), draft))
         .child(rules_menu_popover(profiles, ic.clone(), draft))
         .child(toolbar_scripts_button(profiles, ic.clone()))
@@ -480,7 +506,8 @@ pub(crate) fn toolbar(
                 )),
         )
         .child(toolbar_divider())
-        .child(toolbar_start_button(running, toggle))
+        .child(toolbar_start_button(running, toggle));
+    toolbar_frame_shell(bar)
 }
 
 /// Session size for the toolbar Summary button. A filter shows
@@ -677,6 +704,13 @@ pub(crate) fn toolbar_layout_switcher(
         if next && let Some(ui) = layout_ui {
             ensure_custom_layouts_loaded(ui);
         }
+    })
+    .ml(move || {
+        px(if toolbar_shows_sidebar_toggle(layout_mode, layout_ui) {
+            0.0
+        } else {
+            toolbar_lead_gap()
+        })
     })
     .trigger(trigger)
     .child(layout_switcher_menu(

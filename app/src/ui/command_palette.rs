@@ -1,6 +1,8 @@
 #[allow(unused_imports)]
 use super::*;
 
+use std::collections::BTreeMap;
+
 use nsh_base::{CommandEntry, CommandGroup, CommandItem};
 
 pub(crate) struct CommandPaletteState {
@@ -18,6 +20,7 @@ pub(crate) struct CommandPaletteState {
     pub(crate) network_preset: Option<NetworkPreset>,
     pub(crate) theme_mode: config::ThemeMode,
     pub(crate) action_scripts: Vec<crate::script_spec::ScriptSummary>,
+    pub(crate) shortcut_overrides: BTreeMap<String, String>,
 }
 
 const CAPTURE_CMDS: &[&str] = &[
@@ -102,20 +105,27 @@ const THEME_CMDS: &[(&str, config::ThemeMode)] = &[
     ),
 ];
 
-fn cmd_shortcut(id: &str) -> Option<&'static str> {
-    Some(match id {
-        "add_marker" => "mod+shift+m",
-        "replay_selected" => "mod+r",
-        "focus_filter" => "mod+f",
-        "clear_all" => "mod+k",
-        "show_summary" => "escape",
-        "zoom_in" => "mod+=",
-        "zoom_out" => "mod+-",
-        "zoom_reset" => "mod+0",
-        "open_settings" => "mod+,",
-        "open_shortcuts" => "mod+/",
+fn resolve_cmd_shortcut(id: &str, overrides: &BTreeMap<String, String>) -> Option<String> {
+    if id == "show_summary" {
+        return Some("escape".to_string());
+    }
+    let action = match id {
+        "add_marker" => ShortcutAction::InsertMarker,
+        "replay_selected" => ShortcutAction::ReplayFlow,
+        "focus_filter" => ShortcutAction::FocusFilter,
+        "clear_all" => ShortcutAction::ClearSession,
+        "zoom_in" => ShortcutAction::ZoomIn,
+        "zoom_out" => ShortcutAction::ZoomOut,
+        "zoom_reset" => ShortcutAction::ZoomReset,
+        "open_settings" => ShortcutAction::OpenSettings,
+        "open_shortcuts" => ShortcutAction::OpenShortcuts,
         _ => return None,
-    })
+    };
+    match overrides.get(action.id()) {
+        Some(spec) if spec.is_empty() => None,
+        Some(spec) => Some(spec.clone()),
+        None => Some(action.default_spec().to_string()),
+    }
 }
 
 fn make_cmd(
@@ -154,7 +164,7 @@ fn push_packed_cmds(
             _ => false,
         };
         let mut item = make_cmd(id, t(state.lang, zh, en), group, kw).disabled(disabled);
-        if let Some(sc) = cmd_shortcut(id) {
+        if let Some(sc) = resolve_cmd_shortcut(id, &state.shortcut_overrides) {
             item = item.shortcut(sc);
         }
         items.push(item);
@@ -367,6 +377,7 @@ impl PaletteCtx {
                 .map(|p| p.theme_mode.get())
                 .unwrap_or(config::ThemeMode::System),
             action_scripts,
+            shortcut_overrides: self.profiles.shortcuts.overrides.get(),
         })
     }
 }
@@ -745,6 +756,7 @@ mod tests {
                 },
                 ..Default::default()
             }],
+            shortcut_overrides: Default::default(),
         });
         let ids: HashSet<&str> = items.iter().map(|it| it.id.as_str()).collect();
         assert!(
@@ -816,5 +828,40 @@ mod tests {
             assert!(adb.label.contains("ADB · 2"), "{}", adb.label);
             assert!(adb.checked);
         }
+
+        let custom_items = build_command_items(CommandPaletteState {
+            lang: Lang::En,
+            running: false,
+            proxy_on: false,
+            has_rows: true,
+            has_selection: true,
+            layout_mode: config::LayoutMode::Split,
+            sidebar_collapsed: false,
+            pretty: true,
+            default_json_tree: false,
+            show_non_http: false,
+            adb_count: 0,
+            network_preset: None,
+            theme_mode: config::ThemeMode::System,
+            action_scripts: Vec::new(),
+            shortcut_overrides: BTreeMap::from([
+                ("focus_filter".to_string(), "mod+shift+f".to_string()),
+                ("clear_session".to_string(), String::new()),
+            ]),
+        });
+        assert_eq!(
+            custom_items
+                .iter()
+                .find(|it| it.id == "focus_filter")
+                .and_then(|it| it.shortcut.as_deref()),
+            Some("mod+shift+f")
+        );
+        assert_eq!(
+            custom_items
+                .iter()
+                .find(|it| it.id == "clear_all")
+                .and_then(|it| it.shortcut.as_deref()),
+            None
+        );
     }
 }

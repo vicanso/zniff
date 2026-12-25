@@ -609,7 +609,7 @@ pub(crate) fn primary_button(
     label: impl IntoReactive<SharedString>,
     danger: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
+) -> View {
     no_drag(
         ui_button(ButtonVariant::Primary, ControlSize::Sm)
             .pl(px(9.0))

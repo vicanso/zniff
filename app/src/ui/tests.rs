@@ -3091,7 +3091,11 @@ fn toolbar_start_stop_clears_right_and_left_title_bar_controls() {
 
     pump(&mut core, &mut tree);
 
-    let toolbar_id = tree.children[&2][0];
+    let toolbar_shell_id = tree.children[&2][0];
+    assert_eq!(tree.kinds.get(&toolbar_shell_id), Some(&ViewKind::View));
+    assert_eq!(tree.window_drag.get(&toolbar_shell_id), Some(&Some(true)));
+
+    let toolbar_id = tree.children[&toolbar_shell_id][0];
     assert_eq!(tree.kinds.get(&toolbar_id), Some(&ViewKind::View));
     assert_eq!(tree.window_drag.get(&toolbar_id), Some(&Some(true)));
 

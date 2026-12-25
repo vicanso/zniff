@@ -365,7 +365,13 @@ fn compose_locked_target(compose: Compose) -> impl IntoElement {
 }
 
 fn compose_method_picker(compose: Compose, controls: Arc<Controls>) -> impl IntoElement {
+    const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
     let method_open = signal(false);
+    bind_escape_while(
+        move || method_open.get(),
+        nsh_core::keymap::When::Always,
+        move || method_open.set(false),
+    );
     let trigger = ui_control_trigger(move || method_open.get())
         .w(px(26.0))
         .h(move || scaled_px(30.0))
@@ -384,25 +390,98 @@ fn compose_method_picker(compose: Compose, controls: Arc<Controls>) -> impl Into
                 ))
             },
         ));
-    let list = ui_col().w_full().p_1().gap_0p5().children(
-        ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
-            .into_iter()
-            .map(move |m| {
-                let c = controls.clone();
-                marked_action(
-                    move || compose.method.get().trim().eq_ignore_ascii_case(m),
-                    m,
-                    move || {
-                        c.hub.touch_break();
-                        compose.method.set(m.to_string());
-                    },
-                )
-            }),
-    );
-    ui_menu(method_open, Placement::Bottom, Align::Start)
+
+    select()
+        .items(move || {
+            METHODS
+                .iter()
+                .map(|&m| SelectItem::new(m, m))
+                .collect::<Vec<_>>()
+        })
+        .value(move || {
+            let cur = compose.method.get();
+            METHODS
+                .iter()
+                .find(|m| cur.trim().eq_ignore_ascii_case(m))
+                .map(|&m| SharedString::new_static(m))
+        })
+        .open(move || Some(method_open.get()))
+        .on_open_change(move |ev: &SelectEvent| {
+            if let SelectEvent::OpenChange(next, _) = ev {
+                method_open.set(*next);
+            }
+        })
+        .on_change(move |value: &Option<SharedString>| {
+            if let Some(m) = value.as_ref() {
+                controls.hub.touch_break();
+                compose.method.set(m.to_string());
+            }
+        })
+        .cover(false)
+        .placement(Placement::Bottom)
+        .align(Align::Start)
         .offset(px(4.0))
+        .margin(px(8.0))
+        .accessibility_label(tr_opt("选择 HTTP 方法", "Pick HTTP method"))
+        .popup_style(|s| {
+            let nested = use_context::<InsideModalSurface>().is_some();
+            ui_popup_style_for(s, Placement::Bottom, Align::Start, nested).w(px(124.0))
+        })
+        .popup_starting_style(|s| ui_popup_starting_style_for(s, Placement::Bottom, Align::Start))
+        .popup_ending_style(|s| ui_popup_ending_style_for(s, Placement::Bottom, Align::Start))
+        .list_style(|s| s.max_h(px(220.0)).p_1())
+        .item_class("focus:bg-accent hover:bg-accent")
+        .item_style(|s| {
+            s.w_full()
+                .h(px(26.0))
+                .px_2()
+                .rounded(px(RADIUS_MD))
+                .flex_row()
+                .items_center()
+                .selected(|sel| sel.bg(accent_blue_soft()))
+                .transition_colors()
+                .duration(move || motion_ms(MOTION_INSTANT_MS))
+                .ease_out()
+        })
+        .render_item(move |entry: &SelectEntry| {
+            let val_for_color = entry.value.clone();
+            let val_for_check = entry.value.clone();
+            ui_row_between()
+                .w_full()
+                .child(
+                    ui_mono_xs(entry.title.clone())
+                        .font_weight(UI_WEIGHT_MEDIUM)
+                        .text_color(move || {
+                            if compose
+                                .method
+                                .get()
+                                .trim()
+                                .eq_ignore_ascii_case(val_for_color.as_ref())
+                            {
+                                accent_blue_text()
+                            } else {
+                                method_fg(val_for_color.as_ref())
+                            }
+                        }),
+                )
+                .child(when(
+                    move || {
+                        compose
+                            .method
+                            .get()
+                            .trim()
+                            .eq_ignore_ascii_case(val_for_check.as_ref())
+                    },
+                    move || {
+                        glyph_px(
+                            ControlSize::Xs.icon_size(),
+                            || Glyph::Check,
+                            || color(accent_blue_text()),
+                        )
+                    },
+                ))
+        })
         .trigger(trigger)
-        .child(ui_menu_scroll_body(116.0, list))
 }
 
 fn compose_editable_target(ctx: ComposeCtx) -> impl IntoElement {

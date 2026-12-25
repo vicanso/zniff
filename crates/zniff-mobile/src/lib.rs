@@ -46,7 +46,7 @@ use std::sync::Arc;
 use nsh_core::prelude::*;
 use zniff_core::ca::data_dir;
 use zniff_core::config::ThemeMode;
-use zniff_core::i18n::{Lang, lang_from_tag};
+use zniff_core::i18n::Lang;
 use zniff_ui::appearance::provide_appearance_prefs;
 use zniff_ui::code_highlight::ensure_highlighters_registered;
 use zniff_ui::filter_autocomplete::FilterSuggestionsCatalog;
@@ -93,6 +93,8 @@ pub fn register_components(registry: &mut Registry) {
     nsh_base::parts::text_view(registry);
     nsh_base::parts::tree(registry);
     nsh_base::parts::fields(registry);
+    nsh_base::parts::table(registry);
+    nsh_base::parts::resizable(registry);
     nsh_base::parts::toast(registry);
     nsh_base::parts::dock(registry);
 }
@@ -102,9 +104,7 @@ pub fn mount_mobile_app_with(cfg: MobileLaunchConfig) -> impl IntoElement {
     ensure_highlighters_registered();
     provide_density(Some(Density::Touch));
     let prefs = mobile_prefs::load_mobile_prefs(&cfg.ca_dir);
-    let detected = lang_from_tag(locale().as_str());
-    let initial_lang = cfg.lang.or_else(|| prefs.parsed_lang()).unwrap_or(detected);
-    let langs = signal(Some(initial_lang));
+    let langs = signal(cfg.lang.or_else(|| prefs.parsed_lang()));
     provide_context(langs);
     provide_mono_font(false);
     let initial_theme = if cfg.theme_mode != ThemeMode::System {

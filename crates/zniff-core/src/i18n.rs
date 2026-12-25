@@ -59,6 +59,7 @@ pub enum PrefName {
     ReverseProxy,
     Timeouts,
     Onboarding,
+    Shortcuts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -491,6 +492,11 @@ impl StatusMsg {
                         lang,
                         "引导提示状态没有记住:",
                         "Onboarding banner preference was not saved:",
+                    ),
+                    PrefName::Shortcuts => t(
+                        lang,
+                        "快捷键配置没有记住:",
+                        "Keyboard shortcut preferences were not saved:",
                     ),
                 };
                 let err = localize_error(lang, err);

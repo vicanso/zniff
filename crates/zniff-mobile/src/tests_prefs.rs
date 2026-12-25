@@ -198,10 +198,10 @@ fn rule_groups_save_dirty_sheet_reset_and_restart_persistence() {
         assert!(!st.rule_group_sheet.from_workspace.get_untracked());
     });
 
-    // Tapping Delete Group… -> Cancel keeps both group & Edit Group sheet open cleanly.
+    // Tapping Delete Group… -> Cancel on native alert_dialog keeps both group & Edit Group sheet open cleanly.
     assert!(app.tree.press_text(&mut app.core, "Delete Group…"));
-    assert!(app.tree.has_text("Delete group \"Staging Env\"?"));
-    assert!(app.tree.press_text(&mut app.core, "Cancel"));
+    assert!(app.tree.has_dialog_titled("Delete group \"Staging Env\"?"));
+    assert!(app.tree.press_dialog_button(&mut app.core, "Cancel"));
     assert!(app.tree.has_text("Edit Group"));
     app.run_on_state(|st| st.close_rule_group_sheet());
 

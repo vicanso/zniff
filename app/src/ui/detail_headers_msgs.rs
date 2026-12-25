@@ -160,34 +160,50 @@ pub(crate) fn detail_kv_rows(
     pane_width: Signal<f32>,
     hoverable: bool,
 ) -> impl IntoElement {
-    ui_selectable_area(view().w_full()).child(each(
-        lines,
-        |l| l.key,
-        move |line, index| {
-            let mut row = view()
-                .flex_row()
-                .items_start()
-                .gap_3()
-                .px_3p5()
-                .py_2()
-                .bg(move || {
-                    if index.get() % 2 == 1 {
-                        bg_code()
-                    } else {
-                        bg_card()
+    ui_selectable_area(view().w_full()).child(
+        nsh_base::table()
+            .w_full()
+            .accessibility_label(tr_opt("键值详情表", "Key-value pairs"))
+            .child(nsh_base::table_body().w_full().child(each(
+                lines,
+                |l| l.key,
+                move |line, index| {
+                    let mut row = nsh_base::table_row()
+                        .w_full()
+                        .items_start()
+                        .gap_3()
+                        .px_3p5()
+                        .py_2()
+                        .bg(move || {
+                            if index.get() % 2 == 1 {
+                                bg_code()
+                            } else {
+                                bg_card()
+                            }
+                        })
+                        .border_t(move || if index.get() > 0 { px(1.0) } else { px(0.0) })
+                        .border_t_color(border_subtle());
+                    if hoverable {
+                        row = row.hover(|s| s.bg(bg_control()));
                     }
-                })
-                .border_t(move || if index.get() > 0 { px(1.0) } else { px(0.0) })
-                .border_t_color(border_subtle());
-            if hoverable {
-                row = row.hover(|s| s.bg(bg_control()));
-            }
-            row.child(kv_key_cell(pane_width, move || {
-                line.with(|l| l.name.clone())
-            }))
-            .child(kv_value_cell(line))
-        },
-    ))
+                    row.child(
+                        nsh_base::table_cell()
+                            .flex_shrink_0()
+                            .child(kv_key_cell(pane_width, move || {
+                                line.with(|l| l.name.clone())
+                            })),
+                    )
+                    .child(
+                        nsh_base::table_cell()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex_row()
+                            .items_start()
+                            .child(kv_value_cell(line)),
+                    )
+                },
+            ))),
+    )
 }
 
 pub(crate) fn header_section(props: HeaderSectionProps) -> impl IntoElement {

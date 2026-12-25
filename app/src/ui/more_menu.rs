@@ -143,10 +143,6 @@ fn append_tools_items(
 
 fn append_help_items(mut items: View, ctx: &MoreMenuCtx) -> View {
     let apple = is_apple_platform();
-    let (settings_key, shortcuts_key) = (
-        format_shortcut_badge("mod+,", apple),
-        format_shortcut_badge("mod+/", apple),
-    );
     let (open, profiles) = (ctx.open, ctx.profiles);
     let (scripts_ui, scripts_c, diag_c) = (
         use_context::<ScriptsUiState>(),
@@ -162,7 +158,12 @@ fn append_help_items(mut items: View, ctx: &MoreMenuCtx) -> View {
         .child(ui_menu_action_meta(
             Glyph::Sliders,
             tr("设置…", "Settings…"),
-            move || settings_key.clone().into(),
+            move || -> SharedString {
+                profiles
+                    .shortcuts
+                    .effective_badge(ShortcutAction::OpenSettings, apple)
+                    .into()
+            },
             move || {
                 open.set(false);
                 open_settings_tab(profiles, SettingsTab::General);
@@ -179,7 +180,12 @@ fn append_help_items(mut items: View, ctx: &MoreMenuCtx) -> View {
         .child(ui_menu_action_meta(
             Glyph::List,
             tr("快捷键速查", "Keyboard shortcuts"),
-            move || shortcuts_key.clone().into(),
+            move || -> SharedString {
+                profiles
+                    .shortcuts
+                    .effective_badge(ShortcutAction::OpenShortcuts, apple)
+                    .into()
+            },
             move || {
                 open.set(false);
                 profiles.shortcuts_open.set(true);

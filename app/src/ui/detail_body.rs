@@ -536,6 +536,25 @@ pub(crate) fn body_section(
     )
 }
 
+pub(crate) fn body_window_page_state(w: TextWindow) -> (u32, u32) {
+    let raw_total = w.total.div_ceil(BODY_DISPLAY_CAP).max(1) as u32;
+    let total_pages = if w.has_prev() && w.has_more() {
+        raw_total.max(3)
+    } else if w.has_prev() || w.has_more() {
+        raw_total.max(2)
+    } else {
+        1
+    };
+    let page = if !w.has_prev() {
+        1
+    } else if !w.has_more() {
+        total_pages
+    } else {
+        ((w.offset / BODY_DISPLAY_CAP) as u32 + 1).clamp(2, total_pages - 1)
+    };
+    (page, total_pages)
+}
+
 pub(crate) fn body_window_nav(
     response: bool,
     shown: Shown,
@@ -544,7 +563,6 @@ pub(crate) fn body_window_nav(
     baseline: Signal<Option<u64>>,
 ) -> impl IntoElement {
     let langs = ui_langs();
-    let (c_back, c_next) = (controls.clone(), controls);
     let win = move || {
         if response {
             shown.response_window.get()
@@ -552,29 +570,69 @@ pub(crate) fn body_window_nav(
             shown.request_window.get()
         }
     };
-    let nav_btn = move |zh, en, forward: bool, c: Arc<Controls>| {
-        detail_button(tr(zh, en), move || {
-            nudge_body_window(
-                shown,
-                &c,
-                selected,
-                baseline,
-                ui_lang(langs),
-                response,
-                forward,
-            )
-        })
-    };
-    ui_row()
+    let page_state = move || body_window_page_state(win());
+
+    nsh_base::pagination()
+        .compact(true)
+        .items_center()
         .gap_1()
-        .child(when(
-            move || win().has_prev(),
-            move || nav_btn("往前", "Previous", false, c_back.clone()),
-        ))
-        .child(when(
-            move || win().has_more(),
-            move || nav_btn("往后", "Next", true, c_next.clone()),
-        ))
+        .page(move || page_state().0)
+        .total_pages(move || page_state().1)
+        .accessibility_label(tr_opt("正文分片翻页", "Body window pagination"))
+        .previous_accessibility_label(tr_opt("往前", "Previous"))
+        .next_accessibility_label(tr_opt("往后", "Next"))
+        .item_class(Some(SharedString::new_static(
+            "hover:opacity-85 active:opacity-65 disabled:opacity-40 transition-opacity",
+        )))
+        .item_style(|s| {
+            s.h(move || {
+                if current_density().is_touch() {
+                    control_height_px(ControlSize::Xs)
+                } else {
+                    control_height_px(ControlSize::Sm)
+                }
+            })
+            .px_2()
+            .rounded(px(ControlSize::Sm.radius()))
+            .border_1()
+            .border_color(border_control())
+            .bg(bg_control())
+            .items_center()
+            .justify_center()
+        })
+        .render_item(move |st: &nsh_base::PaginationItemState| {
+            let label = match st.kind {
+                nsh_base::PaginationItemKind::Previous => tr("往前", "Previous"),
+                nsh_base::PaginationItemKind::Next => tr("往后", "Next"),
+                _ => return view().into_element(),
+            };
+            compact_control_text(label, TEXT_XS)
+                .text_color(fg_secondary())
+                .into_element()
+        })
+        .on_change(move |next_page: &u32| {
+            let cur = page_state().0;
+            if *next_page != cur {
+                nudge_body_window(
+                    shown,
+                    &controls,
+                    selected,
+                    baseline,
+                    ui_lang(langs),
+                    response,
+                    *next_page > cur,
+                );
+            }
+        })
+        .child(
+            ui_mono_xs(move || {
+                let (p, t) = page_state();
+                SharedString::from(format!("{p} / {t}"))
+            })
+            .tabular_nums()
+            .px_1()
+            .text_color(fg_muted()),
+        )
 }
 
 pub(crate) fn nudge_body_window(

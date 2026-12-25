@@ -7,29 +7,28 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use nsh_base::{SheetEvent, button, sheet};
+use nsh_base::{MenuButtonItem, SheetEvent, alert_dialog, menu_button, sheet};
 use nsh_core::element::desktop::MenuItem;
 use nsh_core::element::header::HeaderItem;
 use nsh_core::keymap::When;
-use nsh_core::platform::Idiom;
+use nsh_core::platform::{Idiom, Os};
 use nsh_core::prelude::*;
+use zniff_core::i18n::t;
 use zniff_ui::appearance::scaled_px;
-use zniff_ui::context::{tr, tr_opt};
+use zniff_ui::context::{tr, tr_opt, ui_lang};
 use zniff_ui::icon::{Glyph, glyph_px};
 use zniff_ui::kit::{
-    ButtonVariant, ControlSize, ModalCardMotion, RADIUS_GROUP_TOUCH, RADIUS_SHEET_TOUCH, RowTone,
-    RowTrailing, TOUCH_ROW_MIN_PT, TOUCH_TARGET_MIN_PT, TypeRole, apply_type_role,
-    bind_escape_while, control_height_px, provide_sheet_surface, touch_hit_slop, touch_sheet_bg,
-    ui_action_row, ui_alert_modal_shell, ui_button, ui_col, ui_icon_button, ui_inset_group,
-    ui_menu, ui_menu_item_base, ui_menu_scroll_body, ui_row,
+    ButtonVariant, ControlSize, RADIUS_SHEET_TOUCH, RowTone, RowTrailing, TOUCH_TARGET_MIN_PT,
+    TypeRole, apply_type_role, bind_escape_while, control_height_px, provide_sheet_surface,
+    touch_hit_slop, touch_sheet_bg, ui_action_row, ui_button, ui_col, ui_icon_button,
+    ui_inset_group, ui_menu, ui_menu_item_base, ui_menu_scroll_body, ui_row,
 };
 use zniff_ui::theme::{
-    accent_blue_text, backdrop_scrim, bg_control, bg_control_hover, bg_grouped_cell_elevated,
-    border_divider, border_material, fg_muted, fg_primary, fg_secondary, separator_hairline,
-    status_err_fg, status_warn_fg,
+    accent_blue_text, backdrop_scrim, bg_control, bg_control_hover, border_divider, fg_muted,
+    fg_primary, fg_secondary, status_err_fg, status_warn_fg,
 };
 
-use crate::state::{MobileAppState, PendingConfirm, PendingMenuSheet};
+use crate::state::{MobileAppState, PendingMenuSheet};
 
 /// A single option inside a native navigation-bar overflow menu or action sheet.
 #[derive(Clone)]
@@ -273,7 +272,54 @@ fn render_fallback_header_menu(
     glyph_kind: Glyph,
     label: SharedString,
     items: Vec<MobileMenuEntry>,
-) -> impl IntoElement {
+) -> AnyElement {
+    if matches!(os(), Os::Ios | Os::Android) {
+        let callbacks: Rc<Vec<Rc<dyn Fn()>>> =
+            Rc::new(items.iter().map(|e| Rc::clone(&e.on_select)).collect());
+        let menu_items: Vec<MenuButtonItem> = items
+            .into_iter()
+            .enumerate()
+            .map(|(idx, entry)| {
+                let mut item = MenuButtonItem::new(idx.to_string(), entry.label)
+                    .destructive(entry.destructive);
+                if let Some(sym) = entry.sf_symbol {
+                    item = item.icon(sym);
+                }
+                if entry.checked {
+                    item = item.checked(true);
+                }
+                item
+            })
+            .collect();
+        return menu_button()
+            .test_id(key)
+            .accessibility_label(label)
+            .items(menu_items)
+            .on_select(move |id: &SharedString| {
+                if let Ok(idx) = id.parse::<usize>()
+                    && let Some(cb) = callbacks.get(idx)
+                {
+                    cb();
+                }
+            })
+            .w(move || scaled_px(TOUCH_TARGET_MIN_PT))
+            .h(move || control_height_px(ControlSize::Xs).max(scaled_px(TOUCH_TARGET_MIN_PT)))
+            .items_center()
+            .justify_center()
+            .child(
+                view()
+                    .w(move || control_height_px(ControlSize::Xs))
+                    .h(move || control_height_px(ControlSize::Xs))
+                    .rounded_full()
+                    .items_center()
+                    .justify_center()
+                    .bg(bg_control())
+                    .hover(|s| s.bg(bg_control_hover()))
+                    .child(glyph_px(16.0, move || glyph_kind, || color(fg_secondary()))),
+            )
+            .into_element();
+    }
+
     let open = signal(false);
     let trigger = view()
         .role(AccessibilityRole::Button)
@@ -329,6 +375,7 @@ fn render_fallback_header_menu(
     ui_menu(open, Placement::Bottom, Align::End)
         .trigger(trigger)
         .child(ui_menu_scroll_body(220.0, list))
+        .into_element()
 }
 
 /// Content-sized action sheet for header overflow actions and pickers on non-Phone UIKit hosts.
@@ -435,7 +482,8 @@ pub fn mobile_menu_sheet_host(state: MobileAppState) -> impl IntoElement {
         }))
 }
 
-/// Presents confirmation for a destructive action and runs `on_confirm` only when approved.
+/// Presents native confirmation for a destructive action via [`nsh_base::alert_dialog()`]
+/// and runs `on_confirm` only when approved.
 pub fn confirm_destructive(
     state: &MobileAppState,
     title: impl Into<SharedString>,
@@ -443,169 +491,28 @@ pub fn confirm_destructive(
     action_label: impl Into<SharedString>,
     on_confirm: impl FnOnce() + 'static,
 ) {
-    let once = Rc::new(Cell::new(Some(Box::new(on_confirm) as Box<dyn FnOnce()>)));
-    let run: Rc<dyn Fn()> = Rc::new(move || {
-        if let Some(cb) = once.take() {
-            cb();
-        }
-    });
-    state.request_confirm(PendingConfirm {
-        title: title.into(),
-        message: message.into(),
-        action_label: action_label.into(),
-        on_confirm: run,
-    });
-}
-
-/// Centered spring-animated iOS-styled confirmation alert driven by `MobileAppState::pending_confirm`
-/// when not delegated to an active modal sheet host.
-pub fn mobile_confirm_dialog_host(state: MobileAppState) -> impl IntoElement {
-    let sheet_open = state.rule_group_sheet.open;
-    confirm_dialog_host_when(state, move || !sheet_open.get())
-}
-
-/// Modal-scoped confirmation alert rendered inside an active `sheet()` so alerts appear cleanly above UIKit sheets.
-pub fn mobile_sheet_confirm_dialog_host(
-    state: MobileAppState,
-    sheet_open: impl Fn() -> bool + Copy + 'static,
-) -> impl IntoElement {
-    confirm_dialog_host_when(state, sheet_open)
-}
-
-fn confirm_dialog_host_when(
-    state: MobileAppState,
-    host_active: impl Fn() -> bool + Copy + 'static,
-) -> impl IntoElement {
-    let last_confirm = stored(None::<PendingConfirm>);
-    let open_state = state.clone();
-    let a11y_state = state.clone();
-    let close_state = state.clone();
-    let card_state = state;
-
-    ui_alert_modal_shell(
-        move || host_active() && open_state.pending_confirm.with(Option::is_some),
-        nsh_core::keymap::When::Auto,
-        move || {
-            a11y_state
-                .pending_confirm
-                .with(|opt| opt.as_ref().map(|c| c.title.clone()))
-        },
-        move || close_state.pending_confirm.set(None),
-        None,
-        move || {
-            let cancel_btn = card_state.clone();
-            let ok_btn = card_state.clone();
-            let active_confirm = move || {
-                if let Some(cur) = card_state.pending_confirm.get() {
-                    last_confirm.replace(Some(cur.clone()));
-                    Some(cur)
-                } else {
-                    last_confirm.get()
-                }
-            };
-            let _ = active_confirm();
-
-            let mut card = view()
-                .role(AccessibilityRole::AlertDialog)
-                .label(move || active_confirm().map_or_else(SharedString::default, |c| c.title))
-                .w(relative(0.84))
-                .max_w(px(300.0))
-                .rounded(px(RADIUS_GROUP_TOUCH))
-                .border_1()
-                .border_color(border_material())
-                .bg(bg_grouped_cell_elevated())
-                .overflow_hidden()
-                .shadow_xl()
-                .flex_col()
-                .child(
-                    ui_col()
-                        .w_full()
-                        .p_4()
-                        .gap_1p5()
-                        .items_center()
-                        .child(
-                            apply_type_role(
-                                text(move || {
-                                    active_confirm().map_or_else(SharedString::default, |c| c.title)
-                                }),
-                                TypeRole::Heading,
-                            )
-                            .text_center()
-                            .text_color(fg_primary()),
-                        )
-                        .child(
-                            apply_type_role(
-                                text(move || {
-                                    active_confirm()
-                                        .map_or_else(SharedString::default, |c| c.message)
-                                }),
-                                TypeRole::Caption,
-                            )
-                            .text_center()
-                            .text_color(fg_muted()),
-                        ),
-                )
-                .child(view().w_full().h(px(0.5)).bg(separator_hairline()))
-                .child(
-                    ui_row()
-                        .w_full()
-                        .items_center()
-                        .child(
-                            button()
-                                .flex_1()
-                                .min_h(move || scaled_px(TOUCH_ROW_MIN_PT))
-                                .items_center()
-                                .justify_center()
-                                .active(|s| s.bg(zniff_ui::kit::touch_cell_pressed_bg()))
-                                .on_press(move || cancel_btn.pending_confirm.set(None))
-                                .child(
-                                    apply_type_role(text(tr("取消", "Cancel")), TypeRole::Body)
-                                        .text_color(accent_blue_text()),
-                                ),
-                        )
-                        .child(
-                            view()
-                                .w(px(0.5))
-                                .h(move || scaled_px(TOUCH_ROW_MIN_PT))
-                                .bg(separator_hairline()),
-                        )
-                        .child(
-                            button()
-                                .flex_1()
-                                .min_h(move || scaled_px(TOUCH_ROW_MIN_PT))
-                                .items_center()
-                                .justify_center()
-                                .active(|s| s.bg(zniff_ui::kit::touch_cell_pressed_bg()))
-                                .on_press(move || {
-                                    let action = ok_btn
-                                        .pending_confirm
-                                        .get_untracked()
-                                        .or_else(|| last_confirm.get())
-                                        .map(|c| c.on_confirm);
-                                    ok_btn.pending_confirm.set(None);
-                                    if let Some(cb) = action {
-                                        cb();
-                                    }
-                                })
-                                .child(
-                                    apply_type_role(
-                                        text(move || {
-                                            active_confirm()
-                                                .map_or_else(SharedString::default, |c| {
-                                                    c.action_label
-                                                })
-                                        }),
-                                        TypeRole::Body,
-                                    )
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(status_err_fg()),
-                                ),
-                        ),
-                );
-            if let Some(ModalCardMotion(m)) = use_context::<ModalCardMotion>() {
-                card = card.bind_motion(&m);
+    if state.pending_menu_sheet.with_untracked(Option::is_some) {
+        state.pending_menu_sheet.set(None);
+    }
+    let cancel_label = t(ui_lang(state.langs), "取消", "Cancel");
+    let once = Cell::new(Some(Box::new(on_confirm) as Box<dyn FnOnce()>));
+    let answer = alert_dialog()
+        .title(title)
+        .description(message)
+        .cancel("cancel", cancel_label)
+        .destructive("confirm", action_label)
+        .show();
+    state.set_active_alert_closer(answer.closer());
+    let clear_state = state.clone();
+    state.root_owner.run(move || {
+        spawn(async move {
+            let confirmed = answer
+                .await
+                .is_ok_and(|res| res.action.as_deref() == Some("confirm"));
+            clear_state.set_active_alert_closer(None);
+            if confirmed && let Some(cb) = once.take() {
+                cb();
             }
-            card
-        },
-    )
+        });
+    });
 }

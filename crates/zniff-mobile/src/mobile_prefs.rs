@@ -255,7 +255,7 @@ impl MobileAppState {
     pub fn snapshot_prefs(&self) -> MobilePrefs {
         MobilePrefs {
             version: 1,
-            lang: Some(match self.lang() {
+            lang: self.langs.get_untracked().map(|l| match l {
                 Lang::Zh => "zh".to_string(),
                 Lang::En => "en".to_string(),
             }),

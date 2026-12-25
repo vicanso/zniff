@@ -183,12 +183,14 @@ fn dirty_state_a_to_b_transitions_filter_sheet_ring_tail_and_clear() {
         "Apply button returns to disabled after applying rules"
     );
 
-    // Header overflow menu -> Clear Session… -> confirm alert dialog sends VpnClearRing & empties flows.
+    // Header MenuButton -> Clear Session… -> native alert_dialog sends VpnClearRing & empties flows.
     app.run_on_state(|st| st.switch_tab(MobileTab::Capture));
-    assert!(app.tree.press_test_id(&mut app.core, "capture-more"));
-    assert!(app.tree.press_text(&mut app.core, "Clear Session…"));
-    assert!(app.tree.has_text("Clear this session?"));
-    assert!(app.tree.press_text(&mut app.core, "Clear"));
+    assert!(
+        app.tree
+            .choose_menu_button_item(&mut app.core, "capture-more", "Clear Session…")
+    );
+    assert!(app.tree.has_dialog_titled("Clear this session?"));
+    assert!(app.tree.press_dialog_button(&mut app.core, "Clear"));
     assert_eq!(app.snap().flows_len, 0);
     assert!(
         app.mock

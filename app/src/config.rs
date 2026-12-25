@@ -2,6 +2,8 @@
 //! own file: a failed write while restoring the proxy must not take the port
 //! and rules with it.
 
+pub use crate::config_shortcuts::*;
+
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{ErrorKind, Result};
@@ -541,6 +543,8 @@ pub struct Config {
     pub reverse_proxy: crate::reverse_proxy::ReverseProxyConfig,
     /// User-configurable proxy forwarding and relay timeouts (seconds).
     pub timeouts: ProxyTimeouts,
+    /// Custom keyboard shortcut overrides keyed by action ID (`""` unbinds).
+    pub shortcuts: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -706,6 +710,8 @@ struct RawConfig {
     reverse_proxy: crate::reverse_proxy::ReverseProxyConfig,
     #[serde(default, skip_serializing_if = "ProxyTimeouts::is_default")]
     timeouts: ProxyTimeouts,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    shortcuts: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     saved_filters: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -932,6 +938,7 @@ impl From<RawConfig> for Config {
             tp_block_quic: raw.tp_block_quic,
             reverse_proxy: raw.reverse_proxy.sanitized(),
             timeouts: raw.timeouts.sanitized(),
+            shortcuts: sanitize_shortcuts(raw.shortcuts),
         }
     }
 }
@@ -1059,6 +1066,7 @@ impl From<Config> for RawConfig {
             tp_block_quic: config.tp_block_quic,
             reverse_proxy: config.reverse_proxy.sanitized(),
             timeouts: config.timeouts.sanitized(),
+            shortcuts: sanitize_shortcuts(config.shortcuts),
             saved_filters: config.saved_filters,
             saved_rules: config.saved_rules,
             saved_profiles: config.saved_profiles,
@@ -1156,6 +1164,7 @@ impl Default for Config {
             tp_block_quic: true,
             reverse_proxy: crate::reverse_proxy::ReverseProxyConfig::default(),
             timeouts: ProxyTimeouts::default(),
+            shortcuts: BTreeMap::new(),
         }
     }
 }

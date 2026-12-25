@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use nsh_core::prelude::*;
 use nsh_core::{
-    ApproxTextEngine, Core, EventKind, EventPayload, MountItem, NodeId, Op, PressEvent, Prop,
-    ROOT_ID, Tag, ViewKind,
+    AlertDialogRequest, ApproxTextEngine, Command, Core, EventKind, EventPayload, JsonValue,
+    MountItem, NodeId, Op, PayloadValue, PressEvent, Prop, ROOT_ID, Tag, ViewKind,
 };
 use zniff_core::config::ThemeMode;
 use zniff_core::i18n::Lang;
@@ -84,6 +84,9 @@ pub(crate) struct MobileTree {
     selected: HashMap<NodeId, bool>,
     disabled: HashMap<NodeId, bool>,
     kinds: HashMap<NodeId, ViewKind>,
+    native_components: HashMap<NodeId, String>,
+    native_props: HashMap<NodeId, HashMap<String, JsonValue>>,
+    dialogs: VecDeque<AlertDialogRequest>,
 }
 
 impl MobileTree {
@@ -137,6 +140,8 @@ impl MobileTree {
                             self.selected.remove(id);
                             self.disabled.remove(id);
                             self.kinds.remove(id);
+                            self.native_components.remove(id);
+                            self.native_props.remove(id);
                         }
                         MountItem::Frame { id, frame } => {
                             self.frames.insert(*id, *frame);
@@ -161,6 +166,28 @@ impl MobileTree {
                             self.labels
                                 .insert(*id, label.as_deref().map(str::to_string));
                         }
+                        MountItem::Component { id, name } => {
+                            self.native_components.insert(*id, name.to_string());
+                        }
+                        MountItem::ComponentProps { id, props } => {
+                            let entry = self.native_props.entry(*id).or_default();
+                            for (name, value) in props {
+                                if let Some(val) = value {
+                                    entry.insert(name.to_string(), val.clone());
+                                } else {
+                                    entry.remove(name.as_ref());
+                                }
+                            }
+                        }
+                        MountItem::Command { id, command } if *id == ROOT_ID => match command {
+                            Command::Dialog(req) => {
+                                self.dialogs.push_back((**req).clone());
+                            }
+                            Command::CloseDialog(dialog_id) => {
+                                self.dialogs.retain(|d| d.id != *dialog_id);
+                            }
+                            _ => {}
+                        },
                         _ => {}
                     }
                 }
@@ -337,6 +364,112 @@ impl MobileTree {
         self.pump(core);
         true
     }
+
+    pub(crate) fn has_dialog_titled(&self, exact: &str) -> bool {
+        self.dialogs
+            .front()
+            .and_then(|d| d.title.as_deref())
+            .is_some_and(|title| title == exact)
+    }
+
+    pub(crate) fn press_dialog_button(
+        &mut self,
+        core: &mut Core<ApproxTextEngine>,
+        exact: &str,
+    ) -> bool {
+        let Some(req) = self.dialogs.pop_front() else {
+            return false;
+        };
+        let Some(idx) = req.buttons.iter().position(|b| b.text == exact) else {
+            self.dialogs.push_front(req);
+            return false;
+        };
+        let payload = EventPayload::Map(vec![
+            ("id", PayloadValue::Number(f64::from(req.id))),
+            ("index", PayloadValue::Number(idx as f64)),
+        ]);
+        core.component_event(ROOT_ID, EventKind::Dialog, &payload);
+        self.pump(core);
+        true
+    }
+
+    pub(crate) fn choose_menu_button_item(
+        &mut self,
+        core: &mut Core<ApproxTextEngine>,
+        test_id: &str,
+        item_label: &str,
+    ) -> bool {
+        let Some(host_id) = self
+            .live_ids()
+            .into_iter()
+            .find(|nid| self.test_ids.get(nid).and_then(|s| s.as_deref()) == Some(test_id))
+        else {
+            return false;
+        };
+        if self.disabled.get(&host_id).copied() == Some(true) {
+            return false;
+        }
+        let Some((native_id, item_id)) = self.find_menu_button_item_id(host_id, item_label) else {
+            return false;
+        };
+        core.component_event(
+            native_id,
+            EventKind::NativeEvent,
+            &EventPayload::Native {
+                name: "select".into(),
+                data: JsonValue::String(item_id),
+            },
+        );
+        self.pump(core);
+        true
+    }
+
+    fn find_menu_button_item_id(&self, root: NodeId, item_label: &str) -> Option<(NodeId, String)> {
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            let is_menu_native = self
+                .native_components
+                .get(&id)
+                .is_some_and(|n| n == nsh_core::platform::MENU_BUTTON_COMPONENT);
+            if is_menu_native
+                && let Some(items) = self
+                    .native_props
+                    .get(&id)
+                    .and_then(|p| p.get("items"))
+                    .and_then(JsonValue::as_array)
+                && let Some(item_id) = find_label_in_menu_json(items, item_label)
+            {
+                return Some((id, item_id));
+            }
+            if let Some(kids) = self.children.get(&id) {
+                stack.extend(kids.iter().copied());
+            }
+        }
+        None
+    }
+}
+
+fn find_label_in_menu_json(items: &[JsonValue], item_label: &str) -> Option<String> {
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        if obj.get("disabled").and_then(JsonValue::as_bool) == Some(true) {
+            continue;
+        }
+        if let Some(sub) = obj.get("items").and_then(JsonValue::as_array)
+            && let Some(found) = find_label_in_menu_json(sub, item_label)
+        {
+            return Some(found);
+        }
+        if obj.get("label").and_then(JsonValue::as_str) == Some(item_label)
+            && let Some(id) = obj.get("id").and_then(JsonValue::as_str)
+            && !id.is_empty()
+        {
+            return Some(id.to_owned());
+        }
+    }
+    None
 }
 
 pub(crate) fn phone_env(size: Size<Points>) -> nsh_core::element::Environment {

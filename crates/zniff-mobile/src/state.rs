@@ -40,7 +40,6 @@ pub const TABLET_SPLIT_MIN_WIDTH_PT: f32 = 768.0;
 pub const MDNS_DISCOVERY_TIMEOUT: Duration = Duration::from_millis(2800);
 pub const TOAST_INFO_TIMEOUT: Duration = Duration::from_millis(2800);
 pub const TOAST_ERR_TIMEOUT: Duration = Duration::from_millis(4200);
-pub const SHEET_TO_CONFIRM_DELAY: Duration = Duration::from_millis(380);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MobileTab {
@@ -119,22 +118,6 @@ pub struct MobileToastItem {
     pub message: String,
     pub is_error: bool,
     pub status: ToastTransitionStatus,
-}
-
-#[derive(Clone)]
-pub struct PendingConfirm {
-    pub title: SharedString,
-    pub message: SharedString,
-    pub action_label: SharedString,
-    pub on_confirm: Rc<dyn Fn()>,
-}
-
-impl PartialEq for PendingConfirm {
-    fn eq(&self, other: &Self) -> bool {
-        self.title == other.title
-            && self.message == other.message
-            && self.action_label == other.action_label
-    }
 }
 
 #[derive(Clone)]
@@ -247,7 +230,6 @@ pub struct MobileAppState {
     pub p12_sheet_open: Signal<bool>,
     pub p12_password: Signal<String>,
     pub p12_paste_b64: Signal<String>,
-    pub pending_confirm: Signal<Option<PendingConfirm>>,
     pub pending_menu_sheet: Signal<Option<PendingMenuSheet>>,
 
     pub toasts: Signal<Vec<MobileToastItem>>,
@@ -255,7 +237,8 @@ pub struct MobileAppState {
     pub toast_expanded: Signal<bool>,
     toast_manager: Rc<RefCell<ToastManager<u64, (String, bool)>>>,
     mdns_deadline: Rc<RefCell<Option<Instant>>>,
-    deferred_confirm: Rc<RefCell<Option<(Instant, PendingConfirm)>>>,
+    pub(crate) root_owner: Owner,
+    active_alert_closer: Rc<RefCell<Option<DialogCloser>>>,
     pub(crate) prefs_dirty_deadline: Rc<Cell<Option<Instant>>>,
     pub(crate) auto_push_in_flight: Rc<Cell<bool>>,
     pub(crate) next_auto_push_at: Rc<Cell<Option<Instant>>>,
@@ -361,14 +344,14 @@ impl MobileAppState {
             p12_sheet_open: signal(false),
             p12_password: signal(String::new()),
             p12_paste_b64: signal(String::new()),
-            pending_confirm: signal(None),
             pending_menu_sheet: signal(None),
             toasts: signal(Vec::new()),
             next_toast_id: signal(1),
             toast_expanded: signal(false),
             toast_manager: Rc::new(RefCell::new(ToastManager::new(ToastMotion::sonner()))),
             mdns_deadline: Rc::new(RefCell::new(None)),
-            deferred_confirm: Rc::new(RefCell::new(None)),
+            root_owner: Owner::current(),
+            active_alert_closer: Rc::new(RefCell::new(None)),
             prefs_dirty_deadline: Rc::new(Cell::new(None)),
             auto_push_in_flight: Rc::new(Cell::new(false)),
             next_auto_push_at: Rc::new(Cell::new(None)),
@@ -466,28 +449,13 @@ impl MobileAppState {
         self.advance_timers_at(now());
     }
 
-    /// Opens a destructive confirmation dialog immediately, or queues it right after
-    /// an active `pending_menu_sheet` finishes its UIKit dismissal transition.
-    pub fn request_confirm(&self, pending: PendingConfirm) {
-        if self.pending_menu_sheet.with_untracked(Option::is_some) {
-            self.pending_menu_sheet.set(None);
-            *self.deferred_confirm.borrow_mut() = Some((now() + SHEET_TO_CONFIRM_DELAY, pending));
-        } else {
-            *self.deferred_confirm.borrow_mut() = None;
-            self.pending_confirm.set(Some(pending));
-        }
+    /// Tracks the active native alert closer so hardware Back can dismiss it cleanly.
+    pub fn set_active_alert_closer(&self, closer: Option<DialogCloser>) {
+        *self.active_alert_closer.borrow_mut() = closer;
     }
 
     /// Deterministic timer progression entry point shared by the interval loop and headless tests.
     pub fn advance_timers_at(&self, at: Instant) {
-        let due_confirm = self
-            .deferred_confirm
-            .borrow()
-            .as_ref()
-            .is_some_and(|(deadline, _)| at >= *deadline);
-        if due_confirm && let Some((_, pending)) = self.deferred_confirm.borrow_mut().take() {
-            self.pending_confirm.set(Some(pending));
-        }
         let mdns_expired = self
             .mdns_deadline
             .borrow()
@@ -1046,7 +1014,7 @@ impl MobileAppState {
     }
 
     pub fn set_language(&self, next: Lang) {
-        if self.lang() != next {
+        if self.langs.get_untracked() != Some(next) {
             self.langs.set(Some(next));
             self.persist_prefs();
         }
@@ -1061,14 +1029,10 @@ impl MobileAppState {
         self.persist_prefs();
     }
 
-    /// Handles Android hardware back / Esc priority: confirm -> menu sheet -> modals -> sheet -> phone detail stack.
+    /// Handles Android hardware back / Esc priority: alert -> menu sheet -> modals -> sheet -> phone detail stack.
     pub fn handle_back_action(&self) -> bool {
-        if self.pending_confirm.with_untracked(Option::is_some) {
-            self.pending_confirm.set(None);
-            return true;
-        }
-        if self.deferred_confirm.borrow().is_some() {
-            *self.deferred_confirm.borrow_mut() = None;
+        if let Some(closer) = self.active_alert_closer.borrow_mut().take() {
+            closer.close();
             return true;
         }
         if self.pending_menu_sheet.with_untracked(Option::is_some) {
