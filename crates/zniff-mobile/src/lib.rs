@@ -22,6 +22,8 @@ pub mod settings_p12;
 pub mod settings_tab;
 pub mod shell;
 pub mod state;
+mod state_detail;
+mod state_timers;
 pub mod sync_client;
 pub mod sync_tab;
 pub mod toast_host;
@@ -31,6 +33,8 @@ pub mod ui_helpers;
 mod tests;
 #[cfg(test)]
 mod tests_harness;
+#[cfg(test)]
+mod tests_perf;
 #[cfg(test)]
 mod tests_prefs;
 #[cfg(test)]
@@ -125,12 +129,6 @@ pub fn mount_mobile_app_with(cfg: MobileLaunchConfig) -> impl IntoElement {
         prefs,
     );
     provide_context(state.clone());
-
-    let timer_state = state.clone();
-    let timer_tick = set_interval(std::time::Duration::from_millis(80), move || {
-        timer_state.tick_timers();
-    });
-    cleanup(move || timer_tick.cancel());
 
     let event_state = state.clone();
     NshHostBridge::subscribe_events(move |ev| {

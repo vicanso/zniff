@@ -3027,6 +3027,17 @@ impl Session {
         self.len() == 0
     }
 
+    /// Drops the given flow IDs from the session without touching any external store.
+    pub fn remove_ids(&mut self, ids: &[u64]) {
+        self.drop_ids(ids);
+    }
+
+    /// Iterates flows directly from internal slices with zero disk hydration.
+    pub fn iter_flows(&self) -> impl Iterator<Item = &Flow> {
+        let (front, back) = self.flows.as_slices();
+        front.iter().chain(back.iter())
+    }
+
     pub fn iter(&self) -> std::collections::vec_deque::Iter<'_, Flow> {
         self.flows.iter()
     }

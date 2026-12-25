@@ -33,8 +33,8 @@ use crate::host_bridge::{DiscoveredDesktop, HostCommand, MobileCaptureMode};
 use crate::pin_pair_sheet::pin_pair_sheet_overlay;
 use crate::state::MobileAppState;
 use crate::sync_client::{
-    PairingUri, SYNC_PUSH_CHUNK_SIZE, exchange_pair_token, localize_sync_error, pull_rules_smart,
-    push_rules_smart, send_flow_batch_smart,
+    PairingUri, SYNC_PUSH_CHUNK_SIZE, SyncFlowPushItem, exchange_pair_token, localize_sync_error,
+    pull_rules_smart, push_rules_smart, send_flow_batch_smart,
 };
 use crate::ui_helpers::{mobile_cta_icon_button, mobile_tab_scroll_body};
 
@@ -528,23 +528,60 @@ pub(crate) fn trigger_pair_exchange(state: MobileAppState) {
     });
 }
 
+fn collect_pending_sync_items(
+    state: &MobileAppState,
+    auto_only: bool,
+    limit: Option<usize>,
+) -> (Vec<(u64, u64)>, Vec<SyncFlowPushItem>, bool) {
+    let store = state.store.borrow();
+    let pusher = state.pusher.borrow();
+    let cap = limit.unwrap_or(0);
+    let mut revs = Vec::with_capacity(cap);
+    let mut items = Vec::with_capacity(cap);
+    let mut has_more = false;
+    for (ring_id, flow, req_spilled, res_spilled) in store.iter_sync_flows() {
+        if flow.is_marker() {
+            continue;
+        }
+        let eligible = if auto_only {
+            pusher.needs_auto_push(ring_id, flow.rev)
+        } else {
+            pusher.needs_push(ring_id, flow.rev)
+        };
+        if !eligible {
+            continue;
+        }
+        if limit.is_some_and(|max| items.len() >= max) {
+            has_more = true;
+            break;
+        }
+        revs.push((ring_id, flow.rev));
+        items.push(SyncFlowPushItem::from_flow_with_spilled(
+            ring_id,
+            flow,
+            req_spilled,
+            res_spilled,
+            "Mobile",
+        ));
+    }
+    (revs, items, has_more)
+}
+
 fn trigger_push_flows(state: MobileAppState) {
     let Some(paired) = state.paired.get_untracked() else {
         state.notify("请先配对桌面端", "Pair a desktop first", true);
         return;
     };
-    let flows = state.store.borrow().all_flows();
-    let pending = state.pusher.borrow().pending_batch(&flows, "Mobile");
-    if pending.is_empty() {
+    let (sent_revs, items, _) = collect_pending_sync_items(&state, false, None);
+    if items.is_empty() {
         state.notify("暂无新增流需要推送", "No new flows to push", false);
         return;
     }
-    let items: Vec<_> = pending.iter().map(|(_, _, item)| item.clone()).collect();
     state.sync_busy.set(true);
     spawn(async move {
         let res = send_flow_batch_smart(&paired, &items).await;
         if res.is_ok() {
-            state.pusher.borrow_mut().mark_sent(&pending);
+            state.pusher.borrow_mut().mark_sent_revs(&sent_revs);
         }
         state.sync_busy.set(false);
         match res {
@@ -579,14 +616,11 @@ pub(crate) fn spawn_auto_push_if_needed(state: &MobileAppState) {
     if paired.desktop_id == "mac-preview" {
         return;
     }
-    let flows = state.store.borrow().all_flows();
-    let all_pending = state.pusher.borrow().pending_auto_batch(&flows, "Mobile");
-    if all_pending.is_empty() {
+    let (sent_revs, items, has_more) =
+        collect_pending_sync_items(state, true, Some(SYNC_PUSH_CHUNK_SIZE));
+    if items.is_empty() {
         return;
     }
-    let has_more = all_pending.len() > SYNC_PUSH_CHUNK_SIZE;
-    let batch: Vec<_> = all_pending.into_iter().take(SYNC_PUSH_CHUNK_SIZE).collect();
-    let items: Vec<_> = batch.iter().map(|(_, _, item)| item.clone()).collect();
     state.auto_push_in_flight.set(true);
     let st = state.clone();
     spawn(async move {
@@ -594,17 +628,18 @@ pub(crate) fn spawn_auto_push_if_needed(state: &MobileAppState) {
         st.auto_push_in_flight.set(false);
         match res {
             Ok((_, promoted)) => {
-                st.pusher.borrow_mut().mark_sent(&batch);
+                st.pusher.borrow_mut().mark_sent_revs(&sent_revs);
                 if let Some(updated) = promoted {
                     st.update_paired_desktop(Some(updated));
                 }
-                if has_more
-                    || !st
-                        .pusher
-                        .borrow()
-                        .pending_auto_batch(&st.store.borrow().all_flows(), "Mobile")
-                        .is_empty()
-                {
+                let still_more = has_more || {
+                    let store = st.store.borrow();
+                    let pusher = st.pusher.borrow();
+                    store.iter_sync_flows().any(|(ring_id, flow, _, _)| {
+                        !flow.is_marker() && pusher.needs_auto_push(ring_id, flow.rev)
+                    })
+                };
+                if still_more {
                     st.schedule_auto_push(std::time::Duration::from_millis(500));
                 }
             }

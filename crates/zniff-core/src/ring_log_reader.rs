@@ -7,8 +7,9 @@ use std::io::{Read, Seek, SeekFrom};
 use anyhow::{Context, Result, anyhow};
 
 use super::codec::{
-    ParsedFrameHeader, SegmentFileMeta, crc32, decode_body_chunk, decode_epoch_cleared,
-    decode_flow_created, decode_flow_updated, discover_segments, parse_frame_header, read_at,
+    ParsedFrameHeader, SegmentFileMeta, SegmentVerifyKey, crc32, decode_body_chunk,
+    decode_epoch_cleared, decode_flow_created, decode_flow_updated, discover_segments_cached,
+    parse_frame_header, read_at,
 };
 use super::{
     BODY_CHUNK_SUBHEADER_LEN, CHUNK_FLAG_NO_TRUNCATE, CHUNK_FLAG_TRUNCATED, FRAME_HEADER_LEN,
@@ -36,6 +37,19 @@ pub struct RingPollResult {
     pub updated_flow_ids: Vec<u64>,
 }
 
+/// Default maximum number of reconstructed flows retained in [`RingLogReader`] memory.
+#[allow(dead_code)]
+pub const DEFAULT_MAX_READER_FLOWS: usize = 4096;
+const MAX_READER_PINNED_FLOWS: usize = 32;
+
+struct CachedTailFile {
+    epoch: u64,
+    segment_id: u64,
+    #[cfg(unix)]
+    ino: u64,
+    file: File,
+}
+
 /// Cross-process incremental reader reconstructing active single-session flows.
 #[allow(dead_code)]
 pub struct RingLogReader {
@@ -43,6 +57,12 @@ pub struct RingLogReader {
     cursor: RingCursor,
     flows: HashMap<u64, RingFlow>,
     order: VecDeque<u64>,
+    flow_last_seg: HashMap<u64, u64>,
+    verified_segments: HashMap<(u64, u64), SegmentVerifyKey>,
+    tail_file: Option<CachedTailFile>,
+    known_min_seg_id: Option<u64>,
+    pruned_ids: Vec<u64>,
+    max_flows: usize,
     rev: u64,
 }
 
@@ -56,6 +76,12 @@ impl RingLogReader {
             cursor: RingCursor::default(),
             flows: HashMap::new(),
             order: VecDeque::new(),
+            flow_last_seg: HashMap::new(),
+            verified_segments: HashMap::new(),
+            tail_file: None,
+            known_min_seg_id: None,
+            pruned_ids: Vec::new(),
+            max_flows: DEFAULT_MAX_READER_FLOWS,
             rev: 0,
         })
     }
@@ -67,8 +93,25 @@ impl RingLogReader {
             cursor,
             flows: HashMap::new(),
             order: VecDeque::new(),
+            flow_last_seg: HashMap::new(),
+            verified_segments: HashMap::new(),
+            tail_file: None,
+            known_min_seg_id: None,
+            pruned_ids: Vec::new(),
+            max_flows: DEFAULT_MAX_READER_FLOWS,
             rev: 0,
         }
+    }
+
+    /// Overrides the maximum in-memory reconstructed flow retention cap.
+    pub fn with_max_flows(mut self, max_flows: usize) -> Self {
+        self.max_flows = max_flows.max(1);
+        self
+    }
+
+    /// Drains flow IDs pruned by retention caps during prior [`Self::poll`] calls.
+    pub fn take_pruned_ids(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.pruned_ids)
     }
 
     pub fn cursor(&self) -> RingCursor {
@@ -117,7 +160,13 @@ impl RingLogReader {
                 ..Default::default()
             });
         }
-        let mut segs = discover_segments(&self.config.dir)?;
+
+        if let Some(fast) = self.try_poll_tail_fast()? {
+            self.prune_evicted_flows(self.known_min_seg_id);
+            return Ok(fast);
+        }
+
+        let mut segs = discover_segments_cached(&self.config.dir, &mut self.verified_segments)?;
         if segs.is_empty() {
             return Ok(RingPollResult {
                 epoch: self.cursor.epoch,
@@ -127,6 +176,8 @@ impl RingLogReader {
         let latest_epoch = segs.iter().map(|s| s.epoch).max().unwrap_or(0);
         segs.retain(|s| s.epoch == latest_epoch);
         segs.sort_by_key(|s| s.segment_id);
+        let min_surviving_seg_id = segs.first().map(|s| s.segment_id);
+        self.known_min_seg_id = min_surviving_seg_id;
 
         let mut result = RingPollResult {
             epoch: latest_epoch,
@@ -163,7 +214,58 @@ impl RingLogReader {
             }
         }
         result.epoch = self.cursor.epoch;
+        self.prune_evicted_flows(min_surviving_seg_id);
         Ok(result)
+    }
+
+    fn try_poll_tail_fast(&mut self) -> Result<Option<RingPollResult>> {
+        if self.cursor.epoch == 0 || self.cursor.segment_id == 0 {
+            return Ok(None);
+        }
+        let tail_path = self
+            .config
+            .dir
+            .join(segment_filename(self.cursor.epoch, self.cursor.segment_id));
+        let Ok(tail_meta) = std::fs::metadata(&tail_path) else {
+            return Ok(None);
+        };
+        let next_path = self.config.dir.join(segment_filename(
+            self.cursor.epoch,
+            self.cursor.segment_id + 1,
+        ));
+        if std::fs::metadata(&next_path).is_ok() {
+            return Ok(None);
+        }
+        let tail_len = tail_meta.len();
+        if tail_len < self.cursor.byte_offset {
+            return Ok(None);
+        }
+        if tail_len == self.cursor.byte_offset {
+            return Ok(Some(RingPollResult {
+                epoch: self.cursor.epoch,
+                ..Default::default()
+            }));
+        }
+        let seg = SegmentFileMeta {
+            epoch: self.cursor.epoch,
+            segment_id: self.cursor.segment_id,
+            path: tail_path,
+            len: tail_len,
+        };
+        let start_off = self
+            .cursor
+            .byte_offset
+            .max(SEGMENT_HEADER_LEN)
+            .min(tail_len);
+        let mut result = RingPollResult {
+            epoch: self.cursor.epoch,
+            ..Default::default()
+        };
+        let mut updated_set = HashSet::new();
+        let end_off = self.read_segment_from(&seg, start_off, &mut result, &mut updated_set)?;
+        self.cursor.byte_offset = end_off;
+        result.epoch = self.cursor.epoch;
+        Ok(Some(result))
     }
 
     /// Reads the complete body bytes for `(id, direction)`, hydrating from ring segment
@@ -215,12 +317,79 @@ impl RingLogReader {
     fn reset_for_epoch(&mut self, new_epoch: u64, first_seg_id: u64) {
         self.flows.clear();
         self.order.clear();
+        self.flow_last_seg.clear();
+        self.tail_file = None;
+        self.pruned_ids.clear();
         self.rev = self.rev.saturating_add(1);
         self.cursor = RingCursor {
             epoch: new_epoch,
             segment_id: first_seg_id,
             byte_offset: SEGMENT_HEADER_LEN,
         };
+    }
+
+    fn prune_evicted_flows(&mut self, min_surviving_seg_id: Option<u64>) {
+        if self.flows.len() <= self.max_flows {
+            return;
+        }
+        let mut excess = self.flows.len() - self.max_flows;
+        let mut doomed = HashSet::new();
+        if let Some(min_seg) = min_surviving_seg_id {
+            for &id in &self.order {
+                if excess == 0 {
+                    break;
+                }
+                let unpinned = self.flows.get(&id).is_some_and(|f| !f.pinned);
+                let rotated = self.flow_last_seg.get(&id).copied().unwrap_or(0) < min_seg;
+                if unpinned && rotated && doomed.insert(id) {
+                    excess -= 1;
+                }
+            }
+        }
+        if excess > 0 {
+            for &id in &self.order {
+                if excess == 0 {
+                    break;
+                }
+                let unpinned = self.flows.get(&id).is_some_and(|f| !f.pinned);
+                if unpinned && doomed.insert(id) {
+                    excess -= 1;
+                }
+            }
+        }
+        if excess > 0 {
+            let mut pinned_kept = 0usize;
+            for &id in self.order.iter().rev() {
+                if self.flows.get(&id).is_some_and(|f| f.pinned) && !doomed.contains(&id) {
+                    if pinned_kept < MAX_READER_PINNED_FLOWS.min(self.max_flows) {
+                        pinned_kept += 1;
+                    } else if doomed.insert(id) {
+                        excess = excess.saturating_sub(1);
+                    }
+                }
+            }
+        }
+        if excess > 0 {
+            for &id in &self.order {
+                if excess == 0 {
+                    break;
+                }
+                if doomed.insert(id) {
+                    excess -= 1;
+                }
+            }
+        }
+        if doomed.is_empty() {
+            return;
+        }
+        for &id in &self.order {
+            if doomed.contains(&id) {
+                self.flows.remove(&id);
+                self.flow_last_seg.remove(&id);
+                self.pruned_ids.push(id);
+            }
+        }
+        self.order.retain(|id| !doomed.contains(id));
     }
 
     fn locate_start_segment(&mut self, segs: &[SegmentFileMeta]) -> usize {
@@ -242,6 +411,40 @@ impl RingLogReader {
             .unwrap_or(segs.len())
     }
 
+    fn take_or_open_segment_file(&mut self, seg: &SegmentFileMeta) -> Result<CachedTailFile> {
+        if let Some(cached) = self.tail_file.take()
+            && cached.epoch == seg.epoch
+            && cached.segment_id == seg.segment_id
+        {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if let Ok(path_meta) = std::fs::metadata(&seg.path)
+                    && path_meta.ino() == cached.ino
+                {
+                    return Ok(cached);
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                return Ok(cached);
+            }
+        }
+        let file = File::open(&seg.path)?;
+        #[cfg(unix)]
+        let ino = {
+            use std::os::unix::fs::MetadataExt;
+            file.metadata()?.ino()
+        };
+        Ok(CachedTailFile {
+            epoch: seg.epoch,
+            segment_id: seg.segment_id,
+            #[cfg(unix)]
+            ino,
+            file,
+        })
+    }
+
     fn read_segment_from(
         &mut self,
         seg: &SegmentFileMeta,
@@ -249,14 +452,19 @@ impl RingLogReader {
         result: &mut RingPollResult,
         updated_set: &mut HashSet<u64>,
     ) -> Result<u64> {
-        let mut file = File::open(&seg.path)?;
-        let file_len = file.metadata()?.len();
+        let mut cached = self.take_or_open_segment_file(seg)?;
+        let file_len = cached.file.metadata()?.len();
         let mut pos = start_off.min(file_len);
-        file.seek(SeekFrom::Start(pos))?;
+        if pos >= file_len {
+            self.tail_file = Some(cached);
+            return Ok(pos);
+        }
+        cached.file.seek(SeekFrom::Start(pos))?;
+        let mut payload = Vec::new();
 
         while pos.saturating_add(FRAME_HEADER_LEN as u64) <= file_len {
             let mut hdr = [0u8; FRAME_HEADER_LEN];
-            if file.read_exact(&mut hdr).is_err() {
+            if cached.file.read_exact(&mut hdr).is_err() {
                 break;
             }
             let Some(parsed) = parse_frame_header(&hdr) else {
@@ -269,8 +477,8 @@ impl RingLogReader {
             if pos.saturating_add(total_frame_len) > file_len {
                 break;
             }
-            let mut payload = vec![0u8; parsed.payload_len as usize];
-            if file.read_exact(&mut payload).is_err() {
+            payload.resize(parsed.payload_len as usize, 0);
+            if cached.file.read_exact(&mut payload).is_err() {
                 break;
             }
             if crc32(&[&hdr[..28], &payload]) != parsed.checksum {
@@ -287,6 +495,7 @@ impl RingLogReader {
                 updated_set,
             );
         }
+        self.tail_file = Some(cached);
         Ok(pos)
     }
 
@@ -304,7 +513,7 @@ impl RingLogReader {
                 self.apply_epoch_cleared(payload, result, updated_set);
             }
             RecordType::FlowCreated => {
-                self.apply_flow_created(hdr, payload, result, updated_set);
+                self.apply_flow_created(segment_id, hdr, payload, result, updated_set);
             }
             RecordType::FlowUpdated => {
                 if let Some(update) = decode_flow_updated(payload)
@@ -312,6 +521,7 @@ impl RingLogReader {
                 {
                     self.rev = self.rev.saturating_add(1);
                     apply_flow_update(flow, update, self.rev);
+                    self.flow_last_seg.insert(hdr.flow_id, segment_id);
                     record_updated(hdr.flow_id, result, updated_set);
                     result.frames_applied += 1;
                 }
@@ -322,6 +532,7 @@ impl RingLogReader {
                 {
                     self.rev = self.rev.saturating_add(1);
                     flow.rev = self.rev;
+                    self.flow_last_seg.insert(hdr.flow_id, segment_id);
                     let meta = BodyChunkMeta {
                         dir,
                         flags,
@@ -355,6 +566,8 @@ impl RingLogReader {
             let had_flows = !self.flows.is_empty();
             self.flows.clear();
             self.order.clear();
+            self.flow_last_seg.clear();
+            self.pruned_ids.clear();
             updated_set.clear();
             result.updated_flow_ids.clear();
             self.cursor.epoch = new_epoch;
@@ -368,6 +581,7 @@ impl RingLogReader {
 
     fn apply_flow_created(
         &mut self,
+        segment_id: u64,
         hdr: &ParsedFrameHeader,
         payload: &[u8],
         result: &mut RingPollResult,
@@ -421,6 +635,7 @@ impl RingLogReader {
         if self.flows.insert(hdr.flow_id, flow).is_none() {
             self.order.push_back(hdr.flow_id);
         }
+        self.flow_last_seg.insert(hdr.flow_id, segment_id);
         record_updated(hdr.flow_id, result, updated_set);
         result.frames_applied += 1;
     }

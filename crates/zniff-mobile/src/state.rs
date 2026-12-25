@@ -19,7 +19,7 @@ use zniff_core::{llm_stream, present, rules};
 use zniff_ui::appearance::AppearancePrefs;
 use zniff_ui::context::{set_clipboard, ui_lang};
 use zniff_ui::filter_autocomplete::FilterSuggestionsCatalog;
-use zniff_ui::json_tree::{JsonBody, update_json_body_signal};
+use zniff_ui::json_tree::JsonBody;
 use zniff_ui::primitives::HeaderLine;
 
 use crate::ca_manager::{CaStateSnapshot, load_ca_snapshot};
@@ -235,13 +235,22 @@ pub struct MobileAppState {
     pub toasts: Signal<Vec<MobileToastItem>>,
     pub next_toast_id: Signal<u64>,
     pub toast_expanded: Signal<bool>,
-    toast_manager: Rc<RefCell<ToastManager<u64, (String, bool)>>>,
-    mdns_deadline: Rc<RefCell<Option<Instant>>>,
+    pub(crate) toast_manager: Rc<RefCell<ToastManager<u64, (String, bool)>>>,
+    pub(crate) mdns_deadline: Rc<RefCell<Option<Instant>>>,
     pub(crate) root_owner: Owner,
     active_alert_closer: Rc<RefCell<Option<DialogCloser>>>,
     pub(crate) prefs_dirty_deadline: Rc<Cell<Option<Instant>>>,
     pub(crate) auto_push_in_flight: Rc<Cell<bool>>,
     pub(crate) next_auto_push_at: Rc<Cell<Option<Instant>>>,
+    pub(crate) deadline_timer: Rc<RefCell<Option<Spawned<()>>>>,
+    pub(crate) scheduled_deadline: Rc<Cell<Option<Instant>>>,
+    pub(crate) toast_timer: Rc<RefCell<Option<Spawned<()>>>>,
+    facets_dirty: Rc<Cell<bool>>,
+    catalog_dirty: Rc<Cell<bool>>,
+    pub(crate) detail_flow_dirty: Rc<Cell<bool>>,
+    pub(crate) detail_needs_hydration: Rc<Cell<bool>>,
+    pub(crate) detail_body_dirty: Rc<Cell<bool>>,
+    pub(crate) detail_llm_dirty: Rc<Cell<bool>>,
 }
 
 impl MobileAppState {
@@ -277,11 +286,12 @@ impl MobileAppState {
         let prefs = prefs.sanitized();
         let store = MobileSessionStore::open(&ring_dir);
         let mut pusher = IncrementalFlowPusher::default();
-        pusher.seed_baseline(&store.all_flows());
+        pusher.seed_baseline_iter(store.iter_ring_flows());
         let rows = store.matching_rows(&prefs.filter);
         let total = store.total_flow_count();
-        let facets = store.facets(&prefs.filter);
-        filter_catalog.set(store.filter_catalog());
+        if total > 0 {
+            filter_catalog.set(store.filter_catalog());
+        }
         let ca_state = load_ca_snapshot(&ca_dir);
 
         let applied_rules = prefs.resolved_applied_rules();
@@ -314,7 +324,7 @@ impl MobileAppState {
             flows: signal(rows),
             total_flows: signal(total),
             filter_catalog,
-            facets: signal(facets),
+            facets: signal(SessionFacets::default()),
             selected_flow_id: signal(None),
             detail_flow: signal(None),
             detail_derived: DetailDerivedSignals::new(),
@@ -355,6 +365,15 @@ impl MobileAppState {
             prefs_dirty_deadline: Rc::new(Cell::new(None)),
             auto_push_in_flight: Rc::new(Cell::new(false)),
             next_auto_push_at: Rc::new(Cell::new(None)),
+            deadline_timer: Rc::new(RefCell::new(None)),
+            scheduled_deadline: Rc::new(Cell::new(None)),
+            toast_timer: Rc::new(RefCell::new(None)),
+            facets_dirty: Rc::new(Cell::new(total > 0)),
+            catalog_dirty: Rc::new(Cell::new(false)),
+            detail_flow_dirty: Rc::new(Cell::new(false)),
+            detail_needs_hydration: Rc::new(Cell::new(false)),
+            detail_body_dirty: Rc::new(Cell::new(false)),
+            detail_llm_dirty: Rc::new(Cell::new(false)),
         }
     }
 
@@ -369,6 +388,20 @@ impl MobileAppState {
         effective_w >= TABLET_SPLIT_MIN_WIDTH_PT && horizontal_size_class() != SizeClass::Compact
     }
 
+    pub fn is_tablet_split_untracked(&self) -> bool {
+        untracked(|| {
+            let win_w = window().width.0;
+            let layout_w = self.window_width.get_untracked();
+            let effective_w = if win_w > 0.0 { win_w } else { layout_w };
+            effective_w >= TABLET_SPLIT_MIN_WIDTH_PT
+                && horizontal_size_class() != SizeClass::Compact
+        })
+    }
+
+    pub(crate) fn is_detail_visible(&self) -> bool {
+        self.is_tablet_split_untracked() || self.routes.with_untracked(|r| r.len() > 1)
+    }
+
     pub fn notify(&self, zh: &str, en: &str, is_error: bool) {
         let msg = match self.lang() {
             Lang::Zh => zh.to_string(),
@@ -377,7 +410,7 @@ impl MobileAppState {
         self.notify_raw(msg, is_error);
     }
 
-    fn sync_visible_toasts(&self) {
+    pub(crate) fn sync_visible_toasts(&self) {
         let next: Vec<MobileToastItem> = self
             .toast_manager
             .borrow()
@@ -421,6 +454,7 @@ impl MobileAppState {
             }
         }
         self.sync_visible_toasts();
+        self.sync_toast_timer();
     }
 
     pub fn dismiss_top_toast(&self) -> bool {
@@ -440,48 +474,14 @@ impl MobileAppState {
         let changed = self.toast_manager.borrow_mut().dismiss(&id, now());
         if changed {
             self.sync_visible_toasts();
+            self.sync_toast_timer();
         }
         changed
-    }
-
-    /// Periodic UI timer tick advancing discovery timeout and toast lifecycle.
-    pub fn tick_timers(&self) {
-        self.advance_timers_at(now());
     }
 
     /// Tracks the active native alert closer so hardware Back can dismiss it cleanly.
     pub fn set_active_alert_closer(&self, closer: Option<DialogCloser>) {
         *self.active_alert_closer.borrow_mut() = closer;
-    }
-
-    /// Deterministic timer progression entry point shared by the interval loop and headless tests.
-    pub fn advance_timers_at(&self, at: Instant) {
-        let mdns_expired = self
-            .mdns_deadline
-            .borrow()
-            .is_some_and(|deadline| at >= deadline);
-        if mdns_expired {
-            *self.mdns_deadline.borrow_mut() = None;
-            if self.mdns_discovering.get_untracked() {
-                self.mdns_discovering.set(false);
-            }
-        }
-        self.flush_scheduled_prefs(at);
-        if let Some(deadline) = self.next_auto_push_at.get()
-            && at >= deadline
-        {
-            self.next_auto_push_at.set(None);
-            #[cfg(not(test))]
-            crate::sync_tab::spawn_auto_push_if_needed(self);
-        }
-        if self.toast_manager.borrow().is_empty() {
-            return;
-        }
-        let paused = self.toast_expanded.get_untracked();
-        let changed = self.toast_manager.borrow_mut().advance(at, paused).changed;
-        if changed {
-            self.sync_visible_toasts();
-        }
     }
 
     /// Switches primary tabs and closes transient overlays.
@@ -492,169 +492,6 @@ impl MobileAppState {
         self.close_pin_pair_sheet();
         if self.active_tab.get_untracked() != next {
             self.active_tab.set(next);
-        }
-    }
-
-    fn set_detail_flow(&self, next: Option<FlowDetailSnapshot>) {
-        let has_messages = next
-            .as_ref()
-            .is_some_and(|snap| !snap.0.messages.is_empty());
-        self.detail_flow.set(next);
-        self.sync_detail_inspector();
-        self.sync_detail_body();
-        let has_llm = self
-            .detail_derived
-            .llm_summary
-            .with_untracked(Option::is_some);
-        let cur_sec = self.detail_section.get_untracked();
-        if (cur_sec == DetailSection::Messages && !has_messages)
-            || (cur_sec == DetailSection::Llm && !has_llm)
-        {
-            self.detail_section.set(DetailSection::Overview);
-        }
-    }
-
-    /// Synchronizes overview & LLM derived signals directly from `detail_flow` (zero `effect`).
-    pub fn sync_detail_inspector(&self) {
-        let d = self.detail_derived;
-        let (timing, hits, summary, gql, llm) = self.detail_flow.with_untracked(|opt| match opt {
-            Some(snap) => {
-                let f = &snap.0;
-                let ttfb = f.response_at.and_then(|t| t.duration_since(f.started).ok());
-                let total = f.finished_at.and_then(|t| t.duration_since(f.started).ok());
-                (
-                    present::flow_timing_breakdown(f),
-                    f.rule_hits.clone(),
-                    f.rule_hit.clone(),
-                    present::graphql_operation_label(&f.path, &f.request_body).unwrap_or_default(),
-                    llm_stream::parse_llm_sse_body(
-                        &f.response_headers,
-                        &f.response_body,
-                        ttfb,
-                        total,
-                    ),
-                )
-            }
-            None => (
-                present::TimingBreakdown::default(),
-                Vec::new(),
-                String::new(),
-                String::new(),
-                None,
-            ),
-        });
-        d.timing.set(timing);
-        d.rule_hits.set(hits);
-        d.rule_hit_summary.set(summary);
-        d.graphql_op.set(gql);
-        d.llm_summary.set(llm);
-    }
-
-    /// Synchronizes body editor / JSON tree derived signals directly from `detail_flow` & `body_side`.
-    pub fn sync_detail_body(&self) {
-        let d = self.detail_derived;
-        let is_res = self.body_side.get_untracked() != 0;
-        self.detail_flow.with_untracked(|opt| {
-            let Some(snap) = opt else {
-                d.body_empty.set(true);
-                d.body_lang.set(Some(SharedString::from("txt")));
-                d.body_text.set(String::new());
-                d.body_hex.set(Vec::new());
-                d.body_form.set(Vec::new());
-                d.body_json.set(None);
-                return;
-            };
-            let f = &snap.0;
-            let (raw, headers) = if is_res {
-                (&f.response_body, &f.response_headers)
-            } else {
-                (&f.request_body, &f.request_headers)
-            };
-            let ct = present::content_type(headers);
-            match std::str::from_utf8(raw) {
-                Ok(txt) => {
-                    let pretty = present::pretty_body(ct, txt);
-                    let empty = raw.is_empty() && pretty.trim().is_empty();
-                    let lang = present::editor_language(ct, &pretty).unwrap_or("txt");
-                    d.body_empty.set(empty);
-                    d.body_lang.set(Some(SharedString::from(lang)));
-                    d.body_text.set(pretty);
-                    d.body_hex.set(Vec::new());
-                }
-                Err(_) => {
-                    if let Some(decoded) = present::pretty_binary_body(ct, raw) {
-                        let lang = present::editor_language(ct, &decoded).unwrap_or("json");
-                        d.body_empty.set(false);
-                        d.body_lang.set(Some(SharedString::from(lang)));
-                        d.body_text.set(decoded);
-                        d.body_hex.set(Vec::new());
-                    } else {
-                        d.body_empty.set(raw.is_empty());
-                        d.body_lang.set(Some(SharedString::from("txt")));
-                        d.body_text.set(String::new());
-                        d.body_hex.set(raw[..raw.len().min(65_536)].to_vec());
-                    }
-                }
-            }
-            d.body_form.set(Vec::new());
-            update_json_body_signal(d.body_json, f.id, ct, raw, false);
-        });
-    }
-
-    /// Updates `body_side` (`0` = Request, `1` = Response) and refreshes derived body signals.
-    pub fn set_body_side(&self, side: u8) {
-        self.body_side.set(side);
-        self.sync_detail_body();
-    }
-
-    /// Toggles pin status on the selected flow and refreshes both list and inspector snapshots.
-    pub fn toggle_selected_pin(&self) {
-        let Some(id) = self
-            .detail_flow
-            .with_untracked(|o| o.as_ref().map(|snap| snap.0.id))
-        else {
-            return;
-        };
-        self.store.borrow_mut().toggle_pin(id);
-        self.refresh_rows_from_store();
-        let updated = self
-            .store
-            .borrow()
-            .flow_detail(id)
-            .map(|f| FlowDetailSnapshot(Arc::new(f)));
-        self.set_detail_flow(updated);
-    }
-
-    /// Single state transition for selecting a flow (`A -> B` reset vs `A -> A'` refresh).
-    pub fn select_flow(&self, flow_id: u64, push_route_on_phone: bool) {
-        let prev_id = self.selected_flow_id.get_untracked();
-        let hydrated = self
-            .store
-            .borrow()
-            .flow_detail(flow_id)
-            .map(|f| FlowDetailSnapshot(Arc::new(f)));
-        self.selected_flow_id.set(Some(flow_id));
-
-        if prev_id != Some(flow_id) {
-            // Reset per-flow ephemeral inspector state on A -> B switch.
-            self.detail_section.set(DetailSection::Overview);
-            self.body_side.set(1);
-            self.body_search.set(String::new());
-            self.replay_open.set(false);
-            self.replay_result.set(None);
-            self.replay_running.set(false);
-        }
-        self.set_detail_flow(hydrated);
-
-        if push_route_on_phone && !self.is_tablet_split() {
-            self.routes.update(|stack| {
-                if !matches!(stack.last(), Some(MobileRoute::FlowDetail(id)) if *id == flow_id) {
-                    if stack.len() > 1 {
-                        stack.truncate(1);
-                    }
-                    stack.push(MobileRoute::FlowDetail(flow_id));
-                }
-            });
         }
     }
 
@@ -670,6 +507,15 @@ impl MobileAppState {
 
     /// Opens the filter sheet with a synchronized draft matching the live filter.
     pub fn open_filter_sheet(&self) {
+        if self.facets_dirty.replace(false) {
+            let query = self.filter.get_untracked();
+            let facets = self.store.borrow().facets(&query);
+            self.facets.set(facets);
+        }
+        if self.catalog_dirty.replace(false) {
+            let catalog = self.store.borrow().filter_catalog();
+            self.filter_catalog.set(catalog);
+        }
         self.filter_saved_editing.set(false);
         self.filter_draft.set(self.filter.get_untracked());
         self.filter_sheet_open.set(true);
@@ -728,14 +574,25 @@ impl MobileAppState {
         let summary = self.store.borrow_mut().poll();
         if summary.frames_applied > 0 || summary.epoch_reset {
             self.refresh_rows_from_store();
-            let catalog = self.store.borrow().filter_catalog();
-            self.filter_catalog.set(catalog);
+            if self.filter_sheet_open.get_untracked() {
+                let catalog = self.store.borrow().filter_catalog();
+                self.filter_catalog.set(catalog);
+                self.catalog_dirty.set(false);
+            } else {
+                self.catalog_dirty.set(true);
+            }
             if let Some(sel) = self.selected_flow_id.get_untracked() {
-                if let Some(updated) = self.store.borrow().flow_detail(sel) {
-                    self.set_detail_flow(Some(FlowDetailSnapshot(Arc::new(updated))));
+                let store_rev = self.store.borrow().flow_rev(sel);
+                let cur_rev = self
+                    .detail_flow
+                    .with_untracked(|o| o.as_ref().map(|s| (s.0.id, s.0.rev)));
+                if let Some(new_rev) = store_rev {
+                    if cur_rev != Some((sel, new_rev)) {
+                        self.refresh_selected_flow_on_poll(sel);
+                    }
                 } else if summary.epoch_reset {
                     self.selected_flow_id.set(None);
-                    self.set_detail_flow(None);
+                    self.clear_detail_state();
                     self.pop_detail_route();
                 }
             }
@@ -750,10 +607,15 @@ impl MobileAppState {
         let store = self.store.borrow();
         let rows = store.matching_rows(&query);
         let total = store.total_flow_count();
-        let facets = store.facets(&query);
         self.flows.set(rows);
         self.total_flows.set(total);
-        self.facets.set(facets);
+        if self.filter_sheet_open.get_untracked() {
+            let facets = store.facets(&query);
+            self.facets.set(facets);
+            self.facets_dirty.set(false);
+        } else {
+            self.facets_dirty.set(true);
+        }
     }
 
     /// Clears the active session and resets the host ring buffer immediately.
@@ -761,12 +623,14 @@ impl MobileAppState {
         self.store.borrow_mut().clear();
         self.pusher.borrow_mut().reset();
         self.selected_flow_id.set(None);
-        self.set_detail_flow(None);
+        self.clear_detail_state();
         self.replay_open.set(false);
         self.pop_detail_route();
         self.refresh_rows_from_store();
-        let catalog = self.store.borrow().filter_catalog();
-        self.filter_catalog.set(catalog);
+        self.facets.set(SessionFacets::default());
+        self.facets_dirty.set(false);
+        self.filter_catalog.set(FilterSuggestionsCatalog::default());
+        self.catalog_dirty.set(false);
         self.host
             .post(HostCommand::VpnClearRing(VpnClearRingPayload {
                 ring_dir: self.ring_dir.to_string_lossy().into_owned(),
@@ -872,12 +736,14 @@ impl MobileAppState {
             self.schedule_auto_push(Duration::from_millis(300));
         } else {
             self.next_auto_push_at.set(None);
+            self.reschedule_deadline_timer();
         }
     }
 
     pub fn schedule_auto_push(&self, delay: Duration) {
         if self.auto_push_flows.get_untracked() && self.paired.with_untracked(Option::is_some) {
             self.next_auto_push_at.set(now().checked_add(delay));
+            self.reschedule_deadline_timer();
         }
     }
 
@@ -888,6 +754,7 @@ impl MobileAppState {
             self.schedule_auto_push(Duration::from_millis(200));
         } else {
             self.next_auto_push_at.set(None);
+            self.reschedule_deadline_timer();
         }
     }
 
@@ -940,6 +807,7 @@ impl MobileAppState {
     pub fn request_mdns_discovery(&self) {
         self.mdns_discovering.set(true);
         *self.mdns_deadline.borrow_mut() = now().checked_add(MDNS_DISCOVERY_TIMEOUT);
+        self.reschedule_deadline_timer();
         self.host
             .post(HostCommand::SyncMdnsDiscover(MdnsDiscoverPayload {
                 timeout_ms: 2500,
@@ -988,6 +856,7 @@ impl MobileAppState {
             }
             HostEvent::MdnsDiscovered { peers } => {
                 *self.mdns_deadline.borrow_mut() = None;
+                self.reschedule_deadline_timer();
                 self.mdns_discovering.set(false);
                 self.discovered_peers
                     .set(crate::sync_client::dedup_discovered_peers(peers));

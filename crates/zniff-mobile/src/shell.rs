@@ -62,6 +62,9 @@ pub fn mobile_root_shell(state: MobileAppState) -> impl IntoElement {
             if (layout_state.window_width.get_untracked() - bounds.size.width.0).abs() > 0.5 {
                 layout_state.window_width.set(bounds.size.width.0);
             }
+            if layout_state.is_tablet_split_untracked() {
+                layout_state.refresh_detail_if_dirty();
+            }
         })
         .child(dynamic(move || {
             if state.is_tablet_split() {

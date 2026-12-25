@@ -99,11 +99,13 @@ fn detail_section_tabs(state: MobileAppState, langs: Signal<Option<Lang>>) -> im
         DetailSection::Llm => has_llm().then_some(r_llm),
     };
 
+    let tab_state = state;
     let mk_tab = move |sec: DetailSection, r: ElementRef, zh: &'static str, en: &'static str| {
+        let click_state = tab_state.clone();
         ui_tracked_tab(
             r,
             move || section.get() == sec,
-            move || section.set(sec),
+            move || click_state.set_detail_section(sec),
             apply_type_role(text(tr(zh, en)), TypeRole::Caption)
                 .text_size(move || scaled_px(13.5))
                 .style_with(move |s| {
@@ -129,6 +131,8 @@ fn detail_section_tabs(state: MobileAppState, langs: Signal<Option<Lang>>) -> im
         .items_stretch()
     };
 
+    let mk_msg = mk_tab.clone();
+    let mk_llm = mk_tab.clone();
     view().w_full().bg(bg_grouped()).px_4().py_2().child(
         ui_segmented_tabs_track(tr_opt("详情视图切换", "Detail Sections"))
             .w_full()
@@ -137,10 +141,10 @@ fn detail_section_tabs(state: MobileAppState, langs: Signal<Option<Lang>>) -> im
             .child(mk_tab(DetailSection::Headers, r_hdr, "头部", "Headers"))
             .child(mk_tab(DetailSection::Body, r_body, "正文", "Body"))
             .child(when(has_messages, move || {
-                mk_tab(DetailSection::Messages, r_msg, "消息", "Messages")
+                mk_msg(DetailSection::Messages, r_msg, "消息", "Messages")
             }))
             .child(when(has_llm, move || {
-                mk_tab(DetailSection::Llm, r_llm, "LLM", "LLM")
+                mk_llm(DetailSection::Llm, r_llm, "LLM", "LLM")
             })),
     )
 }

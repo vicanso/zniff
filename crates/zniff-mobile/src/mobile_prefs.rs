@@ -279,6 +279,7 @@ impl MobileAppState {
     /// Writes `snapshot_prefs()` immediately to `ca_dir/mobile-prefs.json` and cancels pending debounce.
     pub fn persist_prefs(&self) {
         self.prefs_dirty_deadline.set(None);
+        self.reschedule_deadline_timer();
         let _ = save_mobile_prefs(&self.ca_dir, &self.snapshot_prefs());
     }
 
@@ -286,6 +287,7 @@ impl MobileAppState {
     pub fn schedule_prefs_persist(&self) {
         self.prefs_dirty_deadline
             .set(now().checked_add(PREFS_DEBOUNCE));
+        self.reschedule_deadline_timer();
     }
 
     /// Flushes any pending debounced preferences write once `at` passes its deadline.

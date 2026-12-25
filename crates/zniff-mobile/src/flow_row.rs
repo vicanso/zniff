@@ -16,7 +16,7 @@ use zniff_ui::kit::{
     BadgeTone, FLOW_ROW_MIN_PT, MOTION_PRESS_MS, TypeRole, apply_touch_micro, apply_type_role,
     motion_ms, status_tone_for, ui_col, ui_row, ui_row_between, ui_status_code, ui_tone_badge,
 };
-use zniff_ui::rule_badges::{rule_glyph_for_verb, rule_marker_glyphs};
+use zniff_ui::rule_badges::rule_glyph_for_verb;
 use zniff_ui::theme::{
     accent_blue_soft, accent_blue_text, bg_cell_pressed, fg_muted, fg_primary, fg_secondary,
     method_fg, separator_hairline, status_err_fg, status_warn_fg,
@@ -37,17 +37,22 @@ fn rule_hit_glyph_color(glyph: Glyph) -> AdaptiveColor {
 }
 
 fn rule_hit_primary_glyph(rule_hit: &str) -> Glyph {
-    rule_marker_glyphs(rule_hit)
-        .into_iter()
+    for ch in rule_hit.chars() {
+        match ch {
+            '⏸' => return Glyph::RuleBreak,
+            '⛔' => return Glyph::RuleBlock,
+            '↪' => return Glyph::RuleMap,
+            '✎' => return Glyph::RuleRewrite,
+            '⏱' => return Glyph::RuleTiming,
+            _ => {}
+        }
+    }
+    let verb = rule_hit
+        .split(|c: char| c.is_whitespace() || c == ':')
         .next()
-        .unwrap_or_else(|| {
-            let verb = rule_hit
-                .split(|c: char| c.is_whitespace() || c == ':')
-                .next()
-                .unwrap_or(rule_hit)
-                .trim();
-            rule_glyph_for_verb(verb)
-        })
+        .unwrap_or(rule_hit)
+        .trim();
+    rule_glyph_for_verb(verb)
 }
 
 use crate::session_store::MobileFlowRow;
@@ -171,14 +176,12 @@ fn row_line_one(row: Memo<MobileFlowRow>, langs: Signal<Option<Lang>>) -> impl I
                 .child(when(
                     move || row.with(|r| !r.rule_hit.is_empty()),
                     move || {
+                        let primary_glyph =
+                            computed(move || row.with(|r| rule_hit_primary_glyph(&r.rule_hit)));
                         glyph_px(
                             14.0,
-                            move || row.with(|r| rule_hit_primary_glyph(&r.rule_hit)),
-                            move || {
-                                color(row.with(|r| {
-                                    rule_hit_glyph_color(rule_hit_primary_glyph(&r.rule_hit))
-                                }))
-                            },
+                            move || primary_glyph.get(),
+                            move || color(rule_hit_glyph_color(primary_glyph.get())),
                         )
                     },
                 ))

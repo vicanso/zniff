@@ -374,12 +374,33 @@ fn build_conn_info_push(flow: &Flow) -> Option<SyncConnInfoPush> {
 
 impl SyncFlowPushItem {
     pub fn from_flow(flow: &Flow, device_label: &str) -> Self {
-        let (request_body_b64, request_body_deferred) =
-            encode_sync_body_slice(&flow.request_body, flow.request_spill.is_some());
-        let (response_body_b64, response_body_deferred) =
-            encode_sync_body_slice(&flow.response_body, flow.response_spill.is_some());
+        Self::from_flow_with_spilled(
+            flow.id,
+            flow,
+            flow.request_spill.is_some(),
+            flow.response_spill.is_some(),
+            device_label,
+        )
+    }
+
+    /// Builds a [`SyncFlowPushItem`] using explicit ring `remote_id` and spilled-direction flags.
+    pub fn from_flow_with_spilled(
+        remote_id: u64,
+        flow: &Flow,
+        req_spilled: bool,
+        res_spilled: bool,
+        device_label: &str,
+    ) -> Self {
+        let (request_body_b64, request_body_deferred) = encode_sync_body_slice(
+            &flow.request_body,
+            req_spilled || flow.request_spill.is_some(),
+        );
+        let (response_body_b64, response_body_deferred) = encode_sync_body_slice(
+            &flow.response_body,
+            res_spilled || flow.response_spill.is_some(),
+        );
         Self {
-            remote_id: flow.id,
+            remote_id,
             rev: flow.rev,
             protocol: flow.protocol.label_in(Lang::En).to_string(),
             method: flow.method.clone(),
@@ -591,11 +612,26 @@ pub struct IncrementalFlowPusher {
 impl IncrementalFlowPusher {
     /// Seeds existing startup ring entries so auto-push skips historical flows unless modified or manually pushed.
     pub fn seed_baseline(&mut self, flows: &[Flow]) {
-        for flow in flows {
+        self.seed_baseline_iter(flows.iter().map(|flow| (flow.id, flow)));
+    }
+
+    /// Seeds existing startup ring entries directly from `(id, &Flow)` pairs without cloning flows.
+    pub fn seed_baseline_iter<'a>(&mut self, flows: impl IntoIterator<Item = (u64, &'a Flow)>) {
+        for (id, flow) in flows {
             if !flow.is_marker() {
-                self.baseline_revs.insert(flow.id, flow.rev);
+                self.baseline_revs.insert(id, flow.rev);
             }
         }
+    }
+
+    /// Returns `true` when `(id, rev)` has not yet been acknowledged in `sent_revs`.
+    pub fn needs_push(&self, id: u64, rev: u64) -> bool {
+        self.sent_revs.get(&id).copied() != Some(rev)
+    }
+
+    /// Returns `true` when `(id, rev)` should be auto-pushed (neither sent nor unchanged baseline).
+    pub fn needs_auto_push(&self, id: u64, rev: u64) -> bool {
+        self.needs_push(id, rev) && self.baseline_revs.get(&id).copied() != Some(rev)
     }
 
     fn collect_pending(
@@ -609,10 +645,12 @@ impl IncrementalFlowPusher {
             if flow.is_marker() {
                 continue;
             }
-            if self.sent_revs.get(&flow.id).copied() == Some(flow.rev) {
-                continue;
-            }
-            if skip_baseline && self.baseline_revs.get(&flow.id).copied() == Some(flow.rev) {
+            let eligible = if skip_baseline {
+                self.needs_auto_push(flow.id, flow.rev)
+            } else {
+                self.needs_push(flow.id, flow.rev)
+            };
+            if !eligible {
                 continue;
             }
             batch.push((
@@ -643,6 +681,13 @@ impl IncrementalFlowPusher {
     pub fn mark_sent(&mut self, items: &[(u64, u64, SyncFlowPushItem)]) {
         for (id, rev, _) in items {
             self.sent_revs.insert(*id, *rev);
+        }
+    }
+
+    /// Records sent `(id, rev)` pairs without retaining the serialized [`SyncFlowPushItem`] batch.
+    pub fn mark_sent_revs(&mut self, sent: &[(u64, u64)]) {
+        for &(id, rev) in sent {
+            self.sent_revs.insert(id, rev);
         }
     }
 

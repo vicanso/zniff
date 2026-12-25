@@ -878,6 +878,71 @@ async fn hub_mobile_extension_respects_reduced_http1_pool_cap() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn ring_log_reader_prunes_rotated_and_excess_flows_keeping_pinned() {
+    let dir = temp_dir("reader-prune");
+    let cfg = RingLogConfig {
+        dir: dir.join("ring"),
+        segment_size: 768,
+        max_total_size: 2048,
+        inline_body_threshold: 128,
+        max_body_bytes: 16 * 1024,
+    };
+    let sink = RingLogSink::open(cfg.clone()).unwrap();
+    let mut reader = RingLogReader::open(cfg.clone()).unwrap().with_max_flows(4);
+
+    let mut flow_ids = Vec::new();
+    for idx in 0..10_u64 {
+        let id = sink
+            .append_flow_created(
+                None,
+                &RingFlowCreated::from_draft(
+                    sample_draft("prune.vicanso.dev", &format!("/item/{idx}")),
+                    None,
+                    crate::clock::now(),
+                ),
+            )
+            .unwrap();
+        let body = vec![b'P'; 300];
+        sink.append_body_chunk(
+            id,
+            Direction::Response,
+            300,
+            &body,
+            cfg.max_body_bytes,
+            true,
+        )
+        .unwrap();
+        sink.append_flow_updated(
+            id,
+            &RingFlowUpdate {
+                pinned: (idx == 0).then_some(true),
+                finished_at: Some(crate::clock::now()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        flow_ids.push(id);
+        let p = reader.poll().unwrap();
+        assert!(p.updated_flow_ids.contains(&id));
+        // Idle fast-path poll on unchanged tail segment produces 0 updates.
+        let idle = reader.poll().unwrap();
+        assert_eq!(idle.frames_applied, 0);
+        assert!(idle.updated_flow_ids.is_empty());
+    }
+
+    assert_eq!(reader.len(), 4);
+    assert!(
+        reader.get(flow_ids[0]).is_some(),
+        "pinned flow must survive unpinned budget pruning"
+    );
+    let pruned = reader.take_pruned_ids();
+    assert_eq!(pruned.len(), 6);
+    assert!(!pruned.contains(&flow_ids[0]));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn test_origin_cert() -> (rcgen::Certificate, rcgen::Certificate, rcgen::KeyPair) {
     let ca_key = rcgen::KeyPair::generate().unwrap();
     let mut ca_params = rcgen::CertificateParams::new(Vec::new()).unwrap();
