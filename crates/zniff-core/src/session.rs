@@ -9,8 +9,8 @@ use rustc_hash::FxHashMap;
 use std::collections::{HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::Once;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Once};
 use std::time::{Duration, SystemTime};
 
 pub const BODY_CAP: usize = 1024 * 1024;
@@ -39,20 +39,20 @@ pub struct SpillRef {
 struct SpillSegment {
     id: u32,
     path: PathBuf,
-    file: File,
+    file: Arc<File>,
     len: u64,
     last_write: SystemTime,
 }
 
 struct ReservedSpill {
-    file: File,
+    file: Arc<File>,
     offset: u64,
     len: u32,
     segment_id: u32,
 }
 
 pub struct SpillIo {
-    file: File,
+    file: Arc<File>,
     offset: u64,
     len: u32,
 }
@@ -223,7 +223,7 @@ impl SpillStore {
         })
     }
 
-    /// Bumps the segment length and returns a cloned descriptor. The caller writes
+    /// Bumps the segment length and returns a shared file handle. The caller writes
     /// at `offset` and [`Self::rewind_if_tail`] on failure. Length moves first so a
     /// later reservation cannot overlap this one.
     fn reserve(&mut self, nbytes: usize, now: SystemTime) -> Option<ReservedSpill> {
@@ -234,7 +234,7 @@ impl SpillStore {
         self.ensure_tail(nbytes as u64, now)?;
         let seg = self.segments.back_mut()?;
         let offset = seg.len;
-        let file = seg.file.try_clone().ok()?;
+        let file = Arc::clone(&seg.file);
         let segment_id = seg.id;
         seg.len += nbytes as u64;
         seg.last_write = now;
@@ -295,7 +295,7 @@ impl SpillStore {
         self.segments.push_back(SpillSegment {
             id,
             path,
-            file,
+            file: Arc::new(file),
             len: 0,
             last_write: now,
         });
@@ -314,11 +314,11 @@ impl SpillStore {
         Some(buf)
     }
 
-    /// Cloned segment descriptor. `pread` does not need the session lock.
+    /// Shared segment descriptor handle. `pread` does not need the session lock.
     fn reader(&self, sref: SpillRef) -> Option<SpillIo> {
         let seg = self.segments.iter().find(|seg| seg.id == sref.segment_id)?;
         Some(SpillIo {
-            file: seg.file.try_clone().ok()?,
+            file: Arc::clone(&seg.file),
             offset: sref.offset,
             len: sref.len,
         })
@@ -2149,12 +2149,12 @@ impl Session {
         if let Some(data) = request
             && let Some(slot) = self.spill.reserve(data.len(), now)
         {
-            writes.push(SpillWrite::from_reserved(slot, data, true));
+            writes.push(SpillWrite::from_reserved(slot, data, rev, true));
         }
         if let Some(data) = response
             && let Some(slot) = self.spill.reserve(data.len(), now)
         {
-            writes.push(SpillWrite::from_reserved(slot, data, false));
+            writes.push(SpillWrite::from_reserved(slot, data, rev, false));
         }
         FinishSpill { writes }
     }
@@ -2166,14 +2166,7 @@ impl Session {
         let idx = self.index_of(id);
         let can_attach = idx.is_some_and(|i| !self.flows[i].pinned);
         for (write, ok) in writes.iter().rev() {
-            let body_unchanged = idx.is_some_and(|i| {
-                let flow = &self.flows[i];
-                if write.request {
-                    flow.request_spill.is_none() && flow.request_body == write.data
-                } else {
-                    flow.response_spill.is_none() && flow.response_body == write.data
-                }
-            });
+            let body_unchanged = idx.is_some_and(|i| spill_write_matches(&self.flows[i], write));
             if !*ok || !can_attach || !body_unchanged {
                 self.spill
                     .rewind_if_tail(write.segment_id, write.offset, write.len);
@@ -2190,12 +2183,7 @@ impl Session {
                 continue;
             }
             let flow = &mut self.flows[idx];
-            let unchanged = if write.request {
-                flow.request_spill.is_none() && flow.request_body == write.data
-            } else {
-                flow.response_spill.is_none() && flow.response_body == write.data
-            };
-            if !unchanged {
+            if !spill_write_matches(flow, &write) {
                 continue;
             }
             let sref = SpillRef {
@@ -3209,30 +3197,44 @@ impl Session {
     }
 }
 
+fn spill_write_matches(flow: &Flow, write: &SpillWrite) -> bool {
+    flow.rev == write.expected_rev
+        && if write.request {
+            flow.request_spill.is_none() && flow.request_body.len() == write.len as usize
+        } else {
+            flow.response_spill.is_none() && flow.response_body.len() == write.len as usize
+        }
+}
+
 /// One body reserved under the session lock and written outside it.
 pub struct SpillWrite {
-    file: File,
+    file: Arc<File>,
     offset: u64,
     len: u32,
     segment_id: u32,
-    data: Vec<u8>,
+    expected_rev: u64,
+    data: Option<Vec<u8>>,
     request: bool,
 }
 
 impl SpillWrite {
-    fn from_reserved(slot: ReservedSpill, data: Vec<u8>, request: bool) -> Self {
+    fn from_reserved(slot: ReservedSpill, data: Vec<u8>, expected_rev: u64, request: bool) -> Self {
         Self {
             file: slot.file,
             offset: slot.offset,
             len: slot.len,
             segment_id: slot.segment_id,
-            data,
+            expected_rev,
+            data: Some(data),
             request,
         }
     }
 
-    fn flush(&self) -> bool {
-        write_at(&self.file, &self.data, self.offset).is_ok()
+    fn flush(&mut self) -> bool {
+        let Some(data) = self.data.take() else {
+            return false;
+        };
+        write_at(&self.file, &data, self.offset).is_ok()
     }
 }
 
@@ -3245,7 +3247,7 @@ impl FinishSpill {
     pub fn flush(self) -> Vec<(SpillWrite, bool)> {
         self.writes
             .into_iter()
-            .map(|write| {
+            .map(|mut write| {
                 let ok = write.flush();
                 (write, ok)
             })
@@ -3407,13 +3409,9 @@ fn ends_with_dot_suffix(host: &str, suffix: &str) -> bool {
             .all(|(hay, pat)| hay.to_ascii_lowercase() == *pat)
 }
 
+#[inline(always)]
 fn bytes_contain(bytes: &[u8], keyword: &str) -> bool {
-    match std::str::from_utf8(bytes) {
-        Ok(text) => contains_ascii_ignore_case(text, keyword),
-        Err(_) => String::from_utf8_lossy(bytes)
-            .to_ascii_lowercase()
-            .contains(keyword),
-    }
+    contains_bytes_ascii_ignore_case(bytes, keyword.as_bytes())
 }
 
 fn body_group_matches(req: &[u8], res: &[u8], messages: &[Message], group: &[String]) -> bool {
@@ -5428,6 +5426,85 @@ mod tests {
         assert_eq!(raw_pinned.response_body, pin_body);
         assert!(raw_pinned.response_spill.is_none());
         assert_eq!(session.memory_bytes(), mem_pinned);
+    }
+
+    #[test]
+    fn finish_spill_drops_buffer_on_flush_and_commit_rejects_same_len_mutation() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mut session = Session::with_spill_limits(512, 64 * 1024, 4, Duration::from_secs(60));
+        let id = session.open(draft("api.vicanso.dev"));
+        let original = vec![b'a'; 1024];
+        session.set_response(id, 200, Vec::new(), None);
+        session.append_body(id, Direction::Response, &original);
+
+        let pending = session.begin_finish(id, now);
+        assert_eq!(pending.writes.len(), 1);
+        assert!(pending.writes[0].data.is_some());
+        let written = pending.flush();
+        assert_eq!(written.len(), 1);
+        assert!(written[0].1);
+        assert!(written[0].0.data.is_none());
+
+        // Case A: mutating the response body to a different payload of the exact same length
+        // before commit_finish; the rev guard must reject the stale spill ref.
+        let replacement = vec![b'b'; 1024];
+        session.replace_response(id, 200, Vec::new(), replacement.clone());
+        session.commit_finish(id, written);
+        assert_eq!(session.hydrated(id).unwrap().response_body, replacement);
+
+        // Case B: bumping rev while the reservation is still at segment tail rewinds the
+        // tail reservation and leaves the inline body unspilled.
+        let id2 = session.open(draft("api2.vicanso.dev"));
+        let original2 = vec![b'c'; 1024];
+        session.set_response(id2, 200, Vec::new(), None);
+        session.append_body(id2, Direction::Response, &original2);
+        let pending2 = session.begin_finish(id2, now);
+        let tail_before = session.spill.segments.back().unwrap().len;
+        let written2 = pending2.flush();
+        assert!(session.set_comment(id2, "edited before commit"));
+        session.commit_finish(id2, written2);
+        let tail_after = session.spill.segments.back().unwrap().len;
+        assert_eq!(tail_after, tail_before - 1024);
+        let flow2 = session.get(id2).unwrap();
+        assert_eq!(flow2.response_body, original2);
+        assert!(flow2.response_spill.is_none());
+    }
+
+    #[test]
+    fn bytes_contain_and_arc_spill_readers_handle_binary_and_dropped_segments() {
+        assert!(bytes_contain(b"\xff\x00HelloWorld\xfe", "helloworld"));
+        assert!(bytes_contain(b"\xff\x00HelloWorld\xfe", "HELLOWORLD"));
+        assert!(bytes_contain(b"\xff\xe8\xae\xa2\xe5\x8d\x95\xfe", "订单"));
+        assert!(bytes_contain(b"prefix-TOKEN", "token"));
+        assert!(bytes_contain(b"T", "t"));
+        assert!(bytes_contain(b"any", ""));
+        assert!(!bytes_contain(b"\x80\x81\x82", "abc"));
+        assert!(!bytes_contain(b"ab", "abc"));
+
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mut session = Session::with_spill_limits(256, 64 * 1024, 4, Duration::from_secs(60));
+        let mut payload = vec![0xffu8; 512];
+        payload.extend_from_slice(b"Binary_Needle_42");
+        payload.extend_from_slice(&[0xfe, 0x00, 0x80]);
+
+        let id = session.open(draft("bin.vicanso.dev"));
+        session.set_response(id, 200, Vec::new(), None);
+        session.append_body(id, Direction::Response, &payload);
+        let written = session.begin_finish(id, now).flush();
+        session.commit_finish(id, written);
+        assert!(session.get(id).unwrap().response_spill.is_some());
+
+        // Plan a filter and hold the SpillIo reader across session.clear(); Arc<File> keeps
+        // the underlying descriptor valid until the out-of-lock read finishes.
+        let plan = session.plan_filter("body:binary_needle_42");
+        session.clear();
+        assert_eq!(
+            plan.finish()
+                .into_iter()
+                .map(|(fid, _)| fid)
+                .collect::<Vec<_>>(),
+            vec![id]
+        );
     }
 
     #[test]
