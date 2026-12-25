@@ -9,6 +9,7 @@ use std::fs;
 use std::io::{ErrorKind, Result};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 pub use zniff_core::config::*;
@@ -1458,8 +1459,74 @@ pub fn load(dir: &Path) -> Config {
     load_mode(dir, false)
 }
 
+const CONFIG_CACHE_CAP: usize = if cfg!(test) { 64 } else { 8 };
+
+struct CachedConfig {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    len: u64,
+    config: Config,
+}
+
+static CONFIG_CACHE: OnceLock<Mutex<Vec<CachedConfig>>> = OnceLock::new();
+
+fn config_cache() -> &'static Mutex<Vec<CachedConfig>> {
+    CONFIG_CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn config_stamp(path: &Path) -> Option<(Option<SystemTime>, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.modified().ok(), meta.len()))
+}
+
+fn cache_get(path: &Path, modified: SystemTime, len: u64) -> Option<Config> {
+    let guard = config_cache().lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .iter()
+        .find(|cached| {
+            cached.path == path && cached.modified == Some(modified) && cached.len == len
+        })
+        .map(|cached| cached.config.clone())
+}
+
+fn cache_put(path: PathBuf, modified: Option<SystemTime>, len: u64, config: Config) {
+    let mut guard = config_cache().lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|cached| cached.path != path);
+    if guard.len() >= CONFIG_CACHE_CAP {
+        guard.remove(0);
+    }
+    guard.push(CachedConfig {
+        path,
+        modified,
+        len,
+        config,
+    });
+}
+
+fn cache_invalidate(path: &Path) {
+    let mut guard = config_cache().lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|cached| cached.path != path);
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_DISK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn load_mode_ext(dir: &Path, dev: bool) -> (Config, Option<String>) {
+    load_mode_ext_with_cache(dir, dev, cfg!(not(test)))
+}
+
+fn load_mode_ext_with_cache(dir: &Path, dev: bool, use_cache: bool) -> (Config, Option<String>) {
     let _guard = lock();
+    let path = config_path_for(dir, dev);
+    if use_cache
+        && let Some((Some(modified), len)) = config_stamp(&path)
+        && let Some(cached) = cache_get(&path, modified, len)
+    {
+        set_load_error(dir, dev, None);
+        return (cached, None);
+    }
     match read_config(dir, dev) {
         Read::Ready {
             config,
@@ -1467,22 +1534,27 @@ pub fn load_mode_ext(dir: &Path, dev: bool) -> (Config, Option<String>) {
         } => {
             if migrated_active {
                 let _ = store_unlocked(dir, dev, &config);
+            } else if let Some((Some(modified), len)) = config_stamp(&path) {
+                cache_put(path, Some(modified), len, (*config).clone());
             }
             set_load_error(dir, dev, None);
             (*config, None)
         }
         Read::Broken(err) => {
+            cache_invalidate(&path);
             let msg = err.to_string();
             set_load_error(dir, dev, Some(msg.clone()));
             (Config::default_for(dev), Some(msg))
         }
         Read::Missing if dev => {
+            cache_invalidate(&path);
             let config = Config::default_for(true);
             let _ = store_unlocked(dir, true, &config);
             set_load_error(dir, dev, None);
             (config, None)
         }
         Read::Missing => {
+            cache_invalidate(&path);
             let config = migrate_legacy(dir);
             if store_unlocked(dir, false, &config).is_ok() {
                 remove_legacy(dir);
@@ -1536,20 +1608,40 @@ pub fn backup_and_reset_mode(
 }
 
 pub fn update_mode(dir: &Path, dev: bool, change: impl FnOnce(&mut Config)) -> Result<()> {
+    update_mode_with_cache(dir, dev, cfg!(not(test)), change)
+}
+
+fn update_mode_with_cache(
+    dir: &Path,
+    dev: bool,
+    use_cache: bool,
+    change: impl FnOnce(&mut Config),
+) -> Result<()> {
     let _guard = lock();
-    let mut config = match read_config(dir, dev) {
-        Read::Ready { config, .. } => *config,
-        Read::Missing if dev => Config::default_for(true),
-        Read::Missing => migrate_legacy(dir),
-        Read::Broken(err) => {
-            set_load_error(dir, dev, Some(err.to_string()));
-            return Err(err);
+    let path = config_path_for(dir, dev);
+    let cached = if use_cache && let Some((Some(modified), len)) = config_stamp(&path) {
+        cache_get(&path, modified, len)
+    } else {
+        None
+    };
+    let (mut config, missing_legacy) = if let Some(cached) = cached {
+        (cached, false)
+    } else {
+        match read_config(dir, dev) {
+            Read::Ready { config, .. } => (*config, false),
+            Read::Missing if dev => (Config::default_for(true), false),
+            Read::Missing => (migrate_legacy(dir), true),
+            Read::Broken(err) => {
+                cache_invalidate(&path);
+                set_load_error(dir, dev, Some(err.to_string()));
+                return Err(err);
+            }
         }
     };
     change(&mut config);
     config = normalize_for(config, dev);
     store_unlocked(dir, dev, &config)?;
-    if !dev {
+    if missing_legacy {
         remove_legacy(dir);
     }
     set_load_error(dir, dev, None);
@@ -1557,6 +1649,8 @@ pub fn update_mode(dir: &Path, dev: bool, change: impl FnOnce(&mut Config)) -> R
 }
 
 fn read_config(dir: &Path, dev: bool) -> Read {
+    #[cfg(test)]
+    TEST_DISK_READS.with(|count| count.set(count.get() + 1));
     let path = dir.join(config_file_name(dev));
     match fs::read_to_string(&path) {
         Ok(text) => match toml::from_str::<RawConfig>(&text) {
@@ -1881,9 +1975,16 @@ fn remove_legacy(dir: &Path) {
 }
 
 fn store_unlocked(dir: &Path, dev: bool, config: &Config) -> Result<()> {
+    let path = dir.join(config_file_name(dev));
     let text = toml::to_string_pretty(config)
         .map_err(|err| std::io::Error::new(ErrorKind::InvalidData, err))?;
-    write_atomic(&dir.join(config_file_name(dev)), &text)
+    write_atomic(&path, &text)?;
+    if let Some((modified, len)) = config_stamp(&path) {
+        cache_put(path, modified, len, config.clone());
+    } else {
+        cache_invalidate(&path);
+    }
+    Ok(())
 }
 
 fn write_atomic(path: &Path, text: &str) -> Result<()> {
@@ -3364,5 +3465,57 @@ region = "cn"
         assert_eq!(ProxyTimeouts::parse_secs("0", 1, 3600), None);
         assert_eq!(ProxyTimeouts::parse_secs("45", 1, 3600), Some(45));
         assert_eq!(ProxyTimeouts::parse_secs("abc", 1, 3600), None);
+    }
+
+    #[test]
+    fn metadata_cache_skips_redundant_reads_and_remove_legacy_only_runs_when_missing() {
+        let dir = Scratch::new();
+        let legacy_sentinel = dir.path().join("listen-port");
+        fs::write(&legacy_sentinel, "8123\n").unwrap();
+
+        TEST_DISK_READS.with(|c| c.set(0));
+        let (first, err) = load_mode_ext_with_cache(dir.path(), false, true);
+        assert!(err.is_none());
+        assert_eq!(first.listen_port, 8123);
+        assert!(
+            !legacy_sentinel.exists(),
+            "initial missing load migrates and removes legacy"
+        );
+        assert_eq!(TEST_DISK_READS.with(|c| c.get()), 1);
+
+        // store_unlocked from Read::Missing populated the cache -> repeat loads do 0 disk TOML reads.
+        for _ in 0..5 {
+            let (again, err) = load_mode_ext_with_cache(dir.path(), false, true);
+            assert!(err.is_none());
+            assert_eq!(again.listen_port, 8123);
+        }
+        assert_eq!(TEST_DISK_READS.with(|c| c.get()), 1);
+
+        // Saving while config.toml already exists updates cache without touching legacy files.
+        fs::write(&legacy_sentinel, "stale\n").unwrap();
+        update_mode_with_cache(dir.path(), false, true, |cfg| cfg.listen_port = 9191).unwrap();
+        assert!(
+            legacy_sentinel.exists(),
+            "update_mode on existing config.toml must not issue remove_legacy syscalls"
+        );
+        let (after_update, _) = load_mode_ext_with_cache(dir.path(), false, true);
+        assert_eq!(after_update.listen_port, 9191);
+        assert_eq!(TEST_DISK_READS.with(|c| c.get()), 1);
+
+        // External write changing length invalidates cache and reloads cleanly.
+        fs::write(
+            dir.path().join("config.toml"),
+            "listen_port = 9292\n# external edit with changed size\n",
+        )
+        .unwrap();
+        let (reloaded, _) = load_mode_ext_with_cache(dir.path(), false, true);
+        assert_eq!(reloaded.listen_port, 9292);
+        assert_eq!(TEST_DISK_READS.with(|c| c.get()), 2);
+
+        // Same-dir load without cache (test mode default) also sees direct broken write cleanly.
+        fs::write(dir.path().join("config.toml"), "listen_port = \"broken\n").unwrap();
+        let (_, broken_err) = load_mode_ext_with_cache(dir.path(), false, true);
+        assert!(broken_err.is_some());
+        assert_eq!(TEST_DISK_READS.with(|c| c.get()), 3);
     }
 }

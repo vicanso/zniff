@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value, json};
 
@@ -20,6 +20,11 @@ const MAX_PROTO_FILES: usize = 256;
 const MAX_PROTO_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_DECODE_DEPTH: usize = 32;
 const REGISTRY_CACHE_CAP: usize = 16;
+const REGISTRY_CACHE_TTL: Duration = if cfg!(test) {
+    Duration::ZERO
+} else {
+    Duration::from_secs(2)
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProtoDecodeOutput {
@@ -272,6 +277,7 @@ pub fn decode_with_specs(
 struct CachedRegistry {
     path: PathBuf,
     fingerprint: (usize, SystemTime),
+    checked_at: SystemTime,
     registry: Arc<ProtoRegistry>,
 }
 
@@ -330,6 +336,18 @@ fn collect_proto_files(root: &Path, out: &mut Vec<(PathBuf, SystemTime)>, depth:
 }
 
 fn load_registry_cached(path: &Path) -> Option<Arc<ProtoRegistry>> {
+    load_registry_cached_with_ttl(path, REGISTRY_CACHE_TTL)
+}
+
+fn load_registry_cached_with_ttl(path: &Path, ttl: Duration) -> Option<Arc<ProtoRegistry>> {
+    if !ttl.is_zero() {
+        let cache = registry_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache.iter().find(|c| c.path == path)
+            && crate::clock::elapsed(hit.checked_at) < ttl
+        {
+            return Some(Arc::clone(&hit.registry));
+        }
+    }
     let mut files = Vec::new();
     collect_proto_files(path, &mut files, 0);
     if files.is_empty() {
@@ -341,9 +359,14 @@ fn load_registry_cached(path: &Path) -> Option<Arc<ProtoRegistry>> {
         .max()
         .unwrap_or(SystemTime::UNIX_EPOCH);
     let fp = (files.len(), max_mtime);
+    let checked_at = crate::clock::now();
     {
-        let cache = registry_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(hit) = cache.iter().find(|c| c.path == path && c.fingerprint == fp) {
+        let mut cache = registry_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache
+            .iter_mut()
+            .find(|c| c.path == path && c.fingerprint == fp)
+        {
+            hit.checked_at = checked_at;
             return Some(Arc::clone(&hit.registry));
         }
     }
@@ -365,6 +388,7 @@ fn load_registry_cached(path: &Path) -> Option<Arc<ProtoRegistry>> {
         cache.push(CachedRegistry {
             path: path.to_path_buf(),
             fingerprint: fp,
+            checked_at,
             registry: Arc::clone(&registry),
         });
     }
@@ -1226,5 +1250,33 @@ mod tests {
         assert_eq!(val["address"]["city"], "Shenzhen");
         assert_eq!(val["scores"], json!([10, 20]));
         assert_eq!(val["tags"]["env"], "prod");
+    }
+
+    #[test]
+    fn registry_cache_respects_ttl_when_enabled_and_reloads_when_zero() {
+        let dir = std::env::temp_dir().join(format!(
+            "zniff-proto-ttl-{}",
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let proto = dir.join("sample.proto");
+        fs::write(
+            &proto,
+            "syntax = \"proto3\"; message Ping { string msg = 1; }",
+        )
+        .unwrap();
+
+        let first = load_registry_cached_with_ttl(&dir, Duration::from_secs(60)).unwrap();
+        // Remove file: within TTL window, cached Arc should still hit without walking disk.
+        fs::remove_file(&proto).unwrap();
+        let cached = load_registry_cached_with_ttl(&dir, Duration::from_secs(60)).unwrap();
+        assert!(Arc::ptr_eq(&first, &cached));
+
+        // Zero TTL (test default) immediately re-walks disk and observes deletion.
+        assert!(load_registry_cached(&dir).is_none());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

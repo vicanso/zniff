@@ -51,8 +51,6 @@ impl RedactOptions {
     }
 
     pub fn is_sensitive_header(&self, name: &str) -> bool {
-        let lower = name.trim().to_ascii_lowercase();
-        let compact: String = lower.chars().filter(|&c| c != '-' && c != '_').collect();
         const COMPACT_DEFAULT_HEADERS: &[&str] = &[
             "authorization",
             "proxyauthorization",
@@ -65,17 +63,10 @@ impl RedactOptions {
             "xxsrftoken",
             "apikey",
         ];
-        COMPACT_DEFAULT_HEADERS.contains(&compact.as_str())
-            || self.extra_fields.iter().any(|extra| {
-                let extra_compact: String =
-                    extra.chars().filter(|&c| c != '-' && c != '_').collect();
-                extra == &lower || extra_compact == compact
-            })
+        matches_sensitive_key(name, COMPACT_DEFAULT_HEADERS, &self.extra_fields)
     }
 
     pub fn is_sensitive_field(&self, name: &str) -> bool {
-        let lower = name.trim().to_ascii_lowercase();
-        let compact: String = lower.chars().filter(|&c| c != '-' && c != '_').collect();
         const COMPACT_DEFAULT_FIELDS: &[&str] = &[
             "password",
             "passwd",
@@ -115,14 +106,49 @@ impl RedactOptions {
             "csrf",
             "xsrf",
         ];
-        COMPACT_DEFAULT_FIELDS.contains(&compact.as_str())
-            || self.is_sensitive_header(name)
-            || self.extra_fields.iter().any(|extra| {
-                let extra_compact: String =
-                    extra.chars().filter(|&c| c != '-' && c != '_').collect();
-                extra == &lower || extra_compact == compact
-            })
+        matches_sensitive_key(name, COMPACT_DEFAULT_FIELDS, &self.extra_fields)
     }
+}
+
+fn matches_sensitive_key(name: &str, defaults: &[&str], extra_fields: &[String]) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    const STACK_CAP: usize = 128;
+    if trimmed.len() <= STACK_CAP {
+        let mut lower_buf = [0u8; STACK_CAP];
+        let mut compact_buf = [0u8; STACK_CAP];
+        let mut compact_len = 0usize;
+        for (idx, &b) in trimmed.as_bytes().iter().enumerate() {
+            let lb = b.to_ascii_lowercase();
+            lower_buf[idx] = lb;
+            if lb != b'-' && lb != b'_' {
+                compact_buf[compact_len] = lb;
+                compact_len += 1;
+            }
+        }
+        let lower = std::str::from_utf8(&lower_buf[..trimmed.len()]).unwrap_or_default();
+        let compact = std::str::from_utf8(&compact_buf[..compact_len]).unwrap_or_default();
+        return defaults.contains(&compact) || matches_extra_field(extra_fields, lower, compact);
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let compact: String = lower.chars().filter(|&c| c != '-' && c != '_').collect();
+    defaults.contains(&compact.as_str()) || matches_extra_field(extra_fields, &lower, &compact)
+}
+
+fn matches_extra_field(extra_fields: &[String], lower: &str, compact: &str) -> bool {
+    extra_fields
+        .iter()
+        .any(|extra| extra == lower || eq_compact_ascii_lower(extra, compact))
+}
+
+fn eq_compact_ascii_lower(raw: &str, compact: &str) -> bool {
+    raw.bytes()
+        .filter(|&b| b != b'-' && b != b'_')
+        .map(|b| b.to_ascii_lowercase())
+        .eq(compact.bytes())
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1758,5 +1784,32 @@ api_key=sec_key_1&lang=zh\r\n\
         assert_eq!(sanitized2.request_body, sanitized.request_body);
         assert_eq!(sanitized2.response_body, sanitized.response_body);
         assert_eq!(sanitized2.comment, sanitized.comment);
+    }
+
+    #[test]
+    fn stack_and_long_key_matching_handles_prefixes_extras_and_fallback() {
+        let opts = RedactOptions::new(true, "Custom_Key-One");
+        assert!(opts.is_sensitive_header("X-Api-Key"));
+        assert!(opts.is_sensitive_field("X-Api-Key"));
+        assert!(opts.is_sensitive_field("client-secret"));
+        assert!(opts.is_sensitive_field("access_token"));
+        assert!(opts.is_sensitive_field("custom-key_one"));
+        assert!(opts.is_sensitive_header("CUSTOM_KEY_ONE"));
+        assert!(!opts.is_sensitive_field("username"));
+        assert!(!opts.is_sensitive_field("   "));
+
+        // Exact 128-byte and >128-byte heap fallback keys
+        let exact_128 = format!("{}password", "-".repeat(120));
+        assert_eq!(exact_128.len(), 128);
+        assert!(opts.is_sensitive_field(&exact_128));
+
+        let long_sensitive = format!("{}x_auth_token", "_".repeat(130));
+        assert!(long_sensitive.len() > 128);
+        assert!(opts.is_sensitive_field(&long_sensitive));
+        assert!(opts.is_sensitive_header(&long_sensitive));
+
+        let long_benign = "public_field_".repeat(12);
+        assert!(long_benign.len() > 128);
+        assert!(!opts.is_sensitive_field(&long_benign));
     }
 }

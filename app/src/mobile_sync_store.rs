@@ -147,13 +147,11 @@ pub(crate) fn load_or_init_store(path: &Path) -> PersistedSyncStore {
     {
         return parsed;
     }
-    let fresh = PersistedSyncStore {
+    PersistedSyncStore {
         version: STORE_VERSION,
         instance_id: new_uuid_v4(),
         devices: Vec::new(),
-    };
-    let _ = save_store(path, &fresh);
-    fresh
+    }
 }
 
 pub(crate) fn save_store(path: &Path, store: &PersistedSyncStore) -> std::io::Result<()> {
@@ -326,4 +324,35 @@ pub(crate) fn pct_decode(raw: &str) -> String {
         idx += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_or_init_store_keeps_missing_store_in_memory_until_saved() {
+        let dir = std::env::temp_dir().join(format!(
+            "zniff-sync-store-{}-{}",
+            std::process::id(),
+            new_uuid_v4()
+        ));
+        let path = dir.join("mobile-sync.json");
+
+        let fresh = load_or_init_store(&path);
+        assert_eq!(fresh.version, STORE_VERSION);
+        assert!(!fresh.instance_id.is_empty());
+        assert!(fresh.devices.is_empty());
+        assert!(
+            !path.exists(),
+            "missing mobile-sync.json should not trigger startup fsync/write"
+        );
+
+        save_store(&path, &fresh).unwrap();
+        assert!(path.is_file());
+        let reloaded = load_or_init_store(&path);
+        assert_eq!(reloaded.instance_id, fresh.instance_id);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

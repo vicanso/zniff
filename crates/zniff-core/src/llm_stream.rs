@@ -1,7 +1,9 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::marker::PhantomData;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde::Deserialize;
 
 use crate::present::{self, SseEvent};
 
@@ -114,33 +116,139 @@ impl Accumulator {
         slot
     }
 
-    fn record_openai_usage(&mut self, usage: &Value) {
-        if let Some(v) = usage
-            .get("prompt_tokens")
-            .or_else(|| usage.get("input_tokens"))
-            .and_then(Value::as_u64)
-        {
+    fn record_openai_usage(&mut self, usage: &RawOpenAiUsage) {
+        if let Some(v) = usage.prompt_tokens.or(usage.input_tokens) {
             self.usage.input_tokens = Some(v);
         }
-        if let Some(v) = usage
-            .get("completion_tokens")
-            .or_else(|| usage.get("output_tokens"))
-            .and_then(Value::as_u64)
-        {
+        if let Some(v) = usage.completion_tokens.or(usage.output_tokens) {
             self.usage.output_tokens = Some(v);
         }
         if let Some(v) = usage
-            .get("completion_tokens_details")
-            .or_else(|| usage.get("output_tokens_details"))
-            .and_then(|d| d.get("reasoning_tokens"))
-            .and_then(Value::as_u64)
+            .completion_tokens_details
+            .as_ref()
+            .or(usage.output_tokens_details.as_ref())
+            .and_then(|d| d.reasoning_tokens)
         {
             self.usage.reasoning_tokens = Some(v);
         }
-        if let Some(v) = usage.get("total_tokens").and_then(Value::as_u64) {
+        if let Some(v) = usage.total_tokens {
             self.usage.total_tokens = Some(v);
         }
     }
+
+    fn finish(self, ttfb: Option<Duration>, total: Option<Duration>) -> Option<LlmStreamSummary> {
+        let provider = self.provider?;
+        if self.chunk_count == 0 {
+            return None;
+        }
+        Some(LlmStreamSummary {
+            provider,
+            model: self.model,
+            finish_reason: self.finish_reason,
+            thinking: self.thinking,
+            content: self.content,
+            tool_calls: self.tools.into_values().collect(),
+            usage: self.usage,
+            chunk_count: self.chunk_count,
+            ttft_ms: ttfb.map(|d| d.as_millis() as u64),
+            total_ms: total.map(|d| d.as_millis() as u64),
+        })
+    }
+}
+
+struct SseFrame<'a> {
+    event: &'a str,
+    data: Cow<'a, str>,
+}
+
+struct SseFrameIter<'a> {
+    lines: std::str::Split<'a, char>,
+    event: &'a str,
+}
+
+impl<'a> SseFrameIter<'a> {
+    fn new(body: &'a str) -> Self {
+        Self {
+            lines: body.split('\n'),
+            event: "message",
+        }
+    }
+}
+
+impl<'a> Iterator for SseFrameIter<'a> {
+    type Item = SseFrame<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut first: Option<&'a str> = None;
+        let mut multi: Option<String> = None;
+
+        for raw_line in self.lines.by_ref() {
+            let line = raw_line.trim_end_matches('\r');
+            if line.is_empty() {
+                if let Some(buf) = multi.take() {
+                    let event = std::mem::replace(&mut self.event, "message");
+                    return Some(SseFrame {
+                        event,
+                        data: Cow::Owned(buf),
+                    });
+                }
+                if let Some(single) = first.take() {
+                    let event = std::mem::replace(&mut self.event, "message");
+                    return Some(SseFrame {
+                        event,
+                        data: Cow::Borrowed(single),
+                    });
+                }
+                continue;
+            }
+            if line.starts_with(':') {
+                continue;
+            }
+            let (field, value) = line.split_once(':').unwrap_or((line, ""));
+            let value = value.strip_prefix(' ').unwrap_or(value);
+            match field {
+                "event" => self.event = value,
+                "data" => {
+                    if let Some(buf) = multi.as_mut() {
+                        buf.push('\n');
+                        buf.push_str(value);
+                    } else if let Some(prev) = first.take() {
+                        let mut buf = String::with_capacity(prev.len() + 1 + value.len());
+                        buf.push_str(prev);
+                        buf.push('\n');
+                        buf.push_str(value);
+                        multi = Some(buf);
+                    } else {
+                        first = Some(value);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(buf) = multi {
+            let event = std::mem::replace(&mut self.event, "message");
+            Some(SseFrame {
+                event,
+                data: Cow::Owned(buf),
+            })
+        } else {
+            first.map(|single| {
+                let event = std::mem::replace(&mut self.event, "message");
+                SseFrame {
+                    event,
+                    data: Cow::Borrowed(single),
+                }
+            })
+        }
+    }
+}
+
+fn contains_ascii_ignore_case(haystack: &str, needle: &[u8]) -> bool {
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 /// Parses an HTTP response body into an aggregated [`LlmStreamSummary`] when it is a
@@ -152,12 +260,15 @@ pub fn parse_llm_sse_body(
     total: Option<Duration>,
 ) -> Option<LlmStreamSummary> {
     let kind = present::content_type(response_headers)?;
-    if !kind.to_ascii_lowercase().contains("event-stream") {
+    if !contains_ascii_ignore_case(kind, b"event-stream") {
         return None;
     }
     let text = std::str::from_utf8(response_body).ok()?;
-    let events = present::sse_events(text);
-    parse_llm_sse_events(&events, ttfb, total)
+    let mut acc = Accumulator::default();
+    for frame in SseFrameIter::new(text) {
+        consume_raw_event(&mut acc, frame.event, &frame.data);
+    }
+    acc.finish(ttfb, total)
 }
 
 /// Aggregates parsed SSE events from OpenAI Chat, OpenAI Responses, Anthropic, or Gemini.
@@ -168,125 +279,371 @@ pub fn parse_llm_sse_events(
 ) -> Option<LlmStreamSummary> {
     let mut acc = Accumulator::default();
     for ev in events {
-        let data = ev.data.trim();
-        if data.is_empty() || data == "[DONE]" {
-            continue;
-        }
-        let Ok(value) = serde_json::from_str::<Value>(data) else {
-            continue;
-        };
-        if consume_event(&mut acc, &ev.event, &value) {
-            acc.chunk_count += 1;
-        }
+        consume_raw_event(&mut acc, &ev.event, &ev.data);
     }
-    let provider = acc.provider?;
-    if acc.chunk_count == 0 {
-        return None;
-    }
-    Some(LlmStreamSummary {
-        provider,
-        model: acc.model,
-        finish_reason: acc.finish_reason,
-        thinking: acc.thinking,
-        content: acc.content,
-        tool_calls: acc.tools.into_values().collect(),
-        usage: acc.usage,
-        chunk_count: acc.chunk_count,
-        ttft_ms: ttfb.map(|d| d.as_millis() as u64),
-        total_ms: total.map(|d| d.as_millis() as u64),
-    })
+    acc.finish(ttfb, total)
 }
 
-fn consume_event(acc: &mut Accumulator, event_name: &str, value: &Value) -> bool {
-    if is_openai_chat(value) {
-        consume_openai_chat(acc, value);
+fn consume_raw_event(acc: &mut Accumulator, event_name: &str, raw_data: &str) {
+    let data = raw_data.trim();
+    if data.is_empty() || data == "[DONE]" {
+        return;
+    }
+    let Ok(chunk) = serde_json::from_str::<RawSseChunk<'_>>(data) else {
+        return;
+    };
+    if consume_event(acc, event_name, &chunk) {
+        acc.chunk_count += 1;
+    }
+}
+
+struct FirstItem<T>(Option<T>);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for FirstItem<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SeqVisitor<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for SeqVisitor<T> {
+            type Value = FirstItem<T>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a sequence")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let first = seq.next_element::<T>()?;
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(FirstItem(first))
+            }
+        }
+        deserializer.deserialize_seq(SeqVisitor(PhantomData))
+    }
+}
+
+enum RawTopDelta<'a> {
+    Text(Cow<'a, str>),
+    Anthropic(RawAnthropicDelta<'a>),
+    Ignored,
+}
+
+impl<'de: 'a, 'a> Deserialize<'de> for RawTopDelta<'a> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct DeltaVisitor<'a>(PhantomData<&'a ()>);
+        impl<'de: 'a, 'a> serde::de::Visitor<'de> for DeltaVisitor<'a> {
+            type Value = RawTopDelta<'a>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a delta string or object")
+            }
+
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                v: &'de str,
+            ) -> Result<Self::Value, E> {
+                Ok(RawTopDelta::Text(Cow::Borrowed(v)))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(RawTopDelta::Text(Cow::Owned(v.to_owned())))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(RawTopDelta::Text(Cow::Owned(v)))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(RawTopDelta::Ignored)
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> Result<Self::Value, M::Error> {
+                RawAnthropicDelta::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    .map(RawTopDelta::Anthropic)
+            }
+        }
+        deserializer.deserialize_any(DeltaVisitor(PhantomData))
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawSseChunk<'a> {
+    #[serde(borrow)]
+    object: Option<Cow<'a, str>>,
+    #[serde(borrow, rename = "type")]
+    ev_type: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    model: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    status: Option<Cow<'a, str>>,
+    usage: Option<RawOpenAiUsage>,
+    #[serde(borrow)]
+    choices: Option<FirstItem<RawChoice<'a>>>,
+    #[serde(borrow)]
+    delta: Option<RawTopDelta<'a>>,
+    #[serde(borrow)]
+    item: Option<RawResponseItem<'a>>,
+    #[serde(borrow)]
+    item_id: Option<Cow<'a, str>>,
+    output_index: Option<u64>,
+    #[serde(borrow)]
+    response: Option<RawResponseMeta<'a>>,
+    index: Option<u64>,
+    #[serde(borrow)]
+    message: Option<RawAnthropicMessage<'a>>,
+    #[serde(borrow)]
+    content_block: Option<RawContentBlock<'a>>,
+    #[serde(borrow, rename = "modelVersion")]
+    model_version: Option<Cow<'a, str>>,
+    #[serde(rename = "usageMetadata")]
+    usage_metadata: Option<RawGeminiUsage>,
+    #[serde(borrow)]
+    candidates: Option<FirstItem<RawGeminiCandidate<'a>>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawOpenAiUsage {
+    prompt_tokens: Option<u64>,
+    input_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    completion_tokens_details: Option<RawReasoningDetails>,
+    output_tokens_details: Option<RawReasoningDetails>,
+    total_tokens: Option<u64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawReasoningDetails {
+    reasoning_tokens: Option<u64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawChoice<'a> {
+    #[serde(borrow)]
+    delta: Option<RawChatDelta<'a>>,
+    #[serde(borrow)]
+    finish_reason: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawChatDelta<'a> {
+    #[serde(borrow)]
+    content: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    reasoning_content: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    reasoning: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    tool_calls: Option<Vec<RawChatToolCall<'a>>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawChatToolCall<'a> {
+    index: Option<u64>,
+    #[serde(borrow)]
+    id: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    function: Option<RawChatFunction<'a>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawChatFunction<'a> {
+    #[serde(borrow)]
+    name: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    arguments: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawResponseItem<'a> {
+    #[serde(borrow, rename = "type")]
+    kind: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    id: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    call_id: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    name: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawResponseMeta<'a> {
+    #[serde(borrow)]
+    model: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    status: Option<Cow<'a, str>>,
+    usage: Option<RawOpenAiUsage>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawAnthropicMessage<'a> {
+    #[serde(borrow)]
+    model: Option<Cow<'a, str>>,
+    usage: Option<RawOpenAiUsage>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawContentBlock<'a> {
+    #[serde(borrow, rename = "type")]
+    kind: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    id: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    name: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawAnthropicDelta<'a> {
+    #[serde(borrow, rename = "type")]
+    kind: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    text: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    thinking: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    partial_json: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    stop_reason: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct RawGeminiUsage {
+    prompt_token_count: Option<u64>,
+    candidates_token_count: Option<u64>,
+    thoughts_token_count: Option<u64>,
+    total_token_count: Option<u64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct RawGeminiCandidate<'a> {
+    #[serde(borrow)]
+    finish_reason: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    content: Option<RawGeminiContent<'a>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawGeminiContent<'a> {
+    #[serde(borrow)]
+    parts: Option<Vec<RawGeminiPart<'a>>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct RawGeminiPart<'a> {
+    thought: Option<bool>,
+    #[serde(borrow)]
+    text: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    function_call: Option<RawGeminiFunctionCall<'a>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawGeminiFunctionCall<'a> {
+    #[serde(borrow)]
+    id: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    name: Option<Cow<'a, str>>,
+    args: Option<serde_json::Value>,
+}
+
+fn consume_event(acc: &mut Accumulator, event_name: &str, chunk: &RawSseChunk<'_>) -> bool {
+    if is_openai_chat(chunk) {
+        consume_openai_chat(acc, chunk);
         return true;
     }
-    let ev_type = value
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or(event_name);
+    let ev_type = chunk.ev_type.as_deref().unwrap_or(event_name);
     if ev_type.starts_with("response.") {
-        consume_openai_responses(acc, ev_type, value);
+        consume_openai_responses(acc, ev_type, chunk);
         return true;
     }
     if is_anthropic_event(ev_type) {
-        consume_anthropic(acc, ev_type, value);
+        consume_anthropic(acc, ev_type, chunk);
         return true;
     }
-    if is_gemini_chunk(value) {
-        consume_gemini(acc, value);
+    if is_gemini_chunk(chunk) {
+        consume_gemini(acc, chunk);
         return true;
     }
     false
 }
 
-fn is_openai_chat(value: &Value) -> bool {
-    value
-        .get("object")
-        .and_then(Value::as_str)
-        .is_some_and(|obj| obj == "chat.completion.chunk")
-        || value
-            .get("choices")
-            .and_then(Value::as_array)
-            .is_some_and(|arr| {
-                arr.first()
-                    .and_then(|c| c.get("delta"))
-                    .is_some_and(Value::is_object)
-            })
+fn is_openai_chat(chunk: &RawSseChunk<'_>) -> bool {
+    chunk.object.as_deref() == Some("chat.completion.chunk")
+        || chunk
+            .choices
+            .as_ref()
+            .and_then(|first| first.0.as_ref())
+            .and_then(|choice| choice.delta.as_ref())
+            .is_some()
 }
 
-fn consume_openai_chat(acc: &mut Accumulator, value: &Value) {
+fn consume_openai_chat(acc: &mut Accumulator, chunk: &RawSseChunk<'_>) {
     acc.provider.get_or_insert(LlmProvider::OpenAiChat);
-    if let Some(model) = value.get("model").and_then(Value::as_str)
+    if let Some(model) = chunk.model.as_deref()
         && !model.is_empty()
     {
         acc.model = Some(model.to_string());
     }
-    if let Some(usage) = value.get("usage").filter(|u| u.is_object()) {
+    if let Some(usage) = chunk.usage.as_ref() {
         acc.record_openai_usage(usage);
     }
-    let Some(choice) = value
-        .get("choices")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-    else {
+    let Some(choice) = chunk.choices.as_ref().and_then(|first| first.0.as_ref()) else {
         return;
     };
-    if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str)
+    if let Some(reason) = choice.finish_reason.as_deref()
         && !reason.is_empty()
     {
         acc.finish_reason = Some(reason.to_string());
     }
-    let Some(delta) = choice.get("delta") else {
+    let Some(delta) = choice.delta.as_ref() else {
         return;
     };
-    if let Some(text) = delta.get("content").and_then(Value::as_str) {
+    if let Some(text) = delta.content.as_deref() {
         acc.content.push_str(text);
     }
     if let Some(reason_text) = delta
-        .get("reasoning_content")
-        .or_else(|| delta.get("reasoning"))
-        .and_then(Value::as_str)
+        .reasoning_content
+        .as_deref()
+        .or(delta.reasoning.as_deref())
     {
         acc.thinking.push_str(reason_text);
     }
-    if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
+    if let Some(tcs) = delta.tool_calls.as_deref() {
         for tc in tcs {
-            let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let idx = tc.index.unwrap_or(0) as usize;
             let slot = acc.tool_slot(idx);
-            if let Some(id) = tc.get("id").and_then(Value::as_str)
+            if let Some(id) = tc.id.as_deref()
                 && !id.is_empty()
             {
                 slot.id = id.to_string();
             }
-            if let Some(func) = tc.get("function") {
-                if let Some(name) = func.get("name").and_then(Value::as_str)
+            if let Some(func) = tc.function.as_ref() {
+                if let Some(name) = func.name.as_deref()
                     && !name.is_empty()
                 {
                     slot.name = name.to_string();
                 }
-                if let Some(args) = func.get("arguments").and_then(Value::as_str) {
+                if let Some(args) = func.arguments.as_deref() {
                     slot.arguments.push_str(args);
                 }
             }
@@ -294,43 +651,36 @@ fn consume_openai_chat(acc: &mut Accumulator, value: &Value) {
     }
 }
 
-fn consume_openai_responses(acc: &mut Accumulator, ev_type: &str, value: &Value) {
+fn consume_openai_responses(acc: &mut Accumulator, ev_type: &str, chunk: &RawSseChunk<'_>) {
     acc.provider.get_or_insert(LlmProvider::OpenAiResponses);
     match ev_type {
         "response.output_text.delta" => {
-            if let Some(delta) = value.get("delta").and_then(Value::as_str) {
+            if let Some(RawTopDelta::Text(delta)) = chunk.delta.as_ref() {
                 acc.content.push_str(delta);
             }
         }
         "response.reasoning_summary_text.delta"
         | "response.reasoning_text.delta"
         | "response.reasoning.delta" => {
-            if let Some(delta) = value.get("delta").and_then(Value::as_str) {
+            if let Some(RawTopDelta::Text(delta)) = chunk.delta.as_ref() {
                 acc.thinking.push_str(delta);
             }
         }
         "response.output_item.added" => {
-            let Some(item) = value.get("item") else {
+            let Some(item) = chunk.item.as_ref() else {
                 return;
             };
-            if item.get("type").and_then(Value::as_str) != Some("function_call") {
+            if item.kind.as_deref() != Some("function_call") {
                 return;
             }
-            let item_id = item.get("id").and_then(Value::as_str).unwrap_or("");
+            let item_id = item.id.as_deref().unwrap_or("");
             let slot_idx = if !item_id.is_empty() {
                 acc.slot_for_item_id(item_id)
             } else {
-                value
-                    .get("output_index")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as usize
+                chunk.output_index.unwrap_or(0) as usize
             };
-            let call_id = item
-                .get("call_id")
-                .or_else(|| item.get("id"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+            let call_id = item.call_id.as_deref().or(item.id.as_deref()).unwrap_or("");
+            let name = item.name.as_deref().unwrap_or("");
             let slot = acc.tool_slot(slot_idx);
             if !call_id.is_empty() {
                 slot.id = call_id.to_string();
@@ -340,33 +690,44 @@ fn consume_openai_responses(acc: &mut Accumulator, ev_type: &str, value: &Value)
             }
         }
         "response.function_call_arguments.delta" => {
-            let item_id = value.get("item_id").and_then(Value::as_str).unwrap_or("");
+            let item_id = chunk.item_id.as_deref().unwrap_or("");
             let slot_idx = if !item_id.is_empty() {
                 acc.slot_for_item_id(item_id)
             } else {
-                value
-                    .get("output_index")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as usize
+                chunk.output_index.unwrap_or(0) as usize
             };
-            if let Some(delta) = value.get("delta").and_then(Value::as_str) {
+            if let Some(RawTopDelta::Text(delta)) = chunk.delta.as_ref() {
                 acc.tool_slot(slot_idx).arguments.push_str(delta);
             }
         }
         "response.created" | "response.in_progress" | "response.completed" => {
-            let resp = value.get("response").unwrap_or(value);
-            if let Some(model) = resp.get("model").and_then(Value::as_str)
+            let model = chunk
+                .response
+                .as_ref()
+                .and_then(|r| r.model.as_deref())
+                .or(chunk.model.as_deref());
+            if let Some(model) = model
                 && !model.is_empty()
             {
                 acc.model = Some(model.to_string());
             }
             if ev_type == "response.completed" {
-                if let Some(status) = resp.get("status").and_then(Value::as_str)
+                let status = chunk
+                    .response
+                    .as_ref()
+                    .and_then(|r| r.status.as_deref())
+                    .or(chunk.status.as_deref());
+                if let Some(status) = status
                     && !status.is_empty()
                 {
                     acc.finish_reason = Some(status.to_string());
                 }
-                if let Some(usage) = resp.get("usage").filter(|u| u.is_object()) {
+                let usage = chunk
+                    .response
+                    .as_ref()
+                    .and_then(|r| r.usage.as_ref())
+                    .or(chunk.usage.as_ref());
+                if let Some(usage) = usage {
                     acc.record_openai_usage(usage);
                 }
             }
@@ -387,57 +748,63 @@ fn is_anthropic_event(ev_type: &str) -> bool {
     )
 }
 
-fn consume_anthropic(acc: &mut Accumulator, ev_type: &str, value: &Value) {
+fn consume_anthropic(acc: &mut Accumulator, ev_type: &str, chunk: &RawSseChunk<'_>) {
     acc.provider.get_or_insert(LlmProvider::Anthropic);
     match ev_type {
         "message_start" => {
-            let msg = value.get("message").unwrap_or(value);
-            if let Some(model) = msg.get("model").and_then(Value::as_str)
+            let model = chunk
+                .message
+                .as_ref()
+                .and_then(|m| m.model.as_deref())
+                .or(chunk.model.as_deref());
+            if let Some(model) = model
                 && !model.is_empty()
             {
                 acc.model = Some(model.to_string());
             }
-            if let Some(inp) = msg
-                .get("usage")
-                .and_then(|u| u.get("input_tokens"))
-                .and_then(Value::as_u64)
-            {
+            let inp = chunk
+                .message
+                .as_ref()
+                .and_then(|m| m.usage.as_ref())
+                .or(chunk.usage.as_ref())
+                .and_then(|u| u.input_tokens);
+            if let Some(inp) = inp {
                 acc.usage.input_tokens = Some(inp);
             }
         }
         "content_block_start" => {
-            let idx = value.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let Some(block) = value.get("content_block") else {
+            let idx = chunk.index.unwrap_or(0) as usize;
+            let Some(block) = chunk.content_block.as_ref() else {
                 return;
             };
-            if block.get("type").and_then(Value::as_str) == Some("tool_use") {
+            if block.kind.as_deref() == Some("tool_use") {
                 let slot = acc.tool_slot(idx);
-                if let Some(id) = block.get("id").and_then(Value::as_str) {
+                if let Some(id) = block.id.as_deref() {
                     slot.id = id.to_string();
                 }
-                if let Some(name) = block.get("name").and_then(Value::as_str) {
+                if let Some(name) = block.name.as_deref() {
                     slot.name = name.to_string();
                 }
             }
         }
         "content_block_delta" => {
-            let idx = value.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let Some(delta) = value.get("delta") else {
+            let idx = chunk.index.unwrap_or(0) as usize;
+            let Some(RawTopDelta::Anthropic(delta)) = chunk.delta.as_ref() else {
                 return;
             };
-            match delta.get("type").and_then(Value::as_str).unwrap_or("") {
+            match delta.kind.as_deref().unwrap_or("") {
                 "text_delta" => {
-                    if let Some(text) = delta.get("text").and_then(Value::as_str) {
+                    if let Some(text) = delta.text.as_deref() {
                         acc.content.push_str(text);
                     }
                 }
                 "thinking_delta" => {
-                    if let Some(text) = delta.get("thinking").and_then(Value::as_str) {
+                    if let Some(text) = delta.thinking.as_deref() {
                         acc.thinking.push_str(text);
                     }
                 }
                 "input_json_delta" => {
-                    if let Some(part) = delta.get("partial_json").and_then(Value::as_str) {
+                    if let Some(part) = delta.partial_json.as_deref() {
                         acc.tool_slot(idx).arguments.push_str(part);
                     }
                 }
@@ -445,19 +812,13 @@ fn consume_anthropic(acc: &mut Accumulator, ev_type: &str, value: &Value) {
             }
         }
         "message_delta" => {
-            if let Some(reason) = value
-                .get("delta")
-                .and_then(|d| d.get("stop_reason"))
-                .and_then(Value::as_str)
+            if let Some(RawTopDelta::Anthropic(delta)) = chunk.delta.as_ref()
+                && let Some(reason) = delta.stop_reason.as_deref()
                 && !reason.is_empty()
             {
                 acc.finish_reason = Some(reason.to_string());
             }
-            if let Some(out) = value
-                .get("usage")
-                .and_then(|u| u.get("output_tokens"))
-                .and_then(Value::as_u64)
-            {
+            if let Some(out) = chunk.usage.as_ref().and_then(|u| u.output_tokens) {
                 acc.usage.output_tokens = Some(out);
             }
         }
@@ -465,80 +826,67 @@ fn consume_anthropic(acc: &mut Accumulator, ev_type: &str, value: &Value) {
     }
 }
 
-fn is_gemini_chunk(value: &Value) -> bool {
-    value
-        .get("candidates")
-        .and_then(Value::as_array)
-        .is_some_and(|arr| {
-            arr.first()
-                .and_then(|c| c.get("content"))
-                .and_then(|ct| ct.get("parts"))
-                .is_some_and(Value::is_array)
-        })
+fn is_gemini_chunk(chunk: &RawSseChunk<'_>) -> bool {
+    chunk
+        .candidates
+        .as_ref()
+        .and_then(|first| first.0.as_ref())
+        .and_then(|cand| cand.content.as_ref())
+        .and_then(|content| content.parts.as_ref())
+        .is_some()
 }
 
-fn consume_gemini(acc: &mut Accumulator, value: &Value) {
+fn consume_gemini(acc: &mut Accumulator, chunk: &RawSseChunk<'_>) {
     acc.provider.get_or_insert(LlmProvider::Gemini);
-    if let Some(model) = value.get("modelVersion").and_then(Value::as_str)
+    if let Some(model) = chunk.model_version.as_deref()
         && !model.is_empty()
     {
         acc.model = Some(model.to_string());
     }
-    if let Some(usage) = value.get("usageMetadata") {
-        if let Some(v) = usage.get("promptTokenCount").and_then(Value::as_u64) {
+    if let Some(usage) = chunk.usage_metadata.as_ref() {
+        if let Some(v) = usage.prompt_token_count {
             acc.usage.input_tokens = Some(v);
         }
-        if let Some(v) = usage.get("candidatesTokenCount").and_then(Value::as_u64) {
+        if let Some(v) = usage.candidates_token_count {
             acc.usage.output_tokens = Some(v);
         }
-        if let Some(v) = usage.get("thoughtsTokenCount").and_then(Value::as_u64) {
+        if let Some(v) = usage.thoughts_token_count {
             acc.usage.reasoning_tokens = Some(v);
         }
-        if let Some(v) = usage.get("totalTokenCount").and_then(Value::as_u64) {
+        if let Some(v) = usage.total_token_count {
             acc.usage.total_tokens = Some(v);
         }
     }
-    let Some(cand) = value
-        .get("candidates")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-    else {
+    let Some(cand) = chunk.candidates.as_ref().and_then(|first| first.0.as_ref()) else {
         return;
     };
-    if let Some(reason) = cand.get("finishReason").and_then(Value::as_str)
+    if let Some(reason) = cand.finish_reason.as_deref()
         && !reason.is_empty()
     {
         acc.finish_reason = Some(reason.to_string());
     }
-    let Some(parts) = cand
-        .get("content")
-        .and_then(|ct| ct.get("parts"))
-        .and_then(Value::as_array)
-    else {
+    let Some(parts) = cand.content.as_ref().and_then(|ct| ct.parts.as_deref()) else {
         return;
     };
     for part in parts {
-        if part.get("thought").and_then(Value::as_bool) == Some(true) {
-            if let Some(t) = part.get("text").and_then(Value::as_str) {
+        if part.thought == Some(true) {
+            if let Some(t) = part.text.as_deref() {
                 acc.thinking.push_str(t);
             }
-        } else if let Some(t) = part.get("text").and_then(Value::as_str) {
+        } else if let Some(t) = part.text.as_deref() {
             acc.content.push_str(t);
         }
-        if let Some(fc) = part.get("functionCall").and_then(Value::as_object) {
+        if let Some(fc) = part.function_call.as_ref() {
             let slot_idx = acc.next_tool_slot;
-            let name = fc
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let name = fc.name.as_deref().unwrap_or("").to_string();
             let id = fc
-                .get("id")
-                .and_then(Value::as_str)
+                .id
+                .as_deref()
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("call_{}", slot_idx + 1));
             let arguments = fc
-                .get("args")
+                .args
+                .as_ref()
                 .and_then(|args| serde_json::to_string(args).ok())
                 .unwrap_or_default();
             let slot = acc.tool_slot(slot_idx);
@@ -634,5 +982,43 @@ mod tests {
 
         let non_llm = "event: ping\ndata: {\"ok\":true}\n\n";
         assert!(parse_llm_sse_events(&present::sse_events(non_llm), None, None).is_none());
+    }
+
+    #[test]
+    fn lazy_sse_frames_borrow_single_lines_join_multiline_and_handle_nulls_and_extras() {
+        let stream = concat!(
+            ": keep-alive\n\n",
+            "event: custom\r\n",
+            "data: {\"id\":1,\"extra\":{\"nested\":[1,2]},\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4.1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\\n\",\"reasoning_content\":null,\"tool_calls\":null},\"finish_reason\":null},{\"ignored\":true}]}\r\n\r\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"there\"}}]}\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"!\",\"unknown_flag\":true},\"finish_reason\":\"stop\"}]}"
+        );
+        let frames: Vec<SseFrame<'_>> = SseFrameIter::new(stream).collect();
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[0].event, "custom");
+        assert!(matches!(frames[0].data, Cow::Borrowed(_)));
+        assert_eq!(frames[1].event, "message");
+        assert!(matches!(frames[1].data, Cow::Owned(_)));
+        assert!(frames[1].data.contains('\n'));
+        assert!(matches!(frames[2].data, Cow::Borrowed(_)));
+
+        let headers = vec![(
+            "content-type".into(),
+            "Text/Event-Stream; charset=utf-8".into(),
+        )];
+        let body = concat!(
+            "data: {\"extra_top\":42,\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4.1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello\\n\"}}]}\n\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"world\"},\"finish_reason\":\"stop\"}],\"usage\":{\"input_tokens\":3,\"output_tokens\":7,\"output_tokens_details\":{\"reasoning_tokens\":2},\"total_tokens\":10}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let parsed = parse_llm_sse_body(&headers, body.as_bytes(), None, None).unwrap();
+        assert_eq!(parsed.content, "Hello\nworld");
+        assert_eq!(parsed.model.as_deref(), Some("gpt-4.1"));
+        assert_eq!(parsed.finish_reason.as_deref(), Some("stop"));
+        assert_eq!(parsed.usage.input_tokens, Some(3));
+        assert_eq!(parsed.usage.output_tokens, Some(7));
+        assert_eq!(parsed.usage.reasoning_tokens, Some(2));
+        assert_eq!(parsed.usage.total_tokens, Some(10));
     }
 }

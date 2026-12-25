@@ -1202,17 +1202,23 @@ pub fn rust_serde_struct(json: &str) -> Option<String> {
 
 /// Formats binary bytes as 16-bytes-per-line hex without line numbers.
 pub fn hex_dump_raw(bytes: &[u8]) -> String {
-    bytes
-        .chunks(16)
-        .map(|chunk| {
-            chunk
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    if bytes.is_empty() {
+        return String::new();
+    }
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity((bytes.len() / 16 + 1) * 76);
+    for (line_idx, chunk) in bytes.chunks(16).enumerate() {
+        if line_idx > 0 {
+            out.push('\n');
+        }
+        for (byte_idx, b) in chunk.iter().enumerate() {
+            if byte_idx > 0 {
+                out.push(' ');
+            }
+            let _ = write!(&mut out, "{b:02x}");
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3497,7 +3503,22 @@ fn local_offset_secs() -> i64 {
         {
             0
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(unix, not(target_arch = "wasm32")))]
+        {
+            let now = unsafe { libc::time(std::ptr::null_mut()) };
+            if now == -1 {
+                return 0;
+            }
+            let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+            if unsafe { libc::localtime_r(&raw const now, &raw mut tm) }.is_null() {
+                return 0;
+            }
+            #[allow(clippy::unnecessary_cast)]
+            {
+                tm.tm_gmtoff as i64
+            }
+        }
+        #[cfg(all(not(unix), not(target_arch = "wasm32")))]
         {
             let Ok(output) = crate::background_command("date").arg("+%z").output() else {
                 return 0;
@@ -5543,7 +5564,14 @@ Content-Type: image/png\r\n\r\n\
         assert!(rust_struct.contains("pub f_1st_tag: bool,"));
         assert!(rust_serde_struct("123").is_none());
 
+        assert_eq!(hex_dump_raw(&[]), "");
         assert_eq!(hex_dump_raw(&[0x00, 0xab, 0xff]), "00 ab ff");
+        let two_lines: Vec<u8> = (0u8..18).collect();
+        assert_eq!(
+            hex_dump_raw(&two_lines),
+            "00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f\n10 11"
+        );
+        assert!(local_offset_secs().abs() <= 14 * 3600);
     }
 
     #[test]
