@@ -300,16 +300,18 @@ impl Hub {
         }
     }
 
-    pub fn apply_flows(&self, value: &Value) {
-        let Some(flows) = value.get("flows").and_then(Value::as_array) else {
+    pub fn apply_flows(&self, payload: ApiFlowsPayload) {
+        let Some(flows) = payload.flows else {
             return;
         };
-        let session_total = value
-            .get("session_total")
-            .or_else(|| value.get("total"))
-            .and_then(Value::as_u64)
+        let session_total = payload
+            .session_total
+            .or(payload.total)
             .map(|count| count as usize);
-        let rows = flows.iter().filter_map(parse_view).collect::<Vec<_>>();
+        let rows = flows
+            .into_iter()
+            .filter_map(view_from_api)
+            .collect::<Vec<_>>();
         self.with_session(|session| {
             session.replace_cached_views(rows);
             if let Some(total) = session_total {
@@ -1383,101 +1385,114 @@ fn parse_paused(value: &Value) -> Option<(u64, BreakSide)> {
     Some((id, side))
 }
 
-fn parse_conn_info(value: Option<&Value>) -> ConnInfo {
-    let Some(obj) = value else {
-        return ConnInfo::default();
-    };
-    ConnInfo {
-        dns_ms: obj.get("dns_ms").and_then(Value::as_u64),
-        tcp_ms: obj.get("tcp_ms").and_then(Value::as_u64),
-        tls_ms: obj.get("tls_ms").and_then(Value::as_u64),
-        reused: obj.get("reused").and_then(Value::as_bool).unwrap_or(false),
-        server_addr: text_field(obj, "server_addr"),
-        tls_version: text_field(obj, "tls_version"),
-        client_cert: text_field(obj, "client_cert"),
-        dialed_before_start: obj
-            .get("dialed_before_start")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-    }
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub struct ApiFlowsPayload {
+    total: Option<u64>,
+    session_total: Option<u64>,
+    flows: Option<Vec<ApiFlowView>>,
 }
 
-fn parse_view(value: &Value) -> Option<CachedFlowView> {
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct ApiConnInfo {
+    dns_ms: Option<u64>,
+    tcp_ms: Option<u64>,
+    tls_ms: Option<u64>,
+    reused: Option<bool>,
+    server_addr: Option<String>,
+    tls_version: Option<String>,
+    client_cert: Option<String>,
+    dialed_before_start: Option<bool>,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct ApiRuleHit {
+    group: Option<String>,
+    line: Option<u64>,
+    verb: Option<String>,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub struct ApiFlowView {
+    id: Option<u64>,
+    rev: Option<u64>,
+    protocol: Option<String>,
+    method: Option<String>,
+    host: Option<String>,
+    path: Option<String>,
+    url: Option<String>,
+    client_ip: Option<String>,
+    conn_info: Option<ApiConnInfo>,
+    status: Option<u16>,
+    error: Option<String>,
+    started_ms: Option<u64>,
+    response_ms: Option<u64>,
+    finished_ms: Option<u64>,
+    request_bytes: Option<u64>,
+    response_bytes: Option<u64>,
+    pinned: Option<bool>,
+    rule_hit: Option<String>,
+    rule_hits: Option<Vec<ApiRuleHit>>,
+    comment: Option<String>,
+    relay_source: Option<String>,
+}
+
+fn view_from_api(item: ApiFlowView) -> Option<CachedFlowView> {
+    let conn = item.conn_info.unwrap_or_default();
+    let rule_hits = item
+        .rule_hits
+        .unwrap_or_default()
+        .into_iter()
+        .take(crate::session::MAX_RULE_HITS)
+        .filter_map(|hit| {
+            let verb = hit.verb?;
+            if verb.is_empty() {
+                return None;
+            }
+            let group_name = hit.group.filter(|s| !s.is_empty());
+            let line_no = hit.line.unwrap_or(0) as usize;
+            Some(crate::session::RuleHit {
+                group_name,
+                line_no,
+                verb,
+            })
+        })
+        .collect();
     Some(CachedFlowView {
-        id: value.get("id").and_then(Value::as_u64)?,
-        rev: value.get("rev").and_then(Value::as_u64).unwrap_or(0),
-        protocol: Protocol::from_label(value.get("protocol").and_then(Value::as_str).unwrap_or("")),
-        method: text_field(value, "method"),
-        host: text_field(value, "host"),
-        path: text_field(value, "path"),
-        url: text_field(value, "url"),
-        client_ip: text_field(value, "client_ip"),
-        conn_info: parse_conn_info(value.get("conn_info")),
-        status: value
-            .get("status")
-            .and_then(Value::as_u64)
-            .map(|code| code as u16),
-        error: value
-            .get("error")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        started: millis_time(value.get("started_ms").and_then(Value::as_u64).unwrap_or(0)),
-        response_at: value
-            .get("response_ms")
-            .and_then(Value::as_u64)
-            .map(millis_time),
-        finished_at: value
-            .get("finished_ms")
-            .and_then(Value::as_u64)
-            .map(millis_time),
-        request_bytes: value
-            .get("request_bytes")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        response_bytes: value
-            .get("response_bytes")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        pinned: value
-            .get("pinned")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        rule_hit: text_field(value, "rule_hit"),
-        rule_hits: parse_rule_hits(value.get("rule_hits")),
-        comment: text_field(value, "comment"),
-        relay_source: value
-            .get("relay_source")
-            .and_then(Value::as_str)
-            .filter(|text| !text.is_empty())
-            .map(str::to_string),
+        id: item.id?,
+        rev: item.rev.unwrap_or(0),
+        protocol: Protocol::from_label(item.protocol.as_deref().unwrap_or("")),
+        method: item.method.unwrap_or_default(),
+        host: item.host.unwrap_or_default(),
+        path: item.path.unwrap_or_default(),
+        url: item.url.unwrap_or_default(),
+        client_ip: item.client_ip.unwrap_or_default(),
+        conn_info: ConnInfo {
+            dns_ms: conn.dns_ms,
+            tcp_ms: conn.tcp_ms,
+            tls_ms: conn.tls_ms,
+            reused: conn.reused.unwrap_or(false),
+            server_addr: conn.server_addr.unwrap_or_default(),
+            tls_version: conn.tls_version.unwrap_or_default(),
+            client_cert: conn.client_cert.unwrap_or_default(),
+            dialed_before_start: conn.dialed_before_start.unwrap_or(false),
+        },
+        status: item.status,
+        error: item.error,
+        started: millis_time(item.started_ms.unwrap_or(0)),
+        response_at: item.response_ms.map(millis_time),
+        finished_at: item.finished_ms.map(millis_time),
+        request_bytes: item.request_bytes.unwrap_or(0),
+        response_bytes: item.response_bytes.unwrap_or(0),
+        pinned: item.pinned.unwrap_or(false),
+        rule_hit: item.rule_hit.unwrap_or_default(),
+        rule_hits,
+        comment: item.comment.unwrap_or_default(),
+        relay_source: item.relay_source.filter(|text| !text.is_empty()),
     })
-}
-
-fn parse_rule_hits(value: Option<&Value>) -> Vec<crate::session::RuleHit> {
-    let Some(items) = value.and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for item in items.iter().take(crate::session::MAX_RULE_HITS) {
-        let Some(verb) = item.get("verb").and_then(Value::as_str) else {
-            continue;
-        };
-        if verb.is_empty() {
-            continue;
-        }
-        let group_name = item
-            .get("group")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let line_no = item.get("line").and_then(Value::as_u64).unwrap_or(0) as usize;
-        out.push(crate::session::RuleHit {
-            group_name,
-            line_no,
-            verb: verb.to_string(),
-        });
-    }
-    out
 }
 
 fn body_field(value: &Value, text_key: &str, b64_key: &str) -> Vec<u8> {

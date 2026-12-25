@@ -7,9 +7,8 @@
 use std::io::{ErrorKind, Result};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -33,6 +32,7 @@ const PREVIEW_CAP: usize = 256 * 1024;
 const MAX_STATE_WAIT_MS: u64 = 8_000;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(15);
+const LAN_CACHE_TTL: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 const SYSTEM_WEB_ROOT: &str = "/usr/share/zniff/web";
 /// Default relay port for `zniff --web --relay`.
@@ -541,7 +541,7 @@ fn start_relay(
 
 pub struct WebServer {
     addr: SocketAddr,
-    shutdown: Arc<AtomicBool>,
+    shutdown: tokio::sync::watch::Sender<bool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -632,8 +632,8 @@ impl WebServer {
         let listener = std::net::TcpListener::bind(web_bind)?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&shutdown);
+        let web_root = web_root.and_then(|root| root.canonicalize().ok());
+        let (shutdown, mut shutdown_rx) = tokio::sync::watch::channel(false);
         let thread = std::thread::Builder::new()
             .name("zniff-web".into())
             .spawn(move || {
@@ -668,13 +668,14 @@ impl WebServer {
                         web_root,
                         prefs,
                         prefs_rev: 0,
+                        lan_cache: None,
                     }));
                     loop {
-                        if flag.load(Ordering::Relaxed) {
+                        if *shutdown_rx.borrow_and_update() {
                             break;
                         }
                         tokio::select! {
-                            _ = wait_shutdown(&flag) => break,
+                            _ = wait_shutdown(&mut shutdown_rx) => break,
                             accepted = listener.accept() => {
                                 match accepted {
                                     Ok((socket, _)) => {
@@ -717,7 +718,7 @@ impl WebServer {
 
 impl Drop for WebServer {
     fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
+        let _ = self.shutdown.send(true);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -764,6 +765,12 @@ impl WebPrefs {
     }
 }
 
+struct CachedLanInfo {
+    fetched_at: Instant,
+    lan_addrs: Vec<LanAddrBody>,
+    routed_v4: Option<String>,
+}
+
 struct Slot {
     hub: Arc<Hub>,
     capture: Option<Capture>,
@@ -773,10 +780,11 @@ struct Slot {
     error: String,
     relay_push: Option<crate::relay::PushHandle>,
     reverse: crate::web_reverse_api::ReverseSlotState,
-    /// Packaged nsh page. `None` keeps the small HTML console.
+    /// Pre-canonicalized packaged nsh page root. `None` keeps the small HTML console.
     web_root: Option<PathBuf>,
     prefs: WebPrefs,
     prefs_rev: u64,
+    lan_cache: Option<CachedLanInfo>,
 }
 
 #[derive(Serialize)]
@@ -801,7 +809,7 @@ struct StateRuntime {
     paired_devices: Vec<crate::mobile_sync::PairedDevicePublic>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct LanAddrBody {
     name: String,
     ip: String,
@@ -1101,11 +1109,11 @@ async fn route(
                 })
                 .await;
             }
-            let slot = lock(slot);
+            let mut slot = lock(slot);
             let value = if lite {
-                state_lite_value(&slot)
+                state_lite_value(&mut slot)
             } else {
-                state_value(&slot)
+                state_value(&mut slot)
             };
             return (json_reply(200, "OK", &value), clean_nobody);
         }
@@ -1244,12 +1252,9 @@ async fn route(
         return (text(404, "Not Found", "not found"), clean_nobody);
     }
     if method.eq_ignore_ascii_case("POST") {
-        if crate::web_mobile_sync::requires_bearer_precheck(path) {
+        let authed_device = if crate::web_mobile_sync::requires_bearer_precheck(path) {
             let sync = lock(slot).hub.mobile_sync();
-            if sync
-                .authenticate_bearer(header(head, "authorization"))
-                .is_none()
-            {
+            let Some(device) = sync.authenticate_bearer(header(head, "authorization")) else {
                 return (
                     raw_json_reply(
                         401,
@@ -1258,8 +1263,11 @@ async fn route(
                     ),
                     false,
                 );
-            }
-        }
+            };
+            Some(device)
+        } else {
+            None
+        };
         let cap = if let Some(sync_cap) = crate::web_mobile_sync::post_body_cap(path) {
             sync_cap
         } else if path == "/api/hub"
@@ -1306,7 +1314,7 @@ async fn route(
         }
         if path == "/api/clear" {
             lock(slot).hub.clear_session();
-            return (json_reply(200, "OK", &state_value(&lock(slot))), true);
+            return (json_reply(200, "OK", &state_value(&mut lock(slot))), true);
         }
         if path == "/api/hub" {
             let value = match serde_json::from_slice::<Value>(&body) {
@@ -1376,6 +1384,7 @@ async fn route(
             path,
             header(head, "host"),
             header(head, "authorization"),
+            authed_device.as_ref(),
             &body,
         ) {
             return (raw_json_reply(status, reason, reply_bytes), true);
@@ -1396,7 +1405,7 @@ async fn route_mobile_sync_put(
 ) -> (Reply, bool) {
     let sync = lock(slot).hub.mobile_sync();
     let auth = header(head, "authorization");
-    if sync.authenticate_bearer(auth).is_none() {
+    let Some(device) = sync.authenticate_bearer(auth) else {
         return (
             raw_json_reply(
                 401,
@@ -1405,14 +1414,14 @@ async fn route_mobile_sync_put(
             ),
             false,
         );
-    }
+    };
     let body = match read_body(socket, head, pending, HUB_BODY_CAP).await {
         Ok(body) => body,
         Err(reply) => return (*reply, false),
     };
     let ctx = web_pair_ctx(&lock(slot));
     let (status, reason, reply_bytes, next_presets) =
-        crate::web_mobile_sync::apply_sync_rules_put(&ctx, auth, &body);
+        crate::web_mobile_sync::apply_sync_rules_put(&ctx, &device, &body);
     if let Some(presets) = next_presets {
         let mut guard = lock(slot);
         guard.prefs.saved_profiles = presets;
@@ -1462,9 +1471,11 @@ fn set_capture(
         let addr = SocketAddr::new(slot.capture_ip, slot.capture_port);
         match Capture::spawn(Arc::clone(&slot.hub), addr) {
             Ok(capture) => {
-                let ips: Vec<Ipv4Addr> = crate::lan_addrs::lan_addrs()
-                    .into_iter()
-                    .map(|item| item.ip)
+                slot.lan_cache = None;
+                let (lan_addrs, _) = cached_lan_info(slot);
+                let ips: Vec<Ipv4Addr> = lan_addrs
+                    .iter()
+                    .filter_map(|item| item.ip.parse().ok())
                     .collect();
                 let listen_str = capture.addr.to_string();
                 slot.capture = Some(capture);
@@ -1483,6 +1494,7 @@ fn set_capture(
         if let Some(capture) = slot.capture.take() {
             capture.stop();
         }
+        slot.lan_cache = None;
         slot.hub.stop_mobile_mdns();
         if let Some(handle) = slot.relay_push.take() {
             handle.stop();
@@ -1494,7 +1506,31 @@ fn set_capture(
     }
 }
 
-fn state_runtime(slot: &Slot) -> StateRuntime {
+fn cached_lan_info(slot: &mut Slot) -> (Vec<LanAddrBody>, Option<String>) {
+    let fresh = slot
+        .lan_cache
+        .as_ref()
+        .is_some_and(|cached| cached.fetched_at.elapsed() < LAN_CACHE_TTL);
+    if !fresh {
+        let lan_addrs = crate::lan_addrs::lan_addrs()
+            .into_iter()
+            .map(|addr| LanAddrBody {
+                name: addr.name,
+                ip: addr.ip.to_string(),
+            })
+            .collect();
+        let routed_v4 = crate::lan_addrs::routed_v4().map(|ip| ip.to_string());
+        slot.lan_cache = Some(CachedLanInfo {
+            fetched_at: Instant::now(),
+            lan_addrs,
+            routed_v4,
+        });
+    }
+    let cached = slot.lan_cache.as_ref().expect("lan_cache populated");
+    (cached.lan_addrs.clone(), cached.routed_v4.clone())
+}
+
+fn state_runtime(slot: &mut Slot) -> StateRuntime {
     let listen = slot
         .capture
         .as_ref()
@@ -1511,6 +1547,7 @@ fn state_runtime(slot: &Slot) -> StateRuntime {
     let queue = slot.hub.paused_queue();
     let denied = slot.hub.allow_denied_summary();
     let paired_devices = slot.hub.mobile_sync().list_devices();
+    let (lan_addrs, routed_v4) = cached_lan_info(slot);
     StateRuntime {
         capturing: slot.capture.is_some(),
         listen,
@@ -1535,14 +1572,8 @@ fn state_runtime(slot: &Slot) -> StateRuntime {
             .collect(),
         allow_denied_total: denied.total,
         allow_denied_hosts: denied.hosts,
-        lan_addrs: crate::lan_addrs::lan_addrs()
-            .into_iter()
-            .map(|addr| LanAddrBody {
-                name: addr.name,
-                ip: addr.ip.to_string(),
-            })
-            .collect(),
-        routed_v4: crate::lan_addrs::routed_v4().map(|ip| ip.to_string()),
+        lan_addrs,
+        routed_v4,
         paired_devices_count: paired_devices.len(),
         paired_devices,
     }
@@ -1567,7 +1598,7 @@ fn config_status(slot: &Slot) -> (Option<String>, String) {
     (config_error, config_path)
 }
 
-fn state_of(slot: &Slot) -> StateBody {
+fn state_of(slot: &mut Slot) -> StateBody {
     let (config_error, config_path) = config_status(slot);
     let scripts = slot.hub.scripts();
     let scripts_dir_root = slot
@@ -1615,7 +1646,7 @@ fn break_side_name(side: BreakSide) -> &'static str {
     }
 }
 
-fn state_value(slot: &Slot) -> Value {
+fn state_value(slot: &mut Slot) -> Value {
     state_value_from(&state_of(slot))
 }
 
@@ -1623,7 +1654,7 @@ fn state_value_from(body: &StateBody) -> Value {
     serde_json::to_value(body).unwrap_or(json!({}))
 }
 
-fn state_lite_value(slot: &Slot) -> Value {
+fn state_lite_value(slot: &mut Slot) -> Value {
     let (config_error, config_path) = config_status(slot);
     let body = StateLiteBody {
         runtime: state_runtime(slot),
@@ -1726,53 +1757,51 @@ fn unix_millis(time: SystemTime) -> u64 {
 }
 
 async fn flow_detail(hub: &Hub, id: u64) -> Option<Value> {
-    let (flow, mut detail) = hub.with_session(|session| {
-        let flow = session.hydrated(id)?;
-        let (request_body, request_body_b64, request_truncated, request_binary) =
-            preview(&flow.request_body);
-        let (response_body, response_body_b64, response_truncated, response_binary) =
-            preview(&flow.response_body);
-        let detail = json!({
-            "id": flow.id,
-            "rev": flow.rev,
-            "method": flow.method,
-            "url": flow.url,
-            "host": flow.host,
-            "path": flow.path,
-            "status": flow.status,
-            "error": flow.error,
-            "protocol": flow.protocol.label(),
-            "client_ip": flow.client_ip,
-            "conn_info": conn_info_json(&flow.conn_info),
-            "rule_hit": flow.rule_hit,
-            "rule_hits": rule_hits_json(&flow.rule_hits),
-            "relay": flow.relay_source.as_deref().map(session::relay_short).unwrap_or_default(),
-            "request_headers": pairs(&flow.request_headers),
-            "response_headers": pairs(&flow.response_headers),
-            "request_body": request_body,
-            "request_body_b64": request_body_b64,
-            "request_truncated": request_truncated || flow.request_truncated,
-            "request_binary": request_binary,
-            "request_encoding_error": flow.request_encoding_error,
-            "request_expired": flow.request_expired,
-            "response_body": response_body,
-            "response_body_b64": response_body_b64,
-            "response_truncated": response_truncated || flow.response_truncated,
-            "response_binary": response_binary,
-            "response_encoding_error": flow.response_encoding_error,
-            "response_expired": flow.response_expired,
-            "messages_truncated": flow.messages_truncated,
-            "messages": flow.messages.iter().map(|message| json!({
-                "direction": match message.direction {
-                    Direction::Response => "response",
-                    Direction::Request => "request",
-                },
-                "kind": message.kind,
-                "text": message.text,
-            })).collect::<Vec<_>>(),
-        });
-        Some((flow, detail))
-    })?;
+    let deferred = hub.with_session(|session| session.deferred_hydration(id))?;
+    let flow = deferred.hydrate();
+    let (request_body, request_body_b64, request_truncated, request_binary) =
+        preview(&flow.request_body);
+    let (response_body, response_body_b64, response_truncated, response_binary) =
+        preview(&flow.response_body);
+    let mut detail = json!({
+        "id": flow.id,
+        "rev": flow.rev,
+        "method": flow.method,
+        "url": flow.url,
+        "host": flow.host,
+        "path": flow.path,
+        "status": flow.status,
+        "error": flow.error,
+        "protocol": flow.protocol.label(),
+        "client_ip": flow.client_ip,
+        "conn_info": conn_info_json(&flow.conn_info),
+        "rule_hit": flow.rule_hit,
+        "rule_hits": rule_hits_json(&flow.rule_hits),
+        "relay": flow.relay_source.as_deref().map(session::relay_short).unwrap_or_default(),
+        "request_headers": pairs(&flow.request_headers),
+        "response_headers": pairs(&flow.response_headers),
+        "request_body": request_body,
+        "request_body_b64": request_body_b64,
+        "request_truncated": request_truncated || flow.request_truncated,
+        "request_binary": request_binary,
+        "request_encoding_error": flow.request_encoding_error,
+        "request_expired": flow.request_expired,
+        "response_body": response_body,
+        "response_body_b64": response_body_b64,
+        "response_truncated": response_truncated || flow.response_truncated,
+        "response_binary": response_binary,
+        "response_encoding_error": flow.response_encoding_error,
+        "response_expired": flow.response_expired,
+        "messages_truncated": flow.messages_truncated,
+        "messages": flow.messages.iter().map(|message| json!({
+            "direction": match message.direction {
+                Direction::Response => "response",
+                Direction::Request => "request",
+            },
+            "kind": message.kind,
+            "text": message.text,
+        })).collect::<Vec<_>>(),
+    });
     let inspect = hub.inspect_flow_for_web(&flow).await.unwrap_or_default();
     if let Some(obj) = detail.as_object_mut() {
         obj.insert(
@@ -1899,12 +1928,16 @@ fn export_openapi_reply(
     yaml: bool,
 ) -> Reply {
     let (matched, _) = hub.matching_ids(filter);
-    let flows = hub.with_session(|session| {
+    let plans = hub.with_session(|session| {
         matched
             .into_iter()
-            .filter_map(|(id, _)| session.hydrated(id))
+            .filter_map(|(id, _)| session.deferred_hydration(id))
             .collect::<Vec<_>>()
     });
+    let flows: Vec<_> = plans
+        .into_iter()
+        .map(crate::session::DeferredFlowHydration::hydrate)
+        .collect();
     let (body, content_type, ext) = if yaml {
         (
             crate::openapi::build_openapi_yaml(&flows, redact).into_bytes(),
@@ -1942,12 +1975,41 @@ fn export_collection_reply(
     format: crate::collections::CollectionFormat,
 ) -> Reply {
     let (matched, _) = hub.matching_ids(filter);
-    let flows = hub.with_session(|session| {
+    let plans = hub.with_session(|session| {
         matched
             .into_iter()
-            .filter_map(|(id, _)| session.hydrated(id))
+            .filter_map(|(id, _)| {
+                let flow = session.get(id)?;
+                if flow.protocol == crate::session::Protocol::Tunnel
+                    || flow.method.eq_ignore_ascii_case("CONNECT")
+                    || (!flow.url.starts_with("http://") && !flow.url.starts_with("https://"))
+                {
+                    return None;
+                }
+                let flow = flow.clone();
+                let req_plan = (flow.request_body.is_empty() && flow.request_spill.is_some())
+                    .then(|| session.plan_body_read(id, Direction::Request))
+                    .flatten();
+                Some((flow, req_plan))
+            })
             .collect::<Vec<_>>()
     });
+    let flows: Vec<_> = plans
+        .into_iter()
+        .map(|(mut flow, req_plan)| {
+            if let Some(plan) = req_plan {
+                let bytes = plan.finish();
+                if bytes.is_empty() {
+                    if let Some(sref) = flow.request_spill {
+                        flow.request_expired = Some(sref.len as usize);
+                    }
+                } else {
+                    flow.request_body = bytes;
+                }
+            }
+            flow
+        })
+        .collect();
     let body = crate::collections::build_collection(&flows, redact, format).into_bytes();
     let secs = crate::clock::now()
         .duration_since(UNIX_EPOCH)
@@ -1973,13 +2035,26 @@ fn export_html_reply(
     zh: bool,
 ) -> Reply {
     let (matched, _) = hub.matching_ids(filter);
-    let flows = hub.with_session(|session| {
-        matched
-            .into_iter()
-            .filter_map(|(id, _)| session.hydrated(id))
+    let omitted = matched.len().saturating_sub(crate::share::FLOW_CAP);
+    let plans = hub.with_session(|session| {
+        matched[omitted..]
+            .iter()
+            .filter_map(|(id, _)| session.deferred_hydration(*id))
             .collect::<Vec<_>>()
     });
-    let doc = crate::share::document_with_redact(&flows, crate::clock::now(), filter, redact);
+    let window_flows: Vec<_> = plans
+        .into_iter()
+        .map(crate::session::DeferredFlowHydration::hydrate)
+        .collect();
+    let (_, _, doc) = crate::share::document_window_with_redact(
+        omitted,
+        &window_flows,
+        crate::clock::now(),
+        filter,
+        0,
+        None,
+        redact,
+    );
     let page_html = crate::share::page(&doc, "", zh);
     let secs = crate::clock::now()
         .duration_since(UNIX_EPOCH)
@@ -2600,9 +2675,11 @@ async fn read_body(
     Ok(body)
 }
 
-async fn wait_shutdown(flag: &AtomicBool) {
-    while !flag.load(Ordering::Relaxed) {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+async fn wait_shutdown(rx: &mut tokio::sync::watch::Receiver<bool>) {
+    while !*rx.borrow_and_update() {
+        if rx.changed().await.is_err() {
+            break;
+        }
     }
 }
 
@@ -2697,15 +2774,14 @@ fn compressed_sidecar(full_canon: &Path, root_canon: &Path, ext: &str) -> Option
 /// The packaged nsh page. `None` keeps the hand-written console, so tests do
 /// not serve a developer package that happens to sit on disk.
 fn static_reply(path: &str, root: Option<&Path>, accept_encoding: Option<&str>) -> Option<Reply> {
-    let root = root?;
+    let root_canon = root?;
     let rel = path.trim_start_matches('/');
     let rel = if rel.is_empty() { "index.html" } else { rel };
     if rel.split(['/', '\\']).any(|part| part == "..") {
         return Some(text(400, "Bad Request", "bad path"));
     }
-    let root_canon = root.canonicalize().ok()?;
-    let full_canon = root.join(rel).canonicalize().ok()?;
-    if !full_canon.starts_with(&root_canon) || !full_canon.is_file() {
+    let full_canon = root_canon.join(rel).canonicalize().ok()?;
+    if !full_canon.starts_with(root_canon) || !full_canon.is_file() {
         return Some(text(403, "Forbidden", "bad path"));
     }
     let content_type = std::borrow::Cow::Borrowed(static_mime(&full_canon));
@@ -2713,8 +2789,8 @@ fn static_reply(path: &str, root: Option<&Path>, accept_encoding: Option<&str>) 
     let mut vary_encoding = false;
     let mut read_path = full_canon.clone();
     if !rel.ends_with(".br") && !rel.ends_with(".gz") {
-        let br_path = compressed_sidecar(&full_canon, &root_canon, ".br");
-        let gz_path = compressed_sidecar(&full_canon, &root_canon, ".gz");
+        let br_path = compressed_sidecar(&full_canon, root_canon, ".br");
+        let gz_path = compressed_sidecar(&full_canon, root_canon, ".gz");
         vary_encoding = br_path.is_some() || gz_path.is_some();
         if accepts_encoding(accept_encoding, "br")
             && let Some(path) = br_path
@@ -3289,7 +3365,7 @@ fn sync_hub_op(slot: &mut Slot, op: &str, value: &Value) -> Reply {
     ) {
         slot.prefs_rev = slot.prefs_rev.wrapping_add(1);
     }
-    let mut body = serde_json::to_value(state_value(slot)).unwrap_or_else(|_| json!({}));
+    let mut body = state_value(slot);
     if let Some((mock_path, rules)) = mock_meta
         && let Some(obj) = body.as_object_mut()
     {
@@ -5645,6 +5721,105 @@ export default (ctx: LayoutContext) => (
         assert_eq!(body["prefs"]["timeouts"]["response_header_secs"], 12);
         assert_eq!(body["prefs"]["timeouts"]["idle_secs"], 90);
         assert_eq!(body["prefs"]["timeouts"]["relay_secs"], 15);
+
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn web_spilled_exports_detail_and_lan_cache_work_outside_session_lock() {
+        let dir = std::env::temp_dir().join(format!("zniff-web-spill-exp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ca = Arc::new(Ca::open(&dir).unwrap());
+        let hub = Arc::new(new_desktop_hub(ca).unwrap());
+        let big_req = format!(r#"{{"payload":"{}"}}"#, "r".repeat(20 * 1024));
+        let big_res = format!(r#"{{"result":"{}"}}"#, "s".repeat(20 * 1024));
+        let id = hub.with_session(|s| {
+            let id = s.open(crate::session::FlowDraft {
+                protocol: crate::session::Protocol::Http2,
+                method: "POST".into(),
+                host: "api.vicanso.dev".into(),
+                path: "/items".into(),
+                url: "https://api.vicanso.dev/items".into(),
+                request_headers: vec![("Content-Type".into(), "application/json".into())],
+            });
+            s.append_body(id, Direction::Request, big_req.as_bytes());
+            s.set_response(
+                id,
+                200,
+                vec![("Content-Type".into(), "application/json".into())],
+                None,
+            );
+            s.append_body(id, Direction::Response, big_res.as_bytes());
+            s.mark_finished(id);
+            id
+        });
+
+        let server = WebServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            Arc::clone(&hub),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            reserve_port(),
+        )
+        .unwrap();
+        let addr = server.addr();
+
+        let (s_det, raw_det) = exchange(
+            addr,
+            &format!(
+                "GET /api/flows/{id} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert_eq!(s_det, 200);
+        let det: Value = serde_json::from_str(body_of(&raw_det)).unwrap();
+        assert!(det["request_body"].as_str().unwrap().contains("rrrrrr"));
+        assert!(det["response_body"].as_str().unwrap().contains("ssssss"));
+
+        let redact = crate::share::RedactOptions::default();
+        let col = export_collection_reply(
+            &hub,
+            "host:api.vicanso.dev",
+            &redact,
+            crate::collections::CollectionFormat::Postman,
+        );
+        assert_eq!(col.status, 200);
+        let col_str = String::from_utf8(col.body).unwrap();
+        assert!(col_str.contains("rrrrrr"), "{col_str}");
+
+        let oa = export_openapi_reply(&hub, "host:api.vicanso.dev", &redact, false);
+        assert_eq!(oa.status, 200);
+        let oa_str = String::from_utf8(oa.body).unwrap();
+        assert!(oa_str.contains("/items"), "{oa_str}");
+        assert!(oa_str.contains("\"result\""), "{oa_str}");
+
+        let html = export_html_reply(&hub, "host:api.vicanso.dev", &redact, false);
+        assert_eq!(html.status, 200);
+        let html_str = String::from_utf8(html.body).unwrap();
+        assert!(html_str.contains("api.vicanso.dev"));
+
+        let mut slot = Slot {
+            hub,
+            capture: None,
+            capture_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            capture_port: reserve_port(),
+            web_port: addr.port(),
+            error: String::new(),
+            relay_push: None,
+            reverse: Default::default(),
+            web_root: None,
+            prefs: WebPrefs::default(),
+            prefs_rev: 0,
+            lan_cache: None,
+        };
+        let _ = cached_lan_info(&mut slot);
+        let t0 = slot.lan_cache.as_ref().unwrap().fetched_at;
+        let _ = cached_lan_info(&mut slot);
+        assert_eq!(slot.lan_cache.as_ref().unwrap().fetched_at, t0);
+        let _ = set_capture(&mut slot, true, None, None);
+        assert!(slot.lan_cache.is_some());
+        let _ = set_capture(&mut slot, false, None, None);
+        assert!(slot.lan_cache.is_some());
 
         drop(server);
         let _ = std::fs::remove_dir_all(&dir);

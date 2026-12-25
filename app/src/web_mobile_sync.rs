@@ -10,12 +10,14 @@ use zniff_core::proxy::Hub;
 
 use crate::desktop_hub::HubDesktopExt;
 use crate::mobile_mdns::MDNS_SERVICE_TYPE;
+use crate::mobile_sync::PairedDevicePublic;
 use crate::mobile_sync::{
     MAX_SYNC_BATCH_BYTES, MAX_SYNC_BODY_BYTES, PAIR_TOKEN_TTL, PairingPayload, ca_fingerprint_hex,
 };
 use crate::mobile_sync_bridge::{
     handle_pair_exchange_http, handle_sync_body_get_http, handle_sync_body_post_http,
-    handle_sync_flows_http, handle_sync_rules_get_http, handle_sync_rules_put_http, json_bytes,
+    handle_sync_body_post_with_device, handle_sync_flows_http, handle_sync_flows_with_device,
+    handle_sync_rules_get_http, handle_sync_rules_put_with_device, json_bytes,
 };
 
 pub(crate) struct WebPairCtx {
@@ -161,6 +163,7 @@ pub(crate) fn route_post(
     path: &str,
     host_header: Option<&str>,
     auth: Option<&str>,
+    authed_device: Option<&PairedDevicePublic>,
     body: &[u8],
 ) -> Option<(u16, &'static str, Vec<u8>, bool)> {
     let sync = ctx.hub.mobile_sync();
@@ -234,11 +237,17 @@ pub(crate) fn route_post(
             Some((status, reason, bytes, false))
         }
         "/sync/flows" => {
-            let (status, reason, bytes) = handle_sync_flows_http(&ctx.hub, &sync, auth, body);
+            let (status, reason, bytes) = match authed_device {
+                Some(device) => handle_sync_flows_with_device(&ctx.hub, &sync, device, body),
+                None => handle_sync_flows_http(&ctx.hub, &sync, auth, body),
+            };
             Some((status, reason, bytes, false))
         }
         "/sync/body" => {
-            let (status, reason, bytes) = handle_sync_body_post_http(&ctx.hub, &sync, auth, body);
+            let (status, reason, bytes) = match authed_device {
+                Some(device) => handle_sync_body_post_with_device(&ctx.hub, &sync, device, body),
+                None => handle_sync_body_post_http(&ctx.hub, &sync, auth, body),
+            };
             Some((status, reason, bytes, false))
         }
         _ => None,
@@ -247,7 +256,7 @@ pub(crate) fn route_post(
 
 pub(crate) fn apply_sync_rules_put(
     ctx: &WebPairCtx,
-    auth: Option<&str>,
+    device: &PairedDevicePublic,
     body: &[u8],
 ) -> (
     u16,
@@ -256,7 +265,8 @@ pub(crate) fn apply_sync_rules_put(
     Option<Vec<crate::config::SavedProfile>>,
 ) {
     let sync = ctx.hub.mobile_sync();
-    let (status, reason, reply_bytes) = handle_sync_rules_put_http(&ctx.hub, &sync, auth, body);
+    let (status, reason, reply_bytes) =
+        handle_sync_rules_put_with_device(&ctx.hub, &sync, device, body);
     if status != 200 {
         return (status, reason, reply_bytes, None);
     }
@@ -280,12 +290,108 @@ pub(crate) fn apply_sync_rules_put(
 
 pub(crate) fn request_deferred_mobile_body_if_missing(hub: &Hub, id: u64) {
     let missing = hub.with_session(|session| {
-        session.hydrated(id).is_some_and(|flow| {
-            (flow.req_bytes() > 0 && flow.request_body.is_empty())
-                || (flow.res_bytes() > 0 && flow.response_body.is_empty())
+        session.get(id).is_some_and(|flow| {
+            let req_missing = flow.req_bytes() > 0
+                && flow.request_body.is_empty()
+                && flow.request_spill.is_none()
+                && flow.request_expired.is_none();
+            let res_missing = flow.res_bytes() > 0
+                && flow.response_body.is_empty()
+                && flow.response_spill.is_none()
+                && flow.response_expired.is_none();
+            req_missing || res_missing
         })
     });
     if missing {
         let _ = hub.request_mobile_body(id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ca::Ca;
+    use crate::mobile_sync::{PairExchangeRequest, SyncFlowBatch, SyncFlowDelta};
+    use crate::proxy::new_desktop_hub;
+    use crate::session::{Direction, FlowDraft, Protocol};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[test]
+    fn deferred_mobile_body_check_skips_spilled_and_queues_unfetched_without_hydration() {
+        let dir =
+            std::env::temp_dir().join(format!("zniff-web-mob-deferred-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ca = Arc::new(Ca::open(&dir).unwrap());
+        let hub = Arc::new(new_desktop_hub(ca.clone()).unwrap());
+        let sync = hub.mobile_sync();
+        let paired = sync.begin_pairing(
+            vec!["127.0.0.1".into()],
+            8877,
+            8080,
+            &ca,
+            Duration::from_secs(60),
+        );
+        let exch = sync
+            .exchange_pairing(
+                PairExchangeRequest {
+                    pair_token: paired.pair_token,
+                    pair_code: String::new(),
+                    device_name: "Phone".into(),
+                    platform: "ios".into(),
+                },
+                &ca,
+                8877,
+                8080,
+            )
+            .unwrap();
+        let dev = sync.list_devices().into_iter().next().unwrap();
+        assert_eq!(dev.device_id, exch.device_id);
+
+        // 1. Spilled >16KB body lives on disk (request_spill.is_some(), request_body.is_empty()).
+        let spilled_id = hub.with_session(|s| {
+            let id = s.open(FlowDraft {
+                protocol: Protocol::Http2,
+                method: "POST".into(),
+                host: "api.vicanso.dev".into(),
+                path: "/big".into(),
+                url: "https://api.vicanso.dev/big".into(),
+                request_headers: vec![],
+            });
+            let big = vec![b'x'; 20 * 1024];
+            s.append_body(id, Direction::Request, &big);
+            s.set_response(id, 200, vec![], None);
+            s.mark_finished(id);
+            assert!(s.get(id).unwrap().request_spill.is_some());
+            assert!(s.get(id).unwrap().request_body.is_empty());
+            id
+        });
+        let ack = sync.apply_flow_batch(
+            &hub,
+            &dev,
+            SyncFlowBatch {
+                flows: vec![SyncFlowDelta {
+                    id: 901,
+                    host: "api.vicanso.dev".into(),
+                    path: "/deferred".into(),
+                    url: "https://api.vicanso.dev/deferred".into(),
+                    method: "POST".into(),
+                    request_bytes: 512,
+                    request_body_deferred: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        let missing_id = ack.local_ids[0];
+        assert!(sync.pending_bodies(&dev.device_id).is_empty());
+
+        request_deferred_mobile_body_if_missing(&hub, spilled_id);
+        assert!(sync.pending_bodies(&dev.device_id).is_empty());
+
+        request_deferred_mobile_body_if_missing(&hub, missing_id);
+        assert_eq!(sync.pending_bodies(&dev.device_id), vec![901]);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

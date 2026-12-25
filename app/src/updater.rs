@@ -354,13 +354,19 @@ async fn open_tcp_to(host: &str, port: u16) -> Result<TcpStream, String> {
 }
 
 fn tls_connector() -> TlsConnector {
-    let mut roots = RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let mut config = zniff_core::tls_provider::tls_client_config_builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    TlsConnector::from(std::sync::Arc::new(config))
+    static CONNECTOR: std::sync::OnceLock<TlsConnector> = std::sync::OnceLock::new();
+    CONNECTOR
+        .get_or_init(|| {
+            zniff_core::tls_provider::install_default_crypto_provider();
+            let mut roots = RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let mut config = zniff_core::tls_provider::tls_client_config_builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+            TlsConnector::from(std::sync::Arc::new(config))
+        })
+        .clone()
 }
 
 fn format_error_chain(err: &dyn std::error::Error) -> String {

@@ -188,14 +188,30 @@ impl DesktopProxyHooks {
         id: &str,
         body: &[u8],
     ) -> std::result::Result<(), crate::relay::RelayStatus> {
+        if body.len() > crate::relay::MAX_BODY {
+            return Err(crate::relay::RelayStatus {
+                status: 413,
+                reason: "Content Too Large",
+                message: "body is too large",
+            });
+        }
         let now = SystemTime::now();
-        let (bytes, expires) = crate::relay::prepare_flows(body, now)?;
-        let parsed =
-            crate::share::parse_inbound_share(&bytes).ok_or(crate::relay::RelayStatus {
+        let parsed = crate::share::parse_inbound_share(body).ok_or(crate::relay::RelayStatus {
+            status: 400,
+            reason: "Bad Request",
+            message: "flows.json must be a JSON object",
+        })?;
+        let expires =
+            crate::relay::slot_deadline(parsed.expires, now).ok_or(crate::relay::RelayStatus {
                 status: 400,
                 reason: "Bad Request",
-                message: "flows.json must be a JSON object",
+                message: "share is already expired",
             })?;
+        let clamped_secs = expires
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let document = patch_inbound_share_document(body, clamped_secs);
         self.gc_inbound(hub, now);
         {
             let mut slots = self.relay_in.lock().unwrap_or_else(|err| err.into_inner());
@@ -208,14 +224,14 @@ impl DesktopProxyHooks {
             }
             match slots.get_mut(id) {
                 Some(slot) => {
-                    slot.document = bytes;
+                    slot.document = document;
                     slot.expires = expires;
                 }
                 None => {
                     slots.insert(
                         id.to_string(),
                         InboundShare {
-                            document: bytes,
+                            document,
                             bodies: HashMap::new(),
                             expires,
                         },
@@ -243,13 +259,11 @@ impl DesktopProxyHooks {
                 message: "body is too large",
             });
         }
-        if serde_json::from_slice::<serde_json::Value>(body).is_err() {
-            return Err(crate::relay::RelayStatus {
-                status: 400,
-                reason: "Bad Request",
-                message: "flow body must be JSON",
-            });
-        }
+        let parsed = crate::share::parse_inbound_body(body).ok_or(crate::relay::RelayStatus {
+            status: 400,
+            reason: "Bad Request",
+            message: "flow body must be JSON",
+        })?;
         let now = SystemTime::now();
         self.gc_inbound(hub, now);
         {
@@ -263,19 +277,17 @@ impl DesktopProxyHooks {
             };
             slot.bodies.insert(flow_id, body.to_vec());
         }
-        if let Some(parsed) = crate::share::parse_inbound_body(body) {
-            let messages = shared_messages(&parsed.messages);
-            hub.with_session(|session| {
-                session.apply_relay_body(
-                    id,
-                    flow_id,
-                    parsed.request_body.into_bytes(),
-                    parsed.response_body.into_bytes(),
-                    messages,
-                );
-            });
-            hub.touch();
-        }
+        let messages = shared_messages(&parsed.messages);
+        hub.with_session(|session| {
+            session.apply_relay_body(
+                id,
+                flow_id,
+                parsed.request_body.into_bytes(),
+                parsed.response_body.into_bytes(),
+                messages,
+            );
+        });
+        hub.touch();
         Ok(())
     }
 
@@ -335,6 +347,154 @@ impl DesktopProxyHooks {
         }
         slot.bodies.get(&flow_id).cloned()
     }
+}
+
+fn patch_inbound_share_document(body: &[u8], clamped_secs: u64) -> Vec<u8> {
+    let Some(brace_pos) = body.iter().position(|&b| b == b'{') else {
+        return body.to_vec();
+    };
+    let (mut patches, saw_incremental) =
+        collect_inbound_share_patches(body, brace_pos + 1, clamped_secs);
+    if !saw_incremental {
+        let next = body[brace_pos + 1..]
+            .iter()
+            .find(|b| !b.is_ascii_whitespace())
+            .copied();
+        let insert = if next == Some(b'}') {
+            "\"incremental\":false".to_string()
+        } else {
+            "\"incremental\":false,".to_string()
+        };
+        patches.push((brace_pos + 1, brace_pos + 1, insert));
+    }
+    if patches.is_empty() {
+        return body.to_vec();
+    }
+    patches.sort_by_key(|(start, _, _)| *start);
+    let mut out = Vec::with_capacity(body.len() + 32);
+    let mut cursor = 0_usize;
+    for (start, end, repl) in patches {
+        out.extend_from_slice(&body[cursor..start]);
+        out.extend_from_slice(repl.as_bytes());
+        cursor = end;
+    }
+    out.extend_from_slice(&body[cursor..]);
+    out
+}
+
+fn collect_inbound_share_patches(
+    body: &[u8],
+    mut i: usize,
+    clamped_secs: u64,
+) -> (Vec<(usize, usize, String)>, bool) {
+    let mut patches = Vec::new();
+    let mut saw_incremental = false;
+    let mut expect_key = true;
+    while i < body.len() {
+        let b = body[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if b == b'}' {
+            break;
+        }
+        if b == b',' {
+            expect_key = true;
+            i += 1;
+            continue;
+        }
+        if expect_key && b == b'"' {
+            expect_key = false;
+            let kstart = i + 1;
+            let kend = scan_json_string_end(body, i);
+            let key = &body[kstart..kend.saturating_sub(1)];
+            i = kend;
+            while i < body.len() && body[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if body.get(i) != Some(&b':') {
+                continue;
+            }
+            i += 1;
+            while i < body.len() && body[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let vstart = i;
+            let vend = scan_json_value_end(body, i);
+            if key == b"incremental" {
+                saw_incremental = true;
+                if body[vstart..vend].trim_ascii() != b"false" {
+                    patches.push((vstart, vend, "false".to_string()));
+                }
+            } else if key == b"expires" {
+                let raw_val = std::str::from_utf8(body[vstart..vend].trim_ascii()).ok();
+                if raw_val.and_then(|s| s.parse::<u64>().ok()) != Some(clamped_secs) {
+                    patches.push((vstart, vend, clamped_secs.to_string()));
+                }
+            }
+            i = vend;
+            continue;
+        }
+        i = scan_json_value_end(body, i);
+    }
+    (patches, saw_incremental)
+}
+
+fn scan_json_string_end(bytes: &[u8], open_quote: usize) -> usize {
+    let mut i = open_quote + 1;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+        } else if b == b'\\' {
+            escaped = true;
+        } else if b == b'"' {
+            return i + 1;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn scan_json_value_end(bytes: &[u8], start: usize) -> usize {
+    let mut i = start;
+    let mut depth = 0_usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => {
+                if depth == 0 {
+                    return i;
+                }
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            b',' if depth == 0 => return i,
+            b if depth == 0 && b.is_ascii_whitespace() => return i,
+            _ => {}
+        }
+        i += 1;
+    }
+    bytes.len()
 }
 
 impl ProxyHooks for DesktopProxyHooks {

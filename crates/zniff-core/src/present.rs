@@ -3910,8 +3910,36 @@ fn may_contain_graphql_query(raw_query: &str) -> bool {
 /// 2. Named `query <Name>`, `mutation <Name>`, or `subscription <Name>` in `query`.
 /// 3. `"anonymous"` when `query` is a valid anonymous GraphQL selection set.
 pub fn graphql_operations(path: &str, body: &[u8]) -> Vec<String> {
+    graphql_operations_with_json(path, body, None)
+}
+
+pub fn graphql_operations_with_json(
+    path: &str,
+    body: &[u8],
+    parsed_json: Option<&serde_json::Value>,
+) -> Vec<String> {
     let mut out = Vec::new();
-    if !body.is_empty()
+    let collect_from_val = |val: &serde_json::Value, out: &mut Vec<String>| match val {
+        serde_json::Value::Object(map) => {
+            if let Some(op) = graphql_op_from_map(map) {
+                out.push(op);
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                if let Some(map) = item.as_object()
+                    && let Some(op) = graphql_op_from_map(map)
+                    && !out.contains(&op)
+                {
+                    out.push(op);
+                }
+            }
+        }
+        _ => {}
+    };
+    if let Some(val) = parsed_json {
+        collect_from_val(val, &mut out);
+    } else if !body.is_empty()
         && (memchr::memmem::find(body, b"query").is_some()
             || memchr::memmem::find(body, b"operationName").is_some())
         && let Ok(text) = std::str::from_utf8(body)
@@ -3920,24 +3948,7 @@ pub fn graphql_operations(path: &str, body: &[u8]) -> Vec<String> {
         if (trimmed.starts_with('{') || trimmed.starts_with('['))
             && let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
         {
-            match &val {
-                serde_json::Value::Object(map) => {
-                    if let Some(op) = graphql_op_from_map(map) {
-                        out.push(op);
-                    }
-                }
-                serde_json::Value::Array(arr) => {
-                    for item in arr {
-                        if let Some(map) = item.as_object()
-                            && let Some(op) = graphql_op_from_map(map)
-                            && !out.contains(&op)
-                        {
-                            out.push(op);
-                        }
-                    }
-                }
-                _ => {}
-            }
+            collect_from_val(&val, &mut out);
         }
     }
     if out.is_empty()
@@ -3961,6 +3972,15 @@ pub fn graphql_operations(path: &str, body: &[u8]) -> Vec<String> {
 
 pub fn graphql_operation_label(path: &str, body: &[u8]) -> Option<String> {
     let ops = graphql_operations(path, body);
+    (!ops.is_empty()).then(|| ops.join(", "))
+}
+
+pub fn graphql_operation_label_with_json(
+    path: &str,
+    body: &[u8],
+    parsed_json: Option<&serde_json::Value>,
+) -> Option<String> {
+    let ops = graphql_operations_with_json(path, body, parsed_json);
     (!ops.is_empty()).then(|| ops.join(", "))
 }
 

@@ -430,7 +430,7 @@ pub fn run_cli(
 
 pub struct Relay {
     addr: SocketAddr,
-    shutdown: Arc<AtomicBool>,
+    shutdown: tokio::sync::watch::Sender<bool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -488,8 +488,7 @@ impl Relay {
         let listener = std::net::TcpListener::bind(bind)?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&shutdown);
+        let (shutdown, mut shutdown_rx) = tokio::sync::watch::channel(false);
         let token = token.to_string();
         let thread = std::thread::Builder::new()
             .name("zniff-relay".into())
@@ -520,11 +519,11 @@ impl Relay {
                         sync_target,
                     }));
                     loop {
-                        if flag.load(Ordering::Relaxed) {
+                        if *shutdown_rx.borrow_and_update() {
                             break;
                         }
                         tokio::select! {
-                            _ = wait_shutdown(&flag) => break,
+                            _ = wait_shutdown(&mut shutdown_rx) => break,
                             accepted = listener.accept() => {
                                 match accepted {
                                     Ok((socket, _)) => {
@@ -559,7 +558,7 @@ impl Relay {
 
 impl Drop for Relay {
     fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
+        let _ = self.shutdown.send(true);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -655,6 +654,11 @@ pub fn shutdown_relay_push() {
     }
 }
 
+struct RelayConn {
+    io: Io,
+    buf: Vec<u8>,
+}
+
 async fn push_loop(
     hub: Arc<Hub>,
     id: String,
@@ -667,6 +671,7 @@ async fn push_loop(
     let mut last_rev = None;
     let mut pushed_bodies = HashSet::new();
     let mut failing = false;
+    let mut conn: Option<RelayConn> = None;
     loop {
         if stop.load(Ordering::Relaxed) {
             break;
@@ -682,6 +687,7 @@ async fn push_loop(
                     &export,
                     &mut last_rev,
                     &mut pushed_bodies,
+                    &mut conn,
                 )
                 .await
                 {
@@ -719,14 +725,16 @@ async fn push_export(
     export: &ShareExport,
     last_rev: &mut Option<u64>,
     pushed_bodies: &mut HashSet<u64>,
+    conn: &mut Option<RelayConn>,
 ) -> Result<(), PushError> {
     if *last_rev != Some(export.rev) {
-        put(
+        put_keep_alive(
             base,
             token,
             &format!("{}/s/{id}/flows.json", base.prefix),
             export.document.as_bytes(),
             "application/json",
+            conn,
         )
         .await?;
         *last_rev = Some(export.rev);
@@ -735,12 +743,13 @@ async fn push_export(
         if pushed_bodies.contains(flow_id) {
             continue;
         }
-        if let Err(err) = put(
+        if let Err(err) = put_keep_alive(
             base,
             token,
             &format!("{}/s/{id}/flows/{flow_id}.json", base.prefix),
             body.as_bytes(),
             "application/json",
+            conn,
         )
         .await
         {
@@ -776,7 +785,8 @@ struct State {
 }
 
 struct Slot {
-    flows: Vec<u8>,
+    flows: Arc<[u8]>,
+    flows_gzip: Option<Arc<[u8]>>,
     bodies: HashMap<u64, Vec<u8>>,
     expires: SystemTime,
 }
@@ -787,6 +797,24 @@ struct Head {
     headers: Vec<(String, String)>,
 }
 
+enum ReplyBody {
+    Owned(Vec<u8>),
+    Shared(Arc<[u8]>),
+}
+
+impl ReplyBody {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Owned(bytes) => bytes,
+            Self::Shared(bytes) => bytes,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+}
+
 struct Reply {
     status: u16,
     reason: &'static str,
@@ -794,7 +822,19 @@ struct Reply {
     encoding: Option<&'static str>,
     /// Adds `WWW-Authenticate: Basic` so the browser shows its sign-in box.
     challenge: bool,
-    body: Vec<u8>,
+    body: ReplyBody,
+}
+
+impl From<Vec<u8>> for ReplyBody {
+    fn from(value: Vec<u8>) -> Self {
+        Self::Owned(value)
+    }
+}
+
+impl From<Arc<[u8]>> for ReplyBody {
+    fn from(value: Arc<[u8]>) -> Self {
+        Self::Shared(value)
+    }
 }
 
 #[derive(Debug)]
@@ -814,29 +854,68 @@ impl std::fmt::Display for PushError {
 }
 
 async fn serve_one(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Result<()> {
-    let (head_bytes, rest) = read_header(&mut socket).await?;
-    let (is_head, reply) = match parse_head(&head_bytes) {
-        Ok(head) => (
-            head.method.eq_ignore_ascii_case("HEAD"),
-            dispatch(&mut socket, &head, &rest, &state).await,
-        ),
-        Err(_) => (false, plain(400, "Bad Request", "bad request")),
-    };
-    let bytes = encode(&reply, is_head);
-    let _ = tokio::time::timeout(io_timeout(), socket.write_all(&bytes)).await;
-    Ok(())
+    let mut pending = Vec::new();
+    loop {
+        let (head_bytes, rest) = match read_header(&mut socket, &mut pending).await {
+            Ok(pair) => pair,
+            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        pending = rest;
+        let (is_head, keep_alive, reply) = match parse_head(&head_bytes) {
+            Ok(head) => {
+                let wants_ka = wants_keep_alive(&head);
+                let is_head = head.method.eq_ignore_ascii_case("HEAD");
+                let taken = std::mem::take(&mut pending);
+                let (reply, leftover) = dispatch(&mut socket, &head, taken, &state).await;
+                pending = leftover;
+                (is_head, wants_ka && reply.status < 400, reply)
+            }
+            Err(_) => (false, false, plain(400, "Bad Request", "bad request")),
+        };
+        let head_out = encode_head(&reply, keep_alive);
+        if tokio::time::timeout(io_timeout(), socket.write_all(&head_out))
+            .await
+            .is_err()
+        {
+            return Ok(());
+        }
+        if !is_head
+            && !reply.body.as_slice().is_empty()
+            && tokio::time::timeout(io_timeout(), socket.write_all(reply.body.as_slice()))
+                .await
+                .is_err()
+        {
+            return Ok(());
+        }
+        if !keep_alive {
+            return Ok(());
+        }
+    }
 }
 
-async fn dispatch(socket: &mut TcpStream, head: &Head, rest: &[u8], state: &Mutex<State>) -> Reply {
+fn wants_keep_alive(head: &Head) -> bool {
+    header(head, "connection").is_some_and(|val| {
+        val.split(',')
+            .any(|part| part.trim().eq_ignore_ascii_case("keep-alive"))
+    })
+}
+
+async fn dispatch(
+    socket: &mut TcpStream,
+    head: &Head,
+    mut rest: Vec<u8>,
+    state: &Mutex<State>,
+) -> (Reply, Vec<u8>) {
     if head.method.eq_ignore_ascii_case("CONNECT") || head.target.contains("://") {
-        return plain(403, "Forbidden", "relay does not proxy");
+        return (plain(403, "Forbidden", "relay does not proxy"), rest);
     }
     let prefix = lock(state).prefix.clone();
     let path = head.target.split('?').next().unwrap_or("/");
     if (path == "/health" || (!prefix.is_empty() && path == format!("{prefix}/health")))
         && (head.method.eq_ignore_ascii_case("GET") || head.method.eq_ignore_ascii_case("HEAD"))
     {
-        return plain(200, "OK", "ok");
+        return (plain(200, "OK", "ok"), rest);
     }
     let effective_target: std::borrow::Cow<'_, str> = if prefix.is_empty() {
         std::borrow::Cow::Borrowed(head.target.as_str())
@@ -845,48 +924,50 @@ async fn dispatch(socket: &mut TcpStream, head: &Head, rest: &[u8], state: &Mute
     {
         std::borrow::Cow::Borrowed(stripped)
     } else {
-        return plain(404, "Not Found", "not found");
+        return (plain(404, "Not Found", "not found"), rest);
     };
     let effective_path = effective_target.split('?').next().unwrap_or("/");
     if matches!(effective_path, "/sync/flows" | "/sync/body" | "/sync/rules") {
-        return dispatch_mobile_sync(socket, head, rest, state, effective_path).await;
+        let reply = dispatch_mobile_sync(socket, head, &mut rest, state, effective_path).await;
+        return (reply, rest);
     }
     if let Some(id) = parse_ndjson_share_id(effective_path)
         && (head.method.eq_ignore_ascii_case("PUT") || head.method.eq_ignore_ascii_case("POST"))
     {
-        let body = match read_upload(socket, head, rest).await {
+        let body = match read_upload(socket, head, &mut rest).await {
             Ok(body) => body,
-            Err(reply) => return reply,
+            Err(reply) => return (reply, rest),
         };
         if !authorized(state, head) {
-            return plain(401, "Unauthorized", "unauthorized");
+            return (plain(401, "Unauthorized", "unauthorized"), rest);
         }
-        return put_flows_ndjson(state, id, &body);
+        return (put_flows_ndjson(state, id, &body), rest);
     }
     let Some((id, kind)) = crate::share::parse_share_path(&effective_target) else {
-        return plain(404, "Not Found", "not found");
+        return (plain(404, "Not Found", "not found"), rest);
     };
     let zh = crate::share::prefers_zh(header(head, "accept-language"));
     let method = head.method.as_str();
     if method.eq_ignore_ascii_case("PUT") {
-        let body = match read_upload(socket, head, rest).await {
+        let body = match read_upload(socket, head, &mut rest).await {
             Ok(body) => body,
-            Err(reply) => return reply,
+            Err(reply) => return (reply, rest),
         };
         if !authorized(state, head) {
-            return plain(401, "Unauthorized", "unauthorized");
+            return (plain(401, "Unauthorized", "unauthorized"), rest);
         }
-        return match kind {
+        let reply = match kind {
             crate::share::SharePath::Data { .. } => put_flows(state, id, &body),
             crate::share::SharePath::FlowBody(flow_id) => put_body(state, id, flow_id, &body),
             crate::share::SharePath::Page => plain(405, "Method Not Allowed", "upload flows.json"),
         };
+        return (reply, rest);
     }
     if method.eq_ignore_ascii_case("DELETE") {
         if !authorized(state, head) {
-            return plain(401, "Unauthorized", "unauthorized");
+            return (plain(401, "Unauthorized", "unauthorized"), rest);
         }
-        return match kind {
+        let reply = match kind {
             crate::share::SharePath::Page => {
                 let mut state = lock(state);
                 state.slots.remove(&id);
@@ -894,21 +975,23 @@ async fn dispatch(socket: &mut TcpStream, head: &Head, rest: &[u8], state: &Mute
             }
             _ => plain(405, "Method Not Allowed", "delete the share url"),
         };
+        return (reply, rest);
     }
     if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD") {
         if !viewer_authorized(state, head) {
             tokio::time::sleep(VIEW_DENY_DELAY).await;
-            return view_challenge();
+            return (view_challenge(), rest);
         }
-        return match kind {
+        let reply = match kind {
             crate::share::SharePath::Page => get_page(state, &id, zh),
             crate::share::SharePath::Data { .. } => {
                 get_flows(state, &id, zh, header(head, "accept-encoding"))
             }
             crate::share::SharePath::FlowBody(flow_id) => get_body(state, &id, flow_id),
         };
+        return (reply, rest);
     }
-    plain(405, "Method Not Allowed", "method not allowed")
+    (plain(405, "Method Not Allowed", "method not allowed"), rest)
 }
 
 fn parse_ndjson_share_id(path: &str) -> Option<String> {
@@ -924,14 +1007,14 @@ fn json_sync_reply(status: u16, reason: &'static str, body: Vec<u8>) -> Reply {
         content_type: "application/json; charset=utf-8",
         encoding: None,
         challenge: false,
-        body,
+        body: body.into(),
     }
 }
 
 async fn dispatch_mobile_sync(
     socket: &mut TcpStream,
     head: &Head,
-    rest: &[u8],
+    rest: &mut Vec<u8>,
     state: &Mutex<State>,
     path: &str,
 ) -> Reply {
@@ -952,62 +1035,53 @@ async fn dispatch_mobile_sync(
             json_sync_reply(s, r, b)
         }
         ("/sync/flows", "POST" | "PUT") => {
-            if sync.authenticate_bearer(auth.as_deref()).is_none() {
+            let Some(device) = sync.authenticate_bearer(auth.as_deref()) else {
                 return json_sync_reply(
                     401,
                     "Unauthorized",
                     br#"{"ok":false,"error":"unauthorized device token"}"#.to_vec(),
                 );
-            }
+            };
             let body = match read_upload(socket, head, rest).await {
                 Ok(b) => b,
                 Err(reply) => return reply,
             };
-            let (s, r, b) = crate::mobile_sync_bridge::handle_sync_flows_http(
-                &hub,
-                &sync,
-                auth.as_deref(),
-                &body,
+            let (s, r, b) = crate::mobile_sync_bridge::handle_sync_flows_with_device(
+                &hub, &sync, &device, &body,
             );
             json_sync_reply(s, r, b)
         }
         ("/sync/body", "POST" | "PUT") => {
-            if sync.authenticate_bearer(auth.as_deref()).is_none() {
+            let Some(device) = sync.authenticate_bearer(auth.as_deref()) else {
                 return json_sync_reply(
                     401,
                     "Unauthorized",
                     br#"{"ok":false,"error":"unauthorized device token"}"#.to_vec(),
                 );
-            }
+            };
             let body = match read_upload(socket, head, rest).await {
                 Ok(b) => b,
                 Err(reply) => return reply,
             };
-            let (s, r, b) = crate::mobile_sync_bridge::handle_sync_body_post_http(
-                &hub,
-                &sync,
-                auth.as_deref(),
-                &body,
+            let (s, r, b) = crate::mobile_sync_bridge::handle_sync_body_post_with_device(
+                &hub, &sync, &device, &body,
             );
             json_sync_reply(s, r, b)
         }
         ("/sync/rules", "PUT") => {
-            if sync.authenticate_bearer(auth.as_deref()).is_none() {
+            let Some(device) = sync.authenticate_bearer(auth.as_deref()) else {
                 return json_sync_reply(
                     401,
                     "Unauthorized",
                     br#"{"ok":false,"error":"unauthorized device token"}"#.to_vec(),
                 );
-            }
+            };
             let body = match read_upload(socket, head, rest).await {
                 Ok(b) => b,
                 Err(reply) => return reply,
             };
-            let (s, r, b) = crate::mobile_sync_bridge::handle_sync_rules_put_http(
-                &hub,
-                &sync,
-                auth.as_deref(),
-                &body,
+            let (s, r, b) = crate::mobile_sync_bridge::handle_sync_rules_put_with_device(
+                &hub, &sync, &device, &body,
             );
             json_sync_reply(s, r, b)
         }
@@ -1085,10 +1159,11 @@ fn put_flows_ndjson(state: &Mutex<State>, id: String, body: &[u8]) -> Reply {
         obj.insert("ids".into(), serde_json::Value::from(ids));
         obj.insert("flows".into(), serde_json::Value::Array(existing));
     }
-    let bytes = serde_json::to_vec(&doc).unwrap_or_default();
+    let bytes: Arc<[u8]> = Arc::from(serde_json::to_vec(&doc).unwrap_or_default());
     match state.slots.get_mut(&id) {
         Some(slot) => {
             slot.flows = bytes;
+            slot.flows_gzip = None;
             slot.expires = expires;
         }
         None => {
@@ -1096,6 +1171,7 @@ fn put_flows_ndjson(state: &Mutex<State>, id: String, body: &[u8]) -> Reply {
                 id,
                 Slot {
                     flows: bytes,
+                    flows_gzip: None,
                     bodies: HashMap::new(),
                     expires,
                 },
@@ -1105,7 +1181,11 @@ fn put_flows_ndjson(state: &Mutex<State>, id: String, body: &[u8]) -> Reply {
     plain(204, "No Content", "")
 }
 
-async fn read_upload(socket: &mut TcpStream, head: &Head, rest: &[u8]) -> Result<Vec<u8>, Reply> {
+async fn read_upload(
+    socket: &mut TcpStream,
+    head: &Head,
+    rest: &mut Vec<u8>,
+) -> Result<Vec<u8>, Reply> {
     if header(head, "transfer-encoding").is_some_and(|value| {
         value
             .split(',')
@@ -1130,6 +1210,7 @@ async fn read_upload(socket: &mut TcpStream, head: &Head, rest: &[u8]) -> Result
     let mut body = Vec::with_capacity(len);
     let take = rest.len().min(len);
     body.extend_from_slice(&rest[..take]);
+    rest.drain(..take);
     while body.len() < len {
         let mut buf = [0_u8; 8192];
         let read = match tokio::time::timeout(io_timeout(), socket.read(&mut buf)).await {
@@ -1138,7 +1219,11 @@ async fn read_upload(socket: &mut TcpStream, head: &Head, rest: &[u8]) -> Result
             Ok(Err(_)) | Err(_) => return Err(plain(400, "Bad Request", "body read failed")),
         };
         let need = len - body.len();
-        body.extend_from_slice(&buf[..read.min(need)]);
+        let consumed = read.min(need);
+        body.extend_from_slice(&buf[..consumed]);
+        if read > consumed {
+            rest.extend_from_slice(&buf[consumed..read]);
+        }
     }
     Ok(body)
 }
@@ -1149,6 +1234,7 @@ fn put_flows(state: &Mutex<State>, id: String, body: &[u8]) -> Reply {
         Ok(pair) => pair,
         Err(status) => return plain(status.status, status.reason, status.message),
     };
+    let bytes: Arc<[u8]> = Arc::from(bytes);
     let mut state = lock(state);
     gc(&mut state.slots, now);
     if !state.slots.contains_key(&id) && state.slots.len() >= SLOT_CAP {
@@ -1157,6 +1243,7 @@ fn put_flows(state: &Mutex<State>, id: String, body: &[u8]) -> Reply {
     match state.slots.get_mut(&id) {
         Some(slot) => {
             slot.flows = bytes;
+            slot.flows_gzip = None;
             slot.expires = expires;
         }
         None => {
@@ -1164,6 +1251,7 @@ fn put_flows(state: &Mutex<State>, id: String, body: &[u8]) -> Reply {
                 id,
                 Slot {
                     flows: bytes,
+                    flows_gzip: None,
                     bodies: HashMap::new(),
                     expires,
                 },
@@ -1192,13 +1280,16 @@ fn put_body(state: &Mutex<State>, id: String, flow_id: u64, body: &[u8]) -> Repl
 
 fn get_page(state: &Mutex<State>, id: &str, zh: bool) -> Reply {
     let now = SystemTime::now();
-    let mut state = lock(state);
-    gc(&mut state.slots, now);
-    let Some(slot) = state.slots.get(id) else {
-        return expired(zh);
+    let (flows, prefix) = {
+        let mut state = lock(state);
+        gc(&mut state.slots, now);
+        let Some(slot) = state.slots.get(id) else {
+            return expired(zh);
+        };
+        (Arc::clone(&slot.flows), state.prefix.clone())
     };
-    let json = String::from_utf8_lossy(&slot.flows).into_owned();
-    let live = format!("{}/s/{id}/flows.json", state.prefix);
+    let json = String::from_utf8_lossy(&flows);
+    let live = format!("{}/s/{id}/flows.json", prefix);
     let html = crate::share::page(&json, &live, zh);
     Reply {
         status: 200,
@@ -1206,30 +1297,53 @@ fn get_page(state: &Mutex<State>, id: &str, zh: bool) -> Reply {
         content_type: "text/html; charset=utf-8",
         encoding: None,
         challenge: false,
-        body: html.into_bytes(),
+        body: html.into_bytes().into(),
     }
 }
 
 fn get_flows(state: &Mutex<State>, id: &str, zh: bool, accept_encoding: Option<&str>) -> Reply {
     let now = SystemTime::now();
-    let bytes = {
+    let wants_gzip = accepts_gzip(accept_encoding);
+    let (bytes, cached_gzip) = {
         let mut state = lock(state);
         gc(&mut state.slots, now);
         match state.slots.get(id) {
-            Some(slot) => slot.flows.clone(),
+            Some(slot) => (
+                Arc::clone(&slot.flows),
+                if wants_gzip {
+                    slot.flows_gzip.as_ref().map(Arc::clone)
+                } else {
+                    None
+                },
+            ),
             None => return expired(zh),
         }
     };
-    if accepts_gzip(accept_encoding)
-        && let Some(packed) = gzip_bytes(&bytes)
-    {
+    if let Some(packed) = cached_gzip {
         return Reply {
             status: 200,
             reason: "OK",
             content_type: "application/json; charset=utf-8",
             encoding: Some("gzip"),
             challenge: false,
-            body: packed,
+            body: packed.into(),
+        };
+    }
+    if wants_gzip && let Some(packed) = gzip_bytes(&bytes) {
+        let packed: Arc<[u8]> = Arc::from(packed);
+        let mut state = lock(state);
+        if let Some(slot) = state.slots.get_mut(id)
+            && Arc::ptr_eq(&slot.flows, &bytes)
+        {
+            slot.flows_gzip = Some(Arc::clone(&packed));
+        }
+        return Reply {
+            status: 200,
+            reason: "OK",
+            content_type: "application/json; charset=utf-8",
+            encoding: Some("gzip"),
+            challenge: false,
+            body: packed.into(),
         };
     }
     Reply {
@@ -1238,7 +1352,7 @@ fn get_flows(state: &Mutex<State>, id: &str, zh: bool, accept_encoding: Option<&
         content_type: "application/json; charset=utf-8",
         encoding: None,
         challenge: false,
-        body: bytes,
+        body: bytes.into(),
     }
 }
 
@@ -1258,7 +1372,7 @@ fn get_body(state: &Mutex<State>, id: &str, flow_id: u64) -> Reply {
             content_type: "application/json; charset=utf-8",
             encoding: None,
             challenge: false,
-            body,
+            body: body.into(),
         },
         None => Reply {
             status: 404,
@@ -1266,7 +1380,7 @@ fn get_body(state: &Mutex<State>, id: &str, flow_id: u64) -> Reply {
             content_type: "application/json; charset=utf-8",
             encoding: None,
             challenge: false,
-            body: b"{}".to_vec(),
+            body: b"{}".to_vec().into(),
         },
     }
 }
@@ -1326,7 +1440,7 @@ fn reject(status: u16, reason: &'static str, message: &'static str) -> RelayStat
     }
 }
 
-fn slot_deadline(expires_secs: u64, now: SystemTime) -> Option<SystemTime> {
+pub(crate) fn slot_deadline(expires_secs: u64, now: SystemTime) -> Option<SystemTime> {
     if expires_secs == 0 {
         return None;
     }
@@ -1365,7 +1479,7 @@ fn view_challenge() -> Reply {
         content_type: "text/plain; charset=utf-8",
         encoding: None,
         challenge: true,
-        body: b"authentication required".to_vec(),
+        body: b"authentication required".to_vec().into(),
     }
 }
 
@@ -1407,7 +1521,7 @@ fn expired(zh: bool) -> Reply {
         content_type: "text/html; charset=utf-8",
         encoding: None,
         challenge: false,
-        body: crate::share::expired_page(zh).into_bytes(),
+        body: crate::share::expired_page(zh).into_bytes().into(),
     }
 }
 
@@ -1418,28 +1532,25 @@ fn plain(status: u16, reason: &'static str, message: &str) -> Reply {
         content_type: "text/plain; charset=utf-8",
         encoding: None,
         challenge: false,
-        body: message.as_bytes().to_vec(),
+        body: message.as_bytes().to_vec().into(),
     }
 }
 
-fn encode(reply: &Reply, is_head: bool) -> Vec<u8> {
+fn encode_head(reply: &Reply, keep_alive: bool) -> Vec<u8> {
     let encoding = match reply.encoding {
         Some(value) => format!("Content-Encoding: {value}\r\n"),
         None => String::new(),
     };
     let challenge = if reply.challenge { VIEW_CHALLENGE } else { "" };
-    let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\n{encoding}{challenge}Content-Length: {len}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
+    let conn = if keep_alive { "keep-alive" } else { "close" };
+    format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\n{encoding}{challenge}Content-Length: {len}\r\nConnection: {conn}\r\nCache-Control: no-store\r\n\r\n",
         status = reply.status,
         reason = reply.reason,
         content_type = reply.content_type,
         len = reply.body.len(),
-    );
-    let mut out = head.into_bytes();
-    if !is_head {
-        out.extend_from_slice(&reply.body);
-    }
-    out
+    )
+    .into_bytes()
 }
 
 fn header<'a>(head: &'a Head, name: &str) -> Option<&'a str> {
@@ -1479,8 +1590,11 @@ fn parse_head(bytes: &[u8]) -> Result<Head, ()> {
     })
 }
 
-async fn read_header(socket: &mut TcpStream) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
-    let mut buf = Vec::new();
+async fn read_header(
+    socket: &mut TcpStream,
+    pending: &mut Vec<u8>,
+) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
+    let mut buf = std::mem::take(pending);
     let mut tmp = [0_u8; 2048];
     loop {
         if let Some(end) = header_end(&buf) {
@@ -1512,9 +1626,11 @@ fn header_end(buf: &[u8]) -> Option<usize> {
         .map(|index| index + 4)
 }
 
-async fn wait_shutdown(flag: &AtomicBool) {
-    while !flag.load(Ordering::Relaxed) {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+async fn wait_shutdown(rx: &mut tokio::sync::watch::Receiver<bool>) {
+    while !*rx.borrow_and_update() {
+        if rx.changed().await.is_err() {
+            break;
+        }
     }
 }
 
@@ -1522,22 +1638,58 @@ fn lock(state: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|err| err.into_inner())
 }
 
-async fn put(
+async fn put_keep_alive(
     base: &RelayBase,
     token: &str,
     path: &str,
     body: &[u8],
     content_type: &str,
+    conn: &mut Option<RelayConn>,
 ) -> Result<(), PushError> {
-    let reply = request_with_type(base, "PUT", path, token, body, content_type).await?;
-    if (200..300).contains(&reply) {
-        Ok(())
-    } else {
-        Err(PushError {
-            status: reply,
-            message: String::new(),
-        })
+    let host = host_header(&base.host, base.port);
+    let head = format!(
+        "PUT {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nContent-Type: {content_type}\r\nContent-Length: {len}\r\nConnection: keep-alive\r\n\r\n",
+        len = body.len(),
+    );
+    let mut message = Vec::with_capacity(head.len() + body.len());
+    message.extend_from_slice(head.as_bytes());
+    message.extend_from_slice(body);
+
+    let mut had_cached = conn.is_some();
+    for attempt in 0..2 {
+        let mut active = match conn.take() {
+            Some(existing) => existing,
+            None => {
+                had_cached = false;
+                RelayConn {
+                    io: connect(base).await?,
+                    buf: Vec::new(),
+                }
+            }
+        };
+        match exchange_keep_alive(&mut active, &message).await {
+            Ok((status, keep_open)) => {
+                if keep_open && (200..300).contains(&status) {
+                    *conn = Some(active);
+                }
+                return if (200..300).contains(&status) {
+                    Ok(())
+                } else {
+                    Err(PushError {
+                        status,
+                        message: String::new(),
+                    })
+                };
+            }
+            Err(err) if attempt == 0 && had_cached => {
+                had_cached = false;
+                log::debug!("relay keep-alive reconnect after stale connection: {err}");
+                continue;
+            }
+            Err(err) => return Err(err),
+        }
     }
+    unreachable!("keep-alive retry loop returns on second attempt")
 }
 
 async fn request(
@@ -1569,6 +1721,19 @@ async fn request_with_type(
     exchange(stream, &message).await
 }
 
+fn default_tls_connector() -> &'static tokio_rustls::TlsConnector {
+    static CONNECTOR: std::sync::OnceLock<tokio_rustls::TlsConnector> = std::sync::OnceLock::new();
+    CONNECTOR.get_or_init(|| {
+        zniff_core::tls_provider::install_default_crypto_provider();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let config = zniff_core::tls_provider::tls_client_config_builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        tokio_rustls::TlsConnector::from(Arc::new(config))
+    })
+}
+
 async fn connect(base: &RelayBase) -> Result<Io, PushError> {
     let tcp = tokio::time::timeout(
         io_timeout(),
@@ -1577,18 +1742,12 @@ async fn connect(base: &RelayBase) -> Result<Io, PushError> {
     .await
     .map_err(|_| network_error("timed out"))?
     .map_err(|err| network_error(&err.to_string()))?;
+    let _ = tcp.set_nodelay(true);
     if !base.tls {
         return Ok(Io::Plain(tcp));
     }
-    zniff_core::tls_provider::install_default_crypto_provider();
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config = zniff_core::tls_provider::tls_client_config_builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
     let name = server_name(&base.host)?;
-    let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-    let tls = tokio::time::timeout(io_timeout(), connector.connect(name, tcp))
+    let tls = tokio::time::timeout(io_timeout(), default_tls_connector().connect(name, tcp))
         .await
         .map_err(|_| network_error("tls timed out"))?
         .map_err(|err| network_error(&err.to_string()))?;
@@ -1660,6 +1819,92 @@ impl AsyncWrite for Io {
             Self::Tls(stream) => std::pin::Pin::new(stream.as_mut()).poll_shutdown(cx),
         }
     }
+}
+
+async fn exchange_keep_alive(
+    conn: &mut RelayConn,
+    message: &[u8],
+) -> Result<(u16, bool), PushError> {
+    tokio::time::timeout(io_timeout(), conn.io.write_all(message))
+        .await
+        .map_err(|_| network_error("timed out"))?
+        .map_err(|err| network_error(&err.to_string()))?;
+    let mut tmp = [0_u8; 4096];
+    let hend = loop {
+        if let Some(hend) = header_end(&conn.buf) {
+            break hend;
+        }
+        if conn.buf.len() > 64 * 1024 {
+            return Err(network_error("response header too large"));
+        }
+        let count = tokio::time::timeout(io_timeout(), conn.io.read(&mut tmp))
+            .await
+            .map_err(|_| network_error("timed out"))?
+            .map_err(|err| network_error(&err.to_string()))?;
+        if count == 0 {
+            return Err(network_error("connection closed before headers"));
+        }
+        conn.buf.extend_from_slice(&tmp[..count]);
+    };
+    let (status, content_len, server_closes, has_transfer_encoding) = {
+        let head_text = String::from_utf8_lossy(&conn.buf[..hend]);
+        let start = head_text.lines().next().unwrap_or("");
+        let status = start
+            .split_whitespace()
+            .nth(1)
+            .and_then(|part| part.parse().ok())
+            .ok_or_else(|| network_error("bad response"))?;
+        let mut content_len: Option<usize> = None;
+        let mut server_closes = false;
+        let mut has_transfer_encoding = false;
+        for line in head_text.lines().skip(1) {
+            if let Some((k, v)) = line.split_once(':') {
+                if k.eq_ignore_ascii_case("content-length") {
+                    content_len = v.trim().parse::<usize>().ok();
+                } else if k.eq_ignore_ascii_case("connection") {
+                    server_closes = v
+                        .split(',')
+                        .any(|part| part.trim().eq_ignore_ascii_case("close"));
+                } else if k.eq_ignore_ascii_case("transfer-encoding") {
+                    has_transfer_encoding = true;
+                }
+            }
+        }
+        (status, content_len, server_closes, has_transfer_encoding)
+    };
+    let is_bodyless = status == 204 || status == 304 || (100..200).contains(&status);
+    if server_closes && content_len.is_none() && !is_bodyless {
+        while conn.buf.len() < MAX_BODY {
+            let count = tokio::time::timeout(io_timeout(), conn.io.read(&mut tmp))
+                .await
+                .map_err(|_| network_error("timed out"))?
+                .map_err(|err| network_error(&err.to_string()))?;
+            if count == 0 {
+                break;
+            }
+            conn.buf.extend_from_slice(&tmp[..count]);
+        }
+        conn.buf.clear();
+        return Ok((status, false));
+    }
+    if has_transfer_encoding || (content_len.is_none() && !is_bodyless) {
+        conn.buf.clear();
+        return Ok((status, false));
+    }
+    let total_end = hend + content_len.unwrap_or(0);
+    while conn.buf.len() < total_end {
+        let count = tokio::time::timeout(io_timeout(), conn.io.read(&mut tmp))
+            .await
+            .map_err(|_| network_error("timed out"))?
+            .map_err(|err| network_error(&err.to_string()))?;
+        if count == 0 {
+            conn.buf.clear();
+            return Err(network_error("body ended early"));
+        }
+        conn.buf.extend_from_slice(&tmp[..count]);
+    }
+    conn.buf.drain(..total_end);
+    Ok((status, !server_closes))
 }
 
 async fn exchange(socket: Io, message: &[u8]) -> Result<u16, PushError> {
@@ -2544,6 +2789,7 @@ mod tests {
         };
         let mut last_rev = None;
         let mut pushed_bodies = HashSet::new();
+        let mut conn = None;
         push_export(
             &base,
             "tok",
@@ -2551,6 +2797,7 @@ mod tests {
             &export,
             &mut last_rev,
             &mut pushed_bodies,
+            &mut conn,
         )
         .await
         .unwrap();
@@ -2617,5 +2864,318 @@ mod tests {
                     .flatten()
             })
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn push_export_reuses_keep_alive_connection_and_reconnects_when_closed() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let reqs = Arc::new(AtomicUsize::new(0));
+        let accepts_srv = Arc::clone(&accepts);
+        let reqs_srv = Arc::clone(&reqs);
+        let srv = tokio::spawn(async move {
+            // Connection #1 handles first batch (3 PUTs), then closes early after header of batch #2.
+            let (mut s1, _) = listener.accept().await.unwrap();
+            accepts_srv.fetch_add(1, Ordering::Relaxed);
+            for _ in 0..3 {
+                let mut pend = Vec::new();
+                let (hbytes, rest) = read_header(&mut s1, &mut pend).await.unwrap();
+                pend = rest;
+                let head = parse_head(&hbytes).unwrap();
+                assert!(read_upload(&mut s1, &head, &mut pend).await.is_ok());
+                reqs_srv.fetch_add(1, Ordering::Relaxed);
+                s1.write_all(
+                    b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            }
+            drop(s1);
+
+            // Connection #2 serves retry transparently when s1 turns stale.
+            let (mut s2, _) = listener.accept().await.unwrap();
+            accepts_srv.fetch_add(1, Ordering::Relaxed);
+            let mut pend = Vec::new();
+            let (hbytes, rest) = read_header(&mut s2, &mut pend).await.unwrap();
+            pend = rest;
+            let head = parse_head(&hbytes).unwrap();
+            assert!(read_upload(&mut s2, &head, &mut pend).await.is_ok());
+            reqs_srv.fetch_add(1, Ordering::Relaxed);
+            s2.write_all(
+                b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        });
+
+        let base = normalize_base(&format!("http://{addr}")).unwrap();
+        let id = sample_id(42);
+        let export1 = ShareExport {
+            rev: 1,
+            document: flows_json("api.vicanso.dev", future_expires(600), false),
+            bodies: vec![(1, "{}".into()), (2, "{}".into())],
+        };
+        let mut last_rev = None;
+        let mut pushed_bodies = HashSet::new();
+        let mut conn = None;
+        push_export(
+            &base,
+            "tok",
+            &id,
+            &export1,
+            &mut last_rev,
+            &mut pushed_bodies,
+            &mut conn,
+        )
+        .await
+        .unwrap();
+        assert!(conn.is_some());
+        assert_eq!(accepts.load(Ordering::Relaxed), 1);
+        assert_eq!(reqs.load(Ordering::Relaxed), 3);
+
+        let export2 = ShareExport {
+            rev: 2,
+            document: flows_json("api.vicanso.dev", future_expires(600), false),
+            bodies: Vec::new(),
+        };
+        push_export(
+            &base,
+            "tok",
+            &id,
+            &export2,
+            &mut last_rev,
+            &mut pushed_bodies,
+            &mut conn,
+        )
+        .await
+        .unwrap();
+        assert!(conn.is_none());
+        assert_eq!(accepts.load(Ordering::Relaxed), 2);
+        assert_eq!(reqs.load(Ordering::Relaxed), 4);
+        srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn relay_slot_caches_lazy_gzip_and_resets_on_new_put() {
+        let relay = Relay::start(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), "tok").unwrap();
+        let addr = relay.addr();
+        let base = normalize_base(&format!("http://{addr}")).unwrap();
+        let id = sample_id(43);
+        let doc1 = flows_json("cdn.vicanso.dev", future_expires(600), false);
+        let mut last_rev = None;
+        let mut pushed = HashSet::new();
+        let mut conn = None;
+        push_export(
+            &base,
+            "tok",
+            &id,
+            &ShareExport {
+                rev: 1,
+                document: doc1,
+                bodies: Vec::new(),
+            },
+            &mut last_rev,
+            &mut pushed,
+            &mut conn,
+        )
+        .await
+        .unwrap();
+
+        for _ in 0..2 {
+            let (status, head, gz_body) = raw_exchange(
+                addr,
+                &format!(
+                    "GET /s/{id}/flows.json HTTP/1.1\r\nHost: {addr}\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert_eq!(status, 200);
+            assert!(head.to_ascii_lowercase().contains("content-encoding: gzip"));
+            let mut dec = flate2::read::GzDecoder::new(gz_body.as_slice());
+            let mut plain = String::new();
+            std::io::Read::read_to_string(&mut dec, &mut plain).unwrap();
+            assert!(plain.contains("cdn.vicanso.dev"));
+        }
+
+        // Uploading a new revision must invalidate cached flows_gzip.
+        let doc2 = flows_json("updated.vicanso.dev", future_expires(600), false);
+        push_export(
+            &base,
+            "tok",
+            &id,
+            &ShareExport {
+                rev: 2,
+                document: doc2,
+                bodies: Vec::new(),
+            },
+            &mut last_rev,
+            &mut pushed,
+            &mut conn,
+        )
+        .await
+        .unwrap();
+        let (status, _, gz_body2) = raw_exchange(
+            addr,
+            &format!(
+                "GET /s/{id}/flows.json HTTP/1.1\r\nHost: {addr}\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let mut dec2 = flate2::read::GzDecoder::new(gz_body2.as_slice());
+        let mut plain2 = String::new();
+        std::io::Read::read_to_string(&mut dec2, &mut plain2).unwrap();
+        assert!(plain2.contains("updated.vicanso.dev"));
+        assert!(!plain2.contains("cdn.vicanso.dev"));
+    }
+
+    #[tokio::test]
+    async fn relay_keep_alive_closes_on_4xx_and_drops_chunked_or_unbounded_client_conns() {
+        let dir = std::env::temp_dir().join(format!("zniff-relay-ka-err-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ca = Arc::new(crate::ca::Ca::open(&dir).unwrap());
+        let hub = Arc::new(crate::proxy::new_desktop_hub(ca).unwrap());
+        let sync = hub.mobile_sync();
+        let relay = Relay::start_with_mobile_sync(
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            "tok",
+            "",
+            "",
+            hub,
+            sync,
+        )
+        .unwrap();
+        let addr = relay.addr();
+
+        // 1. Real relay server: 401 on /sync/flows before read_upload and 413 Content Too Large must force Connection: close.
+        let mut s_401 = TcpStream::connect(addr).await.unwrap();
+        s_401
+            .write_all(
+                b"POST /sync/flows HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer wrong\r\nContent-Length: 64\r\nConnection: keep-alive\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut buf_401 = Vec::new();
+        tokio::time::timeout(Duration::from_secs(3), s_401.read_to_end(&mut buf_401))
+            .await
+            .unwrap()
+            .unwrap();
+        let head_401 = String::from_utf8_lossy(&buf_401);
+        assert!(head_401.starts_with("HTTP/1.1 401"), "{head_401}");
+        assert!(
+            head_401.to_ascii_lowercase().contains("connection: close"),
+            "{head_401}"
+        );
+
+        let id = sample_id(44);
+        let mut s_413 = TcpStream::connect(addr).await.unwrap();
+        s_413
+            .write_all(
+                format!(
+                    "PUT /s/{id}/flows.json HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer tok\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                    MAX_BODY + 1
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut buf_413 = Vec::new();
+        tokio::time::timeout(Duration::from_secs(3), s_413.read_to_end(&mut buf_413))
+            .await
+            .unwrap()
+            .unwrap();
+        let head_413 = String::from_utf8_lossy(&buf_413);
+        assert!(head_413.starts_with("HTTP/1.1 413"), "{head_413}");
+        assert!(
+            head_413.to_ascii_lowercase().contains("connection: close"),
+            "{head_413}"
+        );
+
+        // 2. Client `put_keep_alive` must drop conn on Transfer-Encoding / unknown-length / 4xx and use clean socket next time.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_addr = listener.local_addr().unwrap();
+        let mock_srv = tokio::spawn(async move {
+            // Conn #1 returns Transfer-Encoding: chunked without Content-Length; client must NOT reuse Conn #1.
+            let (mut c1, _) = listener.accept().await.unwrap();
+            let mut p1 = Vec::new();
+            let (hb1, rest1) = read_header(&mut c1, &mut p1).await.unwrap();
+            p1 = rest1;
+            let h1 = parse_head(&hb1).unwrap();
+            assert!(read_upload(&mut c1, &h1, &mut p1).await.is_ok());
+            c1.write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n2\r\nok\r\n0\r\n\r\n",
+            )
+            .await
+            .unwrap();
+
+            // Conn #2 returns 500 with Content-Length: 0 + keep-alive; client must NOT retain non-2xx conn.
+            let (mut c2, _) = listener.accept().await.unwrap();
+            let mut p2 = Vec::new();
+            let (hb2, rest2) = read_header(&mut c2, &mut p2).await.unwrap();
+            p2 = rest2;
+            let h2 = parse_head(&hb2).unwrap();
+            assert!(read_upload(&mut c2, &h2, &mut p2).await.is_ok());
+            c2.write_all(
+                b"HTTP/1.1 500 Server Error\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n",
+            )
+            .await
+            .unwrap();
+
+            // Conn #3 returns clean 204 keep-alive.
+            let (mut c3, _) = listener.accept().await.unwrap();
+            let mut p3 = Vec::new();
+            let (hb3, rest3) = read_header(&mut c3, &mut p3).await.unwrap();
+            p3 = rest3;
+            let h3 = parse_head(&hb3).unwrap();
+            assert!(read_upload(&mut c3, &h3, &mut p3).await.is_ok());
+            c3.write_all(
+                b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        });
+
+        let base = normalize_base(&format!("http://{mock_addr}")).unwrap();
+        let mut conn = None;
+        put_keep_alive(
+            &base,
+            "tok",
+            "/s/a/flows.json",
+            b"{}",
+            "application/json",
+            &mut conn,
+        )
+        .await
+        .unwrap();
+        assert!(conn.is_none(), "chunked response must drop cached conn");
+
+        let err = put_keep_alive(
+            &base,
+            "tok",
+            "/s/a/flows.json",
+            b"{}",
+            "application/json",
+            &mut conn,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status, 500);
+        assert!(conn.is_none(), "non-2xx response must drop cached conn");
+
+        put_keep_alive(
+            &base,
+            "tok",
+            "/s/a/flows.json",
+            b"{}",
+            "application/json",
+            &mut conn,
+        )
+        .await
+        .unwrap();
+        assert!(conn.is_some());
+        mock_srv.await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -510,7 +510,7 @@ impl Hub {
     }
 
     /// Checks whether `host` is permitted by the active allow-list policy.
-    pub(super) fn host_allowed(&self, host: &str) -> bool {
+    pub fn host_allowed(&self, host: &str) -> bool {
         self.cfg_snap.load().allow_hosts.allows(host)
     }
 

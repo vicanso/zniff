@@ -513,6 +513,16 @@ impl Hub {
         (plan.finish(), rev)
     }
 
+    pub fn matching_ids_after(
+        &self,
+        filter: &str,
+        after_id: u64,
+    ) -> (Vec<(u64, Option<std::time::SystemTime>)>, u64) {
+        let (plan, next_cursor) =
+            self.with_session(|session| session.plan_filter_after(filter, after_id));
+        (plan.finish(), next_cursor)
+    }
+
     pub fn open(&self, draft: FlowDraft) -> u64 {
         let ctx = current_client_ctx();
         let client_ip = ctx

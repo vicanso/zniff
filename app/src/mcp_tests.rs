@@ -890,3 +890,131 @@ async fn mcp_prompts_list_and_get_redact_flow_context() {
     .await;
     assert_eq!(unknown_res["error"]["code"], -32602);
 }
+
+#[tokio::test]
+async fn mcp_list_flows_reads_only_request_spill_and_wait_for_flow_handles_pending_then_ready() {
+    let dir = std::env::temp_dir().join(format!("zniff-mcp-spill-cursor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(crate::proxy::new_desktop_hub(ca).unwrap());
+
+    // Spilled GraphQL request + huge spilled response.
+    let pad = "p".repeat(18 * 1024);
+    let gql_body = format!(
+        r#"{{"operationName":"GetTeam","query":"query GetTeam {{ ok }}","variables":{{"pad":"{pad}"}}}}"#
+    );
+    let huge_res = format!(r#"{{"data":"{}"}}"#, "r".repeat(22 * 1024));
+    let gql_id = hub.with_session(|s| {
+        let id = s.open(FlowDraft {
+            protocol: Protocol::Http2,
+            method: "POST".into(),
+            host: "gql.vicanso.dev".into(),
+            path: "/graphql".into(),
+            url: "https://gql.vicanso.dev/graphql".into(),
+            request_headers: vec![("Content-Type".into(), "application/json".into())],
+        });
+        s.append_body(id, Direction::Request, gql_body.as_bytes());
+        s.set_response(
+            id,
+            200,
+            vec![("Content-Type".into(), "application/json".into())],
+            None,
+        );
+        s.append_body(id, Direction::Response, huge_res.as_bytes());
+        s.mark_finished(id);
+        assert!(s.get(id).unwrap().request_spill.is_some());
+        assert!(s.get(id).unwrap().response_spill.is_some());
+        id
+    });
+
+    let listed = parse_tool_payload(
+        &call_jsonrpc(
+            Arc::clone(&hub),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 900,
+                "method": "tools/call",
+                "params": {
+                    "name": "list_flows",
+                    "arguments": { "filter": "host:gql.vicanso.dev" }
+                }
+            }),
+        )
+        .await["result"],
+    );
+    assert_eq!(listed["flows"][0]["id"], gql_id);
+    assert_eq!(listed["flows"][0]["graphql_op"], "GetTeam");
+
+    let res_read = call_jsonrpc(
+        Arc::clone(&hub),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 902,
+            "method": "resources/read",
+            "params": { "uri": "zniff://flows/current" }
+        }),
+    )
+    .await;
+    let res_text = res_read["result"]["contents"][0]["text"].as_str().unwrap();
+    let res_val: Value = serde_json::from_str(res_text).unwrap();
+    assert_eq!(res_val["flows"][0]["id"], gql_id);
+    assert_eq!(res_val["flows"][0]["graphql_op"], "GetTeam");
+
+    // wait_for_flow incremental cursor must not skip an in-flight flow whose status arrives later.
+    let pending_id = hub.with_session(|s| {
+        for i in 0..10 {
+            let id = s.open(FlowDraft {
+                protocol: Protocol::Http2,
+                method: "GET".into(),
+                host: "noise.vicanso.dev".into(),
+                path: format!("/n/{i}"),
+                url: format!("https://noise.vicanso.dev/n/{i}"),
+                request_headers: vec![],
+            });
+            s.set_response(id, 200, vec![], None);
+            s.mark_finished(id);
+        }
+        s.open(FlowDraft {
+            protocol: Protocol::Http2,
+            method: "POST".into(),
+            host: "target.vicanso.dev".into(),
+            path: "/done".into(),
+            url: "https://target.vicanso.dev/done".into(),
+            request_headers: vec![],
+        })
+    });
+
+    let hub_bg = Arc::clone(&hub);
+    let updater = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        hub_bg.with_session(|s| {
+            s.set_response(pending_id, 201, vec![], None);
+            s.mark_finished(pending_id);
+        });
+        hub_bg.touch();
+    });
+
+    let wait_res = call_jsonrpc(
+        Arc::clone(&hub),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 901,
+            "method": "tools/call",
+            "params": {
+                "name": "wait_for_flow",
+                "arguments": {
+                    "filter": "host:target.vicanso.dev status:201",
+                    "timeout_ms": 2000
+                }
+            }
+        }),
+    )
+    .await;
+    updater.await.unwrap();
+    let payload = parse_tool_payload(&wait_res["result"]);
+    assert_eq!(payload["matched"], true);
+    assert_eq!(payload["flow"]["id"], pending_id);
+    assert_eq!(payload["flow"]["status"], 201);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1095,3 +1095,54 @@ async fn plain_http_webhook_mutates_request_and_response() {
     hook_task.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn desktop_hub_put_inbound_flows_and_body_single_pass_validation() {
+    let dir = std::env::temp_dir().join(format!("zniff-hub-inbound-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(crate::proxy::new_desktop_hub(ca).unwrap());
+    let hooks_arc = hub.hooks().unwrap();
+    let hooks = hooks_arc
+        .as_any()
+        .downcast_ref::<crate::desktop_hub::DesktopProxyHooks>()
+        .unwrap();
+
+    let id = "11111111-1111-4111-8111-111111111111";
+    let exp = crate::clock::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 600;
+    let doc = format!(
+        r#"{{"expires":{exp},"filter":"","omitted":0,"rev":1,"incremental":true,"ids":[7],"flows":[{{"id":7,"method":"GET","host":"api.vicanso.dev","path":"/ping","url":"https://api.vicanso.dev/ping","status":200,"request_body_spilled":true,"response_body_spilled":true}}]}}"#
+    );
+    assert!(hooks.put_inbound_flows(&hub, id, doc.as_bytes()).is_ok());
+    let stored = hooks.inbound_document(&hub, id).unwrap();
+    assert!(stored.contains("\"incremental\":false"), "{stored}");
+
+    let body_doc = br#"{"request_body":"{\"q\":1}","response_body":"pong","messages":[]}"#;
+    assert!(hooks.put_inbound_body(&hub, id, 7, body_doc).is_ok());
+    assert!(hooks.inbound_body(&hub, id, 7).is_some());
+
+    assert_eq!(
+        hooks.put_inbound_flows(&hub, id, b"[]").unwrap_err().status,
+        400
+    );
+    assert_eq!(
+        hooks
+            .put_inbound_flows(&hub, id, br#"{"expires":1,"flows":[]}"#)
+            .unwrap_err()
+            .status,
+        400
+    );
+    assert_eq!(
+        hooks
+            .put_inbound_body(&hub, id, 7, b"not-json")
+            .unwrap_err()
+            .status,
+        400
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

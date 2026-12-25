@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::mcp::{flow_summary_json, parse_headers_arg, tool_error, tool_json};
+use crate::mcp::{parse_headers_arg, summarize_flows_window, tool_error, tool_json};
 use crate::present::{self, DiffKind};
 use crate::proxy::{Hub, HubDesktopExt};
 use crate::rules;
@@ -138,25 +138,17 @@ pub(crate) fn extra_tool_schemas() -> Vec<Value> {
     ]
 }
 
-fn find_matching_flow_id(hub: &Hub, filter: &str, after_id: Option<u64>) -> Option<u64> {
-    let min_id = after_id.unwrap_or(0);
-    let (matched, _) = hub.matching_ids(filter);
-    matched
-        .into_iter()
-        .map(|(id, _)| id)
-        .find(|&id| id > min_id)
+fn find_matching_flow_id(hub: &Hub, filter: &str, cursor_id: &mut u64) -> Option<u64> {
+    let (matched, next_cursor) = hub.matching_ids_after(filter, *cursor_id);
+    if let Some((id, _)) = matched.into_iter().next() {
+        return Some(id);
+    }
+    *cursor_id = (*cursor_id).max(next_cursor);
+    None
 }
 
 fn load_flow_summary(hub: &Hub, id: u64) -> Option<Value> {
-    hub.with_session(|session| {
-        let flow = session.get(id)?;
-        let hydrated = if flow.request_body.is_empty() && flow.request_spill.is_some() {
-            session.hydrated(id)?
-        } else {
-            flow.clone()
-        };
-        Some(flow_summary_json(&hydrated))
-    })
+    summarize_flows_window(hub, &[id]).into_iter().next()
 }
 
 pub(crate) async fn tool_wait_for_flow(hub: Arc<Hub>, args: &Value) -> Value {
@@ -177,9 +169,10 @@ pub(crate) async fn tool_wait_for_flow(hub: Arc<Hub>, args: &Value) -> Value {
     let started = tokio::time::Instant::now();
     let deadline = started + Duration::from_millis(timeout_ms);
     let mut rx = hub.subscribe_state();
+    let mut cursor_id = after_id.unwrap_or(0);
 
     loop {
-        if let Some(id) = find_matching_flow_id(&hub, filter, after_id)
+        if let Some(id) = find_matching_flow_id(&hub, filter, &mut cursor_id)
             && let Some(flow) = load_flow_summary(&hub, id)
         {
             return tool_json(&json!({
@@ -199,7 +192,7 @@ pub(crate) async fn tool_wait_for_flow(hub: Arc<Hub>, args: &Value) -> Value {
         match tokio::time::timeout(deadline - now, rx.changed()).await {
             Ok(Ok(())) => continue,
             Ok(Err(_)) | Err(_) => {
-                if let Some(id) = find_matching_flow_id(&hub, filter, after_id)
+                if let Some(id) = find_matching_flow_id(&hub, filter, &mut cursor_id)
                     && let Some(flow) = load_flow_summary(&hub, id)
                 {
                     return tool_json(&json!({

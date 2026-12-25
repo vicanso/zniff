@@ -4,7 +4,6 @@
 use serde_json::{Value, json};
 
 use crate::ai_context::format_flow_for_ai;
-use crate::mcp::flow_summary_json;
 use crate::proxy::Hub;
 use crate::redact::RedactOptions;
 use crate::session::{FilteredStats, Flow};
@@ -41,27 +40,17 @@ pub(crate) fn handle_resources_read(hub: &Hub, params: &Value) -> Result<Value, 
             let (matched, _) = hub.matching_ids("");
             let total_matched = matched.len();
             let start = total_matched.saturating_sub(100);
-            let (session_total, stats, flows) = hub.with_session(|session| {
+            let newest_ids: Vec<u64> = matched[start..].iter().rev().map(|(id, _)| *id).collect();
+            let (session_total, stats, planned) = hub.with_session(|session| {
                 let all_refs: Vec<&Flow> = matched
                     .iter()
                     .filter_map(|(id, _)| session.get(*id))
                     .collect();
                 let stats = FilteredStats::from_flows(all_refs.iter().copied());
-                let mut newest: Vec<Flow> = matched[start..]
-                    .iter()
-                    .filter_map(|(id, _)| {
-                        let f = session.get(*id)?;
-                        if f.request_body.is_empty() && f.request_spill.is_some() {
-                            session.hydrated(*id)
-                        } else {
-                            Some(f.clone())
-                        }
-                    })
-                    .collect();
-                newest.reverse();
-                let items: Vec<Value> = newest.iter().map(flow_summary_json).collect();
-                (session.len(), stats, items)
+                let planned = crate::mcp::summarize_flows_window_in_session(session, &newest_ids);
+                (session.len(), stats, planned)
             });
+            let flows = crate::mcp::finish_flow_summaries_outside_lock(planned);
             json!({
                 "session_total": session_total,
                 "count": flows.len(),

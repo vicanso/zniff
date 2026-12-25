@@ -3062,102 +3062,161 @@ impl Session {
     /// Splits a filter into metadata hits and spill probes. [`FilterPlan::finish`]
     /// reads spilled bodies without the session lock.
     pub fn plan_filter(&self, filter: &str) -> FilterPlan {
+        self.plan_filter_after(filter, 0).0
+    }
+
+    /// Plans filtering strictly for flows with `id > after_id` and returns
+    /// `(plan, safe_cursor_id)`, where `safe_cursor_id` stops right before the
+    /// earliest still-in-flight flow so finished non-matching flows are not
+    /// re-scanned on subsequent incremental waits.
+    pub fn plan_filter_after(&self, filter: &str, after_id: u64) -> (FilterPlan, u64) {
+        let start = if after_id == 0 || self.ids_unsorted {
+            0
+        } else {
+            self.flows.partition_point(|flow| flow.id <= after_id)
+        };
+        let remaining = self.flows.len().saturating_sub(start);
+        let mut safe_cursor = after_id;
+        let mut saw_unfinished = self.ids_unsorted;
+        let mut advance_cursor = |flow: &Flow| {
+            if !saw_unfinished {
+                if flow.is_marker() || flow.finished_at.is_some() || flow.error.is_some() {
+                    safe_cursor = flow.id;
+                } else {
+                    saw_unfinished = true;
+                }
+            }
+        };
+
         if filter.trim().is_empty() {
-            let mut out = Vec::with_capacity(self.flows.len());
+            let mut out = Vec::with_capacity(remaining);
             let mut previous = None;
-            for flow in &self.flows {
+            for flow in self.flows.range(start..) {
+                advance_cursor(flow);
+                if after_id > 0 && flow.id <= after_id {
+                    continue;
+                }
                 out.push((flow.id, previous));
                 previous = Some(flow.started);
             }
-            return FilterPlan(FilterPlanInner::ReadyOnly(out));
+            return (FilterPlan(FilterPlanInner::ReadyOnly(out)), safe_cursor);
         }
         let query = FlowQuery::parse(filter);
         let need_body = query.needs_body();
         let need_op = query.needs_op();
+        let mut current_marker: Option<&str> = if start > 0 && query.needs_marker() {
+            self.flows
+                .range(..start)
+                .rev()
+                .find(|flow| flow.is_marker())
+                .map(|flow| flow.path.as_str())
+        } else {
+            None
+        };
         if !need_body && !need_op {
             let mut out = Vec::new();
             let mut previous = None;
-            let mut current_marker: Option<&str> = None;
             let mut now = None;
-            for flow in &self.flows {
+            for flow in self.flows.range(start..) {
+                advance_cursor(flow);
                 if flow.is_marker() {
                     current_marker = Some(flow.path.as_str());
+                }
+                if after_id > 0 && flow.id <= after_id {
+                    continue;
                 }
                 if query.matches_meta(flow, current_marker, &mut now) {
                     out.push((flow.id, previous));
                     previous = Some(flow.started);
                 }
             }
-            return FilterPlan(FilterPlanInner::ReadyOnly(out));
+            return (FilterPlan(FilterPlanInner::ReadyOnly(out)), safe_cursor);
         }
         let mut items = Vec::new();
-        let mut current_marker: Option<&str> = None;
         let mut now = None;
-        for flow in &self.flows {
+        for flow in self.flows.range(start..) {
+            advance_cursor(flow);
             if flow.is_marker() {
                 current_marker = Some(flow.path.as_str());
+            }
+            if after_id > 0 && flow.id <= after_id {
+                continue;
             }
             if !query.matches_meta(flow, current_marker, &mut now) {
                 continue;
             }
-            let req_on_disk = flow.request_spill.is_some();
-            let res_on_disk = need_body && flow.response_spill.is_some();
-            if !req_on_disk && !res_on_disk {
-                let req = flow.request_body.as_slice();
-                let res = if need_body {
-                    flow.response_body.as_slice()
-                } else {
-                    &[]
-                };
-                let messages = if need_body {
-                    flow.messages.as_slice()
-                } else {
-                    &[]
-                };
-                if query.matches_payload(&flow.path, req, res, messages) {
-                    items.push(PlanItem::Ready {
-                        id: flow.id,
-                        started: flow.started,
-                    });
-                }
-                continue;
-            }
-            let req = if req_on_disk {
-                flow.request_spill
-                    .and_then(|sref| self.spill.reader(sref))
-                    .map(BodySource::File)
-                    .unwrap_or(BodySource::Empty)
-            } else {
-                BodySource::Memory(flow.request_body.clone())
-            };
-            let res = if res_on_disk {
-                flow.response_spill
-                    .and_then(|sref| self.spill.reader(sref))
-                    .map(BodySource::File)
-                    .unwrap_or(BodySource::Empty)
-            } else if need_body {
-                BodySource::Memory(flow.response_body.clone())
-            } else {
-                BodySource::Empty
-            };
-            items.push(PlanItem::Probe {
-                id: flow.id,
-                started: flow.started,
-                path: if need_op {
-                    flow.path.clone()
-                } else {
-                    String::new()
-                },
-                req,
-                res,
-                messages: if need_body {
-                    flow.messages.clone()
-                } else {
-                    Vec::new()
-                },
-            });
+            self.push_deferred_filter_item(&query, need_body, need_op, flow, &mut items);
         }
-        FilterPlan(FilterPlanInner::Deferred { query, items })
+        (
+            FilterPlan(FilterPlanInner::Deferred { query, items }),
+            safe_cursor,
+        )
+    }
+
+    fn push_deferred_filter_item(
+        &self,
+        query: &FlowQuery,
+        need_body: bool,
+        need_op: bool,
+        flow: &Flow,
+        items: &mut Vec<PlanItem>,
+    ) {
+        let req_on_disk = flow.request_spill.is_some();
+        let res_on_disk = need_body && flow.response_spill.is_some();
+        if !req_on_disk && !res_on_disk {
+            let req = flow.request_body.as_slice();
+            let res = if need_body {
+                flow.response_body.as_slice()
+            } else {
+                &[]
+            };
+            let messages = if need_body {
+                flow.messages.as_slice()
+            } else {
+                &[]
+            };
+            if query.matches_payload(&flow.path, req, res, messages) {
+                items.push(PlanItem::Ready {
+                    id: flow.id,
+                    started: flow.started,
+                });
+            }
+            return;
+        }
+        let req = if req_on_disk {
+            flow.request_spill
+                .and_then(|sref| self.spill.reader(sref))
+                .map(BodySource::File)
+                .unwrap_or(BodySource::Empty)
+        } else {
+            BodySource::Memory(flow.request_body.clone())
+        };
+        let res = if res_on_disk {
+            flow.response_spill
+                .and_then(|sref| self.spill.reader(sref))
+                .map(BodySource::File)
+                .unwrap_or(BodySource::Empty)
+        } else if need_body {
+            BodySource::Memory(flow.response_body.clone())
+        } else {
+            BodySource::Empty
+        };
+        items.push(PlanItem::Probe {
+            id: flow.id,
+            started: flow.started,
+            path: if need_op {
+                flow.path.clone()
+            } else {
+                String::new()
+            },
+            req,
+            res,
+            messages: if need_body {
+                flow.messages.clone()
+            } else {
+                Vec::new()
+            },
+        });
     }
 
     /// Matching ids, oldest first. The time is when the previous *visible*
@@ -6669,5 +6728,100 @@ mod tests {
             session.ids_matching("header:x-real-ip=10.1.225.22|x-real-ip=10.0.0.1"),
             vec![a, b]
         );
+    }
+
+    #[test]
+    fn plan_filter_after_handles_unsorted_ids_and_preserves_marker_context() {
+        let mut session = Session::default();
+        let now = crate::clock::now();
+        let mk_flow = |id: u64, protocol: Protocol, method: &str, host: &str, path: &str| Flow {
+            id,
+            protocol,
+            method: method.to_string(),
+            host: host.to_string(),
+            path: path.to_string(),
+            url: if host.is_empty() {
+                String::new()
+            } else {
+                format!("https://{host}{path}")
+            },
+            client_ip: String::new(),
+            conn_info: ConnInfo::default(),
+            status: (protocol != Protocol::Marker).then_some(200),
+            error: None,
+            request_headers: Vec::new(),
+            response_headers: Vec::new(),
+            request_body: Vec::new(),
+            response_body: Vec::new(),
+            request_spill: None,
+            response_spill: None,
+            request_expired: None,
+            response_expired: None,
+            request_truncated: false,
+            response_truncated: false,
+            request_encoding_error: None,
+            response_encoding_error: None,
+            started: now,
+            response_at: None,
+            finished_at: Some(now),
+            request_bytes: 0,
+            response_bytes: 0,
+            messages: Vec::new(),
+            messages_truncated: false,
+            pinned: false,
+            rule_hit: String::new(),
+            rule_hits: Vec::new(),
+            comment: String::new(),
+            relay_source: None,
+            relay_remote_id: None,
+            rev: id,
+            cached_view: false,
+            cached_server_rev: 0,
+            cached_detail_rev: None,
+            accounted: 0,
+        };
+
+        // Push non-monotonic IDs [10, 4 (marker), 20, 5] so `ids_unsorted == true`.
+        session.push_flow(mk_flow(
+            10,
+            Protocol::Http2,
+            "GET",
+            "api.vicanso.dev",
+            "/ten",
+        ));
+        session.push_flow(mk_flow(4, Protocol::Marker, "MARK", "", "phase-a"));
+        session.push_flow(mk_flow(
+            20,
+            Protocol::Http2,
+            "GET",
+            "api.vicanso.dev",
+            "/twenty",
+        ));
+        session.push_flow(mk_flow(
+            5,
+            Protocol::Http2,
+            "GET",
+            "api.vicanso.dev",
+            "/five",
+        ));
+        assert!(session.ids_unsorted);
+
+        let (plan_empty, cursor_empty) = session.plan_filter_after("", 5);
+        let ids_empty: Vec<u64> = plan_empty.finish().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids_empty, vec![10, 20]);
+        assert_eq!(cursor_empty, 5);
+
+        let (plan_marked, cursor_marked) = session.plan_filter_after("mark:phase-a", 5);
+        let ids_marked: Vec<u64> = plan_marked.finish().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids_marked, vec![20]);
+        assert_eq!(cursor_marked, 5);
+
+        let (plan_deferred, _) = session.plan_filter_after("host:api.vicanso.dev body:", 5);
+        let ids_deferred: Vec<u64> = plan_deferred
+            .finish()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(ids_deferred, vec![10, 20]);
     }
 }

@@ -18,8 +18,8 @@ use crate::desktop_hub::DesktopProxyHooks;
 use crate::mobile_sync::{MAX_SYNC_BATCH_BYTES, MAX_SYNC_BODY_BYTES};
 use crate::mobile_sync_bridge::{
     bridge_request_kind, handle_pair_exchange_http, handle_sync_body_get_http,
-    handle_sync_body_post_http, handle_sync_flows_http, handle_sync_rules_get_http,
-    handle_sync_rules_put_http, serve_bridge,
+    handle_sync_body_post_with_device, handle_sync_flows_with_device, handle_sync_rules_get_http,
+    handle_sync_rules_put_with_device, serve_bridge,
 };
 use crate::share::SharePath;
 
@@ -206,13 +206,7 @@ async fn serve_mobile_sync_route(
         DesktopLocalRoute::SyncFlows
         | DesktopLocalRoute::SyncBodyPut
         | DesktopLocalRoute::SyncRulesPut => {
-            if sync.authenticate_bearer(auth.as_deref()).is_none() {
-                (
-                    401,
-                    "Unauthorized",
-                    br#"{"ok":false,"error":"unauthorized device token"}"#.to_vec(),
-                )
-            } else {
+            if let Some(device) = sync.authenticate_bearer(auth.as_deref()) {
                 let cap = match route {
                     DesktopLocalRoute::SyncFlows => MAX_SYNC_BATCH_BYTES,
                     DesktopLocalRoute::SyncBodyPut => MAX_SYNC_BODY_BYTES,
@@ -221,15 +215,21 @@ async fn serve_mobile_sync_route(
                 match read_sync_http_body(socket, rest, ctx.headers, cap).await {
                     Ok(bytes) => match route {
                         DesktopLocalRoute::SyncFlows => {
-                            handle_sync_flows_http(hub, &sync, auth.as_deref(), &bytes)
+                            handle_sync_flows_with_device(hub, &sync, &device, &bytes)
                         }
                         DesktopLocalRoute::SyncBodyPut => {
-                            handle_sync_body_post_http(hub, &sync, auth.as_deref(), &bytes)
+                            handle_sync_body_post_with_device(hub, &sync, &device, &bytes)
                         }
-                        _ => handle_sync_rules_put_http(hub, &sync, auth.as_deref(), &bytes),
+                        _ => handle_sync_rules_put_with_device(hub, &sync, &device, &bytes),
                     },
                     Err(reply) => reply,
                 }
+            } else {
+                (
+                    401,
+                    "Unauthorized",
+                    br#"{"ok":false,"error":"unauthorized device token"}"#.to_vec(),
+                )
             }
         }
         _ => (

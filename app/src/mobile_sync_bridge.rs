@@ -7,7 +7,6 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt, copy_bidirectional};
 use tokio::net::TcpStream;
-use zniff_core::allow_hosts::AllowHostRules;
 use zniff_core::proxy::{
     Hub, IO_TIMEOUT, LocalRouteContext, Prefixed, header_value, parse_http_url,
     read_header_block_with_timeout, split_host_port, write_untracked,
@@ -113,6 +112,7 @@ pub fn handle_pair_exchange_http(
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn handle_sync_flows_http(
     hub: &Hub,
     sync: &MobileSyncManager,
@@ -122,6 +122,15 @@ pub fn handle_sync_flows_http(
     let Some(device) = sync.authenticate_bearer(auth_header) else {
         return unauthorized_json("unauthorized device token");
     };
+    handle_sync_flows_with_device(hub, sync, &device, body)
+}
+
+pub fn handle_sync_flows_with_device(
+    hub: &Hub,
+    sync: &MobileSyncManager,
+    device: &PairedDevicePublic,
+    body: &[u8],
+) -> (u16, &'static str, Vec<u8>) {
     let batch = match parse_sync_flow_batch(body) {
         Ok(batch) => batch,
         Err(err) => {
@@ -132,7 +141,7 @@ pub fn handle_sync_flows_http(
             );
         }
     };
-    let ack = sync.apply_flow_batch(hub, &device, batch);
+    let ack = sync.apply_flow_batch(hub, device, batch);
     (
         200,
         "OK",
@@ -140,6 +149,7 @@ pub fn handle_sync_flows_http(
     )
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn handle_sync_body_post_http(
     hub: &Hub,
     sync: &MobileSyncManager,
@@ -149,6 +159,15 @@ pub fn handle_sync_body_post_http(
     let Some(device) = sync.authenticate_bearer(auth_header) else {
         return unauthorized_json("unauthorized device token");
     };
+    handle_sync_body_post_with_device(hub, sync, &device, body)
+}
+
+pub fn handle_sync_body_post_with_device(
+    hub: &Hub,
+    sync: &MobileSyncManager,
+    device: &PairedDevicePublic,
+    body: &[u8],
+) -> (u16, &'static str, Vec<u8>) {
     let Ok(upload) = serde_json::from_slice::<SyncBodyUpload>(body) else {
         return (
             400,
@@ -156,7 +175,7 @@ pub fn handle_sync_body_post_http(
             json_bytes(&json!({"ok": false, "error": "invalid JSON body payload"})),
         );
     };
-    match sync.apply_body_upload(hub, &device, upload) {
+    match sync.apply_body_upload(hub, device, upload) {
         Ok(local_id) => (
             200,
             "OK",
@@ -201,15 +220,12 @@ pub fn handle_sync_rules_get_http(
     )
 }
 
-pub fn handle_sync_rules_put_http(
+pub fn handle_sync_rules_put_with_device(
     hub: &Hub,
     sync: &MobileSyncManager,
-    auth_header: Option<&str>,
+    _device: &PairedDevicePublic,
     body: &[u8],
 ) -> (u16, &'static str, Vec<u8>) {
-    if sync.authenticate_bearer(auth_header).is_none() {
-        return unauthorized_json("unauthorized device token");
-    }
     let Ok(update) = serde_json::from_slice::<SyncRulesUpdate>(body) else {
         return (
             400,
@@ -471,8 +487,7 @@ fn internal_proxy_auth_header(hub: &Hub) -> Option<String> {
 }
 
 fn host_allowed_in_hub(hub: &Hub, host: &str) -> bool {
-    let rules = AllowHostRules::parse(&hub.allow_hosts_text(), hub.allow_hosts_strict());
-    rules.allows(host)
+    hub.host_allowed(host)
 }
 
 fn is_tls_probe_host(host: &str) -> bool {

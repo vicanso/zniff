@@ -80,6 +80,8 @@ pub fn new_id() -> String {
 #[derive(Deserialize, Default)]
 pub struct InboundShare {
     #[serde(default)]
+    pub expires: u64,
+    #[serde(default)]
     pub flows: Vec<InboundFlow>,
 }
 
@@ -458,14 +460,14 @@ pub fn flow_body_document_with_redact(flow: &Flow, redact: &RedactOptions) -> St
     };
     let req_ct = crate::present::content_type(&target.request_headers);
     let res_ct = crate::present::content_type(&target.response_headers);
-    let (request_body, request_body_pretty) = share_body_pair(
+    let (request_body, request_body_pretty, request_body_kind, req_json) = share_body_bundle(
         &target.request_body,
         target.request_truncated,
         target.request_expired,
         req_ct,
         redact_ref,
     );
-    let (response_body, response_body_pretty) = share_body_pair(
+    let (response_body, response_body_pretty, response_body_kind, _) = share_body_bundle(
         &target.response_body,
         target.response_truncated,
         target.response_expired,
@@ -473,8 +475,6 @@ pub fn flow_body_document_with_redact(flow: &Flow, redact: &RedactOptions) -> St
         redact_ref,
     );
     let (messages, message_items, messages_truncated) = extract_messages_bundle(target, res_ct);
-    let request_body_kind = classify_body_kind(req_ct, &target.request_body);
-    let response_body_kind = classify_body_kind(res_ct, &target.response_body);
     let request_form_rows = extract_form_rows(req_ct, &target.request_body);
     let request_hex_b64 = extract_hex_b64(&target.request_body);
     let response_hex_b64 = extract_hex_b64(&target.response_body);
@@ -483,7 +483,11 @@ pub fn flow_body_document_with_redact(flow: &Flow, redact: &RedactOptions) -> St
     let graphql_op = if target.request_body == STRICT_REDACTED_BODY {
         crate::present::graphql_operation_label(&target.path, &[])
     } else {
-        crate::present::graphql_operation_label(&target.path, &target.request_body)
+        crate::present::graphql_operation_label_with_json(
+            &target.path,
+            &target.request_body,
+            req_json.as_ref(),
+        )
     };
     let doc = ShareFlowBody {
         id: target.id,
@@ -592,61 +596,67 @@ fn extract_safe_image_preview(
     (Some(url), dims)
 }
 
-fn classify_body_kind(content_type: Option<&str>, bytes: &[u8]) -> String {
+fn classify_special_body_kind(content_type: Option<&str>, bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() {
-        return String::new();
+        return Some(String::new());
     }
     if bytes == STRICT_REDACTED_BODY {
-        return "text".into();
+        return Some("text".into());
     }
     let ct = content_type.unwrap_or("").to_ascii_lowercase();
     if safe_raster_image_mime(content_type).is_some()
         || (ct.starts_with("image/") && !ct.contains("svg"))
     {
-        return "image".into();
+        return Some("image".into());
     }
     if crate::present::is_protobuf(content_type) {
-        return "protobuf".into();
+        return Some("protobuf".into());
     }
     if crate::present::is_msgpack(content_type) {
-        return "msgpack".into();
+        return Some("msgpack".into());
     }
     if ct.contains("multipart/form-data") {
-        return "multipart".into();
+        return Some("multipart".into());
     }
     if ct.contains("x-www-form-urlencoded") {
-        return "form".into();
+        return Some("form".into());
+    }
+    None
+}
+
+fn classify_utf8_kind_with_json(
+    content_type: Option<&str>,
+    parsed_json: Option<&serde_json::Value>,
+) -> String {
+    let ct = content_type.unwrap_or("").to_ascii_lowercase();
+    if let Some(val) = parsed_json {
+        if crate::present::pretty_graphql_value(val).is_some() || ct.contains("graphql") {
+            return "graphql".into();
+        }
+        return "json".into();
+    }
+    if ct.contains("graphql") {
+        return "graphql".into();
+    }
+    if ct.contains("html") {
+        return "html".into();
+    }
+    if ct.contains("markdown") || ct.contains("text/md") || ct.contains("text/x-markdown") {
+        return "markdown".into();
+    }
+    if ct.contains("xml") || ct.contains("svg") {
+        return "xml".into();
+    }
+    "text".into()
+}
+
+fn classify_body_kind(content_type: Option<&str>, bytes: &[u8]) -> String {
+    if let Some(special) = classify_special_body_kind(content_type, bytes) {
+        return special;
     }
     if let Ok(text) = std::str::from_utf8(bytes) {
-        let trimmed = text.trim();
-        if (ct.contains("json")
-            || ct.contains("graphql")
-            || trimmed.starts_with('{')
-            || trimmed.starts_with('['))
-            && crate::present::pretty_graphql_json(text).is_some()
-        {
-            return "graphql".into();
-        }
-        if ct.contains("graphql") {
-            return "graphql".into();
-        }
-        if (ct.contains("json")
-            || (trimmed.starts_with('{') && trimmed.ends_with('}'))
-            || (trimmed.starts_with('[') && trimmed.ends_with(']')))
-            && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
-        {
-            return "json".into();
-        }
-        if ct.contains("html") {
-            return "html".into();
-        }
-        if ct.contains("markdown") || ct.contains("text/md") || ct.contains("text/x-markdown") {
-            return "markdown".into();
-        }
-        if ct.contains("xml") || ct.contains("svg") {
-            return "xml".into();
-        }
-        "text".into()
+        let (_, parsed) = crate::present::pretty_body_with_json(content_type, text);
+        classify_utf8_kind_with_json(content_type, parsed.as_ref())
     } else {
         "binary".into()
     }
@@ -779,6 +789,7 @@ fn share_flow(
         request_form_rows,
         request_hex_b64,
         request_raw_len,
+        graphql_op,
     ) = if request_body_spilled {
         (
             String::new(),
@@ -787,9 +798,10 @@ fn share_flow(
             Vec::new(),
             String::new(),
             0,
+            crate::present::graphql_operation_label(&flow.path, &[]),
         )
     } else {
-        let (rb, rbp) = share_body_pair(
+        let (rb, rbp, kind, parsed_json) = share_body_bundle(
             &flow.request_body,
             flow.request_truncated,
             flow.request_expired,
@@ -801,13 +813,23 @@ fn share_flow(
         } else {
             flow.request_body.len()
         };
+        let gql = if flow.request_body == STRICT_REDACTED_BODY {
+            crate::present::graphql_operation_label(&flow.path, &[])
+        } else {
+            crate::present::graphql_operation_label_with_json(
+                &flow.path,
+                &flow.request_body,
+                parsed_json.as_ref(),
+            )
+        };
         (
             rb,
             rbp,
-            classify_body_kind(req_ct, &flow.request_body),
+            kind,
             extract_form_rows(req_ct, &flow.request_body),
             extract_hex_b64(&flow.request_body),
             raw_len,
+            gql,
         )
     };
     let (
@@ -829,7 +851,7 @@ fn share_flow(
             None,
         )
     } else {
-        let (rb, rbp) = share_body_pair(
+        let (rb, rbp, kind, _) = share_body_bundle(
             &flow.response_body,
             flow.response_truncated,
             flow.response_expired,
@@ -845,7 +867,7 @@ fn share_flow(
         (
             rb,
             rbp,
-            classify_body_kind(res_ct, &flow.response_body),
+            kind,
             extract_hex_b64(&flow.response_body),
             raw_len,
             img_url,
@@ -874,11 +896,6 @@ fn share_flow(
         crate::session::relay_label(src)
     } else {
         String::new()
-    };
-    let graphql_op = if request_body_spilled || flow.request_body == STRICT_REDACTED_BODY {
-        crate::present::graphql_operation_label(&flow.path, &[])
-    } else {
-        crate::present::graphql_operation_label(&flow.path, &flow.request_body)
     };
 
     ShareFlow {
@@ -947,63 +964,93 @@ fn share_flow(
     }
 }
 
-fn share_body_pair(
+fn clip_and_ellipsis(text: &str, max_chars: usize, force_ellipsis: bool) -> String {
+    let cut_at = text.char_indices().nth(max_chars).map(|(idx, _)| idx);
+    let slice = cut_at.map_or(text, |end| &text[..end]);
+    let add_ellipsis = cut_at.is_some() || force_ellipsis;
+    let mut out = String::with_capacity(slice.len() + if add_ellipsis { 4 } else { 0 });
+    out.push_str(slice);
+    if add_ellipsis {
+        out.push_str("\n…");
+    }
+    out
+}
+
+fn share_body_bundle(
     bytes: &[u8],
     truncated: bool,
     expired: Option<usize>,
     content_type: Option<&str>,
     redact: Option<&RedactOptions>,
-) -> (String, String) {
+) -> (String, String, String, Option<serde_json::Value>) {
     if bytes.is_empty() {
         if let Some(exp) = expired {
             let msg = format!(
                 "[large body ({}) reclaimed]",
                 format_bytes_short(exp as u64)
             );
-            return (msg, String::new());
+            return (msg, String::new(), String::new(), None);
         }
-        return if truncated {
-            ("…".into(), String::new())
+        let raw = if truncated {
+            "…".into()
         } else {
-            (String::new(), String::new())
+            String::new()
         };
+        return (raw, String::new(), String::new(), None);
     }
     let raw = share_body(bytes, truncated);
+    let special_kind = classify_special_body_kind(content_type, bytes);
     if bytes == STRICT_REDACTED_BODY {
-        return (raw, String::new());
+        return (
+            raw,
+            String::new(),
+            special_kind.unwrap_or_else(|| "text".into()),
+            None,
+        );
     }
     if let Ok(text) = std::str::from_utf8(bytes) {
-        let pretty_full = crate::present::pretty_body(content_type, text);
+        let (pretty_full, parsed_json) = crate::present::pretty_body_with_json(content_type, text);
+        let kind = special_kind
+            .clone()
+            .unwrap_or_else(|| classify_utf8_kind_with_json(content_type, parsed_json.as_ref()));
         if pretty_full != text {
-            let mut pretty = clip_chars(&pretty_full, BODY_CHARS);
-            if pretty_full.chars().count() > BODY_CHARS || truncated {
-                pretty.push_str("\n…");
-            }
-            return (raw, pretty);
+            let pretty = clip_and_ellipsis(&pretty_full, BODY_CHARS, truncated);
+            return (raw, pretty, kind, parsed_json);
         }
+        if let Some(pretty) = pretty_binary_share_body(content_type, bytes, truncated, redact) {
+            return (raw, pretty, kind, parsed_json);
+        }
+        return (raw, String::new(), kind, parsed_json);
     }
-    if let Some(mut decoded) = crate::present::pretty_binary_body(content_type, bytes) {
-        if let Some(opts) = redact
-            && opts.enabled
+    let kind = special_kind.unwrap_or_else(|| "binary".into());
+    if let Some(pretty) = pretty_binary_share_body(content_type, bytes, truncated, redact) {
+        return (raw, pretty, kind, None);
+    }
+    (raw, String::new(), kind, None)
+}
+
+fn pretty_binary_share_body(
+    content_type: Option<&str>,
+    bytes: &[u8],
+    truncated: bool,
+    redact: Option<&RedactOptions>,
+) -> Option<String> {
+    let mut decoded = crate::present::pretty_binary_body(content_type, bytes)?;
+    if let Some(opts) = redact
+        && opts.enabled
+    {
+        if crate::present::is_msgpack(content_type)
+            && let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&decoded)
         {
-            if crate::present::is_msgpack(content_type)
-                && let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&decoded)
-            {
-                let _ = redact_json_value(&mut val, opts);
-                if let Ok(sanitized_pretty) = serde_json::to_string_pretty(&val) {
-                    decoded = sanitized_pretty;
-                }
-            } else {
-                let _ = redact_string_value(&mut decoded, opts, 0);
+            let _ = redact_json_value(&mut val, opts);
+            if let Ok(sanitized_pretty) = serde_json::to_string_pretty(&val) {
+                decoded = sanitized_pretty;
             }
+        } else {
+            let _ = redact_string_value(&mut decoded, opts, 0);
         }
-        let mut pretty = clip_chars(&decoded, BODY_CHARS);
-        if decoded.chars().count() > BODY_CHARS || truncated {
-            pretty.push_str("\n…");
-        }
-        return (raw, pretty);
     }
-    (raw, String::new())
+    Some(clip_and_ellipsis(&decoded, BODY_CHARS, truncated))
 }
 
 fn share_body(bytes: &[u8], truncated: bool) -> String {
@@ -1015,44 +1062,96 @@ fn share_body(bytes: &[u8], truncated: bool) -> String {
         };
     }
     let text = String::from_utf8_lossy(bytes);
-    let broken = text.chars().filter(|ch| *ch == '\u{FFFD}').count();
+    let mut broken = 0_usize;
+    let mut cut_at = None;
+    for (chars_seen, (idx, ch)) in text.char_indices().enumerate() {
+        if chars_seen == BODY_CHARS {
+            cut_at = Some(idx);
+        }
+        if ch == '\u{FFFD}' {
+            broken += 1;
+        }
+    }
     if broken > 0 && bytes.len() > 64 && broken.saturating_mul(8) > bytes.len() {
         return format!("[{} bytes]", bytes.len());
     }
-    let mut out = clip_chars(&text, BODY_CHARS);
-    if text.chars().count() > BODY_CHARS || truncated {
+    let slice = cut_at.map_or(text.as_ref(), |end| &text[..end]);
+    let add_ellipsis = cut_at.is_some() || truncated;
+    let mut out = String::with_capacity(slice.len() + if add_ellipsis { 4 } else { 0 });
+    out.push_str(slice);
+    if add_ellipsis {
         out.push_str("\n…");
     }
     out
 }
 
+fn push_safe_script_json(out: &mut String, json: &str) {
+    if !json.contains(['<', '\u{2028}', '\u{2029}']) {
+        out.push_str(json);
+        return;
+    }
+    let mut last = 0_usize;
+    for (idx, ch) in json.char_indices() {
+        let esc = match ch {
+            '<' => "\\u003c",
+            '\u{2028}' => "\\u2028",
+            '\u{2029}' => "\\u2029",
+            _ => continue,
+        };
+        out.push_str(&json[last..idx]);
+        out.push_str(esc);
+        last = idx + ch.len_utf8();
+    }
+    out.push_str(&json[last..]);
+}
+
+fn push_safe_live(out: &mut String, live: &str) {
+    if !live.contains(['\\', '"', '<']) {
+        out.push_str(live);
+        return;
+    }
+    for ch in live.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '<' => {}
+            _ => out.push(ch),
+        }
+    }
+}
+
 /// `live` is the polling path. An empty live path is a file that does not refresh.
 pub fn page(json: &str, live: &str, zh: bool) -> String {
-    let safe_json = json
-        .replace('<', "\\u003c")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029");
-    let safe_live = live
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('<', "");
     let lang = if zh { "zh-CN" } else { "en" };
     let title = if zh { "zniff 分享" } else { "zniff share" };
     let zh_bool = if zh { "true" } else { "false" };
-    let shell = PAGE_TEMPLATE
-        .replace("__ZNIFF_LANG__", lang)
-        .replace("__ZNIFF_TITLE__", title)
-        .replace("__ZNIFF_LIVE__", &safe_live)
-        .replace("__ZNIFF_ZH_BOOL__", zh_bool);
-    if let Some((head, tail)) = shell.split_once("__ZNIFF_INITIAL_JSON__") {
-        let mut out = String::with_capacity(head.len() + safe_json.len() + tail.len());
-        out.push_str(head);
-        out.push_str(&safe_json);
-        out.push_str(tail);
-        out
-    } else {
-        shell
+    let mut out = String::with_capacity(PAGE_TEMPLATE.len() + json.len() + live.len() + 64);
+    let mut rest = PAGE_TEMPLATE;
+    while let Some(pos) = rest.find("__ZNIFF_") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        if let Some(tail) = after.strip_prefix("__ZNIFF_LANG__") {
+            out.push_str(lang);
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("__ZNIFF_TITLE__") {
+            out.push_str(title);
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("__ZNIFF_LIVE__") {
+            push_safe_live(&mut out, live);
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("__ZNIFF_ZH_BOOL__") {
+            out.push_str(zh_bool);
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("__ZNIFF_INITIAL_JSON__") {
+            push_safe_script_json(&mut out, json);
+            rest = tail;
+        } else {
+            out.push_str("__ZNIFF_");
+            rest = &after["__ZNIFF_".len()..];
+        }
     }
+    out.push_str(rest);
+    out
 }
 
 const PAGE_TEMPLATE: &str = r##"<!DOCTYPE html>
@@ -5100,5 +5199,39 @@ mod tests {
         assert!(html.contains("\"is_marker\":true"));
         assert!(html.contains("Start login"));
         assert!(html.contains("class=\"marker-row\""));
+    }
+
+    #[test]
+    fn share_body_single_pass_and_page_escaping_behave_accurately() {
+        let valid = "你好".repeat(BODY_CHARS + 5);
+        let clipped = share_body(valid.as_bytes(), false);
+        assert!(clipped.ends_with("\n…"));
+        assert_eq!(
+            clipped.strip_suffix("\n…").unwrap().chars().count(),
+            BODY_CHARS
+        );
+
+        let mut mostly_invalid = vec![0xffu8; 100];
+        mostly_invalid[..4].copy_from_slice(b"test");
+        assert_eq!(share_body(&mostly_invalid, false), "[100 bytes]");
+
+        let (_, pretty, kind, parsed) = share_body_bundle(
+            br#"{"query":"query Viewer { ok }"}"#,
+            false,
+            None,
+            Some("application/json"),
+            None,
+        );
+        assert_eq!(kind, "graphql");
+        assert!(parsed.is_some());
+        assert!(pretty.contains("Viewer"));
+
+        let escaped = page(
+            r#"{"xss":"</script>\u2028"}"#.replace("\\u2028", "\u{2028}").as_str(),
+            r#"/s/id/flows.json"a\<b"#,
+            false,
+        );
+        assert!(escaped.contains("\\u003c/script>\\u2028"));
+        assert!(escaped.contains("/s/id/flows.json\\\"a\\\\b"));
     }
 }

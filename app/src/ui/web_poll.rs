@@ -502,7 +502,7 @@ async fn sync_web_flows_if_needed(
     let Ok(response) = result else {
         return;
     };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&response.text()) else {
+    let Ok(payload) = serde_json::from_str::<proxy::ApiFlowsPayload>(&response.text()) else {
         return;
     };
     let still_current = {
@@ -512,7 +512,7 @@ async fn sync_web_flows_if_needed(
     if !still_current {
         return;
     }
-    controls.hub.apply_flows(&value);
+    controls.hub.apply_flows(payload);
     flows_sync.borrow_mut().last_synced = desired_sync;
 }
 
@@ -1102,7 +1102,7 @@ macro_rules! define_web_local_prefs {
         copy: { $($field:ident : $ty:ty),* $(,)? },
         map: { $($mfield:ident : $mty:ty => $mfn:expr),* $(,)? }
     ) => {
-        #[derive(serde::Serialize, serde::Deserialize, Default)]
+        #[derive(serde::Serialize, serde::Deserialize, Default, PartialEq, Eq)]
         #[serde(default)]
         struct WebLocalPrefs {
             language: Option<String>,
@@ -1112,6 +1112,13 @@ macro_rules! define_web_local_prefs {
         }
 
         impl WebLocalPrefs {
+            fn differs(before: &config::Config, after: &config::Config) -> bool {
+                before.language != after.language
+                    || before.font_preset != after.font_preset
+                    $(|| before.$field != after.$field)*
+                    $(|| before.$mfield != after.$mfield)*
+            }
+
             fn from_config(cfg: &config::Config) -> Self {
                 Self {
                     language: cfg.language.clone(),
@@ -1195,7 +1202,9 @@ pub(crate) fn save_config(change: impl FnOnce(&mut config::Config)) -> std::io::
         change(cfg);
         (before, cfg.clone())
     });
-    if let Ok(json) = serde_json::to_string(&WebLocalPrefs::from_config(&after)) {
+    if WebLocalPrefs::differs(&before, &after)
+        && let Ok(json) = serde_json::to_string(&WebLocalPrefs::from_config(&after))
+    {
         let _ = nsh_core::storage::Storage::set_item(WEB_LOCAL_PREFS_KEY, json);
     }
     proxy::sync_web_config_diff(&before, &after);

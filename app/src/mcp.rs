@@ -388,6 +388,22 @@ async fn call_tool(hub: Arc<Hub>, name: &str, args: &Value) -> Value {
     }
 }
 
+pub(crate) fn may_have_graphql_request_body(f: &crate::session::Flow) -> bool {
+    if matches!(
+        f.method.to_ascii_uppercase().as_str(),
+        "GET" | "HEAD" | "OPTIONS" | "CONNECT" | "TRACE"
+    ) {
+        return false;
+    }
+    match present::content_type(&f.request_headers) {
+        Some(ct) => {
+            let lower = ct.to_ascii_lowercase();
+            lower.contains("json") || lower.contains("graphql") || lower.starts_with("text/plain")
+        }
+        None => true,
+    }
+}
+
 pub(crate) fn flow_summary_json(f: &crate::session::Flow) -> Value {
     let tb = present::flow_timing_breakdown(f);
     let graphql_op = present::graphql_operation_label(&f.path, &f.request_body);
@@ -422,6 +438,54 @@ pub(crate) fn flow_summary_json(f: &crate::session::Flow) -> Value {
     })
 }
 
+pub(crate) fn summarize_flows_window_in_session(
+    session: &crate::session::Session,
+    ids_newest_first: &[u64],
+) -> Vec<(Value, Option<(String, crate::session::BodyReadPlan)>)> {
+    ids_newest_first
+        .iter()
+        .filter_map(|&id| {
+            let f = session.get(id)?;
+            let summary = flow_summary_json(f);
+            let req_plan = (f.request_body.is_empty()
+                && f.request_spill.is_some()
+                && may_have_graphql_request_body(f))
+            .then(|| {
+                session
+                    .plan_body_read(id, crate::session::Direction::Request)
+                    .map(|plan| (f.path.clone(), plan))
+            })
+            .flatten();
+            Some((summary, req_plan))
+        })
+        .collect()
+}
+
+pub(crate) fn finish_flow_summaries_outside_lock(
+    items: Vec<(Value, Option<(String, crate::session::BodyReadPlan)>)>,
+) -> Vec<Value> {
+    items
+        .into_iter()
+        .map(|(mut summary, req_plan)| {
+            if let Some((path, plan)) = req_plan {
+                let bytes = plan.finish();
+                if let Some(op) = present::graphql_operation_label(&path, &bytes)
+                    && let Some(obj) = summary.as_object_mut()
+                {
+                    obj.insert("graphql_op".to_string(), json!(op));
+                }
+            }
+            summary
+        })
+        .collect()
+}
+
+pub(crate) fn summarize_flows_window(hub: &Hub, ids_newest_first: &[u64]) -> Vec<Value> {
+    let planned =
+        hub.with_session(|session| summarize_flows_window_in_session(session, ids_newest_first));
+    finish_flow_summaries_outside_lock(planned)
+}
+
 fn tool_list_flows(hub: &Hub, args: &Value) -> Value {
     let filter = args.get("filter").and_then(Value::as_str).unwrap_or("");
     let limit = args
@@ -432,21 +496,8 @@ fn tool_list_flows(hub: &Hub, args: &Value) -> Value {
     let (matched, _) = hub.matching_ids(filter);
     let total_matched = matched.len();
     let start = total_matched.saturating_sub(limit);
-    let items: Vec<Value> = hub.with_session(|session| {
-        let mut newest: Vec<_> = matched[start..]
-            .iter()
-            .filter_map(|(id, _)| {
-                let flow = session.get(*id)?;
-                if flow.request_body.is_empty() && flow.request_spill.is_some() {
-                    session.hydrated(*id)
-                } else {
-                    Some(flow.clone())
-                }
-            })
-            .collect();
-        newest.reverse();
-        newest.iter().map(flow_summary_json).collect()
-    });
+    let newest_ids: Vec<u64> = matched[start..].iter().rev().map(|(id, _)| *id).collect();
+    let items = summarize_flows_window(hub, &newest_ids);
     tool_json(&json!({
         "filter": filter,
         "count": items.len(),

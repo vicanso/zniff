@@ -208,14 +208,40 @@ pub(crate) fn apply_flow_batch_inner(
         .map(sanitize_device_label_override)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| device.device_label.clone());
+    // Decode Base64 payloads before acquiring the session mutex.
+    struct DecodedFlowDelta {
+        delta: SyncFlowDelta,
+        inline_req: Option<Vec<u8>>,
+        inline_res: Option<Vec<u8>>,
+    }
+    let prepared: Vec<DecodedFlowDelta> = batch
+        .flows
+        .into_iter()
+        .map(|mut delta| {
+            let inline_req =
+                decode_inline_body(delta.request_body_b64.take(), delta.request_body.take());
+            let inline_res =
+                decode_inline_body(delta.response_body_b64.take(), delta.response_body.take());
+            DecodedFlowDelta {
+                delta,
+                inline_req,
+                inline_res,
+            }
+        })
+        .collect();
     if batch.reset {
         tracking.reset_device(hub, &device.device_id);
     }
     let mut created = 0_usize;
     let mut updated = 0_usize;
-    let mut local_ids = Vec::with_capacity(batch.flows.len());
+    let mut local_ids = Vec::with_capacity(prepared.len());
     hub.with_session(|session| {
-        for delta in batch.flows {
+        for DecodedFlowDelta {
+            delta,
+            inline_req,
+            inline_res,
+        } in prepared
+        {
             let remote_id = delta.id;
             let existing = tracking
                 .remote_to_local
@@ -226,12 +252,12 @@ pub(crate) fn apply_flow_batch_inner(
             let local_id = match existing {
                 Some(id) => {
                     updated += 1;
-                    apply_flow_delta_to_session(session, id, &label, delta);
+                    apply_flow_delta_to_session(session, id, &label, delta, inline_req, inline_res);
                     id
                 }
                 None => {
                     created += 1;
-                    let id = open_flow_from_delta(session, &label, delta);
+                    let id = open_flow_from_delta(session, &label, delta, inline_req, inline_res);
                     tracking
                         .remote_to_local
                         .insert((device.device_id.clone(), remote_id), id);
@@ -334,7 +360,7 @@ pub(crate) fn apply_body_upload_inner(
 }
 
 /// Parses an incremental flow batch from either JSON (`{"flows":[...]}` / `[...]` / `{...}`)
-/// or NDJSON (one JSON object per line).
+/// or NDJSON (one JSON object per line) directly into typed structs without building a DOM tree.
 pub fn parse_sync_flow_batch(bytes: &[u8]) -> Result<SyncFlowBatch, SyncApiError> {
     if bytes.len() > MAX_SYNC_BATCH_BYTES {
         return Err(SyncApiError::new(
@@ -349,33 +375,36 @@ pub fn parse_sync_flow_batch(bytes: &[u8]) -> Result<SyncFlowBatch, SyncApiError
     if text.is_empty() {
         return Err(SyncApiError::new(400, "Bad Request", "empty sync payload"));
     }
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
-        return parse_json_batch(value).and_then(validate_batch_count);
-    }
-    parse_ndjson_batch(text)
-}
-
-fn parse_json_batch(value: serde_json::Value) -> Result<SyncFlowBatch, SyncApiError> {
-    match value {
-        serde_json::Value::Object(ref map) if map.contains_key("flows") => {
-            serde_json::from_value::<SyncFlowBatch>(value)
-                .map_err(|err| SyncApiError::new(400, "Bad Request", err.to_string()))
-        }
-        serde_json::Value::Array(_) => {
-            let flows = serde_json::from_value::<Vec<SyncFlowDelta>>(value)
+    match text.as_bytes().first() {
+        Some(b'[') => {
+            let flows = serde_json::from_str::<Vec<SyncFlowDelta>>(text)
                 .map_err(|err| SyncApiError::new(400, "Bad Request", err.to_string()))?;
-            Ok(SyncFlowBatch {
+            validate_batch_count(SyncFlowBatch {
                 flows,
                 ..Default::default()
             })
         }
-        serde_json::Value::Object(_) => {
-            let single = serde_json::from_value::<SyncFlowDelta>(value)
-                .map_err(|err| SyncApiError::new(400, "Bad Request", err.to_string()))?;
-            Ok(SyncFlowBatch {
-                flows: vec![single],
-                ..Default::default()
-            })
+        Some(b'{') => {
+            if let Some((_, rest)) = text.split_once('\n')
+                && rest.trim_start().starts_with('{')
+            {
+                return parse_ndjson_batch(text);
+            }
+            if has_top_level_json_key(text, "flows") {
+                serde_json::from_str::<SyncFlowBatch>(text)
+                    .map_err(|err| SyncApiError::new(400, "Bad Request", err.to_string()))
+                    .and_then(validate_batch_count)
+            } else {
+                match serde_json::from_str::<SyncFlowDelta>(text) {
+                    Ok(single) => validate_batch_count(SyncFlowBatch {
+                        flows: vec![single],
+                        ..Default::default()
+                    }),
+                    Err(err) if text.contains('\n') => parse_ndjson_batch(text)
+                        .or(Err(SyncApiError::new(400, "Bad Request", err.to_string()))),
+                    Err(err) => Err(SyncApiError::new(400, "Bad Request", err.to_string())),
+                }
+            }
         }
         _ => Err(SyncApiError::new(
             400,
@@ -383,6 +412,83 @@ fn parse_json_batch(value: serde_json::Value) -> Result<SyncFlowBatch, SyncApiEr
             "sync payload must be JSON or NDJSON",
         )),
     }
+}
+
+fn has_top_level_json_key(json: &str, needle: &str) -> bool {
+    let bytes = json.as_bytes();
+    let needle_bytes = needle.as_bytes();
+    let mut i = 0;
+    let mut depth = 0_usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut expect_key_at_depth_one = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' => {
+                if depth == 1 && expect_key_at_depth_one {
+                    let start = i + 1;
+                    let mut end = start;
+                    let mut key_esc = false;
+                    while end < bytes.len() {
+                        let kb = bytes[end];
+                        if key_esc {
+                            key_esc = false;
+                        } else if kb == b'\\' {
+                            key_esc = true;
+                        } else if kb == b'"' {
+                            break;
+                        }
+                        end += 1;
+                    }
+                    if end < bytes.len() && &bytes[start..end] == needle_bytes {
+                        let mut k = end + 1;
+                        while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                            k += 1;
+                        }
+                        if bytes.get(k) == Some(&b':') {
+                            return true;
+                        }
+                    }
+                    expect_key_at_depth_one = false;
+                    i = end.min(bytes.len() - 1) + 1;
+                    continue;
+                }
+                in_string = true;
+            }
+            b'{' => {
+                depth += 1;
+                if depth == 1 {
+                    expect_key_at_depth_one = true;
+                }
+            }
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                expect_key_at_depth_one = false;
+            }
+            b'[' => depth += 1,
+            b']' => depth = depth.saturating_sub(1),
+            b',' if depth == 1 => expect_key_at_depth_one = true,
+            _ if depth == 1 && !b.is_ascii_whitespace() => {
+                expect_key_at_depth_one = false;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
 }
 
 fn parse_ndjson_batch(text: &str) -> Result<SyncFlowBatch, SyncApiError> {
@@ -428,7 +534,13 @@ fn validate_batch_count(batch: SyncFlowBatch) -> Result<SyncFlowBatch, SyncApiEr
     Ok(batch)
 }
 
-fn open_flow_from_delta(session: &mut Session, label: &str, delta: SyncFlowDelta) -> u64 {
+fn open_flow_from_delta(
+    session: &mut Session,
+    label: &str,
+    delta: SyncFlowDelta,
+    inline_req: Option<Vec<u8>>,
+    inline_res: Option<Vec<u8>>,
+) -> u64 {
     let protocol = parse_protocol(&delta.protocol);
     let method = if delta.method.trim().is_empty() {
         "GET".to_string()
@@ -457,15 +569,22 @@ fn open_flow_from_delta(session: &mut Session, label: &str, delta: SyncFlowDelta
         url,
         request_headers: delta.request_headers.clone(),
     });
-    apply_flow_delta_to_session(session, id, label, delta);
+    apply_flow_delta_to_session(session, id, label, delta, inline_req, inline_res);
     id
 }
 
-fn apply_flow_delta_to_session(session: &mut Session, id: u64, label: &str, delta: SyncFlowDelta) {
+fn apply_flow_delta_to_session(
+    session: &mut Session,
+    id: u64,
+    label: &str,
+    delta: SyncFlowDelta,
+    inline_req: Option<Vec<u8>>,
+    inline_res: Option<Vec<u8>>,
+) {
     session.set_client_ip(id, label);
     apply_flow_identity(session, id, &delta);
     let started = apply_flow_started(session, id, &delta);
-    apply_flow_headers_and_bodies(session, id, &delta);
+    apply_flow_headers_and_bodies(session, id, &delta, inline_req, inline_res);
     apply_flow_metadata(session, id, started, delta);
 }
 
@@ -479,23 +598,25 @@ fn apply_flow_identity(session: &mut Session, id: u64, delta: &SyncFlowDelta) {
     if delta.host.is_empty() && delta.path.is_empty() && delta.url.is_empty() {
         return;
     }
-    let cur = session.get(id).cloned();
-    let host = if delta.host.is_empty() {
-        cur.as_ref().map(|f| f.host.clone()).unwrap_or_default()
-    } else {
-        delta.host.clone()
-    };
-    let path = if delta.path.is_empty() {
-        cur.as_ref()
-            .map(|f| f.path.clone())
-            .unwrap_or_else(|| "/".into())
-    } else {
-        delta.path.clone()
-    };
-    let url = if delta.url.is_empty() {
-        cur.as_ref().map(|f| f.url.clone()).unwrap_or_default()
-    } else {
-        delta.url.clone()
+    let (host, path, url) = {
+        let cur = session.get(id);
+        (
+            if delta.host.is_empty() {
+                cur.map(|f| f.host.clone()).unwrap_or_default()
+            } else {
+                delta.host.clone()
+            },
+            if delta.path.is_empty() {
+                cur.map(|f| f.path.clone()).unwrap_or_else(|| "/".into())
+            } else {
+                delta.path.clone()
+            },
+            if delta.url.is_empty() {
+                cur.map(|f| f.url.clone()).unwrap_or_default()
+            } else {
+                delta.url.clone()
+            },
+        )
     };
     session.retarget(id, host, path, url);
 }
@@ -512,10 +633,13 @@ fn apply_flow_started(session: &mut Session, id: u64, delta: &SyncFlowDelta) -> 
         .unwrap_or_else(SystemTime::now)
 }
 
-fn apply_flow_headers_and_bodies(session: &mut Session, id: u64, delta: &SyncFlowDelta) {
-    let inline_req = decode_inline_body(delta.request_body_b64.clone(), delta.request_body.clone());
-    let inline_res =
-        decode_inline_body(delta.response_body_b64.clone(), delta.response_body.clone());
+fn apply_flow_headers_and_bodies(
+    session: &mut Session,
+    id: u64,
+    delta: &SyncFlowDelta,
+    inline_req: Option<Vec<u8>>,
+    inline_res: Option<Vec<u8>>,
+) {
     if let Some(req_bytes) = inline_req {
         let headers = if delta.request_headers.is_empty() {
             session
@@ -750,4 +874,105 @@ pub fn encode_sync_flows_ndjson(items: &[SyncFlowDelta]) -> Result<Vec<u8>, Sync
         out.push(b'\n');
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ca::Ca;
+    use crate::mobile_sync::PairedDevicePublic;
+    use crate::proxy::new_desktop_hub;
+    use std::sync::Arc;
+
+    #[test]
+    fn parse_sync_flow_batch_supports_all_shapes_without_double_ndjson_parse() {
+        let arr = br#"[{"id":1,"host":"api.vicanso.dev","path":"/a"},{"id":2,"host":"api.vicanso.dev","path":"/b"}]"#;
+        let b1 = parse_sync_flow_batch(arr).unwrap();
+        assert_eq!(b1.flows.len(), 2);
+        assert!(!b1.reset);
+
+        let reordered = br#"{"reset":true,"device_label":"Phone","flows":[{"id":3,"host":"test.vicanso.dev","path":"/c"}]}"#;
+        let b2 = parse_sync_flow_batch(reordered).unwrap();
+        assert!(b2.reset);
+        assert_eq!(b2.device_label.as_deref(), Some("Phone"));
+        assert_eq!(b2.flows.len(), 1);
+        assert_eq!(b2.flows[0].id, 3);
+
+        // Nested `"flows"` text inside a single delta must NOT be misclassified as batch.
+        let single =
+            br#"{"id":4,"host":"api.vicanso.dev","path":"/d","request_body":"{\"flows\":1}"}"#;
+        let b3 = parse_sync_flow_batch(single).unwrap();
+        assert_eq!(b3.flows.len(), 1);
+        assert_eq!(b3.flows[0].id, 4);
+
+        let ndjson = br#"{"id":5,"host":"a.vicanso.dev"}
+{"id":6,"host":"b.vicanso.dev"}
+"#;
+        let b4 = parse_sync_flow_batch(ndjson).unwrap();
+        assert_eq!(b4.flows.len(), 2);
+        assert_eq!(b4.flows[0].id, 5);
+        assert_eq!(b4.flows[1].id, 6);
+
+        let bad_ndjson = b"{\"id\":5,\"host\":\"a.vicanso.dev\"}\n{\"id\":\"oops\"}";
+        let err = parse_sync_flow_batch(bad_ndjson).unwrap_err();
+        assert_eq!(err.status, 400);
+        assert!(err.message.contains("line 2"), "{}", err.message);
+    }
+
+    #[test]
+    fn apply_flow_batch_decodes_b64_and_updates_identity_without_cloning_flow() {
+        let dir = std::env::temp_dir().join(format!("zniff-sync-flows-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ca = Arc::new(Ca::open(&dir).unwrap());
+        let hub = Arc::new(new_desktop_hub(ca).unwrap());
+        let mut tracking = FlowTracking::default();
+        let dev = PairedDevicePublic {
+            device_id: "dev-1".into(),
+            device_name: "iPhone".into(),
+            device_label: "iPhone".into(),
+            platform: "ios".into(),
+            paired_at: 1,
+            last_seen_at: 1,
+        };
+        let b64 = zniff_core::session::base64_encode(br#"{"hello":"vicanso.dev"}"#);
+        let ack1 = apply_flow_batch_inner(
+            &mut tracking,
+            &hub,
+            &dev,
+            SyncFlowBatch {
+                flows: vec![SyncFlowDelta {
+                    id: 10,
+                    method: "POST".into(),
+                    host: "api.vicanso.dev".into(),
+                    path: "/v1".into(),
+                    url: "https://api.vicanso.dev/v1".into(),
+                    request_body_b64: Some(b64),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        let local_id = ack1.local_ids[0];
+        let _ = apply_flow_batch_inner(
+            &mut tracking,
+            &hub,
+            &dev,
+            SyncFlowBatch {
+                flows: vec![SyncFlowDelta {
+                    id: 10,
+                    path: "/v2".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        hub.with_session(|s| {
+            let f = s.get(local_id).unwrap();
+            assert_eq!(f.host, "api.vicanso.dev");
+            assert_eq!(f.path, "/v2");
+            assert_eq!(f.url, "https://api.vicanso.dev/v1");
+            assert_eq!(f.request_body, br#"{"hello":"vicanso.dev"}"#);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
