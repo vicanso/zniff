@@ -409,6 +409,7 @@ pub(crate) fn refresh_scripts_state(state: ScriptsUiState, controls: &Controls) 
     {
         let dir = controls.hub.ca.dir();
         let configured = controls.hub.scripts();
+        crate::script_store::invalidate_script_registry_for_dir(dir);
         let status = crate::script_store::inspect_script_init_status(dir);
         let entries = crate::script_store::list_script_entries(dir, &configured);
         apply_scripts_catalog(state, status, entries);

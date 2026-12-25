@@ -686,6 +686,7 @@ export function onRequest(ctx) {
 
 #[tokio::test]
 async fn action_script_returns_summary_and_view_with_flows_and_circuit_breaker() {
+    let _gate = crate::script_worker::test_gate::read_permit();
     let dir = TempScriptsDir::new("action");
     let hub = open_test_hub(&dir.path);
 

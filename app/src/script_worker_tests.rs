@@ -37,13 +37,16 @@ fn byte_bounded_lru_enforces_byte_and_entry_limits_and_clears() {
     assert_eq!(cache.total_bytes(), 8);
     assert_eq!(cache.len(), 2);
 
-    // Touch `a` so `b` becomes LRU before inserting `c` (4 bytes -> exceeds 10 bytes cap).
-    assert!(cache.get(&"a".to_string()).is_some());
+    // Touch `a` via borrowed `&str` so `b` becomes LRU before inserting `c` (4 bytes -> exceeds 10 bytes cap).
+    assert!(cache.get("a").is_some());
     assert!(cache.insert("c".to_string(), vec![3; 4], 4));
     assert_eq!(cache.total_bytes(), 8);
-    assert!(cache.get(&"b".to_string()).is_none());
+    assert!(cache.get("b").is_none());
     assert!(cache.get(&"a".to_string()).is_some());
-    assert!(cache.get(&"c".to_string()).is_some());
+    assert!(cache.get("c").is_some());
+    assert_eq!(cache.remove("c"), Some(vec![3; 4]));
+    assert_eq!(cache.total_bytes(), 4);
+    assert!(cache.insert("c".to_string(), vec![3; 4], 4));
 
     // Insert tiny entries to test entry count cap (max_entries = 3).
     assert!(cache.insert("d".to_string(), vec![4; 1], 1));

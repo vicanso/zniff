@@ -28,7 +28,10 @@ use crate::script_inspect::{
 use crate::script_spec::{
     ScriptConfig, ScriptInspectLookup, ScriptInspectResult, sanitize_scripts,
 };
-use crate::script_store::has_matching_interceptors;
+use crate::script_store::{
+    ResolvedScript, has_matching_interceptors, invalidate_script_registry_for_dir,
+    matching_interceptors,
+};
 use crate::share::{LiveShare, RedactOptions};
 
 struct InboundShare {
@@ -445,6 +448,12 @@ fn with_hooks<R>(hub: &Hub, f: impl FnOnce(&DesktopProxyHooks) -> R) -> R {
 pub(crate) trait HubDesktopExt {
     fn set_scripts(&self, scripts: &[ScriptConfig]);
     fn scripts(&self) -> Vec<ScriptConfig>;
+    fn matching_interceptors(
+        &self,
+        host: &str,
+        path: &str,
+        is_response: bool,
+    ) -> Vec<ResolvedScript>;
     fn hook_session_host(&self) -> HookSessionHost;
     fn inspect_flow_scripts(&self, flow: &Flow) -> Option<ScriptInspectLookup>;
     fn inspect_flow_for_web(
@@ -554,12 +563,23 @@ impl HubDesktopExt for Hub {
         with_hooks(self, |desktop| {
             *desktop.scripts.lock().unwrap_or_else(|e| e.into_inner()) = sanitized;
         });
+        invalidate_script_registry_for_dir(self.ca.dir());
         clear_inspect_cache_for_dir(self.ca.dir());
         self.bump_script_revisions();
     }
 
     fn scripts(&self) -> Vec<ScriptConfig> {
         with_hooks(self, |desktop| desktop.scripts_snap().to_vec())
+    }
+
+    fn matching_interceptors(
+        &self,
+        host: &str,
+        path: &str,
+        is_response: bool,
+    ) -> Vec<ResolvedScript> {
+        let scripts = with_hooks(self, |desktop| desktop.scripts_snap());
+        matching_interceptors(self.ca.dir(), &scripts, host, path, is_response)
     }
 
     fn hook_session_host(&self) -> HookSessionHost {
@@ -574,7 +594,6 @@ impl HubDesktopExt for Hub {
         let scripts = with_hooks(self, |desktop| desktop.scripts_snap());
         let target = InspectFlowTarget {
             flow_id: flow.id,
-            wire_hash: flow_inspect_wire_hash(flow),
             host: &flow.host,
             path: &flow.path,
         };
@@ -586,6 +605,7 @@ impl HubDesktopExt for Hub {
             &scripts,
             self.hook_session_host(),
             target,
+            || flow_inspect_wire_hash(flow),
             || hydrate_inspect_input(self, flow),
             move || {
                 preview_rev_arc.fetch_add(1, Ordering::AcqRel);
@@ -599,7 +619,6 @@ impl HubDesktopExt for Hub {
         let scripts = with_hooks(self, |desktop| desktop.scripts_snap());
         let target = InspectFlowTarget {
             flow_id: flow.id,
-            wire_hash: flow_inspect_wire_hash(flow),
             host: &flow.host,
             path: &flow.path,
         };
@@ -608,6 +627,7 @@ impl HubDesktopExt for Hub {
             &scripts,
             self.hook_session_host(),
             target,
+            || flow_inspect_wire_hash(flow),
             || hydrate_inspect_input(self, flow),
         )
         .await

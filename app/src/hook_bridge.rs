@@ -11,7 +11,7 @@ use tokio::sync::watch;
 
 use crate::hook_codec_crypto::{build_codec_object, build_crypto_object, to_uint8_array};
 use crate::script_spec::ScriptRole;
-use crate::session::{Direction, Session};
+use crate::session::{BodyReadPlan, Direction, Session};
 
 const LIVE_DEFAULT_IDS_LIMIT: usize = 200;
 const LIVE_MAX_IDS_LIMIT: usize = 500;
@@ -63,9 +63,48 @@ impl HookSessionHost {
         out
     }
 
-    fn read_body(&self, id: u64, dir: Direction) -> Option<Vec<u8>> {
-        let plan = self.with_session(|session| session.plan_body_read(id, dir))?;
-        Some(plan.finish())
+    fn recent_non_marker_ids(&self, limit: usize) -> Vec<f64> {
+        self.with_session(|session| {
+            session
+                .iter()
+                .rev()
+                .filter(|flow| !flow.is_marker())
+                .take(limit)
+                .map(|flow| flow.id as f64)
+                .collect()
+        })
+    }
+
+    fn read_checked_body(&self, id: u64, dir: Direction) -> Result<Option<Vec<u8>>, String> {
+        enum BodyReadOutcome {
+            Missing,
+            QuotaExceeded(String),
+            Plan(BodyReadPlan),
+        }
+        let outcome = self.with_session(|session| {
+            let Some(flow) = session.get(id) else {
+                return BodyReadOutcome::Missing;
+            };
+            if flow.is_marker() {
+                return BodyReadOutcome::Missing;
+            }
+            let approx = match dir {
+                Direction::Request => flow.req_bytes(),
+                Direction::Response => flow.res_bytes(),
+            };
+            if let Err(msg) = try_charge_body_read(approx) {
+                return BodyReadOutcome::QuotaExceeded(msg);
+            }
+            match session.plan_body_read(id, dir) {
+                Some(plan) => BodyReadOutcome::Plan(plan),
+                None => BodyReadOutcome::Missing,
+            }
+        });
+        match outcome {
+            BodyReadOutcome::Missing => Ok(None),
+            BodyReadOutcome::QuotaExceeded(msg) => Err(msg),
+            BodyReadOutcome::Plan(plan) => Ok(Some(plan.finish())),
+        }
     }
 }
 
@@ -159,34 +198,29 @@ fn require_host<'js>(cx: &Ctx<'js>) -> JsResult<HookSessionHost> {
     })
 }
 
-fn check_and_charge_body_read<'js>(cx: &Ctx<'js>, byte_len: usize) -> JsResult<()> {
-    let err_msg = ACTIVE_HOOK_CALL.with(|cell| {
+fn try_charge_body_read(byte_len: usize) -> Result<(), String> {
+    ACTIVE_HOOK_CALL.with(|cell| {
         let mut borrow = cell.borrow_mut();
         let Some(active) = borrow.as_mut() else {
-            return Some("zniff.flows is unavailable outside an active hook".to_string());
+            return Err("zniff.flows is unavailable outside an active hook".to_string());
         };
         if active.body_reads_used >= active.quota.max_body_reads {
-            return Some(format!(
+            return Err(format!(
                 "zniff.flows body read count quota exceeded (max {})",
                 active.quota.max_body_reads
             ));
         }
         let next_bytes = active.body_bytes_used.saturating_add(byte_len);
         if next_bytes > active.quota.max_body_bytes {
-            return Some(format!(
+            return Err(format!(
                 "zniff.flows body byte quota exceeded (max {} bytes)",
                 active.quota.max_body_bytes
             ));
         }
         active.body_reads_used += 1;
         active.body_bytes_used = next_bytes;
-        None
-    });
-    if let Some(msg) = err_msg {
-        Err(Exception::throw_range(cx, &msg))
-    } else {
         Ok(())
-    }
+    })
 }
 
 fn build_flows_object<'js>(cx: &Ctx<'js>) -> JsResult<Object<'js>> {
@@ -206,24 +240,24 @@ fn build_flows_object<'js>(cx: &Ctx<'js>) -> JsResult<Object<'js>> {
                     Some(n) => (n as usize).clamp(1, quota.max_ids_limit),
                     None => quota.default_ids_limit,
                 };
-                let filter_str = filter.0.unwrap_or_default();
-                let (plan, marker_ids): (_, Vec<u64>) = host.with_session(|session| {
-                    let plan = session.plan_filter(&filter_str);
-                    (plan, Vec::new())
-                });
-                let _ = marker_ids;
-                let matched = plan.finish();
-                let ids: Vec<f64> = host.with_session(|session| {
-                    matched
-                        .into_iter()
-                        .rev()
-                        .filter_map(|(id, _)| {
-                            let flow = session.get(id)?;
-                            (!flow.is_marker()).then_some(id as f64)
-                        })
-                        .take(lim)
-                        .collect()
-                });
+                let filter_str = filter.0.as_deref().unwrap_or("");
+                let ids = if filter_str.trim().is_empty() {
+                    host.recent_non_marker_ids(lim)
+                } else {
+                    let plan = host.with_session(|session| session.plan_filter(filter_str));
+                    let matched = plan.finish();
+                    host.with_session(|session| {
+                        matched
+                            .into_iter()
+                            .rev()
+                            .filter_map(|(id, _)| {
+                                let flow = session.get(id)?;
+                                (!flow.is_marker()).then_some(id as f64)
+                            })
+                            .take(lim)
+                            .collect()
+                    })
+                };
                 Ok(ids)
             },
         )?,
@@ -442,6 +476,12 @@ fn register_header_fns<'js>(obj: &Object<'js>, cx: &Ctx<'js>, dir: Direction) ->
     )
 }
 
+fn read_flow_body<'js>(cx: &Ctx<'js>, id: u64, dir: Direction) -> JsResult<Option<Vec<u8>>> {
+    let host = require_host(cx)?;
+    host.read_checked_body(id, dir)
+        .map_err(|msg| Exception::throw_range(cx, &msg))
+}
+
 fn register_body_fns<'js>(obj: &Object<'js>, cx: &Ctx<'js>, dir: Direction) -> JsResult<()> {
     let (bytes_name, text_name) = match dir {
         Direction::Request => ("requestBody", "requestText"),
@@ -453,18 +493,7 @@ fn register_body_fns<'js>(obj: &Object<'js>, cx: &Ctx<'js>, dir: Direction) -> J
         Function::new(
             cx.clone(),
             move |cx: Ctx<'js>, id: u64| -> JsResult<Value<'js>> {
-                let host = require_host(&cx)?;
-                let approx_len = host.with_session(|session| {
-                    session.get(id).map(|f| match dir {
-                        Direction::Request => f.req_bytes(),
-                        Direction::Response => f.res_bytes(),
-                    })
-                });
-                let Some(approx) = approx_len else {
-                    return Ok(Value::new_null(cx.clone()));
-                };
-                check_and_charge_body_read(&cx, approx)?;
-                let Some(bytes) = host.read_body(id, dir) else {
+                let Some(bytes) = read_flow_body(&cx, id, dir)? else {
                     return Ok(Value::new_null(cx.clone()));
                 };
                 let ta = to_uint8_array(&cx, bytes)?;
@@ -478,22 +507,110 @@ fn register_body_fns<'js>(obj: &Object<'js>, cx: &Ctx<'js>, dir: Direction) -> J
         Function::new(
             cx.clone(),
             move |cx: Ctx<'js>, id: u64| -> JsResult<Option<String>> {
-                let host = require_host(&cx)?;
-                let approx_len = host.with_session(|session| {
-                    session.get(id).map(|f| match dir {
-                        Direction::Request => f.req_bytes(),
-                        Direction::Response => f.res_bytes(),
-                    })
-                });
-                let Some(approx) = approx_len else {
-                    return Ok(None);
-                };
-                check_and_charge_body_read(&cx, approx)?;
-                let Some(bytes) = host.read_body(id, dir) else {
+                let Some(bytes) = read_flow_body(&cx, id, dir)? else {
                     return Ok(None);
                 };
                 Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
             },
         )?,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::{FlowDraft, Protocol};
+    use std::sync::atomic::AtomicU64;
+
+    #[test]
+    fn ids_empty_filter_fast_path_and_single_lock_body_read_preserve_quotas() {
+        let session = Arc::new(Mutex::new(Session::default()));
+        let (state_tx, _rx) = watch::channel(0_u64);
+        let host =
+            HookSessionHost::new(Arc::clone(&session), Arc::new(AtomicU64::new(0)), state_tx);
+
+        let (id1, id2, id3) = {
+            let mut s = session.lock().unwrap();
+            let id1 = s.open(FlowDraft {
+                protocol: Protocol::Http11,
+                method: "GET".into(),
+                host: "api.vicanso.dev".into(),
+                path: "/one".into(),
+                url: "https://api.vicanso.dev/one".into(),
+                request_headers: vec![],
+            });
+            s.append_body(id1, Direction::Request, b"req-one");
+            s.mark_finished(id1);
+
+            let _marker = s.add_marker("divider");
+
+            let id2 = s.open(FlowDraft {
+                protocol: Protocol::Http11,
+                method: "POST".into(),
+                host: "api.vicanso.dev".into(),
+                path: "/two".into(),
+                url: "https://api.vicanso.dev/two".into(),
+                request_headers: vec![],
+            });
+            let big = vec![b'z'; 20 * 1024];
+            s.append_body(id2, Direction::Response, &big);
+            s.mark_finished(id2);
+
+            let id3 = s.open(FlowDraft {
+                protocol: Protocol::Http11,
+                method: "GET".into(),
+                host: "cdn.vicanso.dev".into(),
+                path: "/three".into(),
+                url: "https://cdn.vicanso.dev/three".into(),
+                request_headers: vec![],
+            });
+            s.mark_finished(id3);
+            (id1, id2, id3)
+        };
+
+        // Reverse non-marker order, skipping marker and respecting limit.
+        assert_eq!(host.recent_non_marker_ids(2), vec![id3 as f64, id2 as f64]);
+        assert_eq!(
+            host.recent_non_marker_ids(10),
+            vec![id3 as f64, id2 as f64, id1 as f64]
+        );
+
+        let rt = rquickjs::Runtime::new().unwrap();
+        let cx = rquickjs::Context::full(&rt).unwrap();
+        cx.with(|cx| {
+            install_zniff_globals(&cx).unwrap();
+            let _guard = HookCallGuard::enter_script(Some(host.clone()), ScriptRole::Interceptor);
+            let got: String = cx
+                .eval(format!(
+                    r#"JSON.stringify({{
+                        blankIds: zniff.flows.ids("   ", 2),
+                        emptyIds: zniff.flows.ids("", 10),
+                        reqText: zniff.flows.requestText({id1}),
+                        spilledLen: zniff.flows.responseBody({id2}).byteLength,
+                    }})"#
+                ))
+                .unwrap();
+            let parsed: serde_json::Value = serde_json::from_str(&got).unwrap();
+            assert_eq!(parsed["blankIds"], serde_json::json!([id3, id2]));
+            assert_eq!(parsed["emptyIds"], serde_json::json!([id3, id2, id1]));
+            assert_eq!(parsed["reqText"], "req-one");
+            assert_eq!(parsed["spilledLen"], 20 * 1024);
+
+            // Already used 2 body reads; 14 more succeed and 17th fails quota.
+            for _ in 0..14 {
+                let len: usize = cx
+                    .eval(format!("zniff.flows.requestBody({id1}).byteLength"))
+                    .unwrap();
+                assert_eq!(len, 7);
+            }
+            let err = cx
+                .eval::<usize, _>(format!("zniff.flows.requestBody({id1}).byteLength"))
+                .unwrap_err();
+            assert!(format_err_or_debug(&cx, err).contains("quota exceeded"));
+        });
+    }
+
+    fn format_err_or_debug(cx: &Ctx<'_>, err: rquickjs::Error) -> String {
+        rquickjs::CaughtError::from_error(cx, err).to_string()
+    }
 }

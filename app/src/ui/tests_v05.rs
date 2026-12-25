@@ -6591,6 +6591,7 @@ fn custom_layout_size_only_change_preserves_mounted_flow_list_and_selection() {
 
 #[test]
 fn circuit_breaker_banner_trips_and_recovers_via_retry_button_zh_en() {
+    let _gate = crate::script_worker::test_gate::read_permit();
     struct TempDirGuard(std::path::PathBuf, String);
     impl Drop for TempDirGuard {
         fn drop(&mut self) {
@@ -8501,6 +8502,7 @@ export function inspect(ctx: InspectContext) {
     }
 
     for lang in [Lang::Zh, Lang::En] {
+        let _gate = crate::script_worker::test_gate::read_permit();
         TEST_LANG.set(lang);
         let (mut core, mut tree) = mount::<ScriptsSplitHarness>(Size::new(px(1040.0), px(720.0)));
         let (controls, _) = SCRIPTS_TEST_CTX.with(|slot| slot.borrow().clone().unwrap());

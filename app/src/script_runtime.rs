@@ -285,6 +285,39 @@ pub(crate) async fn eval_response_script_async(
     .await
 }
 
+fn eval_single_inspect_script_on_vm(
+    vm_slot: &mut Option<WarmLayoutVm>,
+    host: HookSessionHost,
+    resolved: &ResolvedScript,
+    input: &ScriptInspectInput,
+) -> Result<ScriptInspectResult, String> {
+    if !resolved.exports.inspect {
+        return Ok(ScriptInspectResult::default());
+    }
+    let timeout_ms = resolved
+        .meta
+        .effective_timeout_ms(DEFAULT_OFFLINE_SCRIPT_TIMEOUT_MS);
+    exec_script_on_vm(
+        vm_slot,
+        Some(host),
+        resolved,
+        ScriptRole::Inspector,
+        timeout_ms,
+        |cx, compiled| {
+            cx.with(|cx| {
+                call_exported_script_fn(
+                    &cx,
+                    compiled,
+                    "inspect",
+                    &resolved.vars,
+                    |cx, obj| build_inspect_js_input(cx, obj, input),
+                    parse_script_inspect_result,
+                )
+            })
+        },
+    )
+}
+
 /// Evaluates a single `Inspector` script's whole-flow `inspect(ctx)` ONCE per flow.
 pub(crate) async fn eval_inspect_script_async(
     host: HookSessionHost,
@@ -298,25 +331,7 @@ pub(crate) async fn eval_inspect_script_async(
         .meta
         .effective_timeout_ms(DEFAULT_OFFLINE_SCRIPT_TIMEOUT_MS);
     run_vm_task_async(timeout_ms, move |vm_slot, _| {
-        exec_script_on_vm(
-            vm_slot,
-            Some(host),
-            &resolved,
-            ScriptRole::Inspector,
-            timeout_ms,
-            |cx, compiled| {
-                cx.with(|cx| {
-                    call_exported_script_fn(
-                        &cx,
-                        compiled,
-                        "inspect",
-                        &resolved.vars,
-                        |cx, obj| build_inspect_js_input(cx, obj, &input),
-                        parse_script_inspect_result,
-                    )
-                })
-            },
-        )
+        eval_single_inspect_script_on_vm(vm_slot, host, &resolved, &input)
     })
     .await
 }
@@ -333,6 +348,29 @@ fn inspect_error_node(script_id: &str, err: String) -> PreviewCardNode {
         }],
         action: HookViewAction::default(),
     }
+}
+
+/// Evaluates resolved `Inspector` scripts on the warm worker VM slot and merges their slots.
+pub(crate) fn eval_resolved_inspectors_on_vm(
+    vm_slot: &mut Option<WarmLayoutVm>,
+    matches: Vec<ResolvedScript>,
+    host: HookSessionHost,
+    input: &ScriptInspectInput,
+) -> ScriptInspectResult {
+    if matches.is_empty() {
+        return ScriptInspectResult::default();
+    }
+    let mut combined = ScriptInspectResult::default();
+    for script in matches {
+        let id = script.script_id.clone();
+        match eval_single_inspect_script_on_vm(vm_slot, host.clone(), &script, input) {
+            Ok(part) => combined.merge_from(part),
+            Err(err) => {
+                combined.overview.push(inspect_error_node(&id, err));
+            }
+        }
+    }
+    combined
 }
 
 /// Runs a resolved list of `Inspector` scripts ONCE each for a flow and merges their slots.
@@ -382,7 +420,6 @@ pub(crate) struct RequestLocation<'a> {
     pub scheme: &'a str,
     pub host: &'a str,
     pub authority: &'a str,
-    pub initial_path: &'a str,
 }
 
 /// Synthetic HTTP response returned when an `onRequest` Interceptor short-circuits traffic.
@@ -407,21 +444,13 @@ pub(crate) struct RequestInterceptorState {
     pub errors: Vec<String>,
 }
 
-/// Executes matching enabled `onRequest` Interceptor scripts in order (strictly traffic mutation + comments).
+/// Executes resolved `onRequest` Interceptor scripts in order (strictly traffic mutation + comments).
 pub(crate) async fn run_request_interceptors(
-    data_dir: &Path,
-    configured: &[ScriptConfig],
+    matches: Vec<ResolvedScript>,
     host_session: HookSessionHost,
     loc: RequestLocation<'_>,
     mut state: RequestInterceptorState,
 ) -> RequestInterceptorState {
-    let matches = matching_scripts(
-        data_dir,
-        configured,
-        ScriptRole::Interceptor,
-        loc.host,
-        loc.initial_path,
-    );
     for script in matches.into_iter().filter(|s| s.exports.on_request) {
         let id = script.script_id.clone();
         let input = ScriptRequestInput {
@@ -510,21 +539,13 @@ pub(crate) struct ResponseInterceptorState {
     pub errors: Vec<String>,
 }
 
-/// Executes matching enabled `onResponse` Interceptor scripts in order (strictly traffic mutation + comments).
+/// Executes resolved `onResponse` Interceptor scripts in order (strictly traffic mutation + comments).
 pub(crate) async fn run_response_interceptors(
-    data_dir: &Path,
-    configured: &[ScriptConfig],
+    matches: Vec<ResolvedScript>,
     host_session: HookSessionHost,
     loc: ResponseLocation<'_>,
     mut state: ResponseInterceptorState,
 ) -> ResponseInterceptorState {
-    let matches = matching_scripts(
-        data_dir,
-        configured,
-        ScriptRole::Interceptor,
-        loc.host,
-        loc.path,
-    );
     for script in matches.into_iter().filter(|s| s.exports.on_response) {
         let id = script.script_id.clone();
         let input = ScriptResponseInput {

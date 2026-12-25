@@ -224,8 +224,12 @@ pub async fn run_request_hooks(
     initial_body: &[u8],
 ) -> Option<RequestHookOutcome> {
     let has_webhook = specs.iter().any(|s| s.phase.runs_request());
-    let has_script = hub.rules_enabled() && hub.has_request_interceptors(host, initial_path);
-    if !has_webhook && !has_script {
+    let scripts = if hub.rules_enabled() {
+        hub.matching_interceptors(host, initial_path, false)
+    } else {
+        Vec::new()
+    };
+    if !has_webhook && scripts.is_empty() {
         return None;
     }
     let mut cur_method = method.to_string();
@@ -297,17 +301,15 @@ pub async fn run_request_hooks(
         }
     }
 
-    if hub.rules_enabled() {
+    if !scripts.is_empty() {
         let state = run_request_interceptors(
-            hub.ca.dir(),
-            &hub.scripts(),
+            scripts,
             hub.hook_session_host(),
             RequestLocation {
                 flow_id: id,
                 scheme,
                 host,
                 authority,
-                initial_path,
             },
             RequestInterceptorState {
                 method: cur_method,
@@ -371,8 +373,12 @@ pub async fn run_response_hooks(
 ) -> Option<ResponseHookMutation> {
     let (host, path) = split_url_host_path(url);
     let has_webhook = specs.iter().any(|s| s.phase.runs_response());
-    let has_script = hub.rules_enabled() && hub.has_response_interceptors(&host, &path);
-    if !has_webhook && !has_script {
+    let scripts = if hub.rules_enabled() {
+        hub.matching_interceptors(&host, &path, true)
+    } else {
+        Vec::new()
+    };
+    if !has_webhook && scripts.is_empty() {
         return None;
     }
     let mut cur_status = initial_status;
@@ -441,10 +447,9 @@ pub async fn run_response_hooks(
         }
     }
 
-    if hub.rules_enabled() {
+    if !scripts.is_empty() {
         let state = run_response_interceptors(
-            hub.ca.dir(),
-            &hub.scripts(),
+            scripts,
             hub.hook_session_host(),
             ResponseLocation {
                 flow_id: id,
@@ -509,5 +514,45 @@ mod tests {
         assert_eq!(ep3.path_and_query, "/hook");
 
         assert!(parse_endpoint("http://api.vicanso.dev/hook").is_err());
+    }
+
+    #[tokio::test]
+    async fn run_request_and_response_hooks_skip_when_no_webhooks_or_scripts_match() {
+        let dir = std::env::temp_dir().join(format!("zniff-webhook-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ca = std::sync::Arc::new(crate::ca::Ca::open(&dir).unwrap());
+        let hub = crate::proxy::new_desktop_hub(ca).unwrap();
+        hub.set_rules_enabled(true);
+
+        let req_out = run_request_hooks(
+            &hub,
+            1,
+            &[],
+            "GET",
+            "https",
+            "api.vicanso.dev",
+            "api.vicanso.dev",
+            "/v1/items",
+            &[],
+            b"",
+        )
+        .await;
+        assert!(req_out.is_none());
+
+        let res_out = run_response_hooks(
+            &hub,
+            1,
+            &[],
+            "GET",
+            "https://api.vicanso.dev/v1/items",
+            200,
+            &[],
+            b"",
+        )
+        .await;
+        assert!(res_out.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -8,7 +8,9 @@
 
 #![allow(dead_code)]
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -200,16 +202,30 @@ const SANDBOX_PRELUDE_LOCKDOWN: &str = r#"
 })();
 "#;
 
+#[derive(Debug)]
+struct LruEntry<K, V> {
+    hash: u64,
+    key: K,
+    value: V,
+    byte_len: usize,
+}
+
+fn lru_key_hash<Q: Hash + ?Sized>(key: &Q) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// LRU cache strictly bounded by both aggregate byte length and entry count.
 #[derive(Debug)]
 pub struct ByteBoundedLru<K, V> {
     max_bytes: usize,
     max_entries: usize,
     total_bytes: usize,
-    entries: Vec<(K, V, usize)>,
+    entries: Vec<LruEntry<K, V>>,
 }
 
-impl<K: PartialEq, V> ByteBoundedLru<K, V> {
+impl<K: Eq + Hash, V> ByteBoundedLru<K, V> {
     pub fn new(max_bytes: usize, max_entries: usize) -> Self {
         Self {
             max_bytes,
@@ -236,32 +252,65 @@ impl<K: PartialEq, V> ByteBoundedLru<K, V> {
         self.total_bytes = 0;
     }
 
-    pub fn get(&mut self, key: &K) -> Option<&V> {
-        let pos = self.entries.iter().position(|(k, _, _)| k == key)?;
+    pub fn get<Q>(&mut self, key: &Q) -> Option<&V>
+    where
+        K: Borrow<Q>,
+        Q: Eq + Hash + ?Sized,
+    {
+        let hash = lru_key_hash(key);
+        let pos = self
+            .entries
+            .iter()
+            .position(|entry| entry.hash == hash && entry.key.borrow() == key)?;
         if pos + 1 != self.entries.len() {
             let item = self.entries.remove(pos);
             self.entries.push(item);
         }
-        self.entries.last().map(|(_, v, _)| v)
+        self.entries.last().map(|entry| &entry.value)
+    }
+
+    pub fn remove<Q>(&mut self, key: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Eq + Hash + ?Sized,
+    {
+        let hash = lru_key_hash(key);
+        let pos = self
+            .entries
+            .iter()
+            .position(|entry| entry.hash == hash && entry.key.borrow() == key)?;
+        let entry = self.entries.remove(pos);
+        self.total_bytes = self.total_bytes.saturating_sub(entry.byte_len);
+        Some(entry.value)
     }
 
     pub fn insert(&mut self, key: K, value: V, byte_len: usize) -> bool {
         if byte_len > self.max_bytes {
             return false;
         }
-        if let Some(pos) = self.entries.iter().position(|(k, _, _)| k == &key) {
-            let (_, _, old_bytes) = self.entries.remove(pos);
-            self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+        let hash = lru_key_hash(&key);
+        if let Some(pos) = self
+            .entries
+            .iter()
+            .position(|entry| entry.hash == hash && entry.key == key)
+        {
+            let old = self.entries.remove(pos);
+            self.total_bytes = self.total_bytes.saturating_sub(old.byte_len);
         }
         while !self.entries.is_empty()
             && (self.entries.len() >= self.max_entries
                 || self.total_bytes.saturating_add(byte_len) > self.max_bytes)
         {
-            let (_, _, dropped) = self.entries.remove(0);
-            self.total_bytes = self.total_bytes.saturating_sub(dropped);
+            let dropped = self.entries.remove(0);
+            self.total_bytes = self.total_bytes.saturating_sub(dropped.byte_len);
         }
         self.total_bytes = self.total_bytes.saturating_add(byte_len);
-        self.entries.push((key, value, byte_len));
+        self.entries.push(LruEntry {
+            hash,
+            key,
+            value,
+            byte_len,
+        });
         true
     }
 }
@@ -451,7 +500,7 @@ pub fn get_packet_cache_entry(key: &str) -> Option<Vec<u8>> {
     packet_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(&key.to_string())
+        .get(key)
         .cloned()
 }
 
@@ -710,7 +759,7 @@ fn run_layout_eval(
         };
     }
 
-    let transpiled = if let Some(cached) = transpiled_cache.get(&source.to_string()) {
+    let transpiled = if let Some(cached) = transpiled_cache.get(source) {
         Arc::clone(cached)
     } else {
         match transpile_layout_tsx(source) {
@@ -1150,6 +1199,25 @@ pub fn eval_layout_cold_ephemeral(source: &str, ctx: LayoutContext) -> Result<La
     vm.eval_transpiled(&transpiled, ctx).0
 }
 
+/// Dispatches a fire-and-forget job onto the lazy background script worker.
+pub(crate) fn spawn_vm_task<F>(job: F) -> Result<(), String>
+where
+    F: FnOnce(&mut Option<WarmLayoutVm>, &mut ByteBoundedLru<String, Arc<String>>) + Send + 'static,
+{
+    #[cfg(test)]
+    let permit = test_gate::read_permit();
+    let tx = ensure_worker_sender()?;
+    let cmd = WorkerCmd::CustomJob(Box::new(move |vm, cache| {
+        #[cfg(test)]
+        let _permit = permit;
+        job(vm, cache);
+    }));
+    if tx.try_send(cmd).is_err() {
+        return Err("script worker queue is busy".to_string());
+    }
+    Ok(())
+}
+
 /// Runs a packet/hook job asynchronously on the warm worker VM without blocking Tokio.
 pub(crate) async fn run_vm_task_async<F, R>(wait_timeout_ms: u64, job: F) -> Result<R, String>
 where
@@ -1161,16 +1229,10 @@ where
         + 'static,
     R: Send + 'static,
 {
-    #[cfg(test)]
-    let _permit = test_gate::read_permit();
-    let tx = ensure_worker_sender()?;
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-    let cmd = WorkerCmd::CustomJob(Box::new(move |vm, cache| {
+    spawn_vm_task(move |vm, cache| {
         let _ = reply_tx.send(job(vm, cache));
-    }));
-    if tx.try_send(cmd).is_err() {
-        return Err("script worker queue is busy".to_string());
-    }
+    })?;
     let budget = wait_timeout_ms.saturating_add(150).max(WORKER_SYNC_WAIT_MS);
     match tokio::time::timeout(Duration::from_millis(budget), reply_rx).await {
         Ok(Ok(res)) => res,
@@ -1190,16 +1252,10 @@ where
         + 'static,
     R: Send + 'static,
 {
-    #[cfg(test)]
-    let _permit = test_gate::read_permit();
-    let tx = ensure_worker_sender()?;
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-    let cmd = WorkerCmd::CustomJob(Box::new(move |vm, cache| {
+    spawn_vm_task(move |vm, cache| {
         let _ = reply_tx.send(job(vm, cache));
-    }));
-    if tx.try_send(cmd).is_err() {
-        return Err("script worker queue is busy".to_string());
-    }
+    })?;
     let budget = wait_timeout_ms.saturating_add(150).max(WORKER_SYNC_WAIT_MS);
     match reply_rx.recv_timeout(Duration::from_millis(budget)) {
         Ok(res) => res,
