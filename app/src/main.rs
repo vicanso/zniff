@@ -37,7 +37,6 @@ fn main() -> impl std::process::Termination {
         nsh_base::parts::menu as nsh_base::parts::Part,
         nsh_base::parts::overlays as nsh_base::parts::Part,
         nsh_base::parts::select as nsh_base::parts::Part,
-        nsh_base::parts::combobox as nsh_base::parts::Part,
         nsh_base::parts::fields as nsh_base::parts::Part,
         nsh_base::parts::table as nsh_base::parts::Part,
         nsh_base::parts::resizable as nsh_base::parts::Part,

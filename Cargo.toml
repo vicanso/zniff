@@ -42,7 +42,7 @@ http = "1.6.0"
 http-body = "1.1.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.1", features = ["client", "server", "http1", "http2"] }
-hyper-util = { version = "0.1.22", features = ["tokio", "http1", "http2"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }
 jni = "0.22.5"
 libc = "0.2.192"
 log = "0.4.35"
@@ -53,7 +53,6 @@ ring = "0.17.14"
 rquickjs = { package = "quickjs-jit", version = "=0.15.3", default-features = false, features = ["std"] }
 rustc-hash = "2.1.5"
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-pki-types = "1.16.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sha2 = "0.11.3"
@@ -63,10 +62,7 @@ smoltcp = { version = "0.14.0", default-features = false, features = [
     "medium-ip",
     "proto-ipv4",
     "proto-ipv6",
-    "proto-dns",
     "socket-tcp",
-    "socket-udp",
-    "async",
 ] }
 tokio = { version = "1.55.0", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }

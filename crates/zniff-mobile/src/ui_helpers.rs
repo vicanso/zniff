@@ -9,13 +9,7 @@ use zniff_ui::kit::{
     ButtonVariant, ControlSize, TypeRole, apply_type_role, touch_keyboard_bottom_pad, ui_col,
     ui_row, ui_row_between,
 };
-pub use zniff_ui::kit::{
-    ui_kv_text_row as mobile_kv_row, ui_section_card as mobile_section_card,
-    ui_status_pill as mobile_status_pill,
-};
-pub use zniff_ui::primitives::{
-    http_status_badge_label, short_protocol_badge, uncull_nested_scroll,
-};
+pub use zniff_ui::primitives::{http_status_badge_label, uncull_nested_scroll};
 use zniff_ui::theme::{
     accent_blue, accent_blue_text, bg_control, bg_grouped, bg_plain, fg_on_accent, fg_primary,
     http_status_pill_palette, separator_hairline,

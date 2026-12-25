@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use zniff_core::proxy::Hub;
 use zniff_core::session::{
     BODY_CAP, ConnInfo, Direction, FlowDraft, Message, Protocol, Session, base64_decode,
-    base64_encode,
 };
 
 use crate::mobile_sync::{BodyRequestCallback, PairedDevicePublic};
@@ -751,10 +750,4 @@ pub fn encode_sync_flows_ndjson(items: &[SyncFlowDelta]) -> Result<Vec<u8>, Sync
         out.push(b'\n');
     }
     Ok(out)
-}
-
-/// Encodes binary body bytes as base64 for compact sync uploads.
-#[allow(dead_code)]
-pub fn encode_body_b64(bytes: &[u8]) -> String {
-    base64_encode(bytes)
 }

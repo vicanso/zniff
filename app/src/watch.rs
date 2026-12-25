@@ -116,7 +116,6 @@ pub struct WatchEvaluation {
 pub struct WatchTracker {
     seen_hits: HashMap<String, HashSet<u64>>,
     initialized_rules: HashSet<String>,
-    last_session_len: usize,
 }
 
 impl WatchTracker {
@@ -176,9 +175,6 @@ impl WatchTracker {
     ) -> WatchEvaluation {
         if !finished.had_existing_session {
             self.seen_hits.clear();
-            self.last_session_len = 0;
-        } else {
-            self.last_session_len = 1;
         }
         let active_keys: HashSet<String> = finished.rules.iter().map(|r| r.key.clone()).collect();
         self.seen_hits.retain(|k, _| active_keys.contains(k));

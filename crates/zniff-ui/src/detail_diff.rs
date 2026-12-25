@@ -176,18 +176,6 @@ pub fn diff_card_view(
     ))
 }
 
-pub fn diff_legend() -> impl IntoElement {
-    ui_row()
-        .flex_shrink_0()
-        .gap_3()
-        .px_3()
-        .py_1p5()
-        .border_b_1()
-        .border_b_color(border_subtle())
-        .child(diff_key(baseline_mark(), tr("基准", "Baseline")))
-        .child(diff_key(diff_current_mark(), tr("当前", "Current")))
-}
-
 /// Diff header strip pairing the baseline/current legend with live line counts from `DiffView::stats`.
 pub fn diff_legend_with_stats(stats: Memo<nsh_base::DiffStats>) -> impl IntoElement {
     ui_row_between()

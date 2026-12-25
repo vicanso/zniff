@@ -667,15 +667,9 @@ pub fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
 }
 
 pub fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xffff_ffffu32;
-    for byte in data {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
-        }
-    }
-    !crc
+    let mut crc = flate2::Crc::new();
+    crc.update(data);
+    crc.sum()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3259,7 +3253,7 @@ fn jwt_hint(name: &str, value: &str) -> Option<String> {
     if parts.next().is_some() || payload.is_empty() {
         return None;
     }
-    let bytes = base64url_decode(payload)?;
+    let bytes = crate::session::base64_decode(payload)?;
     let text = String::from_utf8(bytes).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
     let pretty = serde_json::to_string_pretty(&value).ok()?;
@@ -3298,7 +3292,7 @@ fn base64_hint(value: &str) -> Option<String> {
     {
         return None;
     }
-    let bytes = base64_decode(value)?;
+    let bytes = crate::session::base64_decode(value)?;
     let text = String::from_utf8(bytes).ok()?;
     if text.len() < 8
         || text
@@ -3308,53 +3302,6 @@ fn base64_hint(value: &str) -> Option<String> {
         return None;
     }
     Some(format!("base64 {text}"))
-}
-
-fn base64url_decode(text: &str) -> Option<Vec<u8>> {
-    let mut standard = text.replace('-', "+").replace('_', "/");
-    while !standard.len().is_multiple_of(4) {
-        standard.push('=');
-    }
-    base64_decode(&standard)
-}
-
-fn base64_decode(text: &str) -> Option<Vec<u8>> {
-    fn val(byte: u8) -> Option<u8> {
-        match byte {
-            b'A'..=b'Z' => Some(byte - b'A'),
-            b'a'..=b'z' => Some(byte - b'a' + 26),
-            b'0'..=b'9' => Some(byte - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-    let bytes = text.as_bytes();
-    let mut out = Vec::new();
-    let mut index = 0;
-    while index < bytes.len() {
-        let chunk: Vec<u8> = bytes[index..].iter().take(4).copied().collect();
-        if chunk.len() < 4 {
-            return None;
-        }
-        index += 4;
-        let pads = chunk.iter().filter(|byte| **byte == b'=').count();
-        if pads > 2 {
-            return None;
-        }
-        let a = val(chunk[0])?;
-        let b = val(chunk[1])?;
-        let c = if chunk[2] == b'=' { 0 } else { val(chunk[2])? };
-        let d = if chunk[3] == b'=' { 0 } else { val(chunk[3])? };
-        out.push((a << 2) | (b >> 4));
-        if pads < 2 {
-            out.push((b << 4) | (c >> 2));
-        }
-        if pads < 1 {
-            out.push((c << 6) | d);
-        }
-    }
-    Some(out)
 }
 
 fn format_unix_utc(secs: i64) -> String {
@@ -5050,7 +4997,7 @@ mod tests {
         assert!(hint.contains("2023-11-14 22:13:20 UTC"));
         let stamp = annotate_value("X-Time", "1700000000").unwrap();
         assert!(stamp.contains("2023-11-14 22:13:20 UTC"));
-        let encoded = base64_encode(b"hello-zniff");
+        let encoded = crate::session::base64_encode(b"hello-zniff");
         let decoded = annotate_value("X-Data", &encoded).unwrap();
         assert!(decoded.contains("hello-zniff"));
         let diff = line_diff("a\nb\nc", "a\nc\nd");
@@ -5065,43 +5012,10 @@ mod tests {
     }
 
     fn base64url_encode(bytes: &[u8]) -> String {
-        base64_encode(bytes)
+        crate::session::base64_encode(bytes)
             .replace('+', "-")
             .replace('/', "_")
             .replace('=', "")
-    }
-
-    fn base64_encode(bytes: &[u8]) -> String {
-        const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut out = String::new();
-        let mut index = 0;
-        while index + 3 <= bytes.len() {
-            let n = ((bytes[index] as u32) << 16)
-                | ((bytes[index + 1] as u32) << 8)
-                | bytes[index + 2] as u32;
-            out.push(TABLE[((n >> 18) & 63) as usize] as char);
-            out.push(TABLE[((n >> 12) & 63) as usize] as char);
-            out.push(TABLE[((n >> 6) & 63) as usize] as char);
-            out.push(TABLE[(n & 63) as usize] as char);
-            index += 3;
-        }
-        if index < bytes.len() {
-            let left = bytes.len() - index;
-            let mut n = (bytes[index] as u32) << 16;
-            if left == 2 {
-                n |= (bytes[index + 1] as u32) << 8;
-            }
-            out.push(TABLE[((n >> 18) & 63) as usize] as char);
-            out.push(TABLE[((n >> 12) & 63) as usize] as char);
-            if left == 2 {
-                out.push(TABLE[((n >> 6) & 63) as usize] as char);
-                out.push('=');
-            } else {
-                out.push('=');
-                out.push('=');
-            }
-        }
-        out
     }
 
     #[test]

@@ -2,7 +2,7 @@
 use super::*;
 
 #[allow(unused_imports)]
-pub(crate) use zniff_ui::detail_diff::{diff_ignore_ws_toggle, diff_key, diff_legend};
+pub(crate) use zniff_ui::detail_diff::{diff_ignore_ws_toggle, diff_key};
 
 pub(crate) fn diff_card(
     shown: Shown,

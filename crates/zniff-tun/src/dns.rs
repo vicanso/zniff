@@ -7,8 +7,6 @@ use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::RwLock;
 
-use smoltcp::wire::DnsPacket;
-
 use crate::config::{DnsConfig, DnsMode};
 
 const ZNIFF_PROBE_DOMAIN: &str = "zniff.local";
@@ -243,10 +241,12 @@ impl DnsMapper {
         if self.config.mode == DnsMode::Passthrough {
             return;
         }
-        let Ok(pkt) = DnsPacket::new_checked(resp_bytes) else {
+        if resp_bytes.len() < 12 {
             return;
-        };
-        if pkt.question_count() == 0 || pkt.answer_record_count() == 0 {
+        }
+        let qdcount = u16::from_be_bytes([resp_bytes[4], resp_bytes[5]]);
+        let ancount = u16::from_be_bytes([resp_bytes[6], resp_bytes[7]]);
+        if qdcount == 0 || ancount == 0 {
             return;
         }
         let Some((question_domain, mut off)) = parse_name_offset(resp_bytes, 12) else {
@@ -256,7 +256,7 @@ impl DnsMapper {
         if off > resp_bytes.len() {
             return;
         }
-        let ancount = pkt.answer_record_count() as usize;
+        let ancount = ancount as usize;
         let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
         let mut active_domain = normalize_domain(&question_domain);
         for _ in 0..ancount {
@@ -327,10 +327,13 @@ struct ParsedQuestion {
 }
 
 fn parse_dns_question(bytes: &[u8]) -> Option<ParsedQuestion> {
-    let pkt = DnsPacket::new_checked(bytes).ok()?;
+    if bytes.len() < 12 {
+        return None;
+    }
     let flags = u16::from_be_bytes([bytes[2], bytes[3]]);
+    let qdcount = u16::from_be_bytes([bytes[4], bytes[5]]);
     // QR must be 0 (query), opcode 0 (standard query), qdcount >= 1
-    if (flags & 0x8000) != 0 || (flags & 0x7800) != 0 || pkt.question_count() == 0 {
+    if (flags & 0x8000) != 0 || (flags & 0x7800) != 0 || qdcount == 0 {
         return None;
     }
     let (raw_name, off) = parse_name_offset(bytes, 12)?;

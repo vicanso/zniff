@@ -254,7 +254,7 @@ fn message(
         value["postData"] = if let Ok(text) = std::str::from_utf8(body) {
             json!({"mimeType": mime, "text": text})
         } else {
-            json!({"mimeType": mime, "text": b64(body), "encoding": "base64"})
+            json!({"mimeType": mime, "text": crate::session::base64_encode(body), "encoding": "base64"})
         };
     }
     value
@@ -265,7 +265,7 @@ fn content(headers: &[(String, String)], body: &[u8]) -> Value {
     if let Ok(text) = std::str::from_utf8(body) {
         json!({"mimeType": mime, "size": body.len(), "text": text})
     } else {
-        json!({"mimeType": mime, "size": body.len(), "text": b64(body), "encoding": "base64"})
+        json!({"mimeType": mime, "size": body.len(), "text": crate::session::base64_encode(body), "encoding": "base64"})
     }
 }
 
@@ -639,7 +639,7 @@ fn body_from_post(post: &Value) -> Vec<u8> {
         .and_then(|text| text.as_str())
         .unwrap_or("");
     if post.get("encoding").and_then(|encoding| encoding.as_str()) == Some("base64") {
-        b64_decode(text)
+        crate::session::base64_decode(text).unwrap_or_default()
     } else {
         text.as_bytes().to_vec()
     }
@@ -655,7 +655,7 @@ fn body_from_content(content: &Value) -> Vec<u8> {
         .and_then(|encoding| encoding.as_str())
         == Some("base64")
     {
-        b64_decode(text)
+        crate::session::base64_decode(text).unwrap_or_default()
     } else {
         text.as_bytes().to_vec()
     }
@@ -840,97 +840,6 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
     Some(era * 146_097 + doe as i64 - 719_468)
 }
 
-fn b64(bytes: &[u8]) -> String {
-    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    let mut index = 0;
-    while index + 3 <= bytes.len() {
-        let n = ((bytes[index] as u32) << 16)
-            | ((bytes[index + 1] as u32) << 8)
-            | bytes[index + 2] as u32;
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(TABLE[((n >> 6) & 63) as usize] as char);
-        out.push(TABLE[(n & 63) as usize] as char);
-        index += 3;
-    }
-    if index < bytes.len() {
-        let rest = &bytes[index..];
-        let n = match rest.len() {
-            1 => (rest[0] as u32) << 16,
-            _ => ((rest[0] as u32) << 16) | ((rest[1] as u32) << 8),
-        };
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        if rest.len() == 2 {
-            out.push(TABLE[((n >> 6) & 63) as usize] as char);
-            out.push('=');
-        } else {
-            out.push('=');
-            out.push('=');
-        }
-    }
-    out
-}
-
-pub fn b64_decode(text: &str) -> Vec<u8> {
-    fn val(byte: u8) -> Option<u8> {
-        match byte {
-            b'A'..=b'Z' => Some(byte - b'A'),
-            b'a'..=b'z' => Some(byte - b'a' + 26),
-            b'0'..=b'9' => Some(byte - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-    let clean: Vec<u8> = text
-        .bytes()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .collect();
-    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
-    let mut index = 0;
-    while index + 4 <= clean.len() {
-        if clean[index] == b'=' {
-            break;
-        }
-        let Some(a) = val(clean[index]) else { break };
-        let Some(b) = val(clean[index + 1]) else {
-            break;
-        };
-        let c = val(clean[index + 2]);
-        let d = val(clean[index + 3]);
-        let n = ((a as u32) << 18)
-            | ((b as u32) << 12)
-            | ((c.unwrap_or(0) as u32) << 6)
-            | d.unwrap_or(0) as u32;
-        out.push((n >> 16) as u8);
-        if clean[index + 2] != b'=' {
-            let Some(_) = c else { break };
-            out.push((n >> 8) as u8);
-        }
-        if clean[index + 3] != b'=' {
-            let Some(_) = d else { break };
-            out.push(n as u8);
-        }
-        index += 4;
-    }
-    let rem = &clean[index..];
-    if rem.len() == 2 {
-        if let (Some(a), Some(b)) = (val(rem[0]), val(rem[1])) {
-            let n = ((a as u32) << 18) | ((b as u32) << 12);
-            out.push((n >> 16) as u8);
-        }
-    } else if rem.len() == 3
-        && let (Some(a), Some(b), Some(c)) = (val(rem[0]), val(rem[1]), val(rem[2]))
-    {
-        let n = ((a as u32) << 18) | ((b as u32) << 12) | ((c as u32) << 6);
-        out.push((n >> 16) as u8);
-        out.push((n >> 8) as u8);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1106,14 +1015,17 @@ mod tests {
     #[test]
     fn b64_decode_skips_ascii_whitespace_and_split_url_handles_ipv6() {
         let raw: Vec<u8> = (0u8..96).collect();
-        let encoded = b64(&raw);
+        let encoded = crate::session::base64_encode(&raw);
         let wrapped = format!(
             "  {}\r\n\t{}\n {}  ",
             &encoded[..40],
             &encoded[40..80],
             &encoded[80..]
         );
-        assert_eq!(b64_decode(&wrapped), raw);
+        assert_eq!(
+            crate::session::base64_decode(&wrapped).unwrap_or_default(),
+            raw
+        );
 
         assert_eq!(
             split_url("https://[::1]:8080/v1/items?a=1"),

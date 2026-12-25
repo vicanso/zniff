@@ -87,16 +87,14 @@ pub fn register_components(registry: &mut Registry) {
     nsh_base::parts::core(registry);
     nsh_base::parts::menu(registry);
     nsh_base::parts::overlays(registry);
-    nsh_base::parts::select(registry);
     nsh_base::parts::editor(registry);
-    nsh_base::parts::diff(registry);
-    nsh_base::parts::text_view(registry);
+    registry
+        .register::<nsh_base::TextView>()
+        .module::<nsh_base::TextView>();
     nsh_base::parts::tree(registry);
     nsh_base::parts::fields(registry);
-    nsh_base::parts::table(registry);
-    nsh_base::parts::resizable(registry);
     nsh_base::parts::toast(registry);
-    nsh_base::parts::dock(registry);
+    registry.register::<nsh_base::SplitView>();
 }
 
 /// Builds the full mobile/tablet UI root tree with shared [`MobileLaunchConfig`] providers.

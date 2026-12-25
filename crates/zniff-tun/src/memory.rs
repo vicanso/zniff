@@ -62,7 +62,6 @@ impl TunStatsCounters {
 pub struct MemoryMonitor {
     thresholds: MemoryThresholds,
     active: AtomicBool,
-    explicit_override: AtomicBool,
     has_rss: AtomicBool,
     has_available: AtomicBool,
     last_rss_bytes: AtomicU64,
@@ -74,7 +73,6 @@ impl MemoryMonitor {
         Self {
             thresholds: thresholds.sanitized(),
             active: AtomicBool::new(false),
-            explicit_override: AtomicBool::new(false),
             has_rss: AtomicBool::new(false),
             has_available: AtomicBool::new(false),
             last_rss_bytes: AtomicU64::new(0),
@@ -87,7 +85,7 @@ impl MemoryMonitor {
     }
 
     pub fn is_active(&self) -> bool {
-        self.active.load(Ordering::Acquire) || self.explicit_override.load(Ordering::Acquire)
+        self.active.load(Ordering::Acquire)
     }
 
     pub fn last_rss_bytes(&self) -> u64 {
@@ -116,14 +114,6 @@ impl MemoryMonitor {
         }
     }
 
-    /// Explicitly forces or clears OS memory-warning degradation and syncs `hub`.
-    pub fn set_explicit_pressure(&self, active: bool, hub: &Hub) -> bool {
-        self.explicit_override.store(active, Ordering::Release);
-        let effective = self.is_active();
-        hub.set_memory_pressure(effective);
-        effective
-    }
-
     /// Reports observed available memory and/or resident RSS bytes, updating pressure state.
     pub fn report(&self, available_bytes: Option<u64>, rss_bytes: Option<u64>, hub: &Hub) -> bool {
         if let Some(avail) = available_bytes {
@@ -133,12 +123,6 @@ impl MemoryMonitor {
         if let Some(rss) = rss_bytes {
             self.last_rss_bytes.store(rss, Ordering::Relaxed);
             self.has_rss.store(true, Ordering::Release);
-        }
-
-        if self.explicit_override.load(Ordering::Acquire) {
-            self.active.store(true, Ordering::Release);
-            hub.set_memory_pressure(true);
-            return true;
         }
 
         let cur_active = self.active.load(Ordering::Acquire);

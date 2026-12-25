@@ -70,10 +70,6 @@ const fn default_true() -> bool {
     true
 }
 
-/// Alias emphasizing that `PreviewCardNode` serves as the shared IR for all 4 hook stages.
-#[allow(dead_code)]
-pub type HookViewNode = PreviewCardNode;
-
 /// Declarative Inspector UI IR returned via `view` (or legacy `cards`) by hook scripts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

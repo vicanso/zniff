@@ -48,13 +48,6 @@ pub(crate) fn trigger_mobile_qr(
     }
 }
 
-/// Persistent footer popover consolidating desktop zero-config launchers,
-/// Android ADB, iOS Simulator, system proxy, and mobile QR setup.
-#[allow(dead_code)]
-pub(crate) fn connect_hub_popover(props: ConnectHubProps) -> impl IntoElement {
-    connect_hub_popover_with_mode(props, signal(0))
-}
-
 /// Connect Hub popover synchronized with the footer QR popover's active mode (`0 = cert`, `1 = sync pair`).
 #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
 pub(crate) fn connect_hub_popover_with_mode(

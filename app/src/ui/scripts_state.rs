@@ -6,12 +6,14 @@ use super::*;
 use std::collections::BTreeMap;
 
 #[cfg(not(target_arch = "wasm32"))]
+use crate::script_spec::default_script_template;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::script_spec::{
     ScriptConfig, remove_script_config, sanitize_scripts, set_script_enabled, upsert_script_config,
 };
 use crate::script_spec::{
     ScriptEntry, ScriptInitStatus, ScriptMeta, ScriptRole, ScriptValidationResult,
-    default_script_template, format_script_vars_text, parse_script_vars_text, sanitize_script_id,
+    format_script_vars_text, parse_script_vars_text, sanitize_script_id,
 };
 
 const COPY_FEEDBACK_MS: u64 = 1800;
@@ -60,7 +62,10 @@ pub(crate) struct ScriptsUiState {
 }
 
 pub(crate) fn init_scripts_ui_state() -> ScriptsUiState {
+    #[cfg(not(target_arch = "wasm32"))]
     let starter = default_script_template("custom-script");
+    #[cfg(target_arch = "wasm32")]
+    let starter = String::new();
     ScriptsUiState {
         loaded: signal(false),
         init_status: signal(ScriptInitStatus::default()),
@@ -173,11 +178,15 @@ fn next_new_script_id(scripts: &[ScriptEntry]) -> String {
 
 fn build_starter_source(state: ScriptsUiState, id: &str) -> String {
     let tmpl = state.default_template.get_untracked();
+    #[cfg(not(target_arch = "wasm32"))]
     if tmpl.trim().is_empty() || id != "custom-script" {
-        default_script_template(id)
-    } else {
-        tmpl
+        return default_script_template(id);
     }
+    #[cfg(target_arch = "wasm32")]
+    if id != "custom-script" && !tmpl.trim().is_empty() {
+        return tmpl.replace("custom-script", id);
+    }
+    tmpl
 }
 
 fn find_entry_by_id<'a>(scripts: &'a [ScriptEntry], id: &str) -> Option<&'a ScriptEntry> {

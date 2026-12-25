@@ -444,11 +444,6 @@ impl TunEngine {
         self.memory.report(available_bytes, rss_bytes, &self.hub)
     }
 
-    /// Explicitly forces or clears OS low-memory warning degradation.
-    pub fn set_explicit_memory_pressure(&self, active: bool) -> bool {
-        self.memory.set_explicit_pressure(active, &self.hub)
-    }
-
     /// Returns current packet, TCP/UDP, DNS/FakeDNS, memory, and ring-log counters.
     pub fn stats(&self) -> TunStats {
         self.stats

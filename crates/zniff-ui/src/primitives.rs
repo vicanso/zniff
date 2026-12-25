@@ -210,17 +210,6 @@ pub fn http_status_badge_label(status: Option<u16>, has_error: bool, is_tunnel: 
     }
 }
 
-/// Formats a short protocol pill label (`HTTP/1.1`, `HTTP/2`, `WS`, `TUN`, `MARK`).
-pub fn short_protocol_badge(proto: zniff_core::session::Protocol) -> &'static str {
-    match proto {
-        zniff_core::session::Protocol::Http11 => "HTTP/1.1",
-        zniff_core::session::Protocol::Http2 => "HTTP/2",
-        zniff_core::session::Protocol::WebSocket => "WS",
-        zniff_core::session::Protocol::Tunnel => "TUN",
-        zniff_core::session::Protocol::Marker => "MARK",
-    }
-}
-
 pub fn body_line_count(text: &str) -> usize {
     text.lines().count().max(1)
 }

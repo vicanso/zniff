@@ -55,7 +55,9 @@ mod hook_view_spec;
 pub use zniff_core::i18n;
 #[cfg(any(feature = "desktop", target_arch = "wasm32"))]
 mod icon;
+#[cfg(any(feature = "desktop", target_arch = "wasm32"))]
 mod import_charles;
+#[cfg(any(feature = "desktop", target_arch = "wasm32"))]
 mod import_whistle;
 mod inline_mock_io;
 #[cfg(not(target_arch = "wasm32"))]
@@ -64,10 +66,12 @@ mod lan_addrs;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod launcher;
+#[cfg(not(target_arch = "wasm32"))]
 mod layout_jsx;
 #[cfg(not(target_arch = "wasm32"))]
 mod layout_runtime;
 mod layout_spec;
+#[cfg(not(target_arch = "wasm32"))]
 mod layout_tsx;
 pub use zniff_core::llm_stream;
 #[cfg(not(target_arch = "wasm32"))]
@@ -94,8 +98,7 @@ mod mobile_sync_rules;
 mod mobile_sync_store;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod mobile_sync_tests;
-#[cfg(not(target_arch = "wasm32"))]
-#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 mod mock_gen;
 mod openapi;
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
@@ -117,9 +120,11 @@ pub use zniff_core::reverse_proxy;
 pub use zniff_core::ring_log;
 pub use zniff_core::rule_vars;
 pub use zniff_core::rules;
+#[cfg(any(feature = "desktop", target_arch = "wasm32"))]
 mod sample_har;
 #[cfg(not(target_arch = "wasm32"))]
 mod script_action;
+#[cfg(not(target_arch = "wasm32"))]
 mod script_dts;
 #[cfg(not(target_arch = "wasm32"))]
 mod script_inspect;
@@ -141,8 +146,10 @@ mod sysproxy;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod transparent_proxy;
-#[cfg(not(target_arch = "wasm32"))]
-#[cfg_attr(not(all(target_os = "linux", feature = "desktop")), allow(dead_code))]
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(test, all(target_os = "linux", feature = "desktop"))
+))]
 mod transparent_proxy_linux;
 #[cfg(any(feature = "desktop", target_arch = "wasm32"))]
 mod ui;

@@ -14,7 +14,7 @@ use smoltcp::iface::{Config as IfaceConfig, Interface, PollResult, SocketSet};
 use smoltcp::phy::{ChecksumCapabilities, Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::tcp::{self, SocketBuffer, State};
 use smoltcp::time::Instant as SmolInstant;
-use smoltcp::wire::{DnsPacket, HardwareAddress, IpAddress, IpCidr, Ipv4Address};
+use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, Ipv4Address};
 use zniff_tun::TunEngine;
 use zniff_tun::packet::{InboundPacket, build_udp_ip_packet, inspect_ip_packet};
 
@@ -48,8 +48,11 @@ pub fn build_dns_query_payload(tx_id: u16, domain: &str, qtype: u16) -> Vec<u8> 
 }
 
 pub fn parse_first_dns_a_answer(resp: &[u8]) -> Option<Ipv4Addr> {
-    let pkt = DnsPacket::new_checked(resp).ok()?;
-    if pkt.answer_record_count() == 0 {
+    if resp.len() < 12 {
+        return None;
+    }
+    let ancount = u16::from_be_bytes([resp[6], resp[7]]);
+    if ancount == 0 {
         return None;
     }
     // Skip 12-byte header and QNAME + QTYPE(2) + QCLASS(2)

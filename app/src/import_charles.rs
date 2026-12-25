@@ -784,7 +784,7 @@ fn chlsj_body(side: Option<&Value>) -> Vec<u8> {
     if let Some(encoded) = body.get("encoded").and_then(Value::as_str)
         && !encoded.is_empty()
     {
-        return crate::har::b64_decode(encoded);
+        return crate::session::base64_decode(encoded).unwrap_or_default();
     }
     body.get("text")
         .and_then(Value::as_str)

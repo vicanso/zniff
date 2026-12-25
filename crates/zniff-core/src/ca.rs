@@ -76,8 +76,6 @@ pub struct Ca {
 }
 
 static DATA_DIR_OVERRIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
-#[cfg(not(test))]
-static MOBILE_DATA_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 #[cfg(test)]
 thread_local! {
     static TEST_MOBILE_DATA_DIR: std::cell::RefCell<Option<PathBuf>> =
@@ -131,36 +129,19 @@ pub fn set_data_dir_override(dir: impl Into<PathBuf>) {
     }
 }
 
+#[cfg(test)]
 fn set_mobile_data_dir_inner(path: PathBuf) {
     if path.as_os_str().is_empty() {
         return;
     }
-    #[cfg(not(test))]
-    {
-        *MOBILE_DATA_DIR
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = Some(path);
-    }
-    #[cfg(test)]
-    {
-        TEST_MOBILE_DATA_DIR.with(|slot| {
-            *slot.borrow_mut() = Some(path);
-        });
-    }
+    TEST_MOBILE_DATA_DIR.with(|slot| {
+        *slot.borrow_mut() = Some(path);
+    });
 }
 
+#[cfg(test)]
 fn get_mobile_data_dir() -> Option<PathBuf> {
-    #[cfg(not(test))]
-    {
-        MOBILE_DATA_DIR
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone()
-    }
-    #[cfg(test)]
-    {
-        TEST_MOBILE_DATA_DIR.with(|slot| slot.borrow().clone())
-    }
+    TEST_MOBILE_DATA_DIR.with(|slot| slot.borrow().clone())
 }
 
 #[cfg(test)]
@@ -268,7 +249,10 @@ pub fn data_dir() -> PathBuf {
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .clone();
+    #[cfg(test)]
     let mobile_dir = get_mobile_data_dir();
+    #[cfg(not(test))]
+    let mobile_dir: Option<PathBuf> = None;
     let env_dir = std::env::var("ZNIFF_DATA_DIR").ok();
     resolve_data_dir_with(
         override_dir.as_deref(),
@@ -287,7 +271,7 @@ pub struct ClientIdentity {
 
 impl Ca {
     /// Injects the mobile sandbox data directory (iOS App Group or Android `filesDir`).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn set_mobile_data_dir(dir: impl Into<PathBuf>) {
         set_mobile_data_dir_inner(dir.into());
     }

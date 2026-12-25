@@ -199,9 +199,3 @@ pub fn trust_guidance_in(os_is_ios: bool, lang: Lang) -> &'static str {
         Lang::En => "Install CA certificate in system trust store.",
     })
 }
-
-/// Returns concise platform-specific trust follow-up guidance reusing [`zniff_core::ca`].
-#[allow(dead_code)]
-pub fn trust_guidance(os_is_ios: bool) -> &'static str {
-    trust_guidance_in(os_is_ios, Lang::Zh)
-}

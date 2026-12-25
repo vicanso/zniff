@@ -12,7 +12,9 @@ use crate::hook_view_spec::estimate_view_nodes_bytes;
 pub use crate::hook_view_spec::{
     HookViewAction, HookViewTabItem, PreviewCardNode, PreviewTone, TextSizeTier,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use crate::layout_tsx::{CompiledScriptProgram, MAX_LAYOUT_SCRIPT_BYTES, compile_script_program};
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(unused_imports)]
 pub use crate::script_dts::{ZNIFF_SCRIPT_DTS, default_script_template};
 
@@ -789,6 +791,7 @@ pub fn set_script_enabled(configs: &[ScriptConfig], id: &str, enabled: bool) -> 
 }
 
 /// Transpiles a `<data_dir>/scripts/*.tsx|*.ts` script and extracts explicit export names.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn transpile_script_tsx(source: &str) -> Result<CompiledScriptProgram, String> {
     if source.len() > MAX_LAYOUT_SCRIPT_BYTES {
         return Err(format!(
@@ -957,6 +960,7 @@ mod tests {
         assert!(!added[1].enabled);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn transpiles_adr0001_script_and_tracks_explicit_exports() {
         let src = r#"

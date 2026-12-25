@@ -19,15 +19,8 @@ pub struct FlowTuple {
 /// Classification of an incoming L3 IP packet from TUN.
 #[derive(Debug)]
 pub enum InboundPacket<'a> {
-    Tcp {
-        tuple: FlowTuple,
-        is_pure_syn: bool,
-    },
-    Udp {
-        tuple: FlowTuple,
-        payload: &'a [u8],
-        ip_header_plus_8: Vec<u8>,
-    },
+    Tcp { tuple: FlowTuple, is_pure_syn: bool },
+    Udp { tuple: FlowTuple, payload: &'a [u8] },
     OtherIp,
 }
 
@@ -36,14 +29,6 @@ pub fn to_smol_ip(ip: IpAddr) -> IpAddress {
     match ip {
         IpAddr::V4(v4) => IpAddress::Ipv4(v4),
         IpAddr::V6(v6) => IpAddress::Ipv6(v6),
-    }
-}
-
-/// Converts a `smoltcp::wire::IpAddress` into `std::net::IpAddr`.
-pub fn from_smol_ip(ip: IpAddress) -> IpAddr {
-    match ip {
-        IpAddress::Ipv4(v4) => IpAddr::V4(v4),
-        IpAddress::Ipv6(v6) => IpAddr::V6(v6),
     }
 }
 
@@ -88,11 +73,9 @@ fn inspect_ipv4(raw: &[u8]) -> Option<InboundPacket<'_>> {
                 src: SocketAddr::new(src_ip, udp.src_port()),
                 dst: SocketAddr::new(dst_ip, udp.dst_port()),
             };
-            let icmp_tail_len = (hdr_len + 8).min(total_len);
             Some(InboundPacket::Udp {
                 tuple,
                 payload: &payload[8..8 + udp_payload_len],
-                ip_header_plus_8: raw[..icmp_tail_len].to_vec(),
             })
         }
         _ => Some(InboundPacket::OtherIp),
@@ -131,11 +114,9 @@ fn inspect_ipv6(raw: &[u8]) -> Option<InboundPacket<'_>> {
                 src: SocketAddr::new(src_ip, udp.src_port()),
                 dst: SocketAddr::new(dst_ip, udp.dst_port()),
             };
-            let icmp_tail_len = (hdr_len + 8).min(raw.len());
             Some(InboundPacket::Udp {
                 tuple,
                 payload: &payload[8..8 + udp_payload_len],
-                ip_header_plus_8: raw[..icmp_tail_len].to_vec(),
             })
         }
         _ => Some(InboundPacket::OtherIp),

@@ -144,12 +144,6 @@ pub fn validate_p12_export_password_in(password: &str, lang: Lang) -> Result<()>
     check_p12_export_password(password).map_err(|err| anyhow::anyhow!(err.message_in(lang)))
 }
 
-/// Validates password strength rules for exporting a `.p12` CA bundle.
-#[allow(dead_code)]
-pub fn validate_p12_export_password(password: &str) -> Result<()> {
-    validate_p12_export_password_in(password, Lang::Zh)
-}
-
 /// Exports the active CA certificate and private key as a password-protected `.p12` bundle in `lang`.
 #[allow(dead_code)]
 pub fn export_p12_in(ca: &Ca, password: &str, lang: Lang) -> Result<Vec<u8>> {

@@ -2709,7 +2709,6 @@ version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
- "log",
  "once_cell",
  "ring",
  "rustls-pki-types",
@@ -4009,16 +4008,12 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 name = "zniff"
 version = "0.8.0"
 dependencies = [
- "aes",
  "anyhow",
- "arc-swap",
  "brotli",
  "brotli-decompressor",
  "bytes",
  "env_logger",
  "flate2",
- "http",
- "http-body",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -4032,11 +4027,9 @@ dependencies = [
  "nsh-platform-windows",
  "qrcode",
  "quickjs-jit",
- "rcgen",
  "ring",
  "rustc-hash",
  "rustls",
- "rustls-pki-types",
  "serde",
  "serde_json",
  "sha2",
@@ -4074,7 +4067,6 @@ dependencies = [
  "ring",
  "rustc-hash",
  "rustls",
- "rustls-pki-types",
  "serde",
  "serde_json",
  "tokio",
@@ -4102,7 +4094,6 @@ name = "zniff-tun"
 version = "0.8.0"
 dependencies = [
  "anyhow",
- "bytes",
  "jni",
  "libc",
  "log",
