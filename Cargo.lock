@@ -4094,6 +4094,7 @@ name = "zniff-tun"
 version = "0.8.0"
 dependencies = [
  "anyhow",
+ "arc-swap",
  "jni",
  "libc",
  "log",

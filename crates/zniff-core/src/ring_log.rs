@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{IoSlice, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -21,7 +21,7 @@ mod codec;
 mod reader;
 
 use codec::{
-    SegmentFileMeta, build_body_chunk_frame, build_frame, discover_segments, encode_epoch_cleared,
+    SegmentFileMeta, build_body_chunk_header, build_frame, discover_segments, encode_epoch_cleared,
     encode_flow_created, encode_flow_updated, encode_segment_header, scan_segment_frames,
     system_time_to_ns,
 };
@@ -267,6 +267,8 @@ impl RingFlow {
     }
 }
 
+const MAX_ACTIVE_FLOW_WRITER_STATES: usize = 1024;
+
 #[derive(Debug, Default)]
 struct ActiveFlowWriterState {
     req_body_bytes: usize,
@@ -275,6 +277,7 @@ struct ActiveFlowWriterState {
     res_truncated: bool,
     has_error_or_status: bool,
     has_req_bytes: bool,
+    last_segment_id: u64,
 }
 
 #[derive(Debug)]
@@ -286,6 +289,7 @@ struct RingWriterState {
     total_bytes: u64,
     active_file: Option<File>,
     active_flows: HashMap<u64, ActiveFlowWriterState>,
+    active_flow_order: VecDeque<u64>,
 }
 
 /// Thread-safe, sequential append ring writer for non-unlinked cross-process capture logs.
@@ -363,6 +367,7 @@ impl RingLogSink {
             total_bytes,
             active_file,
             active_flows: HashMap::new(),
+            active_flow_order: VecDeque::new(),
         };
         evict_excess_segments(&config, &mut state);
         Ok(Self {
@@ -396,11 +401,10 @@ impl RingLogSink {
             .total_bytes
     }
 
-    /// Flushes and syncs the active segment file to OS storage for durability.
+    /// Syncs the active segment file to OS storage for durability.
     pub fn flush(&self) -> Result<()> {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(file) = state.active_file.as_mut() {
-            file.flush()?;
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(file) = state.active_file.as_ref() {
             file.sync_data()?;
         }
         Ok(())
@@ -417,7 +421,6 @@ impl RingLogSink {
         let payload = encode_epoch_cleared(new_epoch, system_time_to_ns(crate::clock::now()));
         let frame = build_frame(RecordType::EpochCleared, 0, new_epoch, 0, &payload);
         file.write_all(&frame)?;
-        file.flush()?;
         meta.len = meta.len.saturating_add(frame.len() as u64);
 
         state.active_file = None;
@@ -429,6 +432,7 @@ impl RingLogSink {
         state.active_file = Some(file);
         state.epoch = new_epoch;
         state.active_flows.clear();
+        state.active_flow_order.clear();
         Ok(new_epoch)
     }
 
@@ -455,16 +459,16 @@ impl RingLogSink {
         let payload = encode_flow_created(created);
         let frame = build_frame(RecordType::FlowCreated, 0, state.epoch, id, &payload);
         write_frame_locked(&self.config, &mut state, &frame)?;
-        state
-            .active_flows
-            .insert(id, ActiveFlowWriterState::default());
+        track_active_flow(&mut state, id);
         Ok(id)
     }
 
     /// Appends a [`RecordType::FlowUpdated`] record for `flow_id`.
     pub fn append_flow_updated(&self, flow_id: u64, update: &RingFlowUpdate) -> Result<()> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let tail_seg = tail_segment_id(&state);
         if let Some(active) = state.active_flows.get_mut(&flow_id) {
+            active.last_segment_id = tail_seg;
             update_active_writer_state(active, update);
         }
         let payload = encode_flow_updated(update);
@@ -545,9 +549,9 @@ impl RingLogSink {
             return Ok(());
         }
         if slice.is_empty() {
-            let frame =
-                build_body_chunk_frame(state.epoch, flow_id, dir, chunk_flags, wire_bytes, &[]);
-            return write_frame_locked(&self.config, &mut state, &frame);
+            let header =
+                build_body_chunk_header(state.epoch, flow_id, dir, chunk_flags, wire_bytes, &[]);
+            return write_frame_slices_locked(&self.config, &mut state, &[&header]);
         }
         let max_chunk_data = max_chunk_data_for_segment(self.config.segment_size);
         let total_chunks = slice.len().div_ceil(max_chunk_data);
@@ -558,10 +562,62 @@ impl RingLogSink {
             } else {
                 chunk_flags & !CHUNK_FLAG_TRUNCATED
             };
-            let frame = build_body_chunk_frame(state.epoch, flow_id, dir, flags, w, part);
-            write_frame_locked(&self.config, &mut state, &frame)?;
+            let header = build_body_chunk_header(state.epoch, flow_id, dir, flags, w, part);
+            write_frame_slices_locked(&self.config, &mut state, &[&header, part])?;
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_flow_count_for_test(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_flows
+            .len()
+    }
+}
+
+fn tail_segment_id(state: &RingWriterState) -> u64 {
+    state.segments.back().map_or(0, |s| s.segment_id)
+}
+
+fn track_active_flow(state: &mut RingWriterState, flow_id: u64) -> &mut ActiveFlowWriterState {
+    let seg_id = tail_segment_id(state);
+    if let std::collections::hash_map::Entry::Vacant(entry) = state.active_flows.entry(flow_id) {
+        entry.insert(ActiveFlowWriterState {
+            last_segment_id: seg_id,
+            ..Default::default()
+        });
+        state.active_flow_order.push_back(flow_id);
+        prune_active_flows(state, None);
+    }
+    let active = state
+        .active_flows
+        .get_mut(&flow_id)
+        .expect("flow_id tracked immediately above");
+    active.last_segment_id = seg_id;
+    active
+}
+
+fn prune_active_flows(state: &mut RingWriterState, min_live_segment: Option<u64>) {
+    if let Some(min_seg) = min_live_segment
+        && state.active_flows.len() > 256
+    {
+        state
+            .active_flows
+            .retain(|_, active| active.last_segment_id >= min_seg);
+    }
+    while state.active_flows.len() > MAX_ACTIVE_FLOW_WRITER_STATES {
+        let Some(oldest) = state.active_flow_order.pop_front() else {
+            break;
+        };
+        state.active_flows.remove(&oldest);
+    }
+    if state.active_flow_order.len() > state.active_flows.len().saturating_mul(2).max(64) {
+        state
+            .active_flow_order
+            .retain(|id| state.active_flows.contains_key(id));
     }
 }
 
@@ -574,7 +630,7 @@ fn reserve_body_slice<'a>(
     effective_cap: usize,
     mark_truncated_on_overflow: bool,
 ) -> (&'a [u8], u8) {
-    let entry = state.active_flows.entry(flow_id).or_default();
+    let entry = track_active_flow(state, flow_id);
     if wire_bytes > 0 && dir == Direction::Request {
         entry.has_req_bytes = true;
     }
@@ -648,6 +704,7 @@ fn init_fresh_writer_state(config: &RingLogConfig) -> Result<RingWriterState> {
         total_bytes,
         active_file: Some(file),
         active_flows: HashMap::new(),
+        active_flow_order: VecDeque::new(),
     })
 }
 
@@ -666,7 +723,6 @@ fn create_segment_file(dir: &Path, epoch: u64, segment_id: u64) -> Result<(Segme
         .with_context(|| format!("创建分片文件 {}", path.display()))?;
     let header = encode_segment_header(epoch, segment_id);
     file.write_all(&header)?;
-    file.flush()?;
     Ok((
         SegmentFileMeta {
             epoch,
@@ -678,19 +734,79 @@ fn create_segment_file(dir: &Path, epoch: u64, segment_id: u64) -> Result<(Segme
     ))
 }
 
+#[cfg(test)]
+pub(crate) fn write_all_slices_for_test<W: Write>(
+    writer: &mut W,
+    parts: &[&[u8]],
+) -> std::io::Result<()> {
+    write_all_slices(writer, parts)
+}
+
+fn write_all_slices<W: Write>(file: &mut W, parts: &[&[u8]]) -> std::io::Result<()> {
+    if parts.len() == 1 {
+        return file.write_all(parts[0]);
+    }
+    let mut idx = 0;
+    let mut offset = 0;
+    while idx < parts.len() {
+        while idx < parts.len() && offset >= parts[idx].len() {
+            idx += 1;
+            offset = 0;
+        }
+        if idx >= parts.len() {
+            break;
+        }
+        let mut ios = [IoSlice::new(&[]); 4];
+        let count = (parts.len() - idx).min(ios.len());
+        ios[0] = IoSlice::new(&parts[idx][offset..]);
+        for i in 1..count {
+            ios[i] = IoSlice::new(parts[idx + i]);
+        }
+        match file.write_vectored(&ios[..count]) {
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "failed to write vectored ring frame",
+                ));
+            }
+            Ok(mut written) => {
+                while written > 0 && idx < parts.len() {
+                    let rem = parts[idx].len() - offset;
+                    if written < rem {
+                        offset += written;
+                        written = 0;
+                    } else {
+                        written -= rem;
+                        idx += 1;
+                        offset = 0;
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 fn write_frame_locked(
     config: &RingLogConfig,
     state: &mut RingWriterState,
     frame: &[u8],
 ) -> Result<()> {
-    let frame_len = frame.len() as u64;
+    write_frame_slices_locked(config, state, &[frame])
+}
+
+fn write_frame_slices_locked(
+    config: &RingLogConfig,
+    state: &mut RingWriterState,
+    parts: &[&[u8]],
+) -> Result<()> {
+    let frame_len = parts.iter().map(|p| p.len() as u64).sum::<u64>();
     let need_rotate = state.segments.back().is_none_or(|seg| {
         seg.len > SEGMENT_HEADER_LEN && seg.len.saturating_add(frame_len) > config.segment_size
     });
     if need_rotate || state.active_file.is_none() {
-        if let Some(prev) = state.active_file.as_mut() {
-            let _ = prev.flush();
-        }
         state.active_file = None;
         let seg_id = state.next_segment_id;
         state.next_segment_id = state.next_segment_id.saturating_add(1);
@@ -703,8 +819,7 @@ fn write_frame_locked(
         .active_file
         .as_mut()
         .ok_or_else(|| anyhow!("环形日志活动分片句柄缺失"))?;
-    file.write_all(frame)?;
-    file.flush()?;
+    write_all_slices(file, parts)?;
     if let Some(tail) = state.segments.back_mut() {
         tail.len = tail.len.saturating_add(frame_len);
     }
@@ -714,11 +829,17 @@ fn write_frame_locked(
 }
 
 fn evict_excess_segments(config: &RingLogConfig, state: &mut RingWriterState) {
+    let mut evicted = false;
     while state.segments.len() > 1 && state.total_bytes > config.max_total_size {
         let Some(old) = state.segments.pop_front() else {
             break;
         };
         state.total_bytes = state.total_bytes.saturating_sub(old.len);
         let _ = std::fs::remove_file(&old.path);
+        evicted = true;
+    }
+    if evicted {
+        let min_live = state.segments.front().map(|s| s.segment_id);
+        prune_active_flows(state, min_live);
     }
 }

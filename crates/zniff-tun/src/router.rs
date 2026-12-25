@@ -26,7 +26,7 @@ const BRIDGE_SNI_PEEK_TIMEOUT: Duration = Duration::from_millis(250);
 pub struct TcpFlowMeta {
     pub src_addr: SocketAddr,
     pub dst_addr: SocketAddr,
-    pub resolved_host: Option<String>,
+    pub resolved_host: Option<Arc<str>>,
     pub client_label: String,
 }
 
@@ -68,13 +68,17 @@ async fn handle_local_mitm(
             .pressure_passthroughs
             .fetch_add(1, Ordering::Relaxed);
     }
-    let host = meta
-        .resolved_host
-        .clone()
-        .unwrap_or_else(|| meta.dst_addr.ip().to_string());
+    let host_owned;
+    let host: &str = match &meta.resolved_host {
+        Some(domain) => domain.as_ref(),
+        None => {
+            host_owned = meta.dst_addr.ip().to_string();
+            &host_owned
+        }
+    };
     let port = meta.dst_addr.port();
     let label = format_client_label(meta.src_addr.ip(), &meta.client_label);
-    zniff_core::proxy::mitm_stream(stream, &host, port, Some(&label), Arc::clone(&ctx.hub)).await
+    zniff_core::proxy::mitm_stream(stream, host, port, Some(&label), Arc::clone(&ctx.hub)).await
 }
 
 async fn handle_desktop_bridge(
@@ -135,7 +139,7 @@ async fn resolve_bridge_target<S: AsyncRead + Unpin>(
     port: u16,
 ) -> Result<(String, Vec<u8>)> {
     if let Some(domain) = &meta.resolved_host {
-        return Ok((domain.clone(), Vec::new()));
+        return Ok((domain.to_string(), Vec::new()));
     }
     if matches!(port, 443 | 8443)
         && let Ok(hello) =

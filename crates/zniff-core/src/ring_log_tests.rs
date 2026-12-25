@@ -991,3 +991,113 @@ fn build_sni_client_hello(host: &str) -> Vec<u8> {
     rec.extend_from_slice(&hs);
     rec
 }
+
+struct PartialVectoredWriter {
+    buf: Vec<u8>,
+    max_per_write: usize,
+    eintr_countdown: usize,
+}
+
+impl Write for PartialVectoredWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let take = buf.len().min(self.max_per_write);
+        self.buf.extend_from_slice(&buf[..take]);
+        Ok(take)
+    }
+
+    fn write_vectored(&mut self, bufs: &[std::io::IoSlice<'_>]) -> std::io::Result<usize> {
+        if self.eintr_countdown > 0 {
+            self.eintr_countdown -= 1;
+            if self.eintr_countdown == 1 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "simulated eintr",
+                ));
+            }
+        }
+        let mut remaining = self.max_per_write;
+        let mut written = 0;
+        for slice in bufs {
+            if remaining == 0 {
+                break;
+            }
+            let take = slice.len().min(remaining);
+            self.buf.extend_from_slice(&slice[..take]);
+            remaining -= take;
+            written += take;
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn write_all_slices_handles_partial_vectored_writes_and_eintr() {
+    let hdr = [0xAAu8; 48];
+    let payload: Vec<u8> = (0..=255).cycle().take(777).collect();
+    let mut writer = PartialVectoredWriter {
+        buf: Vec::new(),
+        max_per_write: 13,
+        eintr_countdown: 3,
+    };
+    crate::ring_log::write_all_slices_for_test(&mut writer, &[&hdr, &payload]).unwrap();
+    let mut expected = Vec::with_capacity(hdr.len() + payload.len());
+    expected.extend_from_slice(&hdr);
+    expected.extend_from_slice(&payload);
+    assert_eq!(writer.buf, expected);
+}
+
+#[test]
+fn vectored_body_chunk_roundtrips_multi_chunk_and_bounds_active_flows() {
+    let dir = temp_dir("vectored-bounded");
+    let cfg = RingLogConfig {
+        dir: dir.clone(),
+        segment_size: 4096,
+        max_total_size: 64 * 1024,
+        inline_body_threshold: 4096,
+        max_body_bytes: 32 * 1024,
+    };
+    let sink = RingLogSink::open(cfg.clone()).unwrap();
+    let mut reader = RingLogReader::open(cfg).unwrap();
+
+    // Append >1024 abandoned flows (never finished) and verify writer map stays bounded <= 1024.
+    let created_tmpl = RingFlowCreated::from_draft(
+        sample_draft("api.vicanso.dev", "/stream"),
+        Some("10.0.0.2 (ios)"),
+        crate::clock::now(),
+    );
+    let mut last_id = 0;
+    for _ in 0..1120 {
+        last_id = sink.append_flow_created(None, &created_tmpl).unwrap();
+    }
+    assert!(
+        sink.active_flow_count_for_test() <= 1024,
+        "abandoned active_flows count {} exceeded cap",
+        sink.active_flow_count_for_test()
+    );
+
+    // Write a multi-chunk response body spanning multiple frames without payload staging copy.
+    let payload: Vec<u8> = (0..10_000).map(|i| (i % 251) as u8).collect();
+    sink.append_body_chunk(
+        last_id,
+        Direction::Response,
+        payload.len() as u64,
+        &payload,
+        32 * 1024,
+        true,
+    )
+    .unwrap();
+    sink.flush().unwrap();
+
+    let polled = reader.poll().unwrap();
+    assert!(polled.updated_flow_ids.contains(&last_id));
+    assert_eq!(
+        reader.read_body(last_id, Direction::Response).unwrap(),
+        payload
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

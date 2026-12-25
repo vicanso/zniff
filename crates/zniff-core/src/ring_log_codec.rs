@@ -105,35 +105,38 @@ pub(super) fn build_frame(
     out
 }
 
-pub(super) fn build_body_chunk_frame(
+pub(super) const BODY_CHUNK_HEADER_LEN: usize = FRAME_HEADER_LEN + BODY_CHUNK_SUBHEADER_LEN;
+
+pub(super) fn build_body_chunk_header(
     epoch: u64,
     flow_id: u64,
     dir: Direction,
     chunk_flags: u8,
     wire_bytes: u64,
     data: &[u8],
-) -> Vec<u8> {
+) -> [u8; BODY_CHUNK_HEADER_LEN] {
     let payload_len = (BODY_CHUNK_SUBHEADER_LEN + data.len()) as u32;
-    let mut out = Vec::with_capacity(FRAME_HEADER_LEN + payload_len as usize);
-    out.extend_from_slice(&FRAME_MAGIC);
-    out.push(FRAME_VERSION);
-    out.push(RecordType::BodyChunk as u8);
-    out.extend_from_slice(&0_u16.to_le_bytes());
-    out.extend_from_slice(&epoch.to_le_bytes());
-    out.extend_from_slice(&flow_id.to_le_bytes());
-    out.extend_from_slice(&payload_len.to_le_bytes());
-    out.extend_from_slice(&0_u32.to_le_bytes());
+    let mut out = [0u8; BODY_CHUNK_HEADER_LEN];
+    out[0..4].copy_from_slice(&FRAME_MAGIC);
+    out[4] = FRAME_VERSION;
+    out[5] = RecordType::BodyChunk as u8;
+    out[6..8].copy_from_slice(&0_u16.to_le_bytes());
+    out[8..16].copy_from_slice(&epoch.to_le_bytes());
+    out[16..24].copy_from_slice(&flow_id.to_le_bytes());
+    out[24..28].copy_from_slice(&payload_len.to_le_bytes());
 
-    let mut sub = [0u8; BODY_CHUNK_SUBHEADER_LEN];
+    let sub = &mut out[FRAME_HEADER_LEN..BODY_CHUNK_HEADER_LEN];
     sub[0] = dir_to_u8(dir);
     sub[1] = chunk_flags;
     sub[4..12].copy_from_slice(&wire_bytes.to_le_bytes());
     sub[12..16].copy_from_slice(&(data.len() as u32).to_le_bytes());
 
-    let sum = crc32(&[&out[..28], &sub, data]);
+    let sum = crc32(&[
+        &out[..28],
+        &out[FRAME_HEADER_LEN..BODY_CHUNK_HEADER_LEN],
+        data,
+    ]);
     out[28..32].copy_from_slice(&sum.to_le_bytes());
-    out.extend_from_slice(&sub);
-    out.extend_from_slice(data);
     out
 }
 

@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use crate::config::{DnsConfig, DnsMode};
 
@@ -31,10 +31,10 @@ pub enum DnsQueryOutcome {
 
 #[derive(Debug)]
 struct DnsTableState {
-    ip_to_domain: HashMap<IpAddr, String>,
+    ip_to_domain: HashMap<IpAddr, Arc<str>>,
     ip_order: VecDeque<IpAddr>,
-    domain_to_v4: HashMap<String, Ipv4Addr>,
-    domain_to_v6: HashMap<String, Ipv6Addr>,
+    domain_to_v4: HashMap<Arc<str>, Ipv4Addr>,
+    domain_to_v6: HashMap<Arc<str>, Ipv6Addr>,
     next_v4_offset: u32,
     next_v6_offset: u64,
     max_entries: usize,
@@ -42,13 +42,14 @@ struct DnsTableState {
 
 impl DnsTableState {
     fn new(max_entries: usize) -> Self {
+        let probe: Arc<str> = Arc::from(ZNIFF_PROBE_DOMAIN);
         let mut ip_to_domain = HashMap::new();
-        ip_to_domain.insert(IpAddr::V4(ZNIFF_PROBE_V4), ZNIFF_PROBE_DOMAIN.to_string());
-        ip_to_domain.insert(IpAddr::V6(ZNIFF_PROBE_V6), ZNIFF_PROBE_DOMAIN.to_string());
+        ip_to_domain.insert(IpAddr::V4(ZNIFF_PROBE_V4), Arc::clone(&probe));
+        ip_to_domain.insert(IpAddr::V6(ZNIFF_PROBE_V6), Arc::clone(&probe));
         let mut domain_to_v4 = HashMap::new();
-        domain_to_v4.insert(ZNIFF_PROBE_DOMAIN.to_string(), ZNIFF_PROBE_V4);
+        domain_to_v4.insert(Arc::clone(&probe), ZNIFF_PROBE_V4);
         let mut domain_to_v6 = HashMap::new();
-        domain_to_v6.insert(ZNIFF_PROBE_DOMAIN.to_string(), ZNIFF_PROBE_V6);
+        domain_to_v6.insert(probe, ZNIFF_PROBE_V6);
         Self {
             ip_to_domain,
             ip_order: VecDeque::new(),
@@ -61,7 +62,7 @@ impl DnsTableState {
         }
     }
 
-    fn insert_ip_mapping(&mut self, ip: IpAddr, domain: String) {
+    fn insert_ip_mapping(&mut self, ip: IpAddr, domain: Arc<str>) {
         if ip == IpAddr::V4(ZNIFF_PROBE_V4) || ip == IpAddr::V6(ZNIFF_PROBE_V6) {
             return;
         }
@@ -95,8 +96,9 @@ impl DnsTableState {
         while ip == ZNIFF_PROBE_V4 {
             ip = next_bench_v4(&mut self.next_v4_offset);
         }
-        self.domain_to_v4.insert(domain.to_string(), ip);
-        self.insert_ip_mapping(IpAddr::V4(ip), domain.to_string());
+        let shared_domain: Arc<str> = Arc::from(domain);
+        self.domain_to_v4.insert(Arc::clone(&shared_domain), ip);
+        self.insert_ip_mapping(IpAddr::V4(ip), shared_domain);
         ip
     }
 
@@ -111,8 +113,9 @@ impl DnsTableState {
         let seg_g = ((suffix >> 16) & 0xffff) as u16;
         let seg_h = (suffix & 0xffff) as u16;
         let ip = Ipv6Addr::new(0xfd7a, 0x115c, 0xa1e0, 0, seg_e, seg_f, seg_g, seg_h);
-        self.domain_to_v6.insert(domain.to_string(), ip);
-        self.insert_ip_mapping(IpAddr::V6(ip), domain.to_string());
+        let shared_domain: Arc<str> = Arc::from(domain);
+        self.domain_to_v6.insert(Arc::clone(&shared_domain), ip);
+        self.insert_ip_mapping(IpAddr::V6(ip), shared_domain);
         ip
     }
 }
@@ -167,7 +170,7 @@ impl DnsMapper {
     }
 
     /// Looks up the hostname associated with `ip` (from FakeDNS or snooped real DNS).
-    pub fn lookup_ip(&self, ip: IpAddr) -> Option<String> {
+    pub fn lookup_ip(&self, ip: IpAddr) -> Option<Arc<str>> {
         self.state
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -203,11 +206,19 @@ impl DnsMapper {
     fn synthesize_reply(&self, query_bytes: &[u8], q: &ParsedQuestion) -> DnsQueryOutcome {
         match q.qtype {
             DNS_TYPE_A => {
-                let ip = self
+                let cached = self
                     .state
-                    .write()
+                    .read()
                     .unwrap_or_else(|e| e.into_inner())
-                    .alloc_v4(&q.domain);
+                    .domain_to_v4
+                    .get(q.domain.as_str())
+                    .copied();
+                let ip = cached.unwrap_or_else(|| {
+                    self.state
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .alloc_v4(&q.domain)
+                });
                 DnsQueryOutcome::SyntheticReply(build_dns_answer_v4(
                     query_bytes,
                     q,
@@ -216,11 +227,19 @@ impl DnsMapper {
                 ))
             }
             DNS_TYPE_AAAA => {
-                let ip = self
+                let cached = self
                     .state
-                    .write()
+                    .read()
                     .unwrap_or_else(|e| e.into_inner())
-                    .alloc_v6(&q.domain);
+                    .domain_to_v6
+                    .get(q.domain.as_str())
+                    .copied();
+                let ip = cached.unwrap_or_else(|| {
+                    self.state
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .alloc_v6(&q.domain)
+                });
                 DnsQueryOutcome::SyntheticReply(build_dns_answer_v6(
                     query_bytes,
                     q,
@@ -258,7 +277,8 @@ impl DnsMapper {
         }
         let ancount = ancount as usize;
         let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
-        let mut active_domain = normalize_domain(&question_domain);
+        let mut active_domain: Arc<str> = Arc::from(question_domain);
+        let mut last_rr_domain: Option<Arc<str>> = None;
         for _ in 0..ancount {
             let Some((rr_name, after_name)) = parse_name_offset(resp_bytes, off) else {
                 break;
@@ -282,19 +302,24 @@ impl DnsMapper {
             if rclass != DNS_CLASS_IN {
                 continue;
             }
-            let rr_norm = normalize_domain(&rr_name);
-            let target_domain = if rr_norm.is_empty() {
-                active_domain.clone()
-            } else {
-                rr_norm
-            };
+            let target_domain: Arc<str> =
+                if rr_name.is_empty() || rr_name.as_str() == active_domain.as_ref() {
+                    Arc::clone(&active_domain)
+                } else if let Some(prev) = &last_rr_domain
+                    && prev.as_ref() == rr_name.as_str()
+                {
+                    Arc::clone(prev)
+                } else {
+                    let shared: Arc<str> = Arc::from(rr_name);
+                    last_rr_domain = Some(Arc::clone(&shared));
+                    shared
+                };
             match rtype {
                 DNS_TYPE_CNAME => {
-                    if let Some((cname, _)) = parse_name_offset(resp_bytes, rdata_start) {
-                        let c = normalize_domain(&cname);
-                        if !c.is_empty() {
-                            active_domain = c;
-                        }
+                    if let Some((cname, _)) = parse_name_offset(resp_bytes, rdata_start)
+                        && !cname.is_empty()
+                    {
+                        active_domain = Arc::from(cname);
                     }
                 }
                 DNS_TYPE_A if rdlen == 4 => {
@@ -304,13 +329,13 @@ impl DnsMapper {
                         resp_bytes[rdata_start + 2],
                         resp_bytes[rdata_start + 3],
                     );
-                    guard.insert_ip_mapping(IpAddr::V4(ip), target_domain.clone());
+                    guard.insert_ip_mapping(IpAddr::V4(ip), Arc::clone(&target_domain));
                 }
                 DNS_TYPE_AAAA if rdlen == 16 => {
                     let mut octets = [0u8; 16];
                     octets.copy_from_slice(&resp_bytes[rdata_start..rdata_end]);
                     let ip = Ipv6Addr::from(octets);
-                    guard.insert_ip_mapping(IpAddr::V6(ip), target_domain.clone());
+                    guard.insert_ip_mapping(IpAddr::V6(ip), target_domain);
                 }
                 _ => {}
             }
@@ -336,7 +361,7 @@ fn parse_dns_question(bytes: &[u8]) -> Option<ParsedQuestion> {
     if (flags & 0x8000) != 0 || (flags & 0x7800) != 0 || qdcount == 0 {
         return None;
     }
-    let (raw_name, off) = parse_name_offset(bytes, 12)?;
+    let (domain, off) = parse_name_offset(bytes, 12)?;
     if off + 4 > bytes.len() {
         return None;
     }
@@ -345,7 +370,6 @@ fn parse_dns_question(bytes: &[u8]) -> Option<ParsedQuestion> {
     if qclass != DNS_CLASS_IN {
         return None;
     }
-    let domain = normalize_domain(&raw_name);
     if domain.is_empty() {
         return None;
     }
@@ -357,12 +381,17 @@ fn parse_dns_question(bytes: &[u8]) -> Option<ParsedQuestion> {
     })
 }
 
-fn normalize_domain(raw: &str) -> String {
-    raw.trim().trim_end_matches('.').to_ascii_lowercase()
+fn finish_normalized_domain(mut out: String) -> String {
+    let trimmed_end = out.trim_end_matches(['.', ' ', '\t', '\r', '\n']).len();
+    out.truncate(trimmed_end);
+    if out.starts_with(char::is_whitespace) {
+        return out.trim_start().to_string();
+    }
+    out
 }
 
 fn parse_name_offset(packet: &[u8], start: usize) -> Option<(String, usize)> {
-    let mut labels = Vec::new();
+    let mut out = String::with_capacity(64);
     let mut pos = start;
     let mut jumped = false;
     let mut end_after_first_ptr = 0;
@@ -370,7 +399,7 @@ fn parse_name_offset(packet: &[u8], start: usize) -> Option<(String, usize)> {
         let &len_byte = packet.get(pos)?;
         if len_byte == 0 {
             let next = if jumped { end_after_first_ptr } else { pos + 1 };
-            return Some((labels.join("."), next));
+            return Some((finish_normalized_domain(out), next));
         }
         if (len_byte & 0xC0) == 0xC0 {
             let b2 = *packet.get(pos + 1)?;
@@ -392,7 +421,15 @@ fn parse_name_offset(packet: &[u8], start: usize) -> Option<(String, usize)> {
         let label_start = pos + 1;
         let label_end = label_start.checked_add(label_len)?;
         let label_bytes = packet.get(label_start..label_end)?;
-        labels.push(String::from_utf8_lossy(label_bytes).into_owned());
+        if !out.is_empty() {
+            out.push('.');
+        }
+        let write_start = out.len();
+        match std::str::from_utf8(label_bytes) {
+            Ok(s) => out.push_str(s),
+            Err(_) => out.push_str(&String::from_utf8_lossy(label_bytes)),
+        }
+        out[write_start..].make_ascii_lowercase();
         pos = label_end;
     }
     None
@@ -510,5 +547,59 @@ mod tests {
             mapper.lookup_ip(IpAddr::V4(ZNIFF_PROBE_V4)).as_deref(),
             Some("zniff.local")
         );
+    }
+
+    #[test]
+    fn fakedns_warm_hit_uses_read_lock_and_shares_arc_str() {
+        let mapper = DnsMapper::new(DnsConfig::default());
+        let query_v4 = craft_query("api.vicanso.dev", DNS_TYPE_A);
+        let query_v6 = craft_query("api.vicanso.dev", DNS_TYPE_AAAA);
+        assert!(matches!(
+            mapper.handle_query(&query_v4),
+            DnsQueryOutcome::SyntheticReply(_)
+        ));
+        assert!(matches!(
+            mapper.handle_query(&query_v6),
+            DnsQueryOutcome::SyntheticReply(_)
+        ));
+
+        // Hold a shared read guard to verify warm hits do not attempt a write lock.
+        let _read_guard = mapper.state.read().unwrap();
+        let DnsQueryOutcome::SyntheticReply(v4_hit) = mapper.handle_query(&query_v4) else {
+            panic!("expected cached v4 reply");
+        };
+        let ip4 = Ipv4Addr::new(
+            v4_hit[v4_hit.len() - 4],
+            v4_hit[v4_hit.len() - 3],
+            v4_hit[v4_hit.len() - 2],
+            v4_hit[v4_hit.len() - 1],
+        );
+        let a = mapper.lookup_ip(IpAddr::V4(ip4)).unwrap();
+        let b = mapper.lookup_ip(IpAddr::V4(ip4)).unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+        assert_eq!(a.as_ref(), "api.vicanso.dev");
+    }
+
+    #[test]
+    fn parse_name_offset_lowercases_single_allocation_and_follows_pointers() {
+        // 12-byte dummy header + encoded "API.ViCaNsO.DEV\0" + compression pointer back to offset 12.
+        let mut pkt = vec![0u8; 12];
+        for label in [b"API".as_slice(), b"ViCaNsO".as_slice(), b"DEV".as_slice()] {
+            pkt.push(label.len() as u8);
+            pkt.extend_from_slice(label);
+        }
+        pkt.push(0);
+        let ptr_off = pkt.len();
+        pkt.push(3);
+        pkt.extend_from_slice(b"SUB");
+        pkt.extend_from_slice(&[0xC0, 12]);
+
+        let (direct, end1) = parse_name_offset(&pkt, 12).unwrap();
+        assert_eq!(direct, "api.vicanso.dev");
+        assert_eq!(end1, ptr_off);
+
+        let (jumped, end2) = parse_name_offset(&pkt, ptr_off).unwrap();
+        assert_eq!(jumped, "sub.api.vicanso.dev");
+        assert_eq!(end2, ptr_off + 6);
     }
 }

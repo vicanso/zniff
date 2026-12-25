@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 
 use anyhow::{Context, Result, bail};
+use arc_swap::ArcSwapOption;
 use tokio::sync::{Notify, mpsc, watch};
 use zniff_core::ca::Ca;
 use zniff_core::proxy::{FlowSink, Hub, ProxyLimits, RingLogFlowSink};
@@ -35,7 +36,6 @@ use udp::UdpRelay;
 const INBOUND_CHANNEL_CAP: usize = 1024;
 
 struct RunningState {
-    inbound_tx: mpsc::Sender<Vec<u8>>,
     shutdown_tx: watch::Sender<bool>,
     udp_relay: Arc<UdpRelay>,
     worker_thread: Option<JoinHandle<()>>,
@@ -52,6 +52,7 @@ pub struct TunEngine {
     memory: Arc<MemoryMonitor>,
     stats: Arc<TunStatsCounters>,
     outbound: Arc<OutboundHub>,
+    inbound_tx: ArcSwapOption<mpsc::Sender<Vec<u8>>>,
     running: Mutex<Option<RunningState>>,
 }
 
@@ -71,19 +72,13 @@ impl TunEngine {
         let sink: Arc<dyn FlowSink> = Arc::new(RingLogFlowSink::new(Arc::clone(&ring)));
 
         let mut limits = ProxyLimits::mobile_extension();
-        limits.memory_pressure_threshold_bytes =
-            Some(cfg.memory.rss_high_bytes.min(usize::MAX as u64) as usize);
+        limits.memory_pressure_threshold_bytes = None;
         let mut hub_mut = Hub::with_limits_and_sink(Arc::clone(&ca), limits, sink)?;
         for der in &cfg.extra_root_certs_der {
             hub_mut.add_trust_anchor_der(der);
         }
         let hub = Arc::new(hub_mut);
         let memory = Arc::new(MemoryMonitor::new(cfg.memory));
-        let mem_probe = Arc::clone(&memory);
-        hub.set_memory_pressure_probe(Some(Arc::new(move || {
-            let rss = mem_probe.last_rss_bytes();
-            (rss > 0).then_some(rss as usize)
-        })));
 
         apply_initial_hub_settings(&hub, &cfg)?;
 
@@ -102,6 +97,7 @@ impl TunEngine {
             memory,
             stats,
             outbound,
+            inbound_tx: ArcSwapOption::empty(),
             running: Mutex::new(None),
         })
     }
@@ -167,8 +163,8 @@ impl TunEngine {
             .context("spawn zniff-tun runtime thread")?;
 
         let udp_relay = ready_rx.recv().context("runtime startup aborted")??;
+        self.inbound_tx.store(Some(Arc::new(inbound_tx)));
         *guard = Some(RunningState {
-            inbound_tx,
             shutdown_tx,
             udp_relay,
             worker_thread: Some(thread),
@@ -188,8 +184,8 @@ impl TunEngine {
         let builder = self.build_driver_parts(stack_notify);
         let (cfg, udp_relay) = builder(handle.clone());
         handle.spawn(run_stack_loop(cfg, inbound_rx, shutdown_rx));
+        self.inbound_tx.store(Some(Arc::new(inbound_tx)));
         *guard = Some(RunningState {
-            inbound_tx,
             shutdown_tx,
             udp_relay,
             worker_thread: None,
@@ -254,8 +250,8 @@ impl TunEngine {
             .context("spawn zniff-tun fd runtime thread")?;
 
         let udp_relay = ready_rx.recv().context("fd runtime startup aborted")??;
+        self.inbound_tx.store(Some(Arc::new(inbound_tx)));
         *guard = Some(RunningState {
-            inbound_tx,
             shutdown_tx,
             udp_relay,
             worker_thread: Some(thread),
@@ -310,6 +306,7 @@ impl TunEngine {
 
     /// Stops the packet loop, drains active UDP NAT sessions, and joins the worker thread if owned.
     pub fn stop(&self) {
+        self.inbound_tx.store(None);
         let state = self
             .running
             .lock()
@@ -330,18 +327,34 @@ impl TunEngine {
         if packet.is_empty() {
             return Ok(());
         }
+        let guard = self.inbound_tx.load();
+        let Some(tx) = guard.as_deref() else {
+            bail!("zniff-tun engine is not running");
+        };
         self.stats.packets_in.fetch_add(1, Ordering::Relaxed);
         self.stats
             .bytes_in
             .fetch_add(packet.len() as u64, Ordering::Relaxed);
-        let tx = {
-            let guard = self.running.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(st) = guard.as_ref() else {
-                bail!("zniff-tun engine is not running");
-            };
-            st.inbound_tx.clone()
-        };
         if tx.try_send(packet.to_vec()).is_err() {
+            self.stats.dropped_packets.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Pushes an owned raw L3 IPv4/IPv6 packet into the engine without cloning its byte buffer.
+    pub fn push_owned_packet(&self, packet: Vec<u8>) -> Result<()> {
+        if packet.is_empty() {
+            return Ok(());
+        }
+        let guard = self.inbound_tx.load();
+        let Some(tx) = guard.as_deref() else {
+            bail!("zniff-tun engine is not running");
+        };
+        self.stats.packets_in.fetch_add(1, Ordering::Relaxed);
+        self.stats
+            .bytes_in
+            .fetch_add(packet.len() as u64, Ordering::Relaxed);
+        if tx.try_send(packet).is_err() {
             self.stats.dropped_packets.fetch_add(1, Ordering::Relaxed);
         }
         Ok(())
@@ -473,4 +486,48 @@ fn apply_initial_hub_settings(hub: &Hub, cfg: &TunConfig) -> Result<()> {
         hub.set_upstream(&cfg.upstream_proxy);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicUsize;
+
+    static LIB_TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    fn temp_engine_cfg() -> (PathBuf, TunConfig) {
+        let seq = LIB_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("zniff-tun-lib-test-{}-{seq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = TunConfig::new(dir.join("ca"), dir.join("ring"));
+        (dir, cfg)
+    }
+
+    #[tokio::test]
+    async fn memory_pressure_driven_without_probe_and_push_owned_packet() {
+        let (dir, cfg) = temp_engine_cfg();
+        let engine = TunEngine::new(cfg).unwrap();
+        assert!(!engine.hub().is_memory_pressure_active());
+        assert!(engine.push_owned_packet(vec![1, 2, 3]).is_err());
+
+        // MemoryMonitor drives Hub's pressure flag directly even with threshold probe removed.
+        assert!(engine.report_memory_pressure(4 * 1024 * 1024, 96 * 1024 * 1024));
+        assert!(engine.hub().is_memory_pressure_active());
+
+        engine.spawn_on(&tokio::runtime::Handle::current()).unwrap();
+        engine
+            .push_owned_packet(vec![0x45, 0x00, 0x00, 0x14])
+            .unwrap();
+        assert_eq!(engine.stats().packets_in, 1);
+
+        engine.stop();
+        assert!(
+            engine
+                .push_owned_packet(vec![0x45, 0x00, 0x00, 0x14])
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

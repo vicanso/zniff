@@ -165,9 +165,72 @@ fn probe_interfaces_v4() -> (Vec<PhysicalInterfaceV4>, bool) {
 }
 
 #[cfg(target_vendor = "apple")]
+const IFACE_V4_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[cfg(target_vendor = "apple")]
+struct CachedIfacesV4 {
+    captured_at: std::time::Instant,
+    ifaces: Vec<PhysicalInterfaceV4>,
+    has_active_tunnel: bool,
+}
+
+#[cfg(target_vendor = "apple")]
+fn iface_v4_cache() -> &'static std::sync::Mutex<Option<CachedIfacesV4>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<CachedIfacesV4>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+#[cfg(target_vendor = "apple")]
+fn invalidate_interface_cache_v4() {
+    if let Ok(mut guard) = iface_v4_cache().lock() {
+        *guard = None;
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+fn pick_bound_interface_with_probe(
+    target: Ipv4Addr,
+    cache: &std::sync::Mutex<Option<CachedIfacesV4>>,
+    ttl: std::time::Duration,
+    probe: impl FnOnce() -> (Vec<PhysicalInterfaceV4>, bool),
+) -> Option<PhysicalInterfaceV4> {
+    if let Ok(guard) = cache.lock()
+        && let Some(cached) = guard.as_ref()
+        && cached.captured_at.elapsed() < ttl
+    {
+        return select_interface_for_target_v4(target, &cached.ifaces, cached.has_active_tunnel);
+    }
+    let (ifaces, has_active_tunnel) = probe();
+    let picked = select_interface_for_target_v4(target, &ifaces, has_active_tunnel);
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some(CachedIfacesV4 {
+            captured_at: std::time::Instant::now(),
+            ifaces,
+            has_active_tunnel,
+        });
+    }
+    picked
+}
+
+#[cfg(target_vendor = "apple")]
 fn pick_bound_interface_v4(target: Ipv4Addr) -> Option<PhysicalInterfaceV4> {
-    let (ifaces, has_active_tunnel) = probe_interfaces_v4();
-    select_interface_for_target_v4(target, &ifaces, has_active_tunnel)
+    pick_bound_interface_with_probe(
+        target,
+        iface_v4_cache(),
+        IFACE_V4_CACHE_TTL,
+        probe_interfaces_v4,
+    )
+}
+
+#[cfg(target_vendor = "apple")]
+fn is_iface_invalidation_error(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::NetworkUnreachable | std::io::ErrorKind::AddrNotAvailable
+    ) || err
+        .raw_os_error()
+        .is_some_and(|code| code == libc::ENETUNREACH || code == libc::EADDRNOTAVAIL)
 }
 
 #[cfg(target_vendor = "apple")]
@@ -193,12 +256,26 @@ fn bind_socket_v4_to_if(socket: &TcpSocket, if_index: u32) -> std::io::Result<()
 async fn connect_v4(ip: Ipv4Addr, port: u16) -> std::io::Result<TcpStream> {
     let socket = TcpSocket::new_v4()?;
     #[cfg(target_vendor = "apple")]
-    if let Some(iface) = pick_bound_interface_v4(ip) {
-        bind_socket_v4_to_if(&socket, iface.index)?;
+    let bound_if = pick_bound_interface_v4(ip);
+    #[cfg(target_vendor = "apple")]
+    if let Some(ref iface) = bound_if
+        && let Err(err) = bind_socket_v4_to_if(&socket, iface.index)
+    {
+        if is_iface_invalidation_error(&err) {
+            invalidate_interface_cache_v4();
+        }
+        return Err(err);
     }
-    let stream = socket
-        .connect(SocketAddr::new(IpAddr::V4(ip), port))
-        .await?;
+    let stream = match socket.connect(SocketAddr::new(IpAddr::V4(ip), port)).await {
+        Ok(stream) => stream,
+        Err(err) => {
+            #[cfg(target_vendor = "apple")]
+            if bound_if.is_some() && is_iface_invalidation_error(&err) {
+                invalidate_interface_cache_v4();
+            }
+            return Err(err);
+        }
+    };
     let _ = stream.set_nodelay(true);
     Ok(stream)
 }
@@ -359,5 +436,72 @@ mod tests {
                 .expect("loopback connect should succeed");
             assert!(accept.await.unwrap());
         });
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn apple_interface_probe_cache_hits_and_invalidates() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache = std::sync::Mutex::new(None);
+        let probes = AtomicUsize::new(0);
+        let sample = vec![iface(
+            "en0",
+            11,
+            [192, 168, 1, 22],
+            [255, 255, 255, 0],
+            false,
+        )];
+        let target = Ipv4Addr::new(192, 168, 1, 99);
+
+        let first = pick_bound_interface_with_probe(
+            target,
+            &cache,
+            std::time::Duration::from_secs(2),
+            || {
+                probes.fetch_add(1, Ordering::Relaxed);
+                (sample.clone(), false)
+            },
+        );
+        assert_eq!(first.as_ref().map(|i| i.index), Some(11));
+        assert_eq!(probes.load(Ordering::Relaxed), 1);
+
+        // Warm cache within TTL must not re-run interface probing.
+        let second = pick_bound_interface_with_probe(
+            target,
+            &cache,
+            std::time::Duration::from_secs(2),
+            || {
+                probes.fetch_add(1, Ordering::Relaxed);
+                (Vec::new(), false)
+            },
+        );
+        assert_eq!(second.as_ref().map(|i| i.index), Some(11));
+        assert_eq!(probes.load(Ordering::Relaxed), 1);
+
+        // Clearing cache or expired TTL triggers a fresh probe.
+        *cache.lock().unwrap() = None;
+        let third = pick_bound_interface_with_probe(
+            target,
+            &cache,
+            std::time::Duration::from_secs(2),
+            || {
+                probes.fetch_add(1, Ordering::Relaxed);
+                (sample.clone(), false)
+            },
+        );
+        assert_eq!(third.as_ref().map(|i| i.index), Some(11));
+        assert_eq!(probes.load(Ordering::Relaxed), 2);
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn apple_interface_cache_invalidation_errors() {
+        let net_unreach = std::io::Error::from_raw_os_error(libc::ENETUNREACH);
+        let addr_na = std::io::Error::from_raw_os_error(libc::EADDRNOTAVAIL);
+        let refused = std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "refused");
+        assert!(is_iface_invalidation_error(&net_unreach));
+        assert!(is_iface_invalidation_error(&addr_na));
+        assert!(!is_iface_invalidation_error(&refused));
     }
 }

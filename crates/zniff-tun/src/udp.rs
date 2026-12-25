@@ -114,7 +114,7 @@ impl UdpRelay {
         &self,
         tuple: FlowTuple,
         direct_target: Option<SocketAddr>,
-        fakedns_domain: Option<String>,
+        fakedns_domain: Option<Arc<str>>,
         snoop_dns: bool,
         payload: Vec<u8>,
     ) {
@@ -153,7 +153,7 @@ impl UdpRelay {
         &self,
         tuple: FlowTuple,
         direct_target: Option<SocketAddr>,
-        fakedns_domain: Option<String>,
+        fakedns_domain: Option<Arc<str>>,
         snoop_dns: bool,
         rx: mpsc::Receiver<Vec<u8>>,
     ) {
@@ -185,7 +185,7 @@ impl UdpRelay {
 struct UdpNatTaskCtx {
     tuple: FlowTuple,
     direct_target: Option<SocketAddr>,
-    fakedns_domain: Option<String>,
+    fakedns_domain: Option<Arc<str>>,
     snoop_dns: bool,
     dns: Arc<DnsMapper>,
     outbound: Arc<OutboundHub>,

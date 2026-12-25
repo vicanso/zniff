@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use anyhow::{Context, Result, anyhow};
 
@@ -13,14 +13,14 @@ use crate::config::TunConfig;
 #[derive(Default)]
 pub struct JniHandleRegistry {
     next_id: AtomicI64,
-    handles: Mutex<HashMap<i64, Arc<TunEngine>>>,
+    handles: RwLock<HashMap<i64, Arc<TunEngine>>>,
 }
 
 impl JniHandleRegistry {
     pub fn new() -> Self {
         Self {
             next_id: AtomicI64::new(1),
-            handles: Mutex::new(HashMap::new()),
+            handles: RwLock::new(HashMap::new()),
         }
     }
 
@@ -35,7 +35,7 @@ impl JniHandleRegistry {
         let engine = Arc::new(TunEngine::new(cfg)?);
         let id = self.next_id.fetch_add(1, Ordering::Relaxed).max(1);
         self.handles
-            .lock()
+            .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id, engine);
         Ok(id)
@@ -43,7 +43,7 @@ impl JniHandleRegistry {
 
     fn get(&self, id: i64) -> Result<Arc<TunEngine>> {
         self.handles
-            .lock()
+            .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(&id)
             .cloned()
@@ -66,6 +66,10 @@ impl JniHandleRegistry {
 
     pub fn push_packet(&self, id: i64, packet: &[u8]) -> Result<()> {
         self.get(id)?.push_packet(packet)
+    }
+
+    pub fn push_owned_packet(&self, id: i64, packet: Vec<u8>) -> Result<()> {
+        self.get(id)?.push_owned_packet(packet)
     }
 
     pub fn pop_packet(&self, id: i64) -> Result<Option<Vec<u8>>> {
@@ -98,7 +102,7 @@ impl JniHandleRegistry {
     pub fn destroy(&self, id: i64) -> Result<()> {
         let engine = self
             .handles
-            .lock()
+            .write()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&id)
             .ok_or_else(|| anyhow!("unknown or destroyed zniff-tun handle {id}"))?;
@@ -184,11 +188,15 @@ mod android_exports {
     ) {
         env.with_env(|env| -> jni::errors::Result<()> {
             let len = packet.len(env)?;
-            let mut raw = vec![0i8; len];
-            packet.get_region(env, 0, &mut raw)?;
-            // SAFETY: Reinterpreting &[i8] to &[u8] of identical size and alignment.
-            let bytes = unsafe { std::slice::from_raw_parts(raw.as_ptr().cast::<u8>(), len) };
-            to_jni_err(JniHandleRegistry::global().push_packet(handle, bytes))
+            if len == 0 {
+                return Ok(());
+            }
+            let mut bytes = vec![0u8; len];
+            // SAFETY: `i8` and `u8` share size (1) and alignment (1); `bytes` is exclusively owned.
+            let i8_view =
+                unsafe { std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<i8>(), len) };
+            packet.get_region(env, 0, i8_view)?;
+            to_jni_err(JniHandleRegistry::global().push_owned_packet(handle, bytes))
         })
         .resolve::<ThrowRuntimeExAndDefault>()
     }
