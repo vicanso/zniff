@@ -47,9 +47,10 @@ impl FilterSuggestionsCatalog {
             .take(CATALOG_CAP)
             .map(|e| e.token.clone())
             .collect();
-        let (mut status_counts, mut method_counts, mut op_counts, mut rule_token_counts) = (
-            HashMap::new(),
-            HashMap::new(),
+        let mut status_counts: HashMap<u16, usize> = HashMap::new();
+        let mut err_count: usize = 0;
+        let (mut method_counts, mut op_counts, mut rule_token_counts) = (
+            HashMap::<String, usize>::new(),
             HashMap::new(),
             HashMap::new(),
         );
@@ -65,15 +66,21 @@ impl FilterSuggestionsCatalog {
                 continue;
             }
             if let Some(code) = flow.status {
-                *status_counts.entry(code.to_string()).or_default() += 1;
+                *status_counts.entry(code).or_default() += 1;
             } else if flow.error.is_some() {
-                *status_counts.entry("err".to_string()).or_default() += 1;
+                err_count += 1;
             }
             let method = flow.method.trim();
             if !method.is_empty() {
-                *method_counts
-                    .entry(method.to_ascii_uppercase())
-                    .or_default() += 1;
+                if method.bytes().any(|b| b.is_ascii_lowercase()) {
+                    *method_counts
+                        .entry(method.to_ascii_uppercase())
+                        .or_default() += 1;
+                } else if let Some(count) = method_counts.get_mut(method) {
+                    *count += 1;
+                } else {
+                    method_counts.insert(method.to_string(), 1);
+                }
             }
             if !flow.request_body.is_empty() || flow.path.contains('?') {
                 for op in present::graphql_operations(&flow.path, &flow.request_body) {
@@ -85,9 +92,17 @@ impl FilterSuggestionsCatalog {
             record_flow_rule_hits(flow, &mut rule_token_counts, &mut rule_line_hits);
         }
 
+        let mut status_items: Vec<(String, usize)> = status_counts
+            .into_iter()
+            .map(|(code, count)| (code.to_string(), count))
+            .collect();
+        if err_count > 0 {
+            status_items.push(("err".to_string(), err_count));
+        }
+
         Self {
             hosts,
-            statuses: sort_counts(status_counts),
+            statuses: sort_count_items(status_items),
             apps,
             graphql_ops: sort_counts(op_counts),
             methods: sort_counts(method_counts),
@@ -128,14 +143,17 @@ fn record_flow_rule_hits(
     }
 }
 
-fn sort_counts(map: HashMap<String, usize>) -> Vec<String> {
-    let mut items: Vec<(String, usize)> = map.into_iter().collect();
+fn sort_count_items(mut items: Vec<(String, usize)>) -> Vec<String> {
     items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     items
         .into_iter()
         .take(CATALOG_CAP)
         .map(|(k, _)| k)
         .collect()
+}
+
+fn sort_counts(map: HashMap<String, usize>) -> Vec<String> {
+    sort_count_items(map.into_iter().collect())
 }
 
 struct PrefixMeta {
@@ -570,3 +588,40 @@ pub fn apply_filter_suggestion(input: &str, suggestion: &FilterSuggestion) -> St
 
 mod assist;
 pub use self::assist::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_from_flows_aggregates_numeric_statuses_errors_and_case_methods() {
+        let mut s = session::Session::default();
+        let make_draft = |method: &str, path: &str| session::FlowDraft {
+            protocol: session::Protocol::Http11,
+            method: method.into(),
+            host: "api.vicanso.dev".into(),
+            path: path.into(),
+            url: format!("https://api.vicanso.dev{path}"),
+            request_headers: Vec::new(),
+        };
+        let f1 = s.open(make_draft("GET", "/a"));
+        s.set_response(f1, 200, Vec::new(), None);
+        let f2 = s.open(make_draft("get", "/b"));
+        s.set_response(f2, 200, Vec::new(), None);
+        let f3 = s.open(make_draft("post", "/graphql"));
+        s.append_body(
+            f3,
+            session::Direction::Request,
+            br#"{"operationName":"CreateItem","query":"mutation CreateItem { id }"}"#,
+        );
+        s.set_error(f3, "connection reset");
+
+        let flows: Vec<session::Flow> = s.iter().cloned().collect();
+        let facets = session::SessionFacets::from_flows(&flows);
+        let catalog = FilterSuggestionsCatalog::from_flows(&flows, &facets);
+
+        assert_eq!(catalog.statuses, vec!["200", "err"]);
+        assert_eq!(catalog.methods, vec!["GET", "POST"]);
+        assert_eq!(catalog.graphql_ops, vec!["CreateItem"]);
+    }
+}

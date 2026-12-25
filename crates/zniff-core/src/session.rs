@@ -722,6 +722,39 @@ pub struct SessionFacets {
     pub apps: Vec<FacetEntry>,
 }
 
+struct AppProbeState<'a> {
+    has_os_hint: bool,
+    last_probed_ua: Option<&'a str>,
+}
+
+fn update_app_facet_probe<'a>(
+    entry: &mut FacetEntry,
+    probe: &mut AppProbeState<'a>,
+    bare_loopback: bool,
+    headers: &'a [(String, String)],
+) {
+    if bare_loopback || !matches!(entry.kind, FacetKind::Desktop | FacetKind::Mobile) {
+        return;
+    }
+    let need_kind = entry.kind == FacetKind::Desktop;
+    let need_hint = !probe.has_os_hint;
+    if !need_kind && !need_hint {
+        return;
+    }
+    let ua = request_user_agent(headers);
+    if probe.last_probed_ua == Some(ua) {
+        return;
+    }
+    probe.last_probed_ua = Some(ua);
+    if need_kind && is_mobile_user_agent(ua) {
+        entry.kind = FacetKind::Mobile;
+    }
+    if need_hint && let Some(hint) = infer_client_os_hint(ua) {
+        entry.label = format!("{} · {hint}", entry.label);
+        probe.has_os_hint = true;
+    }
+}
+
 impl SessionFacets {
     pub fn from_flows<'a>(flows: impl IntoIterator<Item = &'a Flow>) -> Self {
         const FACET_CAP: usize = 64;
@@ -730,6 +763,7 @@ impl SessionFacets {
         let mut domain_idx_by_token: FxHashMap<String, usize> = FxHashMap::default();
         let mut raw_host_cache: FxHashMap<&'a str, Option<usize>> = FxHashMap::default();
         let mut apps: Vec<FacetEntry> = Vec::new();
+        let mut app_probes: Vec<AppProbeState<'a>> = Vec::new();
         let mut app_idx_by_token: FxHashMap<String, usize> = FxHashMap::default();
         let mut raw_app_cache: FxHashMap<&'a str, Option<(usize, bool)>> = FxHashMap::default();
         for flow in iter {
@@ -780,71 +814,55 @@ impl SessionFacets {
             if raw_client.is_empty() {
                 continue;
             }
-            if let Some(cached) = raw_app_cache.get(raw_client) {
-                let Some((idx, bare_loopback)) = *cached else {
+            let (idx, bare_loopback) = if let Some(cached) = raw_app_cache.get(raw_client) {
+                let Some(pair) = *cached else {
                     continue;
                 };
-                let entry = &mut apps[idx];
-                if !bare_loopback && matches!(entry.kind, FacetKind::Desktop | FacetKind::Mobile) {
-                    if entry.kind == FacetKind::Desktop
-                        && classify_client_facet_kind(raw_client, &flow.request_headers)
-                            == FacetKind::Mobile
-                    {
-                        entry.kind = FacetKind::Mobile;
-                    }
-                    if !entry.label.contains(" · ")
-                        && let Some(hint) =
-                            infer_client_os_hint(request_user_agent(&flow.request_headers))
-                    {
-                        entry.label = format!("{} · {hint}", entry.label);
-                    }
-                }
-                entry.count += 1;
-                if is_err {
-                    entry.error_count += 1;
-                }
-                continue;
-            }
-            let Some((mut label, token)) = extract_client_app_facet(raw_client) else {
-                raw_app_cache.insert(raw_client, None);
-                continue;
-            };
-            let flow_kind = classify_client_facet_kind(raw_client, &flow.request_headers);
-            let bare_loopback = is_bare_loopback_ip(raw_client.trim());
-            if !bare_loopback
-                && matches!(flow_kind, FacetKind::Mobile | FacetKind::Desktop)
-                && let Some(hint) = infer_client_os_hint(request_user_agent(&flow.request_headers))
-            {
-                label = format!("{label} · {hint}");
-            }
-            let key = token.to_ascii_lowercase();
-            let idx = if let Some(&existing_idx) = app_idx_by_token.get(&key) {
-                existing_idx
+                pair
             } else {
-                let new_idx = apps.len();
-                apps.push(FacetEntry {
-                    label,
-                    token,
-                    kind: flow_kind,
-                    count: 0,
-                    error_count: 0,
-                });
-                app_idx_by_token.insert(key, new_idx);
-                new_idx
+                let Some((label, token)) = extract_client_app_facet(raw_client) else {
+                    raw_app_cache.insert(raw_client, None);
+                    continue;
+                };
+                let trimmed = raw_client.trim();
+                let bare_loopback = is_bare_loopback_ip(trimmed);
+                let initial_kind = if trimmed.starts_with("中继 ") {
+                    FacetKind::Relay
+                } else if extract_enclosed_proc(trimmed).is_some() {
+                    FacetKind::App
+                } else {
+                    FacetKind::Desktop
+                };
+                let key = token.to_ascii_lowercase();
+                let idx = if let Some(&existing_idx) = app_idx_by_token.get(&key) {
+                    existing_idx
+                } else {
+                    let new_idx = apps.len();
+                    let has_os_hint = label.contains(" · ");
+                    apps.push(FacetEntry {
+                        label,
+                        token,
+                        kind: initial_kind,
+                        count: 0,
+                        error_count: 0,
+                    });
+                    app_probes.push(AppProbeState {
+                        has_os_hint,
+                        last_probed_ua: None,
+                    });
+                    app_idx_by_token.insert(key, new_idx);
+                    new_idx
+                };
+                raw_app_cache.insert(raw_client, Some((idx, bare_loopback)));
+                (idx, bare_loopback)
             };
-            raw_app_cache.insert(raw_client, Some((idx, bare_loopback)));
             let entry = &mut apps[idx];
-            if entry.kind == FacetKind::Desktop && flow_kind == FacetKind::Mobile && !bare_loopback
-            {
-                entry.kind = FacetKind::Mobile;
-            }
-            if matches!(entry.kind, FacetKind::Desktop | FacetKind::Mobile)
-                && !bare_loopback
-                && !entry.label.contains(" · ")
-                && let Some(hint) = infer_client_os_hint(request_user_agent(&flow.request_headers))
-            {
-                entry.label = format!("{} · {hint}", entry.label);
-            }
+            update_app_facet_probe(
+                entry,
+                &mut app_probes[idx],
+                bare_loopback,
+                &flow.request_headers,
+            );
             entry.count += 1;
             if is_err {
                 entry.error_count += 1;
@@ -2322,7 +2340,8 @@ impl Session {
         } else {
             None
         };
-        if !query.matches(flow, active_marker, &self.spill) {
+        let mut now = None;
+        if !query.matches(flow, active_marker, &self.spill, &mut now) {
             return None;
         }
         self.hydrated(id)
@@ -3048,11 +3067,12 @@ impl Session {
             let mut out = Vec::new();
             let mut previous = None;
             let mut current_marker: Option<&str> = None;
+            let mut now = None;
             for flow in &self.flows {
                 if flow.is_marker() {
                     current_marker = Some(flow.path.as_str());
                 }
-                if query.matches_meta(flow, current_marker) {
+                if query.matches_meta(flow, current_marker, &mut now) {
                     out.push((flow.id, previous));
                     previous = Some(flow.started);
                 }
@@ -3061,11 +3081,12 @@ impl Session {
         }
         let mut items = Vec::new();
         let mut current_marker: Option<&str> = None;
+        let mut now = None;
         for flow in &self.flows {
             if flow.is_marker() {
                 current_marker = Some(flow.path.as_str());
             }
-            if !query.matches_meta(flow, current_marker) {
+            if !query.matches_meta(flow, current_marker, &mut now) {
                 continue;
             }
             let req_on_disk = flow.request_spill.is_some();
@@ -3154,6 +3175,7 @@ impl Session {
     pub fn filtered_stats(&self, filter: &str) -> FilteredStats {
         let query = FlowQuery::parse(filter);
         let mut current_marker: Option<&str> = None;
+        let mut now = None;
         let matching: Vec<&Flow> = self
             .flows
             .iter()
@@ -3161,7 +3183,7 @@ impl Session {
                 if flow.is_marker() {
                     current_marker = Some(flow.path.as_str());
                 }
-                query.matches(flow, current_marker, &self.spill)
+                query.matches(flow, current_marker, &self.spill, &mut now)
             })
             .collect();
         FilteredStats::from_flows(matching)
@@ -3446,9 +3468,10 @@ fn content_type_matches(flow: &Flow, kinds: &[String]) -> bool {
         })
 }
 
-enum HeaderFilterTerm<'a> {
-    Pair { name: &'a str, value: &'a str },
-    Keyword(&'a str),
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HeaderTerm {
+    Pair { name: String, value: String },
+    Keyword(String),
 }
 
 fn strip_matching_quotes(s: &str) -> &str {
@@ -3474,32 +3497,38 @@ fn split_header_pair(term: &str, sep: char, reject_url_slash: bool) -> Option<(&
     Some((name, value))
 }
 
-fn parse_header_filter_term(raw: &str) -> HeaderFilterTerm<'_> {
-    let term = strip_matching_quotes(raw.trim());
-    // Prefer `=` over `:` so values containing colons (`x-real-ip=::1`, URLs) keep intact.
-    if let Some((name, value)) =
-        split_header_pair(term, '=', false).or_else(|| split_header_pair(term, ':', true))
-    {
-        return HeaderFilterTerm::Pair { name, value };
+impl HeaderTerm {
+    fn parse(raw: &str) -> Self {
+        let term = strip_matching_quotes(raw.trim());
+        // Prefer `=` over `:` so values containing colons (`x-real-ip=::1`, URLs) keep intact.
+        if let Some((name, value)) =
+            split_header_pair(term, '=', false).or_else(|| split_header_pair(term, ':', true))
+        {
+            return Self::Pair {
+                name: name.to_string(),
+                value: value.to_string(),
+            };
+        }
+        Self::Keyword(term.to_string())
     }
-    HeaderFilterTerm::Keyword(term)
-}
 
-fn header_contains(flow: &Flow, keyword: &str) -> bool {
-    let mut headers = flow
-        .request_headers
-        .iter()
-        .chain(flow.response_headers.iter());
-    match parse_header_filter_term(keyword) {
-        HeaderFilterTerm::Pair { name, value } => headers.any(|(h_name, h_val)| {
-            h_name.eq_ignore_ascii_case(name)
-                && (value.is_empty() || contains_ascii_ignore_case(h_val, value))
-        }),
-        HeaderFilterTerm::Keyword(kw) => {
-            !kw.is_empty()
-                && headers.any(|(h_name, h_val)| {
-                    contains_ascii_ignore_case(h_name, kw) || contains_ascii_ignore_case(h_val, kw)
-                })
+    fn matches(&self, flow: &Flow) -> bool {
+        let mut headers = flow
+            .request_headers
+            .iter()
+            .chain(flow.response_headers.iter());
+        match self {
+            Self::Pair { name, value } => headers.any(|(h_name, h_val)| {
+                h_name.eq_ignore_ascii_case(name)
+                    && (value.is_empty() || contains_ascii_ignore_case(h_val, value))
+            }),
+            Self::Keyword(kw) => {
+                !kw.is_empty()
+                    && headers.any(|(h_name, h_val)| {
+                        contains_ascii_ignore_case(h_name, kw)
+                            || contains_ascii_ignore_case(h_val, kw)
+                    })
+            }
         }
     }
 }
@@ -3711,37 +3740,61 @@ fn unquote_rule_segment(raw: &str) -> String {
     inner.replace("\\\"", "\"")
 }
 
-fn flow_matches_rule_term(flow: &Flow, term: &str) -> bool {
-    let clean = term.trim().trim_start_matches('#');
-    if clean.is_empty() {
-        return !flow.rule_hits.is_empty() || !flow.rule_hit.is_empty();
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RuleTerm {
+    AnyHit,
+    LineIndex(usize),
+    KindAndTarget { group: String, line_no: usize },
+    Plain(String),
+}
+
+impl RuleTerm {
+    fn parse(term: &str) -> Self {
+        let clean = term.trim().trim_start_matches('#');
+        if clean.is_empty() {
+            return Self::AnyHit;
+        }
+        if let Ok(line_no) = clean.parse::<usize>() {
+            return Self::LineIndex(line_no);
+        }
+        if let Some((group, line_part)) = clean.rsplit_once(':')
+            && !group.is_empty()
+            && let Ok(line_no) = line_part.trim_start_matches('#').parse::<usize>()
+            && line_no > 0
+        {
+            return Self::KindAndTarget {
+                group: unquote_rule_segment(group),
+                line_no,
+            };
+        }
+        Self::Plain(unquote_rule_segment(clean))
     }
-    if let Ok(line_no) = clean.parse::<usize>() {
-        return line_no > 0 && flow.rule_hits.iter().any(|h| h.line_no == line_no);
+
+    fn matches(&self, flow: &Flow) -> bool {
+        match self {
+            Self::AnyHit => !flow.rule_hits.is_empty() || !flow.rule_hit.is_empty(),
+            Self::LineIndex(line_no) => {
+                *line_no > 0 && flow.rule_hits.iter().any(|h| h.line_no == *line_no)
+            }
+            Self::KindAndTarget { group, line_no } => flow.rule_hits.iter().any(|h| {
+                h.line_no == *line_no
+                    && h.group_name
+                        .as_deref()
+                        .is_some_and(|g| g.eq_ignore_ascii_case(group))
+            }),
+            Self::Plain(target) => {
+                flow.rule_hits.iter().any(|h| {
+                    h.verb.eq_ignore_ascii_case(target)
+                        || h.group_name
+                            .as_deref()
+                            .is_some_and(|g| g.eq_ignore_ascii_case(target))
+                }) || flow
+                    .rule_hit
+                    .split_whitespace()
+                    .any(|w| w.eq_ignore_ascii_case(target))
+            }
+        }
     }
-    if let Some((group, line_part)) = clean.rsplit_once(':')
-        && !group.is_empty()
-        && let Ok(line_no) = line_part.trim_start_matches('#').parse::<usize>()
-        && line_no > 0
-    {
-        let group_name = unquote_rule_segment(group);
-        return flow.rule_hits.iter().any(|h| {
-            h.line_no == line_no
-                && h.group_name
-                    .as_deref()
-                    .is_some_and(|g| g.eq_ignore_ascii_case(&group_name))
-        });
-    }
-    let clean_unquoted = unquote_rule_segment(clean);
-    flow.rule_hits.iter().any(|h| {
-        h.verb.eq_ignore_ascii_case(&clean_unquoted)
-            || h.group_name
-                .as_deref()
-                .is_some_and(|g| g.eq_ignore_ascii_case(&clean_unquoted))
-    }) || flow
-        .rule_hit
-        .split_whitespace()
-        .any(|w| w.eq_ignore_ascii_case(&clean_unquoted))
 }
 
 fn comment_has_repeat_id(comment: &str, id_str: &str) -> bool {
@@ -3795,18 +3848,29 @@ fn u64_eq_digits(n: u64, digits: &str) -> bool {
     digits == &buf[index..]
 }
 
-fn client_ip_matches(client_ip: &str, pattern: &str) -> bool {
-    if client_ip.is_empty() {
-        return false;
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ClientIpTerm {
+    raw: String,
+    spaced: Option<String>,
+}
+
+impl ClientIpTerm {
+    fn parse(raw: String) -> Self {
+        let spaced = raw.contains('_').then(|| raw.replace('_', " "));
+        Self { raw, spaced }
     }
-    if contains_ascii_ignore_case(client_ip, pattern) {
-        return true;
+
+    fn matches(&self, client_ip: &str) -> bool {
+        if client_ip.is_empty() {
+            return false;
+        }
+        if contains_ascii_ignore_case(client_ip, &self.raw) {
+            return true;
+        }
+        self.spaced
+            .as_deref()
+            .is_some_and(|spaced| contains_ascii_ignore_case(client_ip, spaced))
     }
-    if pattern.contains('_') {
-        let spaced = pattern.replace('_', " ");
-        return contains_ascii_ignore_case(client_ip, &spaced);
-    }
-    false
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3844,10 +3908,15 @@ impl FlowQuery {
     }
 
     #[inline(always)]
-    fn matches_meta(&self, flow: &Flow, active_marker: Option<&str>) -> bool {
+    fn matches_meta(
+        &self,
+        flow: &Flow,
+        active_marker: Option<&str>,
+        now: &mut Option<SystemTime>,
+    ) -> bool {
         self.stages
             .iter()
-            .all(|stage| stage.matches_meta(flow, active_marker))
+            .all(|stage| stage.matches_meta(flow, active_marker, now))
     }
 
     fn matches_payload(&self, path: &str, req: &[u8], res: &[u8], messages: &[Message]) -> bool {
@@ -3856,8 +3925,14 @@ impl FlowQuery {
             .all(|stage| stage.matches_payload(path, req, res, messages))
     }
 
-    fn matches(&self, flow: &Flow, active_marker: Option<&str>, spill: &SpillStore) -> bool {
-        if !self.matches_meta(flow, active_marker) {
+    fn matches(
+        &self,
+        flow: &Flow,
+        active_marker: Option<&str>,
+        spill: &SpillStore,
+        now: &mut Option<SystemTime>,
+    ) -> bool {
+        if !self.matches_meta(flow, active_marker, now) {
             return false;
         }
         if !self.needs_body() && !self.needs_op() {
@@ -3990,8 +4065,8 @@ struct FlowStage {
     texts: Vec<Vec<String>>,
     hosts: Vec<String>,
     neg_hosts: Vec<String>,
-    client_ips: Vec<String>,
-    neg_client_ips: Vec<String>,
+    client_ips: Vec<ClientIpTerm>,
+    neg_client_ips: Vec<ClientIpTerm>,
     path_prefixes: Vec<String>,
     neg_path_prefixes: Vec<String>,
     excludes: Vec<String>,
@@ -4003,16 +4078,16 @@ struct FlowStage {
     neg_content_types: Vec<String>,
     bodies: Vec<Vec<String>>,
     neg_bodies: Vec<Vec<String>>,
-    headers: Vec<Vec<String>>,
-    neg_headers: Vec<Vec<String>>,
+    headers: Vec<Vec<HeaderTerm>>,
+    neg_headers: Vec<Vec<HeaderTerm>>,
     comments: Vec<Vec<String>>,
     neg_comments: Vec<Vec<String>>,
     repeats: Vec<Vec<String>>,
     neg_repeats: Vec<Vec<String>>,
     ops: Vec<Vec<String>>,
     neg_ops: Vec<Vec<String>>,
-    rules: Vec<Vec<String>>,
-    neg_rules: Vec<Vec<String>>,
+    rules: Vec<Vec<RuleTerm>>,
+    neg_rules: Vec<Vec<RuleTerm>>,
     marks: Vec<Vec<String>>,
     neg_marks: Vec<Vec<String>>,
     pinned_only: bool,
@@ -4113,7 +4188,9 @@ impl FlowStage {
                     .or_else(|| neg.strip_prefix("app:"))
                     .or_else(|| neg.strip_prefix("proc:"))
                 {
-                    query.neg_client_ips.extend(split_or_terms(rest));
+                    query
+                        .neg_client_ips
+                        .extend(split_or_terms(rest).into_iter().map(ClientIpTerm::parse));
                     continue;
                 }
                 if let Some(rest) = neg
@@ -4148,7 +4225,11 @@ impl FlowStage {
                     continue;
                 }
                 if let Some(rest) = neg.strip_prefix("rule:") {
-                    query.neg_rules.push(split_or_terms(rest));
+                    let group = split_or_terms(rest)
+                        .into_iter()
+                        .map(|term| RuleTerm::parse(&term))
+                        .collect();
+                    query.neg_rules.push(group);
                     continue;
                 }
                 if let Some(rest) = neg.strip_prefix("mark:") {
@@ -4167,7 +4248,10 @@ impl FlowStage {
                     continue;
                 }
                 if let Some(keyword) = neg.strip_prefix("header:") {
-                    let group = split_or_terms(keyword);
+                    let group: Vec<HeaderTerm> = split_or_terms(keyword)
+                        .into_iter()
+                        .map(|term| HeaderTerm::parse(&term))
+                        .collect();
                     if !group.is_empty() {
                         query.neg_headers.push(group);
                     }
@@ -4217,7 +4301,9 @@ impl FlowStage {
                 .or_else(|| lower.strip_prefix("app:"))
                 .or_else(|| lower.strip_prefix("proc:"))
             {
-                query.client_ips.extend(split_or_terms(rest));
+                query
+                    .client_ips
+                    .extend(split_or_terms(rest).into_iter().map(ClientIpTerm::parse));
                 continue;
             }
             if let Some(rest) = lower
@@ -4246,7 +4332,11 @@ impl FlowStage {
                 continue;
             }
             if let Some(rest) = lower.strip_prefix("rule:") {
-                query.rules.push(split_or_terms(rest));
+                let group = split_or_terms(rest)
+                    .into_iter()
+                    .map(|term| RuleTerm::parse(&term))
+                    .collect();
+                query.rules.push(group);
                 continue;
             }
             if let Some(rest) = lower.strip_prefix("mark:") {
@@ -4265,7 +4355,10 @@ impl FlowStage {
                 continue;
             }
             if let Some(keyword) = lower.strip_prefix("header:") {
-                let group = split_or_terms(keyword);
+                let group: Vec<HeaderTerm> = split_or_terms(keyword)
+                    .into_iter()
+                    .map(|term| HeaderTerm::parse(&term))
+                    .collect();
                 if !group.is_empty() {
                     query.headers.push(group);
                 }
@@ -4335,32 +4428,22 @@ impl FlowStage {
         query
     }
 
-    fn matches_meta(&self, flow: &Flow, active_marker: Option<&str>) -> bool {
-        if !self.marks.is_empty()
-            && !self
-                .marks
-                .iter()
-                .all(|group| flow_matches_mark_group(flow, active_marker, group))
-        {
-            return false;
-        }
-        if self
-            .neg_marks
-            .iter()
-            .any(|group| flow_matches_mark_group(flow, active_marker, group))
-        {
-            return false;
-        }
+    fn matches_meta(
+        &self,
+        flow: &Flow,
+        active_marker: Option<&str>,
+        now: &mut Option<SystemTime>,
+    ) -> bool {
         if self.pinned_only && !flow.pinned {
             return false;
         }
         if self.unpinned_only && flow.pinned {
             return false;
         }
-        if (self.slow_only || self.neg_slow_only)
-            && let slow = is_slow(flow.started, flow.finished_at, crate::clock::now())
-            && ((self.slow_only && !slow) || (self.neg_slow_only && slow))
-        {
+        if !self.statuses.is_empty() && !self.statuses.iter().any(|status| status.matches(flow)) {
+            return false;
+        }
+        if self.neg_statuses.iter().any(|status| status.matches(flow)) {
             return false;
         }
         if !self.methods.is_empty()
@@ -4378,30 +4461,71 @@ impl FlowStage {
         {
             return false;
         }
-        if !self.statuses.is_empty() && !self.statuses.iter().any(|status| status.matches(flow)) {
-            return false;
+        if self.slow_only || self.neg_slow_only {
+            let end = flow
+                .finished_at
+                .unwrap_or_else(|| *now.get_or_insert_with(crate::clock::now));
+            let slow = end
+                .duration_since(flow.started)
+                .is_ok_and(|elapsed| elapsed >= SLOW_AFTER);
+            if (self.slow_only && !slow) || (self.neg_slow_only && slow) {
+                return false;
+            }
         }
-        if self.neg_statuses.iter().any(|status| status.matches(flow)) {
-            return false;
-        }
-        if !self.content_types.is_empty() && !content_type_matches(flow, &self.content_types) {
-            return false;
-        }
-        if !self.neg_content_types.is_empty() && content_type_matches(flow, &self.neg_content_types)
-        {
-            return false;
-        }
-        if !self
-            .headers
-            .iter()
-            .all(|group| group.iter().any(|keyword| header_contains(flow, keyword)))
+        if !self.marks.is_empty()
+            && !self
+                .marks
+                .iter()
+                .all(|group| flow_matches_mark_group(flow, active_marker, group))
         {
             return false;
         }
         if self
-            .neg_headers
+            .neg_marks
             .iter()
-            .any(|group| group.iter().any(|keyword| header_contains(flow, keyword)))
+            .any(|group| flow_matches_mark_group(flow, active_marker, group))
+        {
+            return false;
+        }
+        if !self.hosts.is_empty()
+            && !self
+                .hosts
+                .iter()
+                .any(|pattern| host_matches(&flow.host, pattern))
+        {
+            return false;
+        }
+        if self
+            .neg_hosts
+            .iter()
+            .any(|pattern| host_matches(&flow.host, pattern))
+        {
+            return false;
+        }
+        if !self.path_prefixes.is_empty()
+            && !self
+                .path_prefixes
+                .iter()
+                .any(|prefix| path_prefix_matches(&flow.path, prefix))
+        {
+            return false;
+        }
+        if self
+            .neg_path_prefixes
+            .iter()
+            .any(|prefix| path_prefix_matches(&flow.path, prefix))
+        {
+            return false;
+        }
+        if !self.client_ips.is_empty()
+            && !self.client_ips.iter().any(|ip| ip.matches(&flow.client_ip))
+        {
+            return false;
+        }
+        if self
+            .neg_client_ips
+            .iter()
+            .any(|ip| ip.matches(&flow.client_ip))
         {
             return false;
         }
@@ -4461,7 +4585,7 @@ impl FlowStage {
                 if group.is_empty() {
                     !flow.rule_hits.is_empty() || !flow.rule_hit.is_empty()
                 } else {
-                    group.iter().any(|term| flow_matches_rule_term(flow, term))
+                    group.iter().any(|term| term.matches(flow))
                 }
             })
         {
@@ -4471,54 +4595,9 @@ impl FlowStage {
             if group.is_empty() {
                 !flow.rule_hits.is_empty() || !flow.rule_hit.is_empty()
             } else {
-                group.iter().any(|term| flow_matches_rule_term(flow, term))
+                group.iter().any(|term| term.matches(flow))
             }
         }) {
-            return false;
-        }
-        if !self.hosts.is_empty()
-            && !self
-                .hosts
-                .iter()
-                .any(|pattern| host_matches(&flow.host, pattern))
-        {
-            return false;
-        }
-        if self
-            .neg_hosts
-            .iter()
-            .any(|pattern| host_matches(&flow.host, pattern))
-        {
-            return false;
-        }
-        if !self
-            .client_ips
-            .iter()
-            .any(|ip| client_ip_matches(&flow.client_ip, ip))
-            && !self.client_ips.is_empty()
-        {
-            return false;
-        }
-        if self
-            .neg_client_ips
-            .iter()
-            .any(|ip| client_ip_matches(&flow.client_ip, ip))
-        {
-            return false;
-        }
-        if !self.path_prefixes.is_empty()
-            && !self
-                .path_prefixes
-                .iter()
-                .any(|prefix| path_prefix_matches(&flow.path, prefix))
-        {
-            return false;
-        }
-        if self
-            .neg_path_prefixes
-            .iter()
-            .any(|prefix| path_prefix_matches(&flow.path, prefix))
-        {
             return false;
         }
         if self.excludes.iter().any(|text| {
@@ -4527,7 +4606,7 @@ impl FlowStage {
         }) {
             return false;
         }
-        self.texts.iter().all(|group| {
+        if !self.texts.iter().all(|group| {
             group.iter().any(|text| {
                 contains_ascii_ignore_case(&flow.host, text)
                     || contains_ascii_ignore_case(&flow.path, text)
@@ -4535,7 +4614,27 @@ impl FlowStage {
                         && contains_ascii_ignore_case(&flow.client_ip, text))
                     || (!flow.comment.is_empty() && contains_ascii_ignore_case(&flow.comment, text))
             })
-        })
+        }) {
+            return false;
+        }
+        if !self.content_types.is_empty() && !content_type_matches(flow, &self.content_types) {
+            return false;
+        }
+        if !self.neg_content_types.is_empty() && content_type_matches(flow, &self.neg_content_types)
+        {
+            return false;
+        }
+        if !self
+            .headers
+            .iter()
+            .all(|group| group.iter().any(|term| term.matches(flow)))
+        {
+            return false;
+        }
+        !self
+            .neg_headers
+            .iter()
+            .any(|group| group.iter().any(|term| term.matches(flow)))
     }
 
     fn matches_payload(&self, path: &str, req: &[u8], res: &[u8], messages: &[Message]) -> bool {
@@ -6035,6 +6134,24 @@ mod tests {
             format_client_label(&relay_label("deadbeef1234"), crate::i18n::Lang::En),
             "Relay deadbeef"
         );
+
+        // Repeated unknown UA skips re-scanning while a later distinct mobile/OS UA still upgrades.
+        let mut upgrade_session = Session::default();
+        for _ in 0..4 {
+            let mut f = draft("api.vicanso.dev");
+            f.request_headers = vec![("User-Agent".into(), "zniff-bench/1.0".into())];
+            let fid = upgrade_session.open(f);
+            upgrade_session.set_client_ip(fid, "192.168.1.42");
+        }
+        let mut mob = draft("api.vicanso.dev");
+        mob.request_headers = vec![("User-Agent".into(), "App/1.0 (Android 15)".into())];
+        let mob_id = upgrade_session.open(mob);
+        upgrade_session.set_client_ip(mob_id, "192.168.1.42");
+        let upgraded = upgrade_session.facets();
+        assert_eq!(upgraded.apps.len(), 1);
+        assert_eq!(upgraded.apps[0].kind, FacetKind::Mobile);
+        assert_eq!(upgraded.apps[0].label, "192.168.1.42 · Android");
+        assert_eq!(upgraded.apps[0].count, 5);
     }
 
     #[test]

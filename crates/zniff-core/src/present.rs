@@ -3789,6 +3789,34 @@ pub fn pretty_graphql_json(body: &str) -> Option<String> {
     Some(out)
 }
 
+fn contains_bytes_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
+    let Some((&first, rest)) = needle.split_first() else {
+        return true;
+    };
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    let search_head = &haystack[..=haystack.len() - needle.len()];
+    let first_lo = first.to_ascii_lowercase();
+    let first_up = first.to_ascii_uppercase();
+    let mut offset = 0;
+    while let Some(rel) = memchr::memchr2(first_lo, first_up, &search_head[offset..]) {
+        let tail_start = offset + rel + 1;
+        if haystack[tail_start..tail_start + rest.len()].eq_ignore_ascii_case(rest) {
+            return true;
+        }
+        offset = tail_start;
+    }
+    false
+}
+
+fn may_contain_graphql_query(raw_query: &str) -> bool {
+    let raw = raw_query.split('#').next().unwrap_or(raw_query).as_bytes();
+    memchr::memchr(b'%', raw).is_some()
+        || contains_bytes_ascii_ignore_case(raw, b"query")
+        || contains_bytes_ascii_ignore_case(raw, b"operationName")
+}
+
 /// Extracts GraphQL operation name(s) from a request's URL query string (GET)
 /// or JSON body (POST single object or batched array).
 ///
@@ -3798,7 +3826,11 @@ pub fn pretty_graphql_json(body: &str) -> Option<String> {
 /// 3. `"anonymous"` when `query` is a valid anonymous GraphQL selection set.
 pub fn graphql_operations(path: &str, body: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
-    if let Ok(text) = std::str::from_utf8(body) {
+    if !body.is_empty()
+        && (memchr::memmem::find(body, b"query").is_some()
+            || memchr::memmem::find(body, b"operationName").is_some())
+        && let Ok(text) = std::str::from_utf8(body)
+    {
         let trimmed = text.trim();
         if (trimmed.starts_with('{') || trimmed.starts_with('['))
             && let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
@@ -3823,7 +3855,10 @@ pub fn graphql_operations(path: &str, body: &[u8]) -> Vec<String> {
             }
         }
     }
-    if out.is_empty() && path.contains('?') {
+    if out.is_empty()
+        && let Some((_, raw_query)) = path.split_once('?')
+        && may_contain_graphql_query(raw_query)
+    {
         let pairs = query_pairs(path);
         if let Some((_, op)) = pairs
             .iter()
@@ -5348,6 +5383,13 @@ Content-Type: image/png\r\n\r\n\
 
         let get_query = "/graphql?query=query%20ViewerProfile%20%7B%20me%20%7B%20id%20%7D%20%7D";
         assert_eq!(graphql_operations(get_query, b""), vec!["ViewerProfile"]);
+
+        let pct_key = "/graphql?%71uery=query%20PctKeyOp%20%7B%20id%20%7D";
+        assert_eq!(graphql_operations(pct_key, b""), vec!["PctKeyOp"]);
+
+        let non_gql = br#"{"id":1,"status":200,"nested":{"ok":true}}"#;
+        assert!(graphql_operations("/v1/orders?page=2&limit=50", non_gql).is_empty());
+        assert!(graphql_operations("/v1/orders?QUERY=foo", b"").is_empty());
     }
 
     #[test]
