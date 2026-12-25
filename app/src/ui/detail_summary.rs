@@ -3,6 +3,13 @@ use super::*;
 
 pub(crate) use zniff_ui::primitives::{HeaderLine, Phase};
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct DocSource {
+    pub(crate) body_hash: u64,
+    pub(crate) content_type: Option<String>,
+    pub(crate) text: Arc<str>,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Shown {
     pub(crate) phase: Signal<Phase>,
@@ -28,6 +35,8 @@ pub(crate) struct Shown {
     pub(crate) response_language: Signal<String>,
     pub(crate) request_doc: Signal<Option<nsh_base::text_view::Document>>,
     pub(crate) response_doc: Signal<Option<nsh_base::text_view::Document>>,
+    pub(crate) request_doc_source: Signal<Option<DocSource>>,
+    pub(crate) response_doc_source: Signal<Option<DocSource>>,
     pub(crate) req_doc_preview: Signal<bool>,
     pub(crate) res_doc_preview: Signal<bool>,
     pub(crate) request_json: Signal<Option<JsonBody>>,
@@ -76,6 +85,8 @@ pub(crate) struct Shown {
     pub(crate) response_offset: Signal<usize>,
     pub(crate) request_window: Signal<TextWindow>,
     pub(crate) response_window: Signal<TextWindow>,
+    pub(crate) request_full_text: Signal<Option<Arc<str>>>,
+    pub(crate) response_full_text: Signal<Option<Arc<str>>>,
     pub(crate) req_headers_loading: Signal<bool>,
     pub(crate) res_headers_loading: Signal<bool>,
     pub(crate) req_body_loading: Signal<bool>,

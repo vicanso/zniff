@@ -1,6 +1,20 @@
 #[allow(unused_imports)]
 use super::*;
 
+#[derive(Clone, PartialEq)]
+struct FilteredBodyView {
+    text: SharedString,
+    line_count: usize,
+    empty: bool,
+}
+
+#[derive(Clone, PartialEq)]
+struct FilteredCodeBody {
+    text: SharedString,
+    hits: usize,
+    filtered: bool,
+}
+
 #[derive(Clone, Copy)]
 struct BodySide {
     body: Signal<String>,
@@ -8,6 +22,7 @@ struct BodySide {
     note: Signal<String>,
     code: Signal<String>,
     doc: Signal<Option<nsh_base::text_view::Document>>,
+    doc_source: Signal<Option<DocSource>>,
     form: Signal<Vec<HeaderLine>>,
     search: Signal<String>,
     loading: Signal<bool>,
@@ -184,8 +199,8 @@ fn body_toolbar(
                 },
             ))
             .child(when(
-                move || s.doc.with(Option::is_some),
-                move || doc_preview_chip(s.preview_flag),
+                move || s.doc.with(Option::is_some) || s.doc_source.with(Option::is_some),
+                move || doc_preview_chip(s.preview_flag, s.doc, s.doc_source),
             ))
             .child(pretty_switch(
                 ctx.shown,
@@ -287,16 +302,30 @@ fn body_plain_view(
     reset_key: Memo<(Option<u64>, usize)>,
 ) -> impl IntoElement {
     let divided = s.image_on(shown) || !s.note.get().is_empty();
-    let plain_text = move || {
-        filtered_plain_body(
-            &s.body.get(),
-            &s.hex.with(|b| b.clone()),
-            shown.pane_width.get(),
-            &s.search.get(),
-        )
-    };
+    let plain_filtered = computed(move || {
+        let q = s.search.get();
+        let text = if s.hex.with(Vec::is_empty) {
+            s.body.with(|raw| {
+                if q.trim().is_empty() {
+                    raw.clone()
+                } else {
+                    present::filter_body_lines(raw, &q).1
+                }
+            })
+        } else {
+            s.hex
+                .with(|bytes| filtered_plain_body("", bytes, shown.pane_width.get(), &q))
+        };
+        let empty = text.is_empty();
+        let line_count = body_line_count(&text);
+        FilteredBodyView {
+            text: SharedString::from(text),
+            line_count,
+            empty,
+        }
+    });
     when(
-        move || !s.search.get().trim().is_empty() && plain_text().is_empty(),
+        move || !s.search.get().trim().is_empty() && plain_filtered.with(|p| p.empty),
         move || body_search_empty_state(s.search),
     )
     .otherwise(move || {
@@ -314,7 +343,7 @@ fn body_plain_view(
                 }
             })
             .bg(bg_code())
-            .h(move || px(body_box_height(body_line_count(&plain_text()))))
+            .h(move || px(body_box_height(plain_filtered.with(|p| p.line_count))))
             .overflow_hidden()
             .border_t(move || px(if divided { 1.0 } else { 0.0 }))
             .border_t_color(border_subtle())
@@ -323,7 +352,7 @@ fn body_plain_view(
                     .element_ref(&plain_scroll)
                     .size_full()
                     .child(ui_selectable_text(
-                        mono(plain_text)
+                        mono(move || plain_filtered.with(|p| p.text.clone()))
                             .pl_3p5()
                             .pr_5()
                             .py_2()
@@ -334,21 +363,49 @@ fn body_plain_view(
     })
 }
 
+fn filtered_code_memo(body: Signal<String>, search: Signal<String>) -> Memo<FilteredCodeBody> {
+    computed(move || {
+        search.with(|q| {
+            let trimmed = q.trim();
+            body.with(|raw| {
+                if trimmed.is_empty() {
+                    FilteredCodeBody {
+                        text: SharedString::from(raw.clone()),
+                        hits: 0,
+                        filtered: false,
+                    }
+                } else {
+                    let (hits, text) = present::filter_body_lines(raw, trimmed);
+                    FilteredCodeBody {
+                        text: SharedString::from(text),
+                        hits,
+                        filtered: true,
+                    }
+                }
+            })
+        })
+    })
+}
+
 fn body_code_view(
     s: BodySide,
     shown: Shown,
     reset_key: Memo<(Option<u64>, usize)>,
 ) -> impl IntoElement {
     let divided = s.image_on(shown) || !s.note.get().is_empty();
-    let no_match = move || {
-        !s.search.get().trim().is_empty()
-            && present::filter_body_lines(&s.body.get(), &s.search.get()).0 == 0
-    };
+    let filtered_code = filtered_code_memo(s.body, s.search);
+    let no_match = move || filtered_code.with(|c| c.filtered && c.hits == 0);
     when(no_match, move || body_search_empty_state(s.search)).otherwise(move || {
         view()
             .border_t(move || px(if divided { 1.0 } else { 0.0 }))
             .border_t_color(border_subtle())
-            .child(code_body(s.body, s.code, s.search, reset_key))
+            .child(code_body_from_memo(
+                filtered_code,
+                s.code,
+                s.search,
+                reset_key,
+                component_ref::<Editor>(),
+            ))
     })
 }
 
@@ -483,10 +540,12 @@ pub(crate) fn body_section(
     bit: u8,
     loading: Signal<bool>,
 ) -> impl IntoElement {
-    let (preview_flag, json, tree_flag, side, body_bytes, body_window) = if embed_image {
+    let (preview_flag, json, doc_source, tree_flag, side, body_bytes, body_window) = if embed_image
+    {
         (
             shown.res_doc_preview,
             shown.response_json,
+            shown.response_doc_source,
             shown.res_json_tree,
             Side::Response,
             shown.response_body_bytes,
@@ -496,6 +555,7 @@ pub(crate) fn body_section(
         (
             shown.req_doc_preview,
             shown.request_json,
+            shown.request_doc_source,
             shown.req_json_tree,
             Side::Request,
             shown.request_body_bytes,
@@ -508,6 +568,7 @@ pub(crate) fn body_section(
         note,
         code,
         doc,
+        doc_source,
         form,
         search,
         loading,
@@ -680,6 +741,7 @@ pub(crate) use zniff_ui::primitives::{
     editor_wrap_cols, wrapped_line_count,
 };
 
+#[cfg(test)]
 pub(crate) fn code_body(
     body: Signal<String>,
     code: Signal<String>,
@@ -689,6 +751,7 @@ pub(crate) fn code_body(
     code_body_with_ref(body, code, search, reset_key, component_ref::<Editor>())
 }
 
+#[cfg(test)]
 pub(crate) fn code_body_with_ref(
     body: Signal<String>,
     code: Signal<String>,
@@ -696,14 +759,17 @@ pub(crate) fn code_body_with_ref(
     reset_key: Memo<(Option<u64>, usize)>,
     editor_ref: ComponentRef<Editor>,
 ) -> impl IntoElement {
-    let shown_text = move || {
-        let (raw, q) = (body.get(), search.get());
-        if q.trim().is_empty() {
-            raw
-        } else {
-            present::filter_body_lines(&raw, &q).1
-        }
-    };
+    let filtered_code = filtered_code_memo(body, search);
+    code_body_from_memo(filtered_code, code, search, reset_key, editor_ref)
+}
+
+fn code_body_from_memo(
+    filtered_code: Memo<FilteredCodeBody>,
+    code: Signal<String>,
+    search: Signal<String>,
+    reset_key: Memo<(Option<u64>, usize)>,
+    editor_ref: ComponentRef<Editor>,
+) -> impl IntoElement {
     let width = signal(0.0_f32);
     on_body_scroll_reset(reset_key, move || {
         if let Some(api) = editor_ref.api::<EditorApi>() {
@@ -713,7 +779,7 @@ pub(crate) fn code_body_with_ref(
     ensure_highlighters_registered();
     guard_culled_pointer_events(view())
         .w_full()
-        .h(move || px(editor_box_height(&shown_text(), width.get())))
+        .h(move || filtered_code.with(|c| px(editor_box_height(&c.text, width.get()))))
         .on_layout(move |b: &Bounds<Points>| {
             let w = b.size.width.0;
             if editor_wrap_cols(w) != editor_wrap_cols(width.get_untracked()) {
@@ -725,7 +791,7 @@ pub(crate) fn code_body_with_ref(
         .child(
             editor()
                 .component_ref(&editor_ref)
-                .value(move || SharedString::from(shown_text()))
+                .value(move || filtered_code.with(|c| c.text.clone()))
                 .read_only(true)
                 .language(move || {
                     SharedString::from(if search.get().trim().is_empty() {
@@ -803,8 +869,12 @@ macro_rules! style_active_chip {
     }};
 }
 
-pub(crate) fn doc_preview_chip(preview: Signal<bool>) -> impl IntoElement {
-    let active = move || preview.get();
+pub(crate) fn doc_preview_chip(
+    preview: Signal<bool>,
+    doc: Signal<Option<nsh_base::text_view::Document>>,
+    doc_source: Signal<Option<DocSource>>,
+) -> impl IntoElement {
+    let active = move || preview.get() && doc.with(Option::is_some);
     style_active_chip!(
         toggle()
             .pressed(active)
@@ -817,7 +887,29 @@ pub(crate) fn doc_preview_chip(preview: Signal<bool>) -> impl IntoElement {
                 border_control()
             })
             .accessibility_label(tr_opt("预览", "Preview"))
-            .on_change(move |next: &bool| preview.set(*next)),
+            .on_change(move |next: &bool| {
+                if !*next {
+                    preview.set(false);
+                    return;
+                }
+                if doc.with_untracked(Option::is_none)
+                    && let Some(src) = doc_source.get_untracked()
+                {
+                    let parsed = present::parse_text_view_doc(
+                        src.content_type.as_deref(),
+                        src.text.as_bytes(),
+                    );
+                    if parsed.is_some() {
+                        doc.set(parsed);
+                        preview.set(true);
+                    } else {
+                        doc_source.set(None);
+                        preview.set(false);
+                    }
+                    return;
+                }
+                preview.set(doc.with_untracked(Option::is_some));
+            }),
         active,
         "预览",
         "Preview"

@@ -319,6 +319,17 @@ pub(crate) fn build_command_items(state: CommandPaletteState) -> Vec<CommandItem
     items
 }
 
+fn load_action_scripts(controls: &Controls) -> Vec<crate::script_spec::ScriptSummary> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::script_store::list_script_summaries(controls.hub.ca.dir(), &controls.hub.scripts())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        controls.hub.script_summaries()
+    }
+}
+
 #[derive(Clone)]
 struct PaletteCtx {
     open: Signal<bool>,
@@ -328,14 +339,17 @@ struct PaletteCtx {
     running: Signal<bool>,
     proxy_on: Signal<bool>,
     rows: Signal<Vec<Arc<RowLine>>>,
+    has_rows: Memo<bool>,
     filter: Signal<String>,
     pretty: Signal<bool>,
     profiles: ProfileSignals,
     compose: Compose,
     seq_builder: SeqBuilder,
     selected: Signal<Option<u64>>,
-    baseline: Signal<Option<u64>>,
+    has_selection: Memo<bool>,
     shown: Shown,
+    action_scripts: Vec<crate::script_spec::ScriptSummary>,
+    baseline: Signal<Option<u64>>,
     scripts_ui: Option<ScriptsUiState>,
     langs: Signal<Option<Lang>>,
 }
@@ -353,19 +367,12 @@ impl PaletteCtx {
         } else {
             Some(NetworkPreset::None)
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        let action_scripts = crate::script_store::list_script_summaries(
-            self.controls.hub.ca.dir(),
-            &self.controls.hub.scripts(),
-        );
-        #[cfg(target_arch = "wasm32")]
-        let action_scripts = self.controls.hub.script_summaries();
         build_command_items(CommandPaletteState {
             lang: ui_lang(self.langs),
             running: self.running.get(),
             proxy_on: self.proxy_on.get(),
-            has_rows: !self.rows.with(Vec::is_empty),
-            has_selection: self.selected.get().is_some(),
+            has_rows: self.has_rows.get(),
+            has_selection: self.has_selection.get(),
             layout_mode: self.profiles.layout_mode.get(),
             sidebar_collapsed: self.profiles.sidebar_collapsed.get(),
             pretty: self.pretty.get(),
@@ -376,7 +383,7 @@ impl PaletteCtx {
             theme_mode: appearance_prefs()
                 .map(|p| p.theme_mode.get())
                 .unwrap_or(config::ThemeMode::System),
-            action_scripts,
+            action_scripts: self.action_scripts.clone(),
             shortcut_overrides: self.profiles.shortcuts.overrides.get(),
         })
     }
@@ -693,6 +700,8 @@ pub(crate) fn command_palette_modal(
     baseline: Signal<Option<u64>>,
     shown: Shown,
 ) -> impl IntoElement {
+    let has_rows = computed(move || !rows.with(Vec::is_empty));
+    let has_selection = computed(move || selected.with(Option::is_some));
     ui_modal_shell(
         move || open.get(),
         nsh_core::keymap::When::Always,
@@ -708,14 +717,17 @@ pub(crate) fn command_palette_modal(
                 running,
                 proxy_on,
                 rows,
+                has_rows,
                 filter,
                 pretty,
                 profiles,
                 compose,
                 seq_builder,
                 selected,
-                baseline,
+                has_selection,
                 shown,
+                action_scripts: load_action_scripts(&controls),
+                baseline,
                 scripts_ui: use_context::<ScriptsUiState>(),
                 langs: ui_langs(),
             };

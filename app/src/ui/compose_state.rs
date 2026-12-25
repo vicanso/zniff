@@ -165,6 +165,8 @@ pub(crate) fn clear_shown(shown: Shown) {
     shown.response_language.set(String::new());
     shown.request_doc.set(None);
     shown.response_doc.set(None);
+    shown.request_doc_source.set(None);
+    shown.response_doc_source.set(None);
     shown.req_doc_preview.set(false);
     shown.res_doc_preview.set(false);
     shown.request_json.set(None);
@@ -183,6 +185,8 @@ pub(crate) fn clear_shown(shown: Shown) {
     reset_body_offsets(shown);
     shown.request_window.set(TextWindow::default());
     shown.response_window.set(TextWindow::default());
+    shown.request_full_text.set(None);
+    shown.response_full_text.set(None);
     shown.metrics.set(String::new());
     shown.timing_bar.set(present::TimingBreakdown::default());
     shown.query.set(Vec::new());

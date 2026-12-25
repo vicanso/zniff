@@ -371,6 +371,75 @@ fn strip_facet_conflicts(
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ParsedFacetFilter {
+    hosts: Vec<String>,
+    apps: Vec<String>,
+    excludes: Vec<String>,
+}
+
+impl ParsedFacetFilter {
+    pub fn parse(filter: &str) -> Self {
+        let mut parsed = Self::default();
+        if filter.trim().is_empty() {
+            return parsed;
+        }
+        let normalized = zniff_core::session::normalize_filter_pipes(filter);
+        for token in normalized.split_whitespace() {
+            let lower = token.to_ascii_lowercase();
+            if let Some(rest) = lower
+                .strip_prefix("host:")
+                .or_else(|| lower.strip_prefix("domain:"))
+            {
+                push_unique_or_parts(rest, &mut parsed.hosts);
+            } else if let Some(prefix_len) = app_prefix_len(&lower) {
+                push_unique_or_parts(&token[prefix_len..], &mut parsed.apps);
+            } else if let Some(rest) = lower.strip_prefix("mute:").or_else(|| {
+                lower
+                    .strip_prefix('-')
+                    .filter(|rest| !rest.is_empty() && !rest.contains(':'))
+            }) {
+                push_unique_or_parts(rest, &mut parsed.excludes);
+            }
+        }
+        for v in [&mut parsed.hosts, &mut parsed.apps, &mut parsed.excludes] {
+            for s in v.iter_mut() {
+                s.make_ascii_lowercase();
+            }
+            v.sort_unstable();
+            v.dedup();
+        }
+        parsed
+    }
+
+    pub fn host_active(&self, host: &str) -> bool {
+        self.hosts
+            .iter()
+            .any(|item| item.eq_ignore_ascii_case(host))
+    }
+
+    pub fn root_domain_active(&self, root: &str) -> bool {
+        self.hosts.iter().any(|item| {
+            item.eq_ignore_ascii_case(root)
+                || (item.len() == root.len() + 2
+                    && item.starts_with("*.")
+                    && item[2..].eq_ignore_ascii_case(root))
+        })
+    }
+
+    pub fn app_active(&self, app_token: &str) -> bool {
+        self.apps
+            .iter()
+            .any(|item| item.eq_ignore_ascii_case(app_token))
+    }
+
+    pub fn mute_active(&self, token: &str) -> bool {
+        self.excludes
+            .iter()
+            .any(|item| item.eq_ignore_ascii_case(token))
+    }
+}
+
 pub fn host_facet_active(filter: &str, host: &str) -> bool {
     split_ui_or_items(&extract_host_or(filter))
         .iter()
@@ -494,4 +563,43 @@ fn styled_input_box(
         multiline,
         on_change,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parsed_facet_filter_matches_host_root_app_and_mute_tokens() {
+        let f1 = "host:api.vicanso.dev|*.vicanso.dev app:curl -ads.vicanso.dev mute:tracker.vicanso.dev status:200";
+        let f2 = "host:api.vicanso.dev|*.vicanso.dev app:curl -ads.vicanso.dev mute:tracker.vicanso.dev status:500";
+        let p1 = ParsedFacetFilter::parse(f1);
+        let p2 = ParsedFacetFilter::parse(f2);
+        // Unrelated non-facet filters keep ParsedFacetFilter identical for Memo deduplication.
+        assert_eq!(p1, p2);
+
+        assert_eq!(
+            p1.host_active("API.VICANSO.DEV"),
+            host_facet_active(f1, "API.VICANSO.DEV")
+        );
+        assert!(p1.host_active("api.vicanso.dev"));
+        assert!(!p1.host_active("other.vicanso.dev"));
+
+        assert_eq!(
+            p1.root_domain_active("vicanso.dev"),
+            root_domain_facet_active(f1, "vicanso.dev")
+        );
+        assert!(p1.root_domain_active("vicanso.dev"));
+        assert!(!p1.root_domain_active("example.org"));
+
+        assert_eq!(p1.app_active("CURL"), app_facet_active(f1, "CURL"));
+        assert_eq!(
+            p1.mute_active("tracker.vicanso.dev"),
+            mute_facet_active(f1, "tracker.vicanso.dev")
+        );
+        assert_eq!(
+            p1.mute_active("ads.vicanso.dev"),
+            mute_facet_active(f1, "ads.vicanso.dev")
+        );
+    }
 }

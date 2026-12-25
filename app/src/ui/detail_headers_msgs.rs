@@ -275,9 +275,7 @@ pub(crate) fn filter_message_lines(
 
 pub(crate) fn msg_search_box(
     search: Signal<String>,
-    lines: Signal<Vec<HeaderLine>>,
-    dir: Signal<u8>,
-    kind: Signal<u8>,
+    filtered_msgs: Memo<Vec<HeaderLine>>,
 ) -> impl IntoElement {
     ui_row()
         .gap_1()
@@ -291,24 +289,17 @@ pub(crate) fn msg_search_box(
             move || {
                 detail_search_clear_chip(
                     move || search.set(String::new()),
-                    move || {
-                        filter_message_lines(&lines.get(), &search.get(), dir.get(), kind.get())
-                            .len()
-                    },
+                    move || filtered_msgs.with(Vec::len),
                 )
             },
         ))
 }
 
-fn messages_content(shown: Shown, controls: Arc<Controls>) -> impl IntoElement {
-    let filtered = move || {
-        filter_message_lines(
-            &shown.messages.get(),
-            &shown.msg_search.get(),
-            shown.msg_dir.get(),
-            shown.msg_kind.get(),
-        )
-    };
+fn messages_content(
+    shown: Shown,
+    controls: Arc<Controls>,
+    filtered_msgs: Memo<Vec<HeaderLine>>,
+) -> impl IntoElement {
     let is_llm = move || shown.llm_stream.with(Option::is_some) && shown.msg_llm_view.get();
     when(move || shown.messages_loading.get(), detail_loading_row).otherwise(move || {
         let ai_c = controls.clone();
@@ -317,15 +308,19 @@ fn messages_content(shown: Shown, controls: Arc<Controls>) -> impl IntoElement {
         })
         .otherwise(move || {
             when(
-                move || filtered().is_empty(),
+                move || filtered_msgs.with(Vec::is_empty),
                 || view().px_3p5().py_2p5().child(muted_line(tr("无", "None"))),
             )
-            .otherwise(move || detail_kv_rows(filtered, shown.pane_width, true))
+            .otherwise(move || detail_kv_rows(move || filtered_msgs.get(), shown.pane_width, true))
         })
     })
 }
 
-fn messages_toolbar(shown: Shown, controls: Arc<Controls>) -> impl IntoElement {
+fn messages_toolbar(
+    shown: Shown,
+    controls: Arc<Controls>,
+    filtered_msgs: Memo<Vec<HeaderLine>>,
+) -> impl IntoElement {
     let (lines, search, dir, kind, msg_llm) = (
         shown.messages,
         shown.msg_search,
@@ -383,25 +378,21 @@ fn messages_toolbar(shown: Shown, controls: Arc<Controls>) -> impl IntoElement {
         ))
         .child(when(
             move || !is_llm(),
-            move || msg_search_box(search, lines, dir, kind),
+            move || msg_search_box(search, filtered_msgs),
         ))
         .child(when(
-            move || {
-                !is_llm()
-                    && filter_message_lines(&lines.get(), &search.get(), dir.get(), kind.get())
-                        .iter()
-                        .any(|l| l.name != "…")
-            },
+            move || !is_llm() && filtered_msgs.with(|items| items.iter().any(|l| l.name != "…")),
             move || {
                 let c = controls.clone();
                 detail_button(tr("复制全部", "Copy all"), move || {
-                    let payload =
-                        filter_message_lines(&lines.get(), &search.get(), dir.get(), kind.get())
-                            .into_iter()
+                    let payload = filtered_msgs.with(|items| {
+                        items
+                            .iter()
                             .filter(|l| l.name != "…")
                             .map(|l| format!("[{}]\n{}", l.name, l.value))
                             .collect::<Vec<_>>()
-                            .join("\n\n");
+                            .join("\n\n")
+                    });
                     if !payload.is_empty() {
                         set_clipboard(payload);
                         set_status(&c, StatusMsg::CopiedMessage);
@@ -416,6 +407,13 @@ pub(crate) fn messages_section(
     controls: Arc<Controls>,
     folded: Signal<u8>,
 ) -> impl IntoElement {
+    let filtered_msgs = computed(move || {
+        shown.messages.with(|lines| {
+            shown
+                .msg_search
+                .with(|q| filter_message_lines(lines, q, shown.msg_dir.get(), shown.msg_kind.get()))
+        })
+    });
     let is_llm = move || shown.llm_stream.with(Option::is_some) && shown.msg_llm_view.get();
     let (fold_c, bar_c) = (controls.clone(), controls.clone());
     let header = detail_card_header_bar(folded, FOLD_MESSAGES)
@@ -442,26 +440,20 @@ pub(crate) fn messages_section(
                 {
                     total_str
                 } else {
-                    let matched = filter_message_lines(
-                        &shown.messages.get(),
-                        &shown.msg_search.get(),
-                        shown.msg_dir.get(),
-                        shown.msg_kind.get(),
-                    )
-                    .len();
+                    let matched = filtered_msgs.with(Vec::len);
                     format!("{}/{total_str}", present::format_thousands(matched as u64))
                 }
             })),
         )
         .child(when(
             move || !card_folded(folded, FOLD_MESSAGES) && !shown.messages_loading.get(),
-            move || messages_toolbar(shown, bar_c.clone()),
+            move || messages_toolbar(shown, bar_c.clone(), filtered_msgs),
         ));
     detail_card_shell(
         folded,
         FOLD_MESSAGES,
         header,
-        messages_content(shown, controls),
+        messages_content(shown, controls, filtered_msgs),
     )
 }
 

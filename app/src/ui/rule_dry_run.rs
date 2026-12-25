@@ -84,6 +84,51 @@ pub(crate) fn rule_dry_run_strip(
     })
 }
 
+struct DryRunCache {
+    session_rev: u64,
+    session_len: usize,
+    front_id: Option<u64>,
+    back_id: Option<u64>,
+    rules_text: String,
+    summary: crate::rules::DryRunSummary,
+}
+
+fn cached_dry_run(
+    controls: &Controls,
+    cache: &std::cell::RefCell<Option<DryRunCache>>,
+    rules_text: &str,
+) -> crate::rules::DryRunSummary {
+    if rules_text.trim().is_empty() {
+        return crate::rules::DryRunSummary::default();
+    }
+    controls.hub.with_session(|session| {
+        let session_rev = session.rev();
+        let session_len = session.len();
+        let (front, back) = session.as_slices();
+        let front_id = front.first().or_else(|| back.first()).map(|f| f.id);
+        let back_id = back.last().or_else(|| front.last()).map(|f| f.id);
+        if let Some(hit) = cache.borrow().as_ref().filter(|c| {
+            c.session_rev == session_rev
+                && c.session_len == session_len
+                && c.front_id == front_id
+                && c.back_id == back_id
+                && c.rules_text == rules_text
+        }) {
+            return hit.summary.clone();
+        }
+        let summary = crate::rules::dry_run_rules(rules_text, session.iter());
+        *cache.borrow_mut() = Some(DryRunCache {
+            session_rev,
+            session_len,
+            front_id,
+            back_id,
+            rules_text: rules_text.to_string(),
+            summary: summary.clone(),
+        });
+        summary
+    })
+}
+
 pub(crate) fn rule_dry_run_strip_live(
     target: RuleEditTarget,
     rules_on: Option<Signal<bool>>,
@@ -92,23 +137,20 @@ pub(crate) fn rule_dry_run_strip_live(
 ) -> impl IntoElement {
     let langs = ui_langs();
     let catalog = filter_catalog_context();
+    let cache = std::rc::Rc::new(std::cell::RefCell::new(None::<DryRunCache>));
     let preview = computed(move || {
-        // Subscribe to session changes via the live filter catalog.
-        let _ = catalog.get();
+        // Subscribe to session changes via the live filter catalog without cloning it.
+        catalog.with(|_| ());
         let state = draft_state();
         match state {
             DryRunInput::IncompleteDraft => (None, false, true),
             DryRunInput::Draft(line) => {
-                let summary = controls
-                    .hub
-                    .with_session(|session| crate::rules::dry_run_rules(&line, session.iter()));
+                let summary = cached_dry_run(&controls, &cache, &line);
                 (Some(summary), true, false)
             }
             DryRunInput::Existing => {
                 let current = target.current_text();
-                let summary = controls
-                    .hub
-                    .with_session(|session| crate::rules::dry_run_rules(&current, session.iter()));
+                let summary = cached_dry_run(&controls, &cache, &current);
                 (Some(summary), false, false)
             }
         }
@@ -280,5 +322,45 @@ mod tests {
         let (msg_draft_zh, _) = format_dry_run_message(&hit, true, Lang::Zh);
         assert!(msg_draft_zh.contains("3 / 10"));
         assert!(format_dry_run_samples(&hit, Lang::En).contains("api.test/a"));
+    }
+
+    #[test]
+    fn cached_dry_run_reuses_same_revision_and_invalidates_on_change() {
+        let controls = crate::ui::tests_v05::make_controls("dry-run-cache");
+        let id = controls.hub.open(session::FlowDraft {
+            protocol: session::Protocol::Http11,
+            method: "GET".into(),
+            host: "api.vicanso.dev".into(),
+            path: "/v1/ping".into(),
+            url: "https://api.vicanso.dev/v1/ping".into(),
+            request_headers: Vec::new(),
+        });
+        controls.hub.set_response_for_test(id, 200, Vec::new());
+        controls.hub.mark_finished(id);
+
+        let cache = std::cell::RefCell::new(None);
+        let s1 = cached_dry_run(&controls, &cache, "delay api.vicanso.dev/v1 10ms");
+        assert_eq!(s1.matched_flows, 1);
+        assert_eq!(s1.total_flows, 1);
+
+        // Second identical query hits cache.
+        let s2 = cached_dry_run(&controls, &cache, "delay api.vicanso.dev/v1 10ms");
+        assert_eq!(s1, s2);
+
+        // Adding another flow bumps session rev and updates cached count cleanly.
+        let id2 = controls.hub.open(session::FlowDraft {
+            protocol: session::Protocol::Http11,
+            method: "GET".into(),
+            host: "api.vicanso.dev".into(),
+            path: "/v1/pong".into(),
+            url: "https://api.vicanso.dev/v1/pong".into(),
+            request_headers: Vec::new(),
+        });
+        controls.hub.set_response_for_test(id2, 200, Vec::new());
+        controls.hub.mark_finished(id2);
+        let s3 = cached_dry_run(&controls, &cache, "delay api.vicanso.dev/v1 10ms");
+        assert_eq!(s3.matched_flows, 2);
+        assert_eq!(s3.total_flows, 2);
+        assert_eq!(cached_dry_run(&controls, &cache, "").rule_count, 0);
     }
 }

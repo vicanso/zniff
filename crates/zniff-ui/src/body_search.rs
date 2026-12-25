@@ -13,14 +13,17 @@ pub struct BodySearchSignals {
 }
 
 pub fn filtered_plain_body(body: &str, hex: &[u8], pane_width: f32, query: &str) -> String {
-    let source = if hex.is_empty() {
-        body.to_string()
-    } else {
-        hex_display_rows(hex, hex_cols_for_pane(pane_width))
-    };
     if query.trim().is_empty() {
-        source
+        return if hex.is_empty() {
+            body.to_string()
+        } else {
+            hex_display_rows(hex, hex_cols_for_pane(pane_width))
+        };
+    }
+    if hex.is_empty() {
+        present::filter_body_lines(body, query).1
     } else {
+        let source = hex_display_rows(hex, hex_cols_for_pane(pane_width));
         present::filter_body_lines(&source, query).1
     }
 }
@@ -49,39 +52,70 @@ pub fn body_search_hit_count(signals: BodySearchSignals, query: &str) -> usize {
         return 0;
     }
     if signals.tree_flag.get()
-        && let Some(jb) = signals.json.get()
+        && let Some(hits) = signals
+            .json
+            .with(|jb| jb.as_ref().map(|jb| json_tree_search_hits(jb, q)))
     {
-        return json_tree_search_hits(&jb, q);
+        return hits;
     }
     if !signals.form.with(Vec::is_empty) {
-        return filtered_form_lines(&signals.form.get(), q).len();
+        return signals
+            .form
+            .with(|lines| filtered_form_lines(lines, q).len());
     }
-    let bytes = signals.hex.with(|b| b.clone());
-    let src = if bytes.is_empty() {
-        signals.body.get()
+    let hex_empty = signals.hex.with(Vec::is_empty);
+    if hex_empty {
+        signals
+            .body
+            .with(|src| present::filter_body_lines(src, q).0)
     } else {
-        hex_display_rows(&bytes, hex_cols_for_pane(signals.pane_width.get()))
-    };
-    present::filter_body_lines(&src, q).0
+        let pane_w = signals.pane_width.get();
+        signals.hex.with(|bytes| {
+            let src = hex_display_rows(bytes, hex_cols_for_pane(pane_w));
+            present::filter_body_lines(&src, q).0
+        })
+    }
 }
 
 pub fn next_paged_match_offset(full_text: &str, window: TextWindow, query: &str) -> Option<usize> {
-    let q = query.trim().to_ascii_lowercase();
+    let q = query.trim();
     if q.is_empty() || full_text.is_empty() {
         return None;
     }
-    let lower = full_text.to_ascii_lowercase();
-    let end = window.end.min(lower.len());
-    let start = window.offset.min(lower.len());
-    let hit = lower[end..]
-        .find(&q)
-        .map(|rel| end + rel)
-        .or_else(|| lower[..start].find(&q))?;
+    let end = window.end.min(full_text.len());
+    let start = window.offset.min(full_text.len());
+    let hit = if q.is_ascii() {
+        let bytes = full_text.as_bytes();
+        let needle = q.as_bytes();
+        present::find_bytes_ascii_ignore_case(bytes, needle, end)
+            .or_else(|| present::find_bytes_ascii_ignore_case(&bytes[..start], needle, 0))?
+    } else {
+        let q_lower = q.to_lowercase();
+        let lower_after = full_text[end..].to_lowercase();
+        if let Some(rel) = lower_after.find(&q_lower) {
+            end + map_lowercase_offset(&full_text[end..], rel)
+        } else {
+            let lower_before = full_text[..start].to_lowercase();
+            let rel = lower_before.find(&q_lower)?;
+            map_lowercase_offset(&full_text[..start], rel)
+        }
+    };
     let mut page = (hit / BODY_DISPLAY_CAP) * BODY_DISPLAY_CAP;
     if page != 0 && !full_text.is_char_boundary(page) {
         page = full_text.floor_char_boundary(page);
     }
     Some(page)
+}
+
+fn map_lowercase_offset(src: &str, lower_offset: usize) -> usize {
+    let mut cur = 0usize;
+    for (idx, ch) in src.char_indices() {
+        if cur >= lower_offset {
+            return idx;
+        }
+        cur += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+    }
+    src.len()
 }
 
 pub fn body_search_width(pane_width: f32) -> f32 {
@@ -268,4 +302,43 @@ pub fn body_search_empty_state(search: Signal<String>) -> impl IntoElement {
                 .on_press(move || search.set(String::new()))
                 .child(control_text(tr("清空搜索", "Clear search")).text_color(fg_secondary())),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_paged_match_offset_handles_ascii_wrap_and_unicode_char_boundary() {
+        let mut full = "a".repeat(BODY_DISPLAY_CAP + 32);
+        let match_pos = BODY_DISPLAY_CAP + 12;
+        full.replace_range(match_pos..match_pos + 7, "VICANSO");
+        let page0 = TextWindow {
+            offset: 0,
+            end: BODY_DISPLAY_CAP,
+            total: full.len(),
+        };
+        assert_eq!(
+            next_paged_match_offset(&full, page0, "vicanso"),
+            Some(BODY_DISPLAY_CAP)
+        );
+
+        let page1 = TextWindow {
+            offset: BODY_DISPLAY_CAP,
+            end: full.len(),
+            total: full.len(),
+        };
+        // Only match is inside current page [offset..end), so no other page match exists.
+        assert_eq!(next_paged_match_offset(&full, page1, "vicanso"), None);
+
+        // Put a Unicode match in page 0 while viewing page 1 -> wraps to page 0.
+        let mut uni = "x".repeat(BODY_DISPLAY_CAP + 32);
+        uni.replace_range(12..17, "Café");
+        let page1_uni = TextWindow {
+            offset: BODY_DISPLAY_CAP,
+            end: uni.len(),
+            total: uni.len(),
+        };
+        assert_eq!(next_paged_match_offset(&uni, page1_uni, "CAFÉ"), Some(0));
+    }
 }

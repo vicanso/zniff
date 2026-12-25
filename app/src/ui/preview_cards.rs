@@ -288,7 +288,7 @@ fn render_table_node(columns: Vec<String>, rows: Vec<Vec<String>>) -> AnyElement
                 table_cell().flex_1().min_w(px(48.0)).child(
                     mono(val)
                         .tabular_nums()
-                        .text_size(scaled_px(TEXT_XS))
+                        .text_size(move || scaled_px(TEXT_XS))
                         .text_color(fg_primary()),
                 ),
             );
@@ -608,7 +608,7 @@ fn render_code_node(
     box_view
         .child(ui_selectable_text(
             mono(code)
-                .text_size(scaled_px(TEXT_XS))
+                .text_size(move || scaled_px(TEXT_XS))
                 .text_color(fg_primary()),
         ))
         .into_element()
@@ -625,9 +625,9 @@ fn render_text_or_callout(node: PreviewCardNode, ctx: &InspectActionCtx) -> AnyE
             action,
         } => {
             let font_sz = match size.unwrap_or(TextSizeTier::Sm) {
-                TextSizeTier::Xs => scaled_px(TEXT_XS),
-                TextSizeTier::Sm => scaled_px(TEXT_SM),
-                TextSizeTier::Base => scaled_px(TEXT_MD),
+                TextSizeTier::Xs => TEXT_XS,
+                TextSizeTier::Sm => TEXT_SM,
+                TextSizeTier::Base => TEXT_MD,
             };
             let weight = if bold {
                 FontWeight::SEMIBOLD
@@ -639,7 +639,7 @@ fn render_text_or_callout(node: PreviewCardNode, ctx: &InspectActionCtx) -> AnyE
             } else {
                 text(content)
             }
-            .text_size(font_sz)
+            .text_size(move || scaled_px(font_sz))
             .font_weight(weight)
             .text_color(tone_style(tone).3);
             attach_action_row(view().child(ui_selectable_text(el)), &action, ctx)
@@ -663,7 +663,7 @@ fn render_text_or_callout(node: PreviewCardNode, ctx: &InspectActionCtx) -> AnyE
             if !body_text.is_empty() {
                 box_view = box_view.child(ui_selectable_text(
                     text(body_text)
-                        .text_size(scaled_px(TEXT_XS))
+                        .text_size(move || scaled_px(TEXT_XS))
                         .text_color(fg_primary()),
                 ));
             }
@@ -774,7 +774,7 @@ fn render_layout_node(node: PreviewCardNode, ctx: &InspectActionCtx) -> AnyEleme
                     mono(value)
                         .flex_1()
                         .min_w(px(0.0))
-                        .text_size(scaled_px(TEXT_XS))
+                        .text_size(move || scaled_px(TEXT_XS))
                         .text_color(fg_primary()),
                 ));
             attach_action_row(row, &action, ctx)

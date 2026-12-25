@@ -6010,3 +6010,105 @@ fn sync_locked_val_skips_redundant_writes_on_unchanged_values() {
     assert!(tree.press_label(&mut core, "SYNC_DIFF"));
     assert!(tree.has_text("updated:2"));
 }
+
+#[tokio::test]
+async fn doc_preview_chip_parses_html_lazily_on_click_and_memo_search_updates() {
+    use super::tests_v05::{mount_reduced, provide_base_contexts};
+
+    #[component]
+    fn LazyDocAndSearchHarness() -> impl IntoElement {
+        provide_base_contexts(crate::i18n::Lang::En);
+        let controls = make_test_controls("lazy-doc-search");
+        let shown = super::tests_v05::make_shown("https://api.vicanso.dev/doc", Some(200), "");
+        shown.pane_width.set(560.0);
+        shown.response_language.set("html".into());
+        shown
+            .response_body
+            .set("<h1>Vicanso Heading</h1>\n<p>Body line</p>".into());
+        shown.response_doc.set(None);
+        shown.res_doc_preview.set(false);
+        shown.response_doc_source.set(Some(super::DocSource {
+            body_hash: 42,
+            content_type: Some("text/html".into()),
+            text: Arc::from("<h1>Vicanso Heading</h1><p>Body line</p>"),
+        }));
+        shown.messages.set(vec![
+            super::HeaderLine {
+                key: 1,
+                name: "Server text".into(),
+                value: "vicanso event".into(),
+                hint: None,
+            },
+            super::HeaderLine {
+                key: 2,
+                name: "Client text".into(),
+                value: "other payload".into(),
+                hint: None,
+            },
+        ]);
+        let selected = signal(Some(1_u64));
+        let baseline = signal(None::<u64>);
+        let folded = signal(0_u8);
+        view()
+            .w(px(600.0))
+            .h(px(600.0))
+            .flex_col()
+            .child(super::body_section(
+                "响应正文",
+                "Response body",
+                shown.response_body,
+                shown.response_hex,
+                shown.response_note,
+                shown.response_language,
+                shown.response_doc,
+                signal(Vec::new()),
+                shown.res_search,
+                true,
+                shown,
+                controls.clone(),
+                selected,
+                baseline,
+                folded,
+                super::FOLD_RES_BODY,
+                shown.res_body_loading,
+            ))
+            .child(super::messages_section(shown, controls, folded))
+            .child(text(move || {
+                format!(
+                    "DOC:{} PREVIEW:{}",
+                    shown.response_doc.with(Option::is_some),
+                    shown.res_doc_preview.get()
+                )
+            }))
+            .child(
+                button()
+                    .accessibility_label(Some(SharedString::from("SEARCH_MISS")))
+                    .on_press(move || shown.res_search.set("missing_xyz_vicanso".into())),
+            )
+            .child(
+                button()
+                    .accessibility_label(Some(SharedString::from("FILTER_MSG")))
+                    .on_press(move || shown.msg_search.set("vicanso".into())),
+            )
+    }
+
+    let (mut core, mut tree) =
+        mount_reduced::<LazyDocAndSearchHarness>(Size::new(px(600.0), px(600.0)));
+    assert!(tree.has_text("DOC:false PREVIEW:false"));
+    assert!(tree.has_text("Preview"));
+    assert!(tree.has_text("2"));
+
+    // Clicking Preview triggers lazy parse of HTML Document.
+    assert!(tree.press_text(&mut core, "Preview"));
+    assert!(tree.has_text("DOC:true PREVIEW:true"));
+
+    // Toggle Preview back off to test code search memo empty state.
+    assert!(tree.press_text(&mut core, "Preview"));
+    assert!(tree.has_text("DOC:true PREVIEW:false"));
+    assert!(tree.press_label(&mut core, "SEARCH_MISS"));
+    assert!(tree.has_text("No matching lines in body"));
+
+    // Filtered message memo updates count badge cleanly.
+    assert!(tree.press_label(&mut core, "FILTER_MSG"));
+    assert!(tree.has_text("1/2"));
+}

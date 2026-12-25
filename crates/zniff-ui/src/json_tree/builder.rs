@@ -62,6 +62,19 @@ pub fn update_json_body_signal(
     body: &[u8],
     skip: bool,
 ) {
+    update_json_body_signal_with(sig, flow_id, content_type, body, skip, None);
+}
+
+/// Updates `sig` for `(flow_id, content_type, body)`, reusing `pre_parsed`
+/// when the caller already parsed JSON/MessagePack on the same body.
+pub fn update_json_body_signal_with(
+    sig: Signal<Option<JsonBody>>,
+    flow_id: u64,
+    content_type: Option<&str>,
+    body: &[u8],
+    skip: bool,
+    pre_parsed: Option<Option<serde_json::Value>>,
+) {
     if skip || body.is_empty() {
         if sig.with_untracked(Option::is_some) {
             sig.set(None);
@@ -79,13 +92,18 @@ pub fn update_json_body_signal(
     if unchanged {
         return;
     }
-    sig.set(
-        present::parse_json_body(content_type, body).map(|value| JsonBody {
-            flow_id,
-            body_hash,
-            value: Arc::new(value),
-        }),
-    );
+    let parsed = match pre_parsed {
+        Some(v) => v,
+        None => present::parse_json_body(content_type, body),
+    };
+    let next = parsed.map(|value| JsonBody {
+        flow_id,
+        body_hash,
+        value: Arc::new(value),
+    });
+    if sig.with_untracked(|cur| *cur != next) {
+        sig.set(next);
+    }
 }
 
 fn escape_json_pointer(token: &str) -> String {
@@ -162,17 +180,33 @@ fn container_kind(val: &serde_json::Value) -> Option<(JsonNodeKind, usize)> {
     }
 }
 
+fn format_array_index(mut idx: usize, buf: &mut [u8; 24]) -> &str {
+    buf[23] = b']';
+    let mut pos = 23;
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (idx % 10) as u8;
+        idx /= 10;
+        if idx == 0 {
+            break;
+        }
+    }
+    pos -= 1;
+    buf[pos] = b'[';
+    std::str::from_utf8(&buf[pos..]).unwrap_or("[]")
+}
+
 fn for_each_child(
     parent_id: &str,
     val: &serde_json::Value,
-    mut visit: impl FnMut(String, String, bool, &serde_json::Value) -> bool,
+    mut visit: impl FnMut(String, &str, bool, &serde_json::Value) -> bool,
 ) {
     match val {
         serde_json::Value::Object(map) => {
             for (k, child) in map {
                 if !visit(
                     format!("{parent_id}/{}", escape_json_pointer(k)),
-                    k.clone(),
+                    k.as_str(),
                     false,
                     child,
                 ) {
@@ -181,13 +215,10 @@ fn for_each_child(
             }
         }
         serde_json::Value::Array(arr) => {
+            let mut idx_buf = [0u8; 24];
             for (idx, child) in arr.iter().enumerate() {
-                if !visit(
-                    format!("{parent_id}/{idx}"),
-                    format!("[{idx}]"),
-                    true,
-                    child,
-                ) {
+                let label = format_array_index(idx, &mut idx_buf);
+                if !visit(format!("{parent_id}/{idx}"), label, true, child) {
                     break;
                 }
             }
@@ -247,7 +278,8 @@ impl BuildCtx {
                 children.push(self.truncated_item(parent_id));
                 return false;
             }
-            if let Some(item) = self.build_node(child_id, key, is_index, child, "") {
+            if let Some(item) = self.build_node(child_id, key, is_index, child, &SearchQuery::Empty)
+            {
                 children.push(item);
             }
             true
@@ -259,16 +291,16 @@ impl BuildCtx {
         &mut self,
         parent_id: &str,
         val: &serde_json::Value,
-        q_lower: &str,
+        query: &SearchQuery<'_>,
     ) -> Vec<TreeItem> {
         let mut children = Vec::new();
         let mut truncated = false;
         for_each_child(parent_id, val, |child_id, key, is_index, child| {
-            if let Some(item) = self.build_node(child_id, key.clone(), is_index, child, q_lower) {
+            if let Some(item) = self.build_node(child_id, key, is_index, child, query) {
                 children.push(item);
             } else if self.remaining == 0
                 && !truncated
-                && walk_matches(&key, child, q_lower, &mut 0, true)
+                && walk_matches(key, child, query, &mut 0, true)
             {
                 truncated = true;
             }
@@ -283,19 +315,19 @@ impl BuildCtx {
     fn build_node(
         &mut self,
         id: String,
-        key: String,
+        key: &str,
         is_index: bool,
         val: &serde_json::Value,
-        q_lower: &str,
+        query: &SearchQuery<'_>,
     ) -> Option<TreeItem> {
-        let filtering = !q_lower.is_empty();
-        let self_matches = !filtering || node_self_matches(&key, val, q_lower);
+        let filtering = !query.is_empty();
+        let self_matches = !filtering || node_self_matches(key, val, query);
         let Some((kind, len)) = container_kind(val) else {
             return (self_matches && self.remaining > 0)
-                .then(|| self.finish_leaf(&id, &key, is_index, val));
+                .then(|| self.finish_leaf(&id, key, is_index, val));
         };
         let mut children = if filtering {
-            self.filtered_children(&id, val, q_lower)
+            self.filtered_children(&id, val, query)
         } else {
             if self.remaining == 0 {
                 return None;
@@ -315,22 +347,87 @@ impl BuildCtx {
                 children = self.unfiltered_children(&id, val);
             }
         }
-        let id_s = self.record(&id, &key, is_index, kind, Default::default());
+        let id_s = self.record(&id, key, is_index, kind, Default::default());
         Some(TreeItem::new(id_s, format!("{key} ({len})")).children(children))
     }
 }
 
-fn node_self_matches(key: &str, val: &serde_json::Value, q_lower: &str) -> bool {
-    if key.to_lowercase().contains(q_lower) {
+enum SearchQuery<'a> {
+    Empty,
+    Ascii { bytes: &'a [u8], lower: String },
+    Unicode(String),
+}
+
+impl<'a> SearchQuery<'a> {
+    fn new(query: &'a str) -> Self {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            Self::Empty
+        } else if trimmed.is_ascii() {
+            Self::Ascii {
+                bytes: trimmed.as_bytes(),
+                lower: trimmed.to_ascii_lowercase(),
+            }
+        } else {
+            Self::Unicode(trimmed.to_lowercase())
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    fn matches_str(&self, haystack: &str) -> bool {
+        match self {
+            Self::Empty => true,
+            Self::Ascii { bytes, lower } => {
+                if haystack.is_ascii() {
+                    present::find_bytes_ascii_ignore_case(haystack.as_bytes(), bytes, 0).is_some()
+                } else {
+                    haystack.to_lowercase().contains(lower.as_str())
+                }
+            }
+            Self::Unicode(lower) => haystack.to_lowercase().contains(lower.as_str()),
+        }
+    }
+
+    fn matches_ascii_literal(&self, literal: &str) -> bool {
+        match self {
+            Self::Empty => true,
+            Self::Ascii { bytes, .. } => {
+                present::find_bytes_ascii_ignore_case(literal.as_bytes(), bytes, 0).is_some()
+            }
+            Self::Unicode(_) => false,
+        }
+    }
+}
+
+fn node_matches_number(n: &serde_json::Number, query: &SearchQuery<'_>) -> bool {
+    use std::io::{Cursor, Write as _};
+    let mut buf = [0u8; 64];
+    let mut cursor = Cursor::new(&mut buf[..]);
+    if write!(cursor, "{n}").is_ok() {
+        let len = cursor.position() as usize;
+        if let Ok(text) = std::str::from_utf8(&buf[..len]) {
+            return query.matches_ascii_literal(text);
+        }
+    }
+    query.matches_ascii_literal(&n.to_string())
+}
+
+fn node_self_matches(key: &str, val: &serde_json::Value, query: &SearchQuery<'_>) -> bool {
+    if query.matches_str(key) {
         return true;
     }
     match val {
-        serde_json::Value::String(s) => s.to_lowercase().contains(q_lower),
-        serde_json::Value::Number(n) => n.to_string().to_lowercase().contains(q_lower),
-        serde_json::Value::Bool(b) => (if *b { "true" } else { "false" }).contains(q_lower),
-        serde_json::Value::Null => "null".contains(q_lower),
-        serde_json::Value::Object(map) if map.is_empty() => "{}".contains(q_lower),
-        serde_json::Value::Array(arr) if arr.is_empty() => "[]".contains(q_lower),
+        serde_json::Value::String(s) => query.matches_str(s),
+        serde_json::Value::Number(n) => node_matches_number(n, query),
+        serde_json::Value::Bool(b) => {
+            query.matches_ascii_literal(if *b { "true" } else { "false" })
+        }
+        serde_json::Value::Null => query.matches_ascii_literal("null"),
+        serde_json::Value::Object(map) if map.is_empty() => query.matches_ascii_literal("{}"),
+        serde_json::Value::Array(arr) if arr.is_empty() => query.matches_ascii_literal("[]"),
         serde_json::Value::Object(_) | serde_json::Value::Array(_) => false,
     }
 }
@@ -338,11 +435,11 @@ fn node_self_matches(key: &str, val: &serde_json::Value, q_lower: &str) -> bool 
 fn walk_matches(
     key: &str,
     val: &serde_json::Value,
-    q_lower: &str,
+    query: &SearchQuery<'_>,
     hits: &mut usize,
     stop_first: bool,
 ) -> bool {
-    if node_self_matches(key, val, q_lower) {
+    if node_self_matches(key, val, query) {
         *hits += 1;
         if stop_first {
             return true;
@@ -351,15 +448,16 @@ fn walk_matches(
     match val {
         serde_json::Value::Object(map) => {
             for (k, child) in map {
-                if walk_matches(k, child, q_lower, hits, stop_first) && stop_first {
+                if walk_matches(k, child, query, hits, stop_first) && stop_first {
                     return true;
                 }
             }
         }
         serde_json::Value::Array(arr) => {
+            let mut idx_buf = [0u8; 24];
             for (idx, child) in arr.iter().enumerate() {
-                if walk_matches(&format!("[{idx}]"), child, q_lower, hits, stop_first) && stop_first
-                {
+                let label = format_array_index(idx, &mut idx_buf);
+                if walk_matches(label, child, query, hits, stop_first) && stop_first {
                     return true;
                 }
             }
@@ -379,10 +477,10 @@ pub fn build_json_tree_with_limit(
         auto_expand_ids: Vec::new(),
         remaining: limit.max(1),
     };
-    let q_lower = query.trim().to_lowercase();
+    let parsed_query = SearchQuery::new(query);
     let root = JSON_ROOT_ID.to_string();
-    let item = ctx.build_node(root.clone(), root, false, value, &q_lower);
-    if q_lower.is_empty() && item.as_ref().is_some_and(|it| !it.children.is_empty()) {
+    let item = ctx.build_node(root, JSON_ROOT_ID, false, value, &parsed_query);
+    if parsed_query.is_empty() && item.as_ref().is_some_and(|it| !it.children.is_empty()) {
         ctx.auto_expand_ids.push(SharedString::from(JSON_ROOT_ID));
     }
     JsonTreeView {
@@ -397,12 +495,12 @@ pub fn build_json_tree_view(value: &serde_json::Value, query: &str) -> JsonTreeV
 }
 
 pub fn json_tree_search_hits(jb: &JsonBody, query: &str) -> usize {
-    let q_lower = query.trim().to_lowercase();
-    if q_lower.is_empty() {
+    let parsed_query = SearchQuery::new(query);
+    if parsed_query.is_empty() {
         return 0;
     }
     let mut hits = 0usize;
-    walk_matches(JSON_ROOT_ID, &jb.value, &q_lower, &mut hits, false);
+    walk_matches(JSON_ROOT_ID, &jb.value, &parsed_query, &mut hits, false);
     hits
 }
 
@@ -421,4 +519,63 @@ pub fn visible_tree_row_count(items: &[TreeItem], expanded: &[SharedString]) -> 
         }
     }
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nsh_core::element::{Runtime, create_root};
+
+    #[test]
+    fn json_tree_zero_alloc_search_and_pre_parsed_signal_update() {
+        let doc = serde_json::json!({
+            "host": "api.vicanso.dev",
+            "ports": [80, 443, -12],
+            "flags": { "ok": true, "empty": {}, "list": [] },
+            "note": "Café"
+        });
+        let jb = JsonBody {
+            flow_id: 1,
+            body_hash: 7,
+            value: Arc::new(doc.clone()),
+        };
+        assert_eq!(json_tree_search_hits(&jb, "VICANSO"), 1);
+        assert_eq!(json_tree_search_hits(&jb, "443"), 1);
+        assert_eq!(json_tree_search_hits(&jb, "[2]"), 1);
+        assert_eq!(json_tree_search_hits(&jb, "TRUE"), 1);
+        assert_eq!(json_tree_search_hits(&jb, "CAFÉ"), 1);
+
+        let tree = build_json_tree_view(&doc, "[1]");
+        assert_eq!(tree.items.len(), 1);
+        assert_eq!(json_tree_search_hits(&jb, "no_such_key"), 0);
+
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (owner, ()) = create_root(|| {
+            let sig = signal(None);
+            // Supply pre_parsed directly; even if raw bytes aren't JSON, it reuses pre_parsed.
+            update_json_body_signal_with(
+                sig,
+                9,
+                Some("application/json"),
+                b"not-re-parsed",
+                false,
+                Some(Some(serde_json::json!({"cached": true}))),
+            );
+            let stored = sig.get_untracked().expect("stored");
+            assert_eq!(stored.value.as_ref(), &serde_json::json!({"cached": true}));
+            // Same (flow_id, ct, bytes) keeps the exact same Arc without re-parsing.
+            let prev_arc = Arc::clone(&stored.value);
+            update_json_body_signal_with(
+                sig,
+                9,
+                Some("application/json"),
+                b"not-re-parsed",
+                false,
+                Some(Some(serde_json::json!({"different": false}))),
+            );
+            assert!(Arc::ptr_eq(&sig.get_untracked().unwrap().value, &prev_arc));
+        });
+        owner.dispose();
+    }
 }

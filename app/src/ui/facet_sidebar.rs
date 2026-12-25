@@ -105,6 +105,7 @@ fn sidebar_tree_scroll(
     collapsed_roots: Signal<std::collections::HashSet<String>>,
 ) -> impl IntoElement {
     let langs = ui_langs();
+    let parsed_filter = computed(move || filter.with(|f| ParsedFacetFilter::parse(f)));
     let filtered_apps =
         computed(move || facets.with(|f| filter_facet_entries(&f.apps, &side_query.get())));
     let grouped_domains =
@@ -131,7 +132,7 @@ fn sidebar_tree_scroll(
                     view().w_full().gap_0p5().child(each(
                         move || filtered_apps.get(),
                         |entry| entry.token.clone(),
-                        move |entry, _| sidebar_app_row(entry, filter),
+                        move |entry, _| sidebar_app_row(entry, filter, parsed_filter),
                     ))
                 },
             ))
@@ -158,7 +159,13 @@ fn sidebar_tree_scroll(
                         move || grouped_domains.get(),
                         |group| group.root.clone(),
                         move |group, _| {
-                            sidebar_domain_group_view(group, filter, side_query, collapsed_roots)
+                            sidebar_domain_group_view(
+                                group,
+                                filter,
+                                parsed_filter,
+                                side_query,
+                                collapsed_roots,
+                            )
                         },
                     ))
                 },
@@ -337,9 +344,11 @@ fn sidebar_mute_button(
 pub(crate) fn sidebar_app_row(
     entry: ReadSignal<session::FacetEntry>,
     filter: Signal<String>,
+    parsed_filter: Memo<ParsedFacetFilter>,
 ) -> impl IntoElement {
     let langs = ui_langs();
-    let is_active = move || app_facet_active(&filter.get(), &entry.with(|e| e.token.clone()));
+    let active = computed(move || entry.with(|e| parsed_filter.with(|p| p.app_active(&e.token))));
+    let is_active = move || active.get();
     let display_label = move || -> SharedString {
         entry
             .with(|e| session::format_client_label(&e.label, ui_lang(langs)))
@@ -434,13 +443,17 @@ fn domain_group_filter_btn(
 fn sidebar_domain_group_header(
     group: ReadSignal<DomainGroup>,
     filter: Signal<String>,
+    parsed_filter: Memo<ParsedFacetFilter>,
     side_query: Signal<String>,
     collapsed_roots: Signal<std::collections::HashSet<String>>,
     is_expanded: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
-    let root_active =
-        move || root_domain_facet_active(&filter.get(), &group.with(|g| g.root.clone()));
-    let root_muted = move || mute_facet_active(&filter.get(), &group.with(|g| g.root.clone()));
+    let root_active_memo =
+        computed(move || group.with(|g| parsed_filter.with(|p| p.root_domain_active(&g.root))));
+    let root_muted_memo =
+        computed(move || group.with(|g| parsed_filter.with(|p| p.mute_active(&g.root))));
+    let root_active = move || root_active_memo.get();
+    let root_muted = move || root_muted_memo.get();
     ui_row()
         .w_full()
         .h(px(24.0))
@@ -487,6 +500,7 @@ fn sidebar_domain_group_header(
 pub(crate) fn sidebar_domain_group_view(
     group: ReadSignal<DomainGroup>,
     filter: Signal<String>,
+    parsed_filter: Memo<ParsedFacetFilter>,
     side_query: Signal<String>,
     collapsed_roots: Signal<std::collections::HashSet<String>>,
 ) -> impl IntoElement {
@@ -499,7 +513,7 @@ pub(crate) fn sidebar_domain_group_view(
         view().w_full().child(each(
             move || group.with(|g| g.entries.clone()),
             |entry| entry.token.clone(),
-            move |entry, _| sidebar_domain_leaf_row(entry, false, filter),
+            move |entry, _| sidebar_domain_leaf_row(entry, false, filter, parsed_filter),
         ))
     })
     .otherwise(move || {
@@ -510,11 +524,12 @@ pub(crate) fn sidebar_domain_group_view(
             .content(view().w_full().pt_0p5().gap_0p5().child(each(
                 move || group.with(|g| g.entries.clone()),
                 |entry| entry.token.clone(),
-                move |entry, _| sidebar_domain_leaf_row(entry, true, filter),
+                move |entry, _| sidebar_domain_leaf_row(entry, true, filter, parsed_filter),
             )))
             .child(sidebar_domain_group_header(
                 group,
                 filter,
+                parsed_filter,
                 side_query,
                 collapsed_roots,
                 is_expanded,
@@ -526,9 +541,14 @@ fn sidebar_domain_leaf_row(
     entry: ReadSignal<session::FacetEntry>,
     indented: bool,
     filter: Signal<String>,
+    parsed_filter: Memo<ParsedFacetFilter>,
 ) -> impl IntoElement {
-    let is_active = move || host_facet_active(&filter.get(), &entry.with(|e| e.token.clone()));
-    let is_muted = move || mute_facet_active(&filter.get(), &entry.with(|e| e.token.clone()));
+    let active_memo =
+        computed(move || entry.with(|e| parsed_filter.with(|p| p.host_active(&e.token))));
+    let muted_memo =
+        computed(move || entry.with(|e| parsed_filter.with(|p| p.mute_active(&e.token))));
+    let is_active = move || active_memo.get();
+    let is_muted = move || muted_memo.get();
     ui_row()
         .w_full()
         .h(px(25.0))

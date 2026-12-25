@@ -890,15 +890,16 @@ fn facet_drawer_body(
     drawer_query: Signal<String>,
     collapsed_roots: Signal<std::collections::HashSet<String>>,
 ) -> impl IntoElement {
-    let items_list = move || {
+    let parsed_filter = computed(move || filter.with(|f| ParsedFacetFilter::parse(f)));
+    let items_list = computed(move || {
         let q = drawer_query.get();
         facets
             .with(|f| filter_facet_entries(ui_pick(facet_tab.get() == 0, &f.domains, &f.apps), &q))
-    };
+    });
     let grouped_domains =
-        move || facets.with(|f| group_domains_by_root(&f.domains, &drawer_query.get()));
+        computed(move || facets.with(|f| group_domains_by_root(&f.domains, &drawer_query.get())));
     when(
-        move || items_list().is_empty(),
+        move || items_list.with(Vec::is_empty),
         move || facet_drawer_empty_hint(facets, facet_tab, drawer_query),
     )
     .otherwise(move || {
@@ -917,12 +918,13 @@ fn facet_drawer_body(
                             move || facet_tab.get() == 0,
                             move || {
                                 view().w_full().gap_0p5().child(each(
-                                    grouped_domains,
+                                    move || grouped_domains.get(),
                                     |group| group.root.clone(),
                                     move |group, _| {
                                         sidebar_domain_group_view(
                                             group,
                                             filter,
+                                            parsed_filter,
                                             drawer_query,
                                             collapsed_roots,
                                         )
@@ -934,9 +936,9 @@ fn facet_drawer_body(
                             move || facet_tab.get() != 0,
                             move || {
                                 view().w_full().gap_0p5().child(each(
-                                    items_list,
+                                    move || items_list.get(),
                                     |entry| entry.token.clone(),
-                                    move |entry, _| sidebar_app_row(entry, filter),
+                                    move |entry, _| sidebar_app_row(entry, filter, parsed_filter),
                                 ))
                             },
                         )),

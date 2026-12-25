@@ -112,18 +112,35 @@ pub fn query_pairs(url: &str) -> Vec<(String, String)> {
 }
 
 pub fn pretty_body(content_type: Option<&str>, body: &str) -> String {
+    pretty_body_with_json(content_type, body).0
+}
+
+/// Formats a textual payload when possible and returns any parsed JSON AST
+/// so detail views can populate the JSON tree without parsing twice.
+pub fn pretty_body_with_json(
+    content_type: Option<&str>,
+    body: &str,
+) -> (String, Option<serde_json::Value>) {
     let kind = content_type.unwrap_or("").to_ascii_lowercase();
-    if (kind.contains("json") || kind.contains("graphql") || looks_like_json(body))
-        && let Some(gql) = pretty_graphql_json(body)
-    {
-        return gql;
+    let parsed = if kind.contains("json") || kind.contains("graphql") || looks_like_json(body) {
+        serde_json::from_str::<serde_json::Value>(body).ok()
+    } else {
+        None
+    };
+    if let Some(ref value) = parsed {
+        if let Some(gql) = pretty_graphql_value(value) {
+            return (gql, parsed);
+        }
+        if (kind.contains("json") || looks_like_json(body))
+            && let Ok(pretty) = serde_json::to_string_pretty(value)
+        {
+            return (pretty, parsed);
+        }
     }
-    if (kind.contains("json") || looks_like_json(body))
-        && let Ok(value) = serde_json::from_str::<serde_json::Value>(body)
-        && let Ok(pretty) = serde_json::to_string_pretty(&value)
-    {
-        return pretty;
-    }
+    (pretty_body_fallback(content_type, &kind, body), parsed)
+}
+
+fn pretty_body_fallback(content_type: Option<&str>, kind: &str, body: &str) -> String {
     if let Some(pairs) = multipart_pairs(content_type, body.as_bytes()) {
         return pairs
             .into_iter()
@@ -145,34 +162,77 @@ pub fn pretty_body(content_type: Option<&str>, body: &str) -> String {
 /// Decodes binary Protobuf (including gRPC length-prefixed frames) or MessagePack
 /// payloads into a human-readable string when `pretty` mode is active.
 pub fn pretty_binary_body(content_type: Option<&str>, body: &[u8]) -> Option<String> {
+    pretty_binary_body_with_json(content_type, body).0
+}
+
+/// Like [`pretty_binary_body`], also returning the parsed JSON value for MessagePack
+/// payloads so callers do not decode the MessagePack buffer twice.
+pub fn pretty_binary_body_with_json(
+    content_type: Option<&str>,
+    body: &[u8],
+) -> (Option<String>, Option<serde_json::Value>) {
     if is_msgpack(content_type) {
-        return decode_msgpack_to_json(body);
+        let Some(val) = decode_msgpack_value(body) else {
+            return (None, None);
+        };
+        let pretty = serde_json::to_string_pretty(&val).ok();
+        return (pretty, Some(val));
     }
     if is_protobuf(content_type) {
-        return decode_protobuf_wire(content_type, body);
+        return (decode_protobuf_wire(content_type, body), None);
     }
-    None
+    (None, None)
+}
+
+fn append_filtered_line(out: &mut String, line_no: usize, line: &str) {
+    use std::fmt::Write as _;
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    let _ = write!(out, "[L{line_no}] {line}");
+}
+
+fn filter_body_lines_ascii(text: &str, trimmed: &str) -> (usize, String) {
+    let needle = trimmed.as_bytes();
+    let mut needle_lower: Option<String> = None;
+    let mut hits = 0usize;
+    let mut out = String::new();
+    for (idx, line) in text.lines().enumerate() {
+        let line_hits = if line.is_ascii() {
+            count_bytes_ascii_ignore_case(line.as_bytes(), needle)
+        } else {
+            let nl = needle_lower.get_or_insert_with(|| trimmed.to_ascii_lowercase());
+            line.to_lowercase().matches(nl.as_str()).count()
+        };
+        if line_hits > 0 {
+            hits += line_hits;
+            append_filtered_line(&mut out, idx + 1, line);
+        }
+    }
+    (hits, out)
 }
 
 /// Case-insensitive keyword search inside a body text. Returns `(match_count, filtered_text)`
 /// where each matching line is prefixed with `[L<n>] ` so its original line number stays visible.
 pub fn filter_body_lines(text: &str, query: &str) -> (usize, String) {
-    let needle = query.trim().to_lowercase();
-    if needle.is_empty() || text.is_empty() {
+    let trimmed = query.trim();
+    if trimmed.is_empty() || text.is_empty() {
         return (0, text.to_string());
     }
+    if trimmed.is_ascii() {
+        return filter_body_lines_ascii(text, trimmed);
+    }
+    let needle = trimmed.to_lowercase();
     let mut hits = 0usize;
-    let mut matched_lines = Vec::new();
+    let mut out = String::new();
     for (idx, line) in text.lines().enumerate() {
-        let lower = line.to_lowercase();
-        let line_hits = lower.matches(&needle).count();
+        let line_hits = line.to_lowercase().matches(&needle).count();
         if line_hits > 0 {
             hits += line_hits;
-            let line_no = idx + 1;
-            matched_lines.push(format!("[L{line_no}] {line}"));
+            append_filtered_line(&mut out, idx + 1, line);
         }
     }
-    (hits, matched_lines.join("\n"))
+    (hits, out)
 }
 
 pub fn content_type(headers: &[(String, String)]) -> Option<&str> {
@@ -3744,6 +3804,12 @@ fn percent_decode(text: &str) -> String {
 /// into a readable multi-line GraphQL block followed by pretty-printed variables.
 pub fn pretty_graphql_json(body: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
+    pretty_graphql_value(&value)
+}
+
+/// Formats an already-parsed GraphQL JSON request object when it contains a valid
+/// GraphQL `query` and no non-GraphQL top-level keys.
+pub fn pretty_graphql_value(value: &serde_json::Value) -> Option<String> {
     let map = value.as_object()?;
     let query = map.get("query")?.as_str()?.trim();
     if !looks_like_graphql_query(query) {
@@ -3789,25 +3855,44 @@ pub fn pretty_graphql_json(body: &str) -> Option<String> {
     Some(out)
 }
 
-fn contains_bytes_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
+/// Finds the first byte offset at or after `start` where `needle` matches `haystack`
+/// using ASCII case-insensitive byte comparison.
+pub fn find_bytes_ascii_ignore_case(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> {
     let Some((&first, rest)) = needle.split_first() else {
-        return true;
+        return (start <= haystack.len()).then_some(start);
     };
-    if needle.len() > haystack.len() {
-        return false;
+    if needle.len() > haystack.len().saturating_sub(start) {
+        return None;
     }
-    let search_head = &haystack[..=haystack.len() - needle.len()];
+    let search_head = &haystack[start..=haystack.len() - needle.len()];
     let first_lo = first.to_ascii_lowercase();
     let first_up = first.to_ascii_uppercase();
     let mut offset = 0;
     while let Some(rel) = memchr::memchr2(first_lo, first_up, &search_head[offset..]) {
-        let tail_start = offset + rel + 1;
-        if haystack[tail_start..tail_start + rest.len()].eq_ignore_ascii_case(rest) {
-            return true;
+        let abs_tail_start = start + offset + rel + 1;
+        if haystack[abs_tail_start..abs_tail_start + rest.len()].eq_ignore_ascii_case(rest) {
+            return Some(start + offset + rel);
         }
-        offset = tail_start;
+        offset += rel + 1;
     }
-    false
+    None
+}
+
+fn count_bytes_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> usize {
+    if needle.is_empty() {
+        return 0;
+    }
+    let mut count = 0usize;
+    let mut pos = 0usize;
+    while let Some(hit) = find_bytes_ascii_ignore_case(haystack, needle, pos) {
+        count += 1;
+        pos = hit + needle.len();
+    }
+    count
+}
+
+fn contains_bytes_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
+    find_bytes_ascii_ignore_case(haystack, needle, 0).is_some()
 }
 
 fn may_contain_graphql_query(raw_query: &str) -> bool {
@@ -5786,5 +5871,45 @@ Content-Type: image/png\r\n\r\n\
         assert!(headers_only.contains("X-Resp: pong"));
         assert!(!headers_only.contains(r#"{"a":1}"#));
         assert!(!headers_only.contains(r#"{"ok":true}"#));
+    }
+
+    #[test]
+    fn pretty_body_with_json_and_ascii_search_preserve_exact_semantics() {
+        let gql =
+            r#"{"query":"query GetUser{user{id}}","operationName":"GetUser","variables":{"id":7}}"#;
+        let (pretty, parsed) = pretty_body_with_json(Some("application/json"), gql);
+        assert!(pretty.contains("# operationName: GetUser"));
+        let val = parsed.expect("parsed JSON AST");
+        assert_eq!(pretty_graphql_value(&val), Some(pretty.clone()));
+
+        let (plain_out, plain_val) = pretty_body_with_json(Some("text/plain"), "hello vicanso");
+        assert_eq!(plain_out, "hello vicanso");
+        assert!(plain_val.is_none());
+
+        // Minimal msgpack map {"a": 1} -> 0x81 0xa1 b'a' 0x01
+        let mp = [0x81_u8, 0xa1, b'a', 0x01];
+        let (mp_pretty, mp_val) = pretty_body_with_json(None, "ignored");
+        let _ = (mp_pretty, mp_val);
+        let (mp_text, mp_json) = pretty_binary_body_with_json(Some("application/msgpack"), &mp);
+        assert_eq!(mp_json, Some(serde_json::json!({"a": 1})));
+        assert!(mp_text.unwrap().contains("\"a\": 1"));
+
+        let body = "alpha\nAPI.VICANSO.DEV match MATCH\nCafé latte\ngamma";
+        let (ascii_hits, ascii_lines) = filter_body_lines(body, "match");
+        assert_eq!(ascii_hits, 2);
+        assert_eq!(ascii_lines, "[L2] API.VICANSO.DEV match MATCH");
+
+        let (uni_hits, uni_lines) = filter_body_lines(body, "CAFÉ");
+        assert_eq!(uni_hits, 1);
+        assert_eq!(uni_lines, "[L3] Café latte");
+
+        assert_eq!(
+            find_bytes_ascii_ignore_case(b"host: api.vicanso.dev", b"VICANSO.DEV", 0),
+            Some(10)
+        );
+        assert_eq!(
+            find_bytes_ascii_ignore_case(b"host: api.vicanso.dev", b"VICANSO", 15),
+            None
+        );
     }
 }

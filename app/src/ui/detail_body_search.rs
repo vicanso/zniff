@@ -7,38 +7,24 @@ pub(crate) use zniff_ui::body_search::{
     filtered_form_lines, filtered_plain_body, next_paged_match_offset,
 };
 
-fn find_next_body_match_page(
+pub(crate) fn find_next_body_match_page(
     shown: Shown,
-    controls: &Controls,
-    selected: Signal<Option<u64>>,
     response: bool,
     query: &str,
 ) -> Option<usize> {
     if query.trim().is_empty() {
         return None;
     }
-    let id = selected.get()?;
-    let flow = with_active_session(controls, |s| s.hydrated(id))?;
-    let (raw, headers, window) = if response {
-        (
-            &flow.response_body,
-            &flow.response_headers,
-            shown.response_window.get(),
-        )
+    let (full_sig, win_sig) = if response {
+        (shown.response_full_text, shown.response_window)
     } else {
-        (
-            &flow.request_body,
-            &flow.request_headers,
-            shown.request_window.get(),
-        )
+        (shown.request_full_text, shown.request_window)
     };
-    let utf8 = std::str::from_utf8(raw).ok()?;
-    let full = if shown.pretty.get() {
-        present::pretty_body(present::content_type(headers), utf8)
-    } else {
-        utf8.to_string()
-    };
-    next_paged_match_offset(&full, window, query)
+    let window = win_sig.get();
+    full_sig.with(|full| {
+        let full = full.as_deref()?;
+        next_paged_match_offset(full, window, query)
+    })
 }
 
 fn jump_next_body_match(
@@ -52,8 +38,7 @@ fn jump_next_body_match(
     let Some(id) = selected.get() else {
         return;
     };
-    if let Some(next_offset) = find_next_body_match_page(shown, controls, selected, response, query)
-    {
+    if let Some(next_offset) = find_next_body_match_page(shown, response, query) {
         if response {
             shown.response_offset.set(next_offset);
         } else {
@@ -84,11 +69,8 @@ pub(crate) fn body_search_box(
     baseline: Signal<Option<u64>>,
     is_paged: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
-    let check_controls = controls.clone();
     let has_other_page = computed(move || {
-        is_paged()
-            && find_next_body_match_page(shown, &check_controls, selected, response, &search.get())
-                .is_some()
+        is_paged() && find_next_body_match_page(shown, response, &search.get()).is_some()
     });
     zniff_ui::body_search::body_search_view(
         BodySearchSignals {

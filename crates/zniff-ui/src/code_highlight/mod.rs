@@ -73,6 +73,8 @@ impl EditorHighlighter for NativeHighlighter {
         tokens: &mut EditorTokens,
     ) -> bool {
         let started = Instant::now();
+        let mut lines_since_check = 0usize;
+        let mut bytes_since_check = 0usize;
         while self.parsed < self.lines.len() && self.parsed <= last_line {
             if self.offset > text.len() {
                 self.lines.truncate(self.parsed.max(1));
@@ -110,8 +112,14 @@ impl EditorHighlighter for NativeHighlighter {
             } else {
                 self.lines[next].start = next_mode;
             }
-            if started.elapsed() >= budget {
-                break;
+            lines_since_check += 1;
+            bytes_since_check += len;
+            if lines_since_check >= 64 || bytes_since_check >= 8192 {
+                lines_since_check = 0;
+                bytes_since_check = 0;
+                if started.elapsed() >= budget {
+                    break;
+                }
             }
         }
         self.parsed > last_line || self.parsed >= self.lines.len()
@@ -132,9 +140,10 @@ impl EditorHighlighter for NativeHighlighter {
         let mut off = offset;
         let mut line_idx = first_line;
         let mut mode = LineMode::Normal;
-        let mut line = String::new();
-        let mut spans = Vec::new();
+        let mut line = std::mem::take(&mut self.scratch);
+        let mut spans = std::mem::take(&mut self.spans);
         while line_idx <= last_line && off <= text.len() {
+            line.clear();
             let newline = text.read_line(off, &mut line);
             let len = line.len();
             let content = line.trim_end_matches(['\r', '\n']);
@@ -147,9 +156,13 @@ impl EditorHighlighter for NativeHighlighter {
                 break;
             }
         }
+        self.scratch = line;
+        self.spans = spans;
         true
     }
 }
+
+const MAX_LINE_HIGHLIGHT_BYTES: usize = 16_384;
 
 fn scan_line(
     spec: &LangSpec,
@@ -157,21 +170,26 @@ fn scan_line(
     mode: LineMode,
     out: &mut Vec<(Range<usize>, EditorToken)>,
 ) -> LineMode {
+    let capped = if line.len() > MAX_LINE_HIGHLIGHT_BYTES {
+        &line[..line.floor_char_boundary(MAX_LINE_HIGHLIGHT_BYTES)]
+    } else {
+        line
+    };
     match spec.kind {
         LangKind::Markdown => {
-            scan_markdown(line, out);
+            scan_markdown(capped, out);
             LineMode::Normal
         }
         LangKind::Diff => {
-            scan_diff(line, out);
+            scan_diff(capped, out);
             LineMode::Normal
         }
-        LangKind::Markup => scan_markup(line, mode, out),
+        LangKind::Markup => scan_markup(capped, mode, out),
         LangKind::Config => {
-            scan_config(line, out);
+            scan_config(capped, out);
             LineMode::Normal
         }
-        _ => scan_code(spec, line, mode, out),
+        _ => scan_code(spec, capped, mode, out),
     }
 }
 
@@ -485,11 +503,11 @@ fn scan_code(
         if is_ident_start(bytes[i]) || (bytes[i] == b'@' && spec.kind == LangKind::CStyle) {
             let end = scan_ident(bytes, i + usize::from(bytes[i] == b'@'));
             let word = &line[i..end];
-            if spec.literals.contains(&word) {
+            if spec.literals.binary_search(&word).is_ok() {
                 out.push((i..end, EditorToken::Number));
-            } else if spec.keywords.contains(&word) {
+            } else if spec.keywords.binary_search(&word).is_ok() {
                 out.push((i..end, EditorToken::Keyword));
-            } else if spec.builtins.contains(&word) {
+            } else if spec.builtins.binary_search(&word).is_ok() {
                 out.push((i..end, EditorToken::Built));
             } else if spec.kind == LangKind::JsLike && bytes.get(end) == Some(&b'(') {
                 out.push((i..end, EditorToken::Title));
@@ -732,5 +750,48 @@ mod tests {
         assert_eq!(hl.lines.len(), 4);
         assert_eq!(hl.lines[1].start, LineMode::BlockComment);
         assert!(!hl.lines[1].done);
+    }
+
+    #[test]
+    fn all_lang_spec_slices_are_sorted_and_minified_line_is_capped() {
+        for spec in [
+            JSON_SPEC,
+            JS_SPEC,
+            MARKUP_SPEC,
+            CONFIG_SPEC,
+            HASH_SPEC,
+            C_SPEC,
+            MD_SPEC,
+            DIFF_SPEC,
+        ] {
+            assert!(spec.keywords.is_sorted(), "keywords must be sorted");
+            assert!(spec.builtins.is_sorted(), "builtins must be sorted");
+            assert!(spec.literals.is_sorted(), "literals must be sorted");
+        }
+        assert!(C_SPEC.keywords.binary_search(&"SELECT").is_ok());
+        assert!(C_SPEC.keywords.binary_search(&"!important").is_ok());
+        assert!(JS_SPEC.literals.binary_search(&"Infinity").is_ok());
+
+        let mut minified = String::from("const host=\"api.vicanso.dev\";");
+        while minified.len() < 48_000 {
+            minified.push_str("return true;");
+        }
+        let mut spans = Vec::new();
+        let mode = scan_line(&JS_SPEC, &minified, LineMode::Normal, &mut spans);
+        assert_eq!(mode, LineMode::Normal);
+        assert!(spans.iter().all(|(r, _)| r.end <= MAX_LINE_HIGHLIGHT_BYTES));
+
+        let mut hl = NativeHighlighter::new(JS_SPEC);
+        assert_eq!(
+            hl.scan_line_into("export const a = 1;", LineMode::Normal),
+            LineMode::Normal
+        );
+        let spans_cap = hl.spans.capacity();
+        assert!(spans_cap > 0);
+        assert_eq!(
+            hl.scan_line_into("return false;", LineMode::Normal),
+            LineMode::Normal
+        );
+        assert_eq!(hl.spans.capacity(), spans_cap);
     }
 }
