@@ -148,12 +148,13 @@ impl MobileAppState {
         } else {
             SharedString::from(format!("{} {}", row.method, host))
         };
-        let mut items = Vec::with_capacity(7);
+        let mut items = Vec::with_capacity(8);
         items.push(self.build_pin_entry(flow_id, row.pinned, lang));
         if !host.is_empty() {
             items.push(self.build_only_host_entry(&host, lang));
             items.push(self.build_mute_host_entry(&host, lang));
             items.push(self.build_tls_scope_entry(&host, lang));
+            items.push(self.build_quick_rule_entry(flow_id, lang));
         }
         items.push(self.build_copy_url_entry(flow_id, lang));
         items.push(self.build_copy_curl_entry(flow_id, lang));
@@ -255,6 +256,16 @@ impl MobileAppState {
         let st = self.clone();
         MobileMenuEntry::new(label, move || st.open_replay_for_flow(flow_id))
             .symbol("arrow.clockwise", Glyph::Replay)
+    }
+
+    fn build_quick_rule_entry(&self, flow_id: u64, lang: Lang) -> MobileMenuEntry {
+        let label = match lang {
+            Lang::Zh => "创建规则…",
+            Lang::En => "Create Rule…",
+        };
+        let st = self.clone();
+        MobileMenuEntry::new(label, move || st.open_quick_rule_for_flow(flow_id))
+            .symbol("wand.and.stars", Glyph::RuleRewrite)
     }
 
     /// Updates automatic credential redaction on HAR export and persists `mobile-prefs.json`.

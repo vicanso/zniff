@@ -31,6 +31,7 @@ use crate::header_actions::{
     MobileHeaderButton, MobileMenuEntry, confirm_destructive, fallback_header_buttons,
     mobile_menu_sheet_host, native_header_items,
 };
+use crate::quick_rule_sheet::quick_rule_sheet_overlay;
 use crate::replay_modal::replay_modal_overlay;
 use crate::rules_tab::rules_tab_view;
 use crate::settings_tab::settings_tab_view;
@@ -52,6 +53,7 @@ pub fn mobile_root_shell(state: MobileAppState) -> impl IntoElement {
     let disclosure_state = state.clone();
     let guard_state = state.clone();
     let bypass_state = state.clone();
+    let quick_rule_state = state.clone();
     let replay_state = state.clone();
     let menu_sheet_state = state.clone();
     let toast_state = state.clone();
@@ -84,6 +86,7 @@ pub fn mobile_root_shell(state: MobileAppState) -> impl IntoElement {
         .child(vpn_disclosure_sheet_overlay(disclosure_state))
         .child(ca_guard_sheet_overlay(guard_state))
         .child(tls_bypass_sheet_overlay(bypass_state))
+        .child(quick_rule_sheet_overlay(quick_rule_state))
         .child(replay_modal_overlay(replay_state))
         .child(mobile_menu_sheet_host(menu_sheet_state))
         .child(mobile_root_toast_host(toast_state))
@@ -466,11 +469,44 @@ fn detail_header_buttons(
         return Vec::new();
     };
     let pinned = snap.0.pinned;
+    let flow_id = snap.0.id;
+    let has_host = !snap.0.host.trim().is_empty() && !snap.0.is_marker();
     let pin_st = state.clone();
+    let rule_st = state.clone();
     let curl_st = state.clone();
     let url_st = state.clone();
     let har_redacted_st = state.clone();
     let har_raw_st = state.clone();
+    let mut items = Vec::with_capacity(5);
+    if has_host {
+        items.push(
+            MobileMenuEntry::new(
+                t(lang, "为此请求创建规则…", "Create Rule for Flow…"),
+                move || rule_st.open_quick_rule_for_flow(flow_id),
+            )
+            .symbol("wand.and.stars", Glyph::RuleRewrite),
+        );
+    }
+    items.extend([
+        MobileMenuEntry::new(t(lang, "复制 cURL", "Copy cURL"), move || {
+            curl_st.copy_selected_curl()
+        })
+        .symbol("doc.on.doc", Glyph::Copy),
+        MobileMenuEntry::new(t(lang, "复制 URL", "Copy URL"), move || {
+            url_st.copy_selected_url()
+        })
+        .symbol("link", Glyph::Copy),
+        MobileMenuEntry::new(
+            t(lang, "导出此请求 HAR（脱敏）", "Export Flow HAR (Redacted)"),
+            move || har_redacted_st.export_selected_har_with_redact(true),
+        )
+        .symbol("lock.doc", Glyph::Download),
+        MobileMenuEntry::new(
+            t(lang, "导出此请求原始 HAR", "Export Flow HAR (Raw)"),
+            move || har_raw_st.export_selected_har_with_redact(false),
+        )
+        .symbol("square.and.arrow.up", Glyph::Download),
+    ]);
     vec![
         MobileHeaderButton::Symbol {
             key: "detail-pin",
@@ -493,26 +529,7 @@ fn detail_header_buttons(
             sf_symbol: "ellipsis.circle",
             glyph: Glyph::Ellipsis,
             label: SharedString::from(t(lang, "更多操作", "More")),
-            items: vec![
-                MobileMenuEntry::new(t(lang, "复制 cURL", "Copy cURL"), move || {
-                    curl_st.copy_selected_curl()
-                })
-                .symbol("doc.on.doc", Glyph::Copy),
-                MobileMenuEntry::new(t(lang, "复制 URL", "Copy URL"), move || {
-                    url_st.copy_selected_url()
-                })
-                .symbol("link", Glyph::Copy),
-                MobileMenuEntry::new(
-                    t(lang, "导出此请求 HAR（脱敏）", "Export Flow HAR (Redacted)"),
-                    move || har_redacted_st.export_selected_har_with_redact(true),
-                )
-                .symbol("lock.doc", Glyph::Download),
-                MobileMenuEntry::new(
-                    t(lang, "导出此请求原始 HAR", "Export Flow HAR (Raw)"),
-                    move || har_raw_st.export_selected_har_with_redact(false),
-                )
-                .symbol("square.and.arrow.up", Glyph::Download),
-            ],
+            items,
         },
     ]
 }

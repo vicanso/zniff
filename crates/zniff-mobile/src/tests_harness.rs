@@ -84,6 +84,14 @@ pub(crate) struct ObservedSnapshot {
     pub(crate) block_quic: bool,
     pub(crate) vpn_memory_pressure: bool,
     pub(crate) redact_export: bool,
+    pub(crate) quick_rule_open: bool,
+    pub(crate) quick_rule_kind: crate::state_quick_rule::QuickRuleKind,
+    pub(crate) quick_rule_mock_sub: crate::state_quick_rule::MockSubKind,
+    pub(crate) quick_rule_host: String,
+    pub(crate) quick_rule_path: String,
+    pub(crate) quick_rule_match_path_too: bool,
+    pub(crate) quick_rule_preview: Option<String>,
+    pub(crate) applied_rules_text: String,
 }
 
 struct PendingTestHarness {
@@ -113,6 +121,7 @@ pub(crate) struct MobileTree {
     native_components: HashMap<NodeId, String>,
     native_props: HashMap<NodeId, HashMap<String, JsonValue>>,
     images: HashMap<NodeId, Option<String>>,
+    input_event_seq: u32,
     clipboard_writes: Vec<String>,
     dialogs: VecDeque<AlertDialogRequest>,
 }
@@ -504,6 +513,60 @@ impl MobileTree {
             .any(|nid| self.test_ids.get(&nid).and_then(|s| s.as_deref()) == Some(id))
     }
 
+    pub(crate) fn is_test_id_disabled(&self, id: &str) -> Option<bool> {
+        let target = self
+            .live_ids()
+            .into_iter()
+            .find(|nid| self.test_ids.get(nid).and_then(|s| s.as_deref()) == Some(id))?;
+        Some(self.disabled.get(&target).copied().unwrap_or(false))
+    }
+
+    pub(crate) fn set_input_text_by_test_id(
+        &mut self,
+        core: &mut Core<ApproxTextEngine>,
+        id: &str,
+        value: &str,
+    ) -> bool {
+        let Some(host) = self
+            .live_ids()
+            .into_iter()
+            .find(|nid| self.test_ids.get(nid).and_then(|s| s.as_deref()) == Some(id))
+        else {
+            return false;
+        };
+        let input_id = if self.kinds.get(&host) == Some(&ViewKind::Input) {
+            host
+        } else {
+            let mut stack = vec![host];
+            let mut found = None;
+            while let Some(nid) = stack.pop() {
+                if self.kinds.get(&nid) == Some(&ViewKind::Input) {
+                    found = Some(nid);
+                    break;
+                }
+                if let Some(kids) = self.children.get(&nid) {
+                    stack.extend(kids.iter().copied());
+                }
+            }
+            let Some(nid) = found else {
+                return false;
+            };
+            nid
+        };
+        self.input_event_seq = self.input_event_seq.saturating_add(1);
+        let count = self.input_event_seq;
+        core.component_event(
+            input_id,
+            EventKind::ChangeText,
+            &EventPayload::Text {
+                text: value.into(),
+                count,
+            },
+        );
+        self.pump(core);
+        true
+    }
+
     pub(crate) fn label_for_test_id(&self, id: &str) -> Option<String> {
         let target = self
             .live_ids()
@@ -709,6 +772,14 @@ fn TestMobileRoot() -> impl IntoElement {
             block_quic: st_effect.block_quic.get(),
             vpn_memory_pressure: st_effect.vpn_memory_pressure.get(),
             redact_export: st_effect.redact_export.get(),
+            quick_rule_open: st_effect.quick_rule.open.get(),
+            quick_rule_kind: st_effect.quick_rule.kind.get(),
+            quick_rule_mock_sub: st_effect.quick_rule.mock_sub.get(),
+            quick_rule_host: st_effect.quick_rule.host.get(),
+            quick_rule_path: st_effect.quick_rule.path.get(),
+            quick_rule_match_path_too: st_effect.quick_rule.match_path_too.get(),
+            quick_rule_preview: st_effect.generated_quick_rule_line(),
+            applied_rules_text: st_effect.applied_rules_text.get(),
         };
         *obs_effect.lock().expect("obs lock") = snap;
     });

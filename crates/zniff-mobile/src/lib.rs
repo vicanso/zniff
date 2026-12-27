@@ -14,6 +14,9 @@ pub mod host_bridge;
 pub mod mobile_prefs;
 pub mod pin_pair_sheet;
 pub mod preview;
+mod quick_rule_panels;
+pub mod quick_rule_sheet;
+mod quick_rule_syntax;
 pub mod replay;
 pub mod replay_modal;
 pub mod rule_group_sheet;
@@ -27,6 +30,7 @@ pub mod state;
 mod state_detail;
 mod state_flow_actions;
 mod state_onboarding;
+pub mod state_quick_rule;
 mod state_timers;
 pub mod state_tls_bypass;
 pub mod sync_client;
@@ -56,6 +60,8 @@ mod tests_onboarding;
 mod tests_perf;
 #[cfg(test)]
 mod tests_prefs;
+#[cfg(test)]
+mod tests_quick_rule;
 #[cfg(test)]
 mod tests_sample_har;
 #[cfg(test)]

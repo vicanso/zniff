@@ -32,6 +32,7 @@ use crate::mobile_prefs::{MobilePrefs, RuleGroupSheetSignals, load_mobile_prefs}
 use crate::pin_pair_sheet::PinPairSheetSignals;
 use crate::replay::{ReplayDraft, ReplayOutcome};
 use crate::session_store::{MobileFlowRow, MobileSessionStore};
+use crate::state_quick_rule::QuickRuleSheetSignals;
 use crate::state_tls_bypass::TlsBypassSheetSignals;
 use crate::sync_client::{IncrementalFlowPusher, PairedDesktop, SkippedRuleWarning};
 
@@ -230,6 +231,7 @@ pub struct MobileAppState {
     pub rules_dirty: Memo<bool>,
     pub rule_groups: Signal<Vec<BridgeRuleGroup>>,
     pub rule_group_sheet: RuleGroupSheetSignals,
+    pub quick_rule: QuickRuleSheetSignals,
     pub allow_hosts_text: Signal<String>,
     pub denied_summary: Signal<zniff_core::allow_hosts::AllowDeniedSummary>,
     pub allow_hosts_locked: Signal<bool>,
@@ -372,6 +374,7 @@ impl MobileAppState {
             rules_dirty,
             rule_groups: signal(initial_groups),
             rule_group_sheet: RuleGroupSheetSignals::new(),
+            quick_rule: QuickRuleSheetSignals::new(),
             allow_hosts_text: signal(prefs.allow_hosts_text),
             denied_summary: signal(zniff_core::allow_hosts::AllowDeniedSummary::default()),
             allow_hosts_locked: signal(false),
@@ -529,6 +532,7 @@ impl MobileAppState {
         self.filter_sheet_open.set(false);
         self.rule_group_sheet.open.set(false);
         self.rule_group_sheet.examples_open.set(false);
+        self.close_quick_rule_sheet();
         self.close_pin_pair_sheet();
         self.cancel_vpn_disclosure();
         self.cancel_ca_guard();
@@ -765,19 +769,23 @@ impl MobileAppState {
         }
     }
 
-    pub fn reload_rules_on_vpn(&self) {
+    pub(crate) fn sync_rules_to_vpn(&self) -> usize {
         let rules_text = self.rules_text.get_untracked();
         let groups = self.rule_groups.get_untracked();
         let bad = rules::invalid_rule_lines(&rules_text);
-        self.applied_rules_text.set(rules_text.clone());
+        self.applied_rules_text.set(rules_text);
         self.persist_prefs();
         self.host
             .post(HostCommand::VpnReloadRules(VpnReloadRulesPayload {
-                rules_text,
+                rules_text: self.applied_rules_text.get_untracked(),
                 groups,
                 bypass_text: self.effective_bypass_text(),
             }));
-        if bad.is_empty() {
+        bad.len()
+    }
+
+    pub fn reload_rules_on_vpn(&self) {
+        if self.sync_rules_to_vpn() == 0 {
             self.notify("已应用规则", "Rules applied", false);
         } else {
             self.notify(
@@ -924,6 +932,10 @@ impl MobileAppState {
         }
         if self.bypass_sheet_open.get_untracked() {
             self.cancel_tls_bypass_sheet();
+            return true;
+        }
+        if self.quick_rule.open.get_untracked() {
+            self.close_quick_rule_sheet();
             return true;
         }
         if self.pin_pair_sheet.open.get_untracked() {
