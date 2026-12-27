@@ -72,6 +72,8 @@
 	<string>zniff uses the camera to scan pairing QR codes from your desktop zniff instance.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>zniff discovers and pairs with zniff desktop instances on your local network.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

@@ -118,6 +118,7 @@ final class TunnelManager {
 
     private var cachedManager: NETunnelProviderManager?
     private let cleanupBox = TunnelCleanupBox()
+    private let liveActivity = CaptureLiveActivityController()
     private var lastMode: String = "local_mitm"
     private var lastMemoryPressure = false
     private var lastRingEpoch: UInt64 = 0
@@ -126,6 +127,7 @@ final class TunnelManager {
     private var lastPolledStatsRev: UInt64 = 0
     private var lastWasConnected = false
     private var isAppInBackground = false
+    private var stopRequested = false
 
     init(emitEvent: @escaping EventEmitter) {
         self.emitEvent = emitEvent
@@ -144,6 +146,7 @@ final class TunnelManager {
     ) {
         let mode = (payload["mode"] as? String) ?? "local_mitm"
         lastMode = mode
+        stopRequested = false
 
         loadOrCreateManager { [weak self] result in
             guard let self else { return }
@@ -205,8 +208,10 @@ final class TunnelManager {
             case .failure(let error):
                 completion(.failure(error))
             case .success(let manager):
+                self.stopRequested = true
                 self.stopRingPollingTimer()
                 manager.connection.stopVPNTunnel()
+                self.liveActivity.endAll()
                 self.emitStateChanged(active: false, mode: self.lastMode, error: nil)
                 completion(.success([
                     "ok": true,
@@ -235,66 +240,95 @@ final class TunnelManager {
                     return
                 }
                 let status = manager.connection.status
-                let active = status == .connected
+                let active = status == .connected && !self.stopRequested
                 let uptime = active
                     ? UInt64(max(0, Date().timeIntervalSince(manager.connection.connectedDate ?? Date())))
                     : 0
                 if active {
-                    self.startRingPollingTimer()
-                    self.sendControlMessage(action: "stats", payload: [:]) { [weak self] msgResult in
-                        guard let self else { return }
-                        switch msgResult {
-                        case .success(var stats):
-                            let bytesIn = (stats["bytes_in"] as? NSNumber)?.uint64Value ?? 0
-                            let bytesOut = (stats["bytes_out"] as? NSNumber)?.uint64Value ?? 0
-                            let pressure = (stats["memory_pressure_active"] as? Bool) ?? false
-                            self.lastMemoryPressure = pressure
-                            stats["ok"] = true
-                            stats["active"] = true
-                            stats["status"] = Self.describeStatus(status)
-                            stats["mode"] = self.lastMode
-                            stats["uptime_secs"] = uptime
-                            stats["memory_pressure"] = pressure
-                            self.emitStateChanged(
-                                active: true,
-                                mode: self.lastMode,
-                                bytesIn: bytesIn,
-                                bytesOut: bytesOut,
-                                uptimeSecs: uptime,
-                                memoryPressure: pressure,
-                                error: nil
-                            )
-                            completion(.success(stats))
-                        case .failure:
-                            self.emitStateChanged(
-                                active: true,
-                                mode: self.lastMode,
-                                uptimeSecs: uptime,
-                                error: nil
-                            )
-                            completion(.success([
-                                "ok": true,
-                                "active": true,
-                                "status": Self.describeStatus(status),
-                                "mode": self.lastMode,
-                                "uptime_secs": uptime,
-                            ]))
-                        }
-                    }
+                    self.fetchActiveStatus(manager: manager, status: status, uptime: uptime, completion: completion)
                 } else {
-                    self.lastMemoryPressure = false
-                    self.emitStateChanged(active: false, mode: self.lastMode, memoryPressure: false, error: nil)
-                    completion(.success([
-                        "ok": true,
-                        "active": false,
-                        "status": Self.describeStatus(status),
-                        "mode": self.lastMode,
-                        "uptime_secs": 0,
-                        "memory_pressure": false,
-                    ]))
+                    self.completeInactiveStatus(status: status, completion: completion)
                 }
             }
         }
+    }
+
+    private func fetchActiveStatus(
+        manager: NETunnelProviderManager,
+        status: NEVPNStatus,
+        uptime: UInt64,
+        completion: @escaping @MainActor (Result<[String: Any], Error>) -> Void
+    ) {
+        startRingPollingTimer()
+        sendControlMessage(action: "stats", payload: [:]) { [weak self] msgResult in
+            guard let self else { return }
+            let liveStatus = (self.cachedManager ?? manager).connection.status
+            guard liveStatus == .connected, !self.stopRequested else {
+                self.completeInactiveStatus(status: liveStatus, completion: completion)
+                return
+            }
+            switch msgResult {
+            case .success(var stats):
+                let bytesIn = (stats["bytes_in"] as? NSNumber)?.uint64Value ?? 0
+                let bytesOut = (stats["bytes_out"] as? NSNumber)?.uint64Value ?? 0
+                let mitmFlows = (stats["mitm_flows"] as? NSNumber)?.uint64Value ?? 0
+                let pressure = (stats["memory_pressure_active"] as? Bool) ?? false
+                self.lastMemoryPressure = pressure
+                self.liveActivity.updateStats(
+                    mode: self.lastMode,
+                    mitmFlows: mitmFlows,
+                    bytesIn: bytesIn,
+                    bytesOut: bytesOut,
+                    memoryPressure: pressure,
+                    startedAt: manager.connection.connectedDate
+                )
+                stats["ok"] = true
+                stats["active"] = true
+                stats["status"] = Self.describeStatus(status)
+                stats["mode"] = self.lastMode
+                stats["uptime_secs"] = uptime
+                stats["memory_pressure"] = pressure
+                self.emitStateChanged(
+                    active: true,
+                    mode: self.lastMode,
+                    bytesIn: bytesIn,
+                    bytesOut: bytesOut,
+                    uptimeSecs: uptime,
+                    memoryPressure: pressure,
+                    error: nil
+                )
+                completion(.success(stats))
+            case .failure:
+                self.emitStateChanged(active: true, mode: self.lastMode, uptimeSecs: uptime, error: nil)
+                completion(.success([
+                    "ok": true,
+                    "active": true,
+                    "status": Self.describeStatus(status),
+                    "mode": self.lastMode,
+                    "uptime_secs": uptime,
+                ]))
+            }
+        }
+    }
+
+    private func completeInactiveStatus(
+        status: NEVPNStatus,
+        completion: @escaping @MainActor (Result<[String: Any], Error>) -> Void
+    ) {
+        if status == .disconnected || status == .invalid {
+            stopRequested = false
+        }
+        lastMemoryPressure = false
+        liveActivity.endAll()
+        emitStateChanged(active: false, mode: lastMode, memoryPressure: false, error: nil)
+        completion(.success([
+            "ok": true,
+            "active": false,
+            "status": Self.describeStatus(status),
+            "mode": lastMode,
+            "uptime_secs": 0,
+            "memory_pressure": false,
+        ]))
     }
 
     func setMode(
@@ -303,11 +337,19 @@ final class TunnelManager {
     ) {
         let mode = (payload["mode"] as? String) ?? "local_mitm"
         lastMode = mode
+        stopRequested = false
         sendControlMessage(action: "set_mode", payload: payload) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let reply):
                 let connected = self.cachedManager?.connection.status == .connected
+                if connected {
+                    self.liveActivity.updateMode(
+                        mode,
+                        startedAt: self.cachedManager?.connection.connectedDate,
+                        memoryPressure: self.lastMemoryPressure
+                    )
+                }
                 self.emitStateChanged(active: connected, mode: mode, error: nil)
                 completion(.success(reply))
             case .failure(let error):
@@ -574,14 +616,22 @@ final class TunnelManager {
     private func applyConnectionStatus(_ status: NEVPNStatus) {
         switch status {
         case .connected:
+            stopRequested = false
             lastWasConnected = true
             startRingPollingTimer()
+            liveActivity.syncConnected(
+                mode: lastMode,
+                startedAt: cachedManager?.connection.connectedDate,
+                memoryPressure: lastMemoryPressure
+            )
             emitStateChanged(active: true, mode: lastMode, error: nil)
             pollExtensionStatsForEvents()
         case .disconnected, .invalid:
+            stopRequested = false
             let droppedBridge = lastWasConnected && lastMode == "desktop_bridge"
             lastWasConnected = false
             stopRingPollingTimer()
+            liveActivity.endAll()
             emitStateChanged(active: false, mode: lastMode, error: nil)
             if droppedBridge {
                 emitEvent("sync.bridge_disconnected", [
@@ -612,18 +662,35 @@ final class TunnelManager {
 
     private func pollExtensionStatsForEvents(forceEmitOnFallback: Bool = false) {
         loadExistingManager { [weak self] result in
-            guard let self, case .success(let manager) = result, manager?.connection.status == .connected else {
+            guard let self,
+                  !self.stopRequested,
+                  case .success(let manager) = result,
+                  manager?.connection.status == .connected
+            else {
                 return
             }
             self.sendControlMessage(action: "stats", payload: [:]) { [weak self] msgResult in
                 guard let self else { return }
+                let liveStatus = (self.cachedManager ?? manager)?.connection.status
+                guard liveStatus == .connected, !self.stopRequested else {
+                    return
+                }
                 switch msgResult {
                 case .success(let stats):
                     let pressure = (stats["memory_pressure_active"] as? Bool) ?? false
+                    let bytesIn = (stats["bytes_in"] as? NSNumber)?.uint64Value ?? 0
+                    let bytesOut = (stats["bytes_out"] as? NSNumber)?.uint64Value ?? 0
+                    let mitmFlows = (stats["mitm_flows"] as? NSNumber)?.uint64Value ?? 0
+                    self.liveActivity.updateStats(
+                        mode: self.lastMode,
+                        mitmFlows: mitmFlows,
+                        bytesIn: bytesIn,
+                        bytesOut: bytesOut,
+                        memoryPressure: pressure,
+                        startedAt: self.cachedManager?.connection.connectedDate
+                    )
                     if pressure != self.lastMemoryPressure {
                         self.lastMemoryPressure = pressure
-                        let bytesIn = (stats["bytes_in"] as? NSNumber)?.uint64Value ?? 0
-                        let bytesOut = (stats["bytes_out"] as? NSNumber)?.uint64Value ?? 0
                         let uptime = self.cachedManager?.connection.connectedDate.map {
                             UInt64(max(0, Date().timeIntervalSince($0)))
                         } ?? 0
@@ -639,7 +706,6 @@ final class TunnelManager {
                     }
                     let epoch = (stats["ring_epoch"] as? NSNumber)?.uint64Value ?? self.lastRingEpoch
                     let totalBytes = (stats["ring_total_bytes"] as? NSNumber)?.uint64Value ?? 0
-                    let mitmFlows = (stats["mitm_flows"] as? NSNumber)?.uint64Value ?? 0
                     let rev = totalBytes ^ (mitmFlows &* 0x9e37_79b9_7f4a_7c15)
                     if forceEmitOnFallback || epoch != self.lastPolledEpoch || rev != self.lastPolledStatsRev {
                         self.lastPolledEpoch = epoch

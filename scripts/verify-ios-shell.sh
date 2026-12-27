@@ -105,6 +105,7 @@ for key in ("NSCameraUsageDescription", "NSLocalNetworkUsageDescription", "NSBon
 app_plist_data = plistlib.loads(app_plist.encode("utf-8"))
 assert app_plist_data.get("ITSAppUsesNonExemptEncryption") is False, "ITSAppUsesNonExemptEncryption must be false"
 assert app_plist_data.get("LSSupportsOpeningDocumentsInPlace") is False, "LSSupportsOpeningDocumentsInPlace must be false"
+assert app_plist_data.get("NSSupportsLiveActivities") is True, "NSSupportsLiveActivities must be true"
 localizations = app_plist_data.get("CFBundleLocalizations") or []
 for lang in ("en", "zh-Hans"):
     assert lang in localizations, f"Missing '{lang}' in CFBundleLocalizations"
@@ -180,6 +181,29 @@ assert "hasAlpha: no" in sips_out, f"AppIcon-1024.png must have no alpha channel
 
 tun_plist = (root / "ios/PacketTunnel/Info.plist").read_text()
 assert "com.apple.networkextension.packet-tunnel" in tun_plist
+
+shortcuts_path = root / "ios/App/ZniffShortcuts.swift"
+assert shortcuts_path.is_file(), f"Missing {shortcuts_path}"
+shortcuts_src = shortcuts_path.read_text()
+for sym in (
+    "StartZniffCaptureIntent",
+    "StopZniffCaptureIntent",
+    "ToggleZniffCaptureIntent",
+    "AppShortcutsProvider",
+    "vpn_disclosure_accepted",
+):
+    assert sym in shortcuts_src, f"Missing '{sym}' in {shortcuts_path}"
+
+live_activity_path = root / "ios/App/CaptureLiveActivity.swift"
+assert live_activity_path.is_file(), f"Missing {live_activity_path}"
+live_activity_src = live_activity_path.read_text()
+for sym in (
+    "ZniffCaptureActivityAttributes",
+    "ActivityKit",
+    "@available(iOS 16.1, *)",
+    "CaptureLiveActivityController",
+):
+    assert sym in live_activity_src, f"Missing '{sym}' in {live_activity_path}"
 
 for ent_path in ("ios/App/ZniffApp.entitlements", "ios/PacketTunnel/PacketTunnel.entitlements"):
     ent_text = (root / ent_path).read_text()

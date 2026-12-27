@@ -68,6 +68,9 @@ targets:
       - sdk: Network.framework
       - sdk: CoreTelephony.framework
       - sdk: WebKit.framework
+      - sdk: ActivityKit.framework
+        weak: true
+      - sdk: AppIntents.framework
       - sdk: AVFoundation.framework
       - sdk: CoreImage.framework
       - sdk: PhotosUI.framework
