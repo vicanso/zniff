@@ -125,6 +125,7 @@ fn host_bridge_command_and_event_json_roundtrip() {
             rules_text: "api.vicanso.dev status=200".into(),
             bypass_text: "*".into(),
             dns_mode: MobileDnsMode::FakeDns,
+            drop_quic_on_fakedns: true,
             bridge: Some(DesktopBridgeTarget {
                 endpoint_url: "http://127.0.0.1:8877".into(),
                 device_token: "dev-tok".into(),
@@ -442,6 +443,7 @@ fn preview_workspace_seeds_demo_flows_and_handles_bridge_commands() {
         rules_text: String::new(),
         bypass_text: String::new(),
         dns_mode: MobileDnsMode::FakeDns,
+        drop_quic_on_fakedns: true,
         bridge: None,
     }));
     bridge.post(HostCommand::SyncMdnsDiscover(MdnsDiscoverPayload {

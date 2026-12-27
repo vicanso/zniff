@@ -65,6 +65,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         mtu: Int
     ) throws -> String {
         let dnsMode = (providerConfig["dns_mode"] as? String) ?? "fake_dns"
+        let dropQuic = (providerConfig["drop_quic_on_fakedns"] as? Bool) ?? true
         let rulesText = (providerConfig["rules_text"] as? String) ?? ""
         let bypassText = (providerConfig["bypass_text"] as? String) ?? ""
         let allowHosts = (providerConfig["allow_hosts"] as? String) ?? ""
@@ -85,7 +86,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                 mode: dnsMode,
                 ttl_secs: 5,
                 max_entries: 4096,
-                drop_quic_on_fakedns: true
+                drop_quic_on_fakedns: dropQuic
             ),
             memory: TunMemoryThresholdsPayload(
                 rss_high_bytes: 36 * 1024 * 1024,

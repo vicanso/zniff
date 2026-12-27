@@ -64,11 +64,11 @@ for sym in expected_c_syms:
 # 3. Verify wire-field parity across HostCommand/HostEvent payloads & zniff-tun TunConfig/TunStats.
 all_swift = "\n".join(p.read_text() for p in sorted((root / "ios").rglob("*.swift")))
 expected_bridge_fields = [
-    "mode", "ring_dir", "ca_dir", "allow_hosts", "rules_text", "bypass_text", "dns_mode", "bridge",
+    "mode", "ring_dir", "ca_dir", "allow_hosts", "rules_text", "bypass_text", "dns_mode", "drop_quic_on_fakedns", "bridge",
     "endpoint_url", "device_token", "desktop_name", "groups",
     "ca_name", "pem", "cert_der_base64", "mobileconfig_xml",
     "password", "p12_base64", "filename", "timeout_ms", "har_json",
-    "active", "bytes_in", "bytes_out", "uptime_secs", "error",
+    "active", "bytes_in", "bytes_out", "uptime_secs", "memory_pressure", "error",
     "epoch", "rev", "trusted", "detail", "uri", "peers", "reason",
 ]
 for field in expected_bridge_fields:

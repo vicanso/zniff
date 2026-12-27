@@ -79,6 +79,7 @@ class HostBridgeDispatcher(
                         "bytes_in" to 0L,
                         "bytes_out" to 0L,
                         "uptime_secs" to 0L,
+                        "memory_pressure" to false,
                         "error" to msg,
                     ),
                 )
@@ -317,6 +318,7 @@ class HostBridgeDispatcher(
         val rulesText = payload.string("rules_text")
         val bypassText = payload.string("bypass_text")
         val dnsMode = payload.string("dns_mode", TunJsonPayloads.DNS_FAKE_DNS)
+        val dropQuic = (payload["drop_quic_on_fakedns"] as? Boolean) ?: true
         val bridgeMap = payload["bridge"] as? Map<*, *>
         val bridgeJson = bridgeMap?.let { JSONObject(it).toString() }
 
@@ -332,6 +334,7 @@ class HostBridgeDispatcher(
             putExtra(ZniffVpnService.EXTRA_RULES_TEXT, rulesText)
             putExtra(ZniffVpnService.EXTRA_BYPASS_TEXT, bypassText)
             putExtra(ZniffVpnService.EXTRA_DNS_MODE, dnsMode)
+            putExtra(ZniffVpnService.EXTRA_DROP_QUIC_ON_FAKEDNS, dropQuic)
             putExtra(ZniffVpnService.EXTRA_BRIDGE_JSON, bridgeJson)
             putStringArrayListExtra(ZniffVpnService.EXTRA_ALLOWED_PACKAGES, allowedApps)
             putStringArrayListExtra(ZniffVpnService.EXTRA_DISALLOWED_PACKAGES, disallowedApps)

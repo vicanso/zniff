@@ -134,6 +134,7 @@ object TunJsonPayloads {
         ringDir: String,
         mode: String,
         dnsMode: String,
+        dropQuicOnFakeDns: Boolean = true,
         allowHosts: String,
         rulesText: String,
         bypassText: String = "",
@@ -159,7 +160,7 @@ object TunJsonPayloads {
                 "dns",
                 JSONObject().apply {
                     put("mode", normalizedDns)
-                    put("drop_quic_on_fakedns", true)
+                    put("drop_quic_on_fakedns", dropQuicOnFakeDns)
                 },
             )
         }

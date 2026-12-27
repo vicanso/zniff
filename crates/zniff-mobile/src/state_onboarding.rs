@@ -7,7 +7,9 @@ use zniff_core::{rules, sample_har};
 use crate::ca_manager::{
     CaStateSnapshot, CaStatusKind, TlsProbeState, build_install_command, load_ca_snapshot,
 };
-use crate::host_bridge::{BridgeRuleGroup, HostCommand, MobileCaptureMode, VpnStartPayload};
+use crate::host_bridge::{
+    BridgeRuleGroup, HostCommand, MobileCaptureMode, MobileDnsMode, VpnStartPayload,
+};
 use crate::state::{MobileAppState, MobileTab};
 use crate::state_tls_bypass::effective_mobile_bypass_text;
 use crate::sync_client::PairedDesktop;
@@ -19,6 +21,7 @@ impl MobileAppState {
             self.host.post(HostCommand::VpnStop);
             self.capturing.set(false);
             self.passthrough_all_tls.set(false);
+            self.vpn_memory_pressure.set(false);
             return;
         }
         if !self.vpn_disclosure_accepted.get_untracked() {
@@ -299,10 +302,39 @@ impl MobileAppState {
                 passthrough,
             ),
             dns_mode: self.dns_mode.get_untracked(),
+            drop_quic_on_fakedns: self.block_quic.get_untracked(),
             bridge,
         }));
         self.capturing.set(true);
         true
+    }
+
+    /// Updates DNS strategy (`FakeDNS` vs `RelayAndSnoop`), persisting immediately and warning if capturing.
+    pub fn set_dns_mode(&self, next: MobileDnsMode) {
+        if self.dns_mode.get_untracked() != next {
+            self.dns_mode.set(next);
+            self.persist_prefs();
+            self.notify_capture_restart_if_active();
+        }
+    }
+
+    /// Toggles QUIC (`UDP:443`) fallback blocking, persisting immediately and warning if capturing.
+    pub fn set_block_quic(&self, enabled: bool) {
+        if self.block_quic.get_untracked() != enabled {
+            self.block_quic.set(enabled);
+            self.persist_prefs();
+            self.notify_capture_restart_if_active();
+        }
+    }
+
+    fn notify_capture_restart_if_active(&self) {
+        if self.capturing.get_untracked() {
+            self.notify(
+                "已保存设置，重启抓包后生效",
+                "Saved; restart capture to apply",
+                false,
+            );
+        }
     }
 }
 

@@ -78,8 +78,14 @@ pub struct VpnStartPayload {
     pub bypass_text: String,
     #[serde(default)]
     pub dns_mode: MobileDnsMode,
+    #[serde(default = "default_true")]
+    pub drop_quic_on_fakedns: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bridge: Option<DesktopBridgeTarget>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +233,8 @@ pub enum HostEvent {
         bytes_out: u64,
         #[serde(default)]
         uptime_secs: u64,
+        #[serde(default)]
+        memory_pressure: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },

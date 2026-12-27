@@ -53,6 +53,7 @@ class ZniffVpnService : VpnService() {
             "bytes_in" to bytesIn,
             "bytes_out" to bytesOut,
             "uptime_secs" to uptimeSecs,
+            "memory_pressure" to memoryPressure,
             "error" to error,
         )
     }
@@ -65,6 +66,7 @@ class ZniffVpnService : VpnService() {
         val rulesText: String,
         val bypassText: String,
         val dnsMode: String,
+        val dropQuicOnFakeDns: Boolean,
         val bridgeJson: String?,
         val allowedPackages: List<String>,
         val disallowedPackages: List<String>,
@@ -78,6 +80,7 @@ class ZniffVpnService : VpnService() {
                 rulesText = intent.getStringExtra(EXTRA_RULES_TEXT).orEmpty(),
                 bypassText = intent.getStringExtra(EXTRA_BYPASS_TEXT).orEmpty(),
                 dnsMode = intent.getStringExtra(EXTRA_DNS_MODE) ?: TunJsonPayloads.DNS_FAKE_DNS,
+                dropQuicOnFakeDns = intent.getBooleanExtra(EXTRA_DROP_QUIC_ON_FAKEDNS, true),
                 bridgeJson = intent.getStringExtra(EXTRA_BRIDGE_JSON),
                 allowedPackages = intent.getStringArrayListExtra(EXTRA_ALLOWED_PACKAGES) ?: emptyList(),
                 disallowedPackages = intent.getStringArrayListExtra(EXTRA_DISALLOWED_PACKAGES) ?: emptyList(),
@@ -115,6 +118,7 @@ class ZniffVpnService : VpnService() {
     private data class EmittedStateKey(
         val active: Boolean,
         val mode: String,
+        val memoryPressure: Boolean,
         val error: String?,
     )
 
@@ -213,6 +217,7 @@ class ZniffVpnService : VpnService() {
                 ringDir = req.ringDir,
                 mode = req.mode,
                 dnsMode = req.dnsMode,
+                dropQuicOnFakeDns = req.dropQuicOnFakeDns,
                 allowHosts = req.allowHosts,
                 rulesText = req.rulesText,
                 bypassText = req.bypassText,
@@ -558,7 +563,7 @@ class ZniffVpnService : VpnService() {
     )
 
     private fun emitStateIfChanged(state: VpnRuntimeSnapshot) {
-        val key = EmittedStateKey(state.active, state.mode, state.error)
+        val key = EmittedStateKey(state.active, state.mode, state.memoryPressure, state.error)
         val changed = synchronized(handleLock) {
             if (key != lastEmittedState) {
                 lastEmittedState = key
@@ -644,6 +649,7 @@ class ZniffVpnService : VpnService() {
         const val EXTRA_RULES_TEXT = "rules_text"
         const val EXTRA_BYPASS_TEXT = "bypass_text"
         const val EXTRA_DNS_MODE = "dns_mode"
+        const val EXTRA_DROP_QUIC_ON_FAKEDNS = "drop_quic_on_fakedns"
         const val EXTRA_BRIDGE_JSON = "bridge_json"
         const val EXTRA_RULES_JSON = "rules_json"
         const val EXTRA_MODE_JSON = "mode_json"

@@ -246,6 +246,7 @@ fn vpn_disclosure_desktop_bridge_guard_dirty_state_and_active_stop_bypass() {
             bytes_in: 0,
             bytes_out: 0,
             uptime_secs: 1,
+            memory_pressure: false,
             error: None,
         });
     });

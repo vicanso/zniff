@@ -39,6 +39,8 @@ mod tests;
 #[cfg(test)]
 mod tests_ca_onboarding;
 #[cfg(test)]
+mod tests_engine_controls;
+#[cfg(test)]
 mod tests_harness;
 #[cfg(test)]
 mod tests_onboarding;

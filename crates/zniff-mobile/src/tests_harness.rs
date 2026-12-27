@@ -79,6 +79,9 @@ pub(crate) struct ObservedSnapshot {
     pub(crate) bypass_mode_only_draft: bool,
     pub(crate) bypass_hosts_draft: String,
     pub(crate) system_pinning_draft: bool,
+    pub(crate) dns_mode: crate::host_bridge::MobileDnsMode,
+    pub(crate) block_quic: bool,
+    pub(crate) vpn_memory_pressure: bool,
 }
 
 struct PendingTestHarness {
@@ -591,6 +594,9 @@ fn TestMobileRoot() -> impl IntoElement {
             bypass_mode_only_draft: st_effect.bypass_sheet.mode_only_draft.get(),
             bypass_hosts_draft: st_effect.bypass_sheet.hosts_draft.get(),
             system_pinning_draft: st_effect.bypass_sheet.system_pinning_draft.get(),
+            dns_mode: st_effect.dns_mode.get(),
+            block_quic: st_effect.block_quic.get(),
+            vpn_memory_pressure: st_effect.vpn_memory_pressure.get(),
         };
         *obs_effect.lock().expect("obs lock") = snap;
     });

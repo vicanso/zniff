@@ -128,10 +128,10 @@ for ev in event_names:
 # Check key payload field contracts across Kotlin handlers
 combined_kt = "\n".join([disp_kt, vpn_kt, mdns_kt, bridge_kt])
 required_wire_fields = [
-    "ring_dir", "ca_dir", "allow_hosts", "rules_text", "bypass_text", "dns_mode", "bridge",
+    "ring_dir", "ca_dir", "allow_hosts", "rules_text", "bypass_text", "dns_mode", "drop_quic_on_fakedns", "bridge",
     "endpoint_url", "device_token", "groups", "ca_name", "pem", "cert_der_base64",
     "sha256_fingerprint", "password", "p12_base64", "filename", "timeout_ms", "har_json",
-    "active", "mode", "bytes_in", "bytes_out", "uptime_secs", "error",
+    "active", "mode", "bytes_in", "bytes_out", "uptime_secs", "memory_pressure", "error",
     "epoch", "rev", "trusted", "detail", "uri", "peers", "id", "name", "host", "port", "pair_uri", "reason",
 ]
 for field in required_wire_fields:

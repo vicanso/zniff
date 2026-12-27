@@ -119,6 +119,7 @@ final class TunnelManager {
     private var cachedManager: NETunnelProviderManager?
     private let cleanupBox = TunnelCleanupBox()
     private var lastMode: String = "local_mitm"
+    private var lastMemoryPressure = false
     private var lastRingEpoch: UInt64 = 0
     private var lastRingRev: UInt64 = 0
     private var lastPolledEpoch: UInt64 = 0
@@ -246,17 +247,21 @@ final class TunnelManager {
                         case .success(var stats):
                             let bytesIn = (stats["bytes_in"] as? NSNumber)?.uint64Value ?? 0
                             let bytesOut = (stats["bytes_out"] as? NSNumber)?.uint64Value ?? 0
+                            let pressure = (stats["memory_pressure_active"] as? Bool) ?? false
+                            self.lastMemoryPressure = pressure
                             stats["ok"] = true
                             stats["active"] = true
                             stats["status"] = Self.describeStatus(status)
                             stats["mode"] = self.lastMode
                             stats["uptime_secs"] = uptime
+                            stats["memory_pressure"] = pressure
                             self.emitStateChanged(
                                 active: true,
                                 mode: self.lastMode,
                                 bytesIn: bytesIn,
                                 bytesOut: bytesOut,
                                 uptimeSecs: uptime,
+                                memoryPressure: pressure,
                                 error: nil
                             )
                             completion(.success(stats))
@@ -277,13 +282,15 @@ final class TunnelManager {
                         }
                     }
                 } else {
-                    self.emitStateChanged(active: false, mode: self.lastMode, error: nil)
+                    self.lastMemoryPressure = false
+                    self.emitStateChanged(active: false, mode: self.lastMode, memoryPressure: false, error: nil)
                     completion(.success([
                         "ok": true,
                         "active": false,
                         "status": Self.describeStatus(status),
                         "mode": self.lastMode,
                         "uptime_secs": 0,
+                        "memory_pressure": false,
                     ]))
                 }
             }
@@ -439,6 +446,7 @@ final class TunnelManager {
     // MARK: - Private Helpers
 
     private func buildProviderConfiguration(from payload: [String: Any]) -> [String: Any] {
+        let dropQuic = (payload["drop_quic_on_fakedns"] as? Bool) ?? true
         var cfg: [String: Any] = [
             "mode": (payload["mode"] as? String) ?? "local_mitm",
             "ca_dir": AppGroupPaths.caDirectory().path,
@@ -447,6 +455,7 @@ final class TunnelManager {
             "rules_text": (payload["rules_text"] as? String) ?? "",
             "bypass_text": (payload["bypass_text"] as? String) ?? "",
             "dns_mode": (payload["dns_mode"] as? String) ?? "fake_dns",
+            "drop_quic_on_fakedns": dropQuic,
         ]
         if let bridge = payload["bridge"] as? [String: Any] {
             cfg["bridge"] = bridge
@@ -610,6 +619,24 @@ final class TunnelManager {
                 guard let self else { return }
                 switch msgResult {
                 case .success(let stats):
+                    let pressure = (stats["memory_pressure_active"] as? Bool) ?? false
+                    if pressure != self.lastMemoryPressure {
+                        self.lastMemoryPressure = pressure
+                        let bytesIn = (stats["bytes_in"] as? NSNumber)?.uint64Value ?? 0
+                        let bytesOut = (stats["bytes_out"] as? NSNumber)?.uint64Value ?? 0
+                        let uptime = self.cachedManager?.connection.connectedDate.map {
+                            UInt64(max(0, Date().timeIntervalSince($0)))
+                        } ?? 0
+                        self.emitStateChanged(
+                            active: true,
+                            mode: self.lastMode,
+                            bytesIn: bytesIn,
+                            bytesOut: bytesOut,
+                            uptimeSecs: uptime,
+                            memoryPressure: pressure,
+                            error: nil
+                        )
+                    }
                     let epoch = (stats["ring_epoch"] as? NSNumber)?.uint64Value ?? self.lastRingEpoch
                     let totalBytes = (stats["ring_total_bytes"] as? NSNumber)?.uint64Value ?? 0
                     let mitmFlows = (stats["mitm_flows"] as? NSNumber)?.uint64Value ?? 0
@@ -666,14 +693,18 @@ final class TunnelManager {
         bytesIn: UInt64 = 0,
         bytesOut: UInt64 = 0,
         uptimeSecs: UInt64 = 0,
+        memoryPressure: Bool? = nil,
         error: String?
     ) {
+        let effectivePressure = active ? (memoryPressure ?? lastMemoryPressure) : false
+        lastMemoryPressure = effectivePressure
         var payload: [String: Any] = [
             "active": active,
             "mode": mode,
             "bytes_in": bytesIn,
             "bytes_out": bytesOut,
             "uptime_secs": uptimeSecs,
+            "memory_pressure": effectivePressure,
         ]
         if let error, !error.isEmpty {
             payload["error"] = error

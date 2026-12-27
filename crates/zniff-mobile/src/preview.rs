@@ -89,6 +89,7 @@ impl PreviewHostBridge {
                     bytes_in: 4_820,
                     bytes_out: 1_940,
                     uptime_secs: 1,
+                    memory_pressure: false,
                     error: None,
                 });
             }
@@ -104,6 +105,7 @@ impl PreviewHostBridge {
                     bytes_in: 0,
                     bytes_out: 0,
                     uptime_secs: 0,
+                    memory_pressure: false,
                     error: None,
                 });
             }
@@ -118,6 +120,7 @@ impl PreviewHostBridge {
                     bytes_in: 0,
                     bytes_out: 0,
                     uptime_secs: 0,
+                    memory_pressure: false,
                     error: None,
                 });
             }
@@ -133,6 +136,7 @@ impl PreviewHostBridge {
                     bytes_in: 0,
                     bytes_out: 0,
                     uptime_secs: 0,
+                    memory_pressure: false,
                     error: None,
                 });
             }

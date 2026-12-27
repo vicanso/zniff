@@ -19,6 +19,7 @@ use zniff_ui::kit::{
 use zniff_ui::theme::{
     accent_blue, accent_blue_active, accent_blue_hover, bg_control, bg_control_active,
     bg_control_hover, bg_plain, fg_muted, fg_on_accent, status_err_fg, status_ok_fg,
+    status_warn_fg,
 };
 
 use crate::host_bridge::MobileCaptureMode;
@@ -32,6 +33,7 @@ pub fn capture_toolbar_view(
     let capturing = state.capturing;
     let mode = state.capture_mode;
     let passthrough = state.passthrough_all_tls;
+    let pressure = state.vpn_memory_pressure;
     let filter_sig = state.filter;
     let total_sig = state.total_flows;
     let matched_count = computed(move || state.flows.with(Vec::len));
@@ -79,7 +81,11 @@ pub fn capture_toolbar_view(
                         .rounded_full()
                         .bg(move || {
                             if capturing.get() {
-                                status_ok_fg()
+                                if pressure.get() {
+                                    status_warn_fg()
+                                } else {
+                                    status_ok_fg()
+                                }
                             } else {
                                 fg_muted()
                             }
@@ -92,15 +98,16 @@ pub fn capture_toolbar_view(
                 .child(
                     apply_type_role(
                         text(move || {
-                            status_summary_line(
-                                capturing.get(),
-                                mode.get(),
-                                passthrough.get(),
-                                matched_count.get(),
-                                total_sig.get(),
-                                !filter_sig.with(|f| f.trim().is_empty()),
-                                ui_lang(langs),
-                            )
+                            status_summary_line(ToolbarStatusArgs {
+                                capturing: capturing.get(),
+                                mode: mode.get(),
+                                passthrough_all_tls: passthrough.get(),
+                                memory_pressure: pressure.get(),
+                                matched: matched_count.get(),
+                                total: total_sig.get(),
+                                filtered: !filter_sig.with(|f| f.trim().is_empty()),
+                                lang: ui_lang(langs),
+                            })
                         }),
                         TypeRole::Caption,
                     )
@@ -219,23 +226,30 @@ fn search_trigger_label(filter: Signal<String>, lang: Lang) -> SharedString {
     })
 }
 
-fn status_summary_line(
+struct ToolbarStatusArgs {
     capturing: bool,
     mode: MobileCaptureMode,
     passthrough_all_tls: bool,
+    memory_pressure: bool,
     matched: usize,
     total: usize,
     filtered: bool,
     lang: Lang,
-) -> SharedString {
+}
+
+fn status_summary_line(args: ToolbarStatusArgs) -> SharedString {
     let _ = tr("", "");
-    let prefix = match (capturing, lang) {
+    let prefix = match (args.capturing, args.lang) {
         (true, Lang::Zh) => "抓包中",
         (true, Lang::En) => "Capturing",
         (false, Lang::Zh) => "未在抓包",
         (false, Lang::En) => "Not capturing",
     };
-    let mode_label = match (mode, capturing && passthrough_all_tls, lang) {
+    let mode_label = match (
+        args.mode,
+        args.capturing && args.passthrough_all_tls,
+        args.lang,
+    ) {
         (MobileCaptureMode::LocalMitm, true, Lang::Zh) => "本机直通（未解密 HTTPS）",
         (MobileCaptureMode::LocalMitm, true, Lang::En) => "TLS Passthrough",
         (MobileCaptureMode::LocalMitm, false, Lang::Zh) => "本机 MITM",
@@ -243,21 +257,28 @@ fn status_summary_line(
         (MobileCaptureMode::DesktopBridge, _, Lang::Zh) => "桌面桥接",
         (MobileCaptureMode::DesktopBridge, _, Lang::En) => "Bridge",
     };
-    let m_str = present::format_thousands(matched as u64);
-    let t_str = present::format_thousands(total as u64);
-    match (filtered, lang) {
+    let pressure_suffix = match (args.capturing && args.memory_pressure, args.lang) {
+        (true, Lang::Zh) => " · 内存保护直通",
+        (true, Lang::En) => " · Memory Guard",
+        (false, _) => "",
+    };
+    let m_str = present::format_thousands(args.matched as u64);
+    let t_str = present::format_thousands(args.total as u64);
+    match (args.filtered, args.lang) {
         (true, Lang::Zh) => SharedString::from(format!(
-            "{prefix} · {mode_label} · {m_str} / {t_str} 条流量"
+            "{prefix} · {mode_label} · {m_str} / {t_str} 条流量{pressure_suffix}"
         )),
-        (true, Lang::En) => {
-            SharedString::from(format!("{prefix} · {mode_label} · {m_str} / {t_str} flows"))
-        }
-        (false, Lang::Zh) => {
-            SharedString::from(format!("{prefix} · {mode_label} · {m_str} 条流量"))
-        }
+        (true, Lang::En) => SharedString::from(format!(
+            "{prefix} · {mode_label} · {m_str} / {t_str} flows{pressure_suffix}"
+        )),
+        (false, Lang::Zh) => SharedString::from(format!(
+            "{prefix} · {mode_label} · {m_str} 条流量{pressure_suffix}"
+        )),
         (false, Lang::En) => {
-            let noun = if matched == 1 { "flow" } else { "flows" };
-            SharedString::from(format!("{prefix} · {mode_label} · {m_str} {noun}"))
+            let noun = if args.matched == 1 { "flow" } else { "flows" };
+            SharedString::from(format!(
+                "{prefix} · {mode_label} · {m_str} {noun}{pressure_suffix}"
+            ))
         }
     }
 }

@@ -61,6 +61,8 @@ pub struct MobilePrefs {
     pub rule_groups: Vec<BridgeRuleGroup>,
     pub dns_mode: MobileDnsMode,
     pub allow_hosts_text: String,
+    #[serde(default = "default_true")]
+    pub block_quic: bool,
     #[serde(default)]
     pub bypass_mode_only: bool,
     #[serde(default)]
@@ -91,6 +93,7 @@ impl Default for MobilePrefs {
             rule_groups: default_mobile_rule_groups(),
             dns_mode: MobileDnsMode::FakeDns,
             allow_hosts_text: String::new(),
+            block_quic: true,
             bypass_mode_only: false,
             bypass_hosts_text: String::new(),
             system_pinning_bypass: true,
@@ -287,6 +290,7 @@ impl MobileAppState {
             rule_groups: self.rule_groups.get_untracked(),
             dns_mode: self.dns_mode.get_untracked(),
             allow_hosts_text: self.allow_hosts_text.get_untracked(),
+            block_quic: self.block_quic.get_untracked(),
             bypass_mode_only: self.bypass_mode_only.get_untracked(),
             bypass_hosts_text: self.bypass_hosts_text.get_untracked(),
             system_pinning_bypass: self.system_pinning_bypass.get_untracked(),

@@ -143,6 +143,8 @@ pub struct DnsConfig {
     pub ttl_secs: u32,
     #[serde(default = "default_dns_max_entries")]
     pub max_entries: usize,
+    /// Rejects outbound UDP:443 QUIC packets with ICMP Port Unreachable in `FakeDns` and
+    /// `RelayAndSnoop` modes so clients fall back to HTTPS over TCP.
     #[serde(default)]
     pub drop_quic_on_fakedns: bool,
 }

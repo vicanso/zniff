@@ -8,18 +8,21 @@ use std::rc::Rc;
 
 use nsh_core::prelude::*;
 use zniff_core::i18n::{Lang, t};
-use zniff_ui::appearance::theme_mode_segmented_control;
+use zniff_ui::appearance::{scaled_px, theme_mode_segmented_control};
 use zniff_ui::context::{tr, tr_opt, ui_lang, ui_langs};
 use zniff_ui::font::mono;
 use zniff_ui::icon::{Glyph, glyph_px};
 use zniff_ui::kit::{
-    ButtonVariant, ControlSize, RowTone, RowTrailing, TypeRole, apply_type_role, ui_action_row,
-    ui_col, ui_group_section, ui_group_text, ui_grouped_page_column, ui_icon_button,
-    ui_inset_group, ui_row, ui_switch_row_subtitle, ui_value_slot_row,
+    ButtonVariant, ControlSize, RowTone, RowTrailing, SegmentedTone, TypeRole, UI_WEIGHT_MEDIUM,
+    apply_type_role, ui_action_row, ui_col, ui_group_section, ui_group_text,
+    ui_grouped_page_column, ui_icon_button, ui_inset_group, ui_pick, ui_row,
+    ui_segmented_radio_track, ui_sliding_indicator, ui_switch_row_subtitle, ui_tracked_radio,
+    ui_value_slot_row,
 };
 use zniff_ui::theme::{fg_muted, fg_primary};
 
 use crate::header_actions::{MobileMenuEntry, confirm_destructive};
+use crate::host_bridge::MobileDnsMode;
 use crate::settings_ca::settings_ca_section;
 use crate::settings_p12::p12_sheet_overlay;
 use crate::state::{MobileAppState, PendingMenuSheet};
@@ -39,10 +42,110 @@ pub fn settings_tab_view(state: MobileAppState) -> impl IntoElement {
             move || split_state.is_tablet_split(),
             ui_grouped_page_column()
                 .child(settings_ca_section(state.clone(), langs))
+                .child(capture_engine_section(state.clone(), langs))
                 .child(session_section(state.clone(), langs))
                 .child(appearance_section(state.clone(), langs)),
         ))
         .child(p12_sheet_overlay(state))
+}
+
+fn capture_engine_section(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl IntoElement {
+    let quic_sig = state.block_quic;
+    let quic_state = state.clone();
+
+    let dns_cell = ui_col()
+        .w_full()
+        .px_4()
+        .py_3()
+        .gap_2()
+        .child(
+            apply_type_role(text(tr("DNS 解析模式", "DNS Mode")), TypeRole::Body)
+                .text_color(fg_primary()),
+        )
+        .child(dns_mode_segmented_control(state, langs));
+
+    let block_quic_row = ui_switch_row_subtitle(
+        tr("阻止 QUIC (HTTP/3)", "Block QUIC (Force HTTPS)"),
+        tr(
+            "拦截 UDP:443 促使其回退 HTTPS over TCP，防止漏抓 HTTP/3",
+            "Reject UDP:443 to force HTTPS/TCP fallback",
+        ),
+        false,
+        move || quic_sig.get(),
+        move |next| quic_state.set_block_quic(next),
+    );
+
+    ui_group_section(
+        ui_group_text(tr("抓包网络引擎", "Capture Engine")),
+        ui_group_text(tr(
+            "调整后在下一次开启抓包时生效；内存超过 50 MB 阈值时将自动切换高开销流为直通。",
+            "Changes apply on the next capture start; flows step down to passthrough under 50 MB memory guard.",
+        )),
+        ui_inset_group(vec![dns_cell.into_element(), block_quic_row.into_element()]),
+    )
+}
+
+fn dns_mode_segmented_control(
+    state: MobileAppState,
+    langs: Signal<Option<Lang>>,
+) -> impl IntoElement {
+    let dns_sig = state.dns_mode;
+    let fake_ref = element_ref();
+    let relay_ref = element_ref();
+    let target_ref = move || match dns_sig.get() {
+        MobileDnsMode::FakeDns => Some(fake_ref),
+        MobileDnsMode::RelayAndSnoop => Some(relay_ref),
+    };
+
+    let mk_radio = |mode: MobileDnsMode,
+                    item_ref: ElementRef,
+                    zh: &'static str,
+                    en: &'static str,
+                    id: &'static str| {
+        let st = state.clone();
+        ui_tracked_radio(
+            item_ref,
+            move || dns_sig.get() == mode,
+            tr_opt(zh, en),
+            move || st.set_dns_mode(mode),
+            apply_type_role(text(tr(zh, en)), TypeRole::Caption)
+                .text_size(move || scaled_px(13.0))
+                .style_with(move |s| {
+                    s.font_weight(if dns_sig.get() == mode {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        UI_WEIGHT_MEDIUM
+                    })
+                })
+                .number_of_lines(1)
+                .text_color(move || {
+                    let _ = langs.get();
+                    ui_pick(dns_sig.get() == mode, fg_primary(), fg_muted())
+                }),
+        )
+        .test_id(id)
+        .flex_1()
+        .min_w(px(0.0))
+        .items_stretch()
+    };
+
+    ui_segmented_radio_track(tr_opt("DNS 解析模式", "DNS Mode"))
+        .w_full()
+        .child(ui_sliding_indicator(target_ref, SegmentedTone::Card))
+        .child(mk_radio(
+            MobileDnsMode::FakeDns,
+            fake_ref,
+            "FakeDNS（推荐）",
+            "FakeDNS",
+            "dns-mode-fakedns",
+        ))
+        .child(mk_radio(
+            MobileDnsMode::RelayAndSnoop,
+            relay_ref,
+            "真实 DNS 嗅探",
+            "Relay & Snoop",
+            "dns-mode-relay",
+        ))
 }
 
 fn session_section(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl IntoElement {

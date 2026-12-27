@@ -85,15 +85,21 @@ impl UdpRelay {
             }
         }
 
-        if DnsMapper::is_fake_ip(tuple.dst.ip()) {
-            if tuple.dst.port() == 443 && self.dns.config().drop_quic_on_fakedns {
-                if let Some(icmp) =
-                    build_icmp_port_unreachable(tuple.dst.ip(), tuple.src.ip(), orig_ip_packet)
-                {
-                    self.outbound.emit(icmp);
-                }
-                return;
+        let dns_cfg = self.dns.config();
+        let is_fake = DnsMapper::is_fake_ip(tuple.dst.ip());
+        if tuple.dst.port() == 443
+            && dns_cfg.drop_quic_on_fakedns
+            && (is_fake || dns_cfg.mode == DnsMode::RelayAndSnoop)
+        {
+            if let Some(icmp) =
+                build_icmp_port_unreachable(tuple.dst.ip(), tuple.src.ip(), orig_ip_packet)
+            {
+                self.outbound.emit(icmp);
             }
+            return;
+        }
+
+        if is_fake {
             if let Some(domain) = self.dns.lookup_ip(tuple.dst.ip()) {
                 self.forward_datagram(tuple, None, Some(domain), false, payload.to_vec());
                 return;
@@ -265,5 +271,134 @@ async fn pump_udp_nat_loop(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use smoltcp::wire::{Icmpv4DstUnreachable, Icmpv4Packet, Icmpv4Repr, IpProtocol, Ipv4Packet};
+
+    use super::*;
+    use crate::config::DnsConfig;
+    use crate::packet::inspect_ip_packet;
+
+    fn make_relay(
+        mode: DnsMode,
+        drop_quic: bool,
+    ) -> (
+        tokio::runtime::Runtime,
+        UdpRelay,
+        Arc<DnsMapper>,
+        Arc<OutboundHub>,
+        Arc<TunStatsCounters>,
+    ) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio rt");
+        let dns = Arc::new(DnsMapper::new(DnsConfig {
+            mode,
+            drop_quic_on_fakedns: drop_quic,
+            ..DnsConfig::default()
+        }));
+        let stats = Arc::new(TunStatsCounters::default());
+        let outbound = Arc::new(OutboundHub::new(64, Arc::clone(&stats)));
+        let memory = Arc::new(MemoryMonitor::new(Default::default()));
+        let relay = UdpRelay::new(
+            Arc::clone(&dns),
+            Arc::clone(&outbound),
+            Arc::clone(&stats),
+            memory,
+            rt.handle().clone(),
+        );
+        (rt, relay, dns, outbound, stats)
+    }
+
+    fn alloc_fake_v4(dns: &DnsMapper, domain: &str) -> Ipv4Addr {
+        let mut q = vec![0xAB, 0xCD, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+        for label in domain.split('.') {
+            q.push(label.len() as u8);
+            q.extend_from_slice(label.as_bytes());
+        }
+        q.push(0);
+        q.extend_from_slice(&1u16.to_be_bytes());
+        q.extend_from_slice(&1u16.to_be_bytes());
+        let DnsQueryOutcome::SyntheticReply(reply) = dns.handle_query(&q) else {
+            panic!("expected FakeDNS reply for {domain}");
+        };
+        let n = reply.len();
+        Ipv4Addr::new(reply[n - 4], reply[n - 3], reply[n - 2], reply[n - 1])
+    }
+
+    fn feed_udp_443(relay: &UdpRelay, dst_ip: Ipv4Addr) {
+        let src = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)), 51443);
+        let dst = SocketAddr::new(IpAddr::V4(dst_ip), 443);
+        let pkt = build_udp_ip_packet(src, dst, b"quic-client-hello").expect("udp pkt");
+        let crate::packet::InboundPacket::Udp { tuple, payload } =
+            inspect_ip_packet(&pkt).expect("inspect udp")
+        else {
+            panic!("expected udp");
+        };
+        relay.handle_packet(tuple, payload, &pkt);
+    }
+
+    fn assert_icmp_port_unreachable(pkt: &[u8]) {
+        let ip = Ipv4Packet::new_checked(pkt).expect("ipv4");
+        assert_eq!(ip.next_header(), IpProtocol::Icmp);
+        let icmp = Icmpv4Packet::new_checked(ip.payload()).expect("icmp");
+        let parsed = Icmpv4Repr::parse(&icmp, &smoltcp::phy::ChecksumCapabilities::ignored())
+            .expect("parse icmp");
+        assert!(matches!(
+            parsed,
+            Icmpv4Repr::DstUnreachable {
+                reason: Icmpv4DstUnreachable::PortUnreachable,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn udp_443_emits_icmp_port_unreachable_in_fakedns_and_relay_and_snoop() {
+        // FakeDNS + drop_quic_on_fakedns = true -> ICMP unreachable even with valid mapping.
+        let (_rt, relay, dns, outbound, stats) = make_relay(DnsMode::FakeDns, true);
+        let fake_ip = alloc_fake_v4(&dns, "api.vicanso.dev");
+        feed_udp_443(&relay, fake_ip);
+        let reply = outbound.try_pop().expect("fakedns icmp unreachable");
+        assert_icmp_port_unreachable(&reply);
+        assert_eq!(stats.udp_total.load(Ordering::Relaxed), 0);
+
+        // RelayAndSnoop + drop_quic_on_fakedns = true -> ICMP unreachable on real IP.
+        let (_rt2, relay2, _dns2, outbound2, stats2) = make_relay(DnsMode::RelayAndSnoop, true);
+        feed_udp_443(&relay2, Ipv4Addr::new(198, 51, 100, 10));
+        let reply2 = outbound2
+            .try_pop()
+            .expect("relay_and_snoop icmp unreachable");
+        assert_icmp_port_unreachable(&reply2);
+        assert_eq!(stats2.udp_total.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn udp_443_passes_through_when_drop_disabled_or_dns_passthrough() {
+        // FakeDNS + drop_quic = false -> creates UDP session without ICMP reject.
+        let (_rt, relay, dns, outbound, stats) = make_relay(DnsMode::FakeDns, false);
+        let fake_ip = alloc_fake_v4(&dns, "localhost");
+        feed_udp_443(&relay, fake_ip);
+        assert!(outbound.try_pop().is_none());
+        assert_eq!(stats.udp_total.load(Ordering::Relaxed), 1);
+        relay.clear();
+
+        // RelayAndSnoop + drop_quic = false -> passes through to NAT.
+        let (_rt2, relay2, _dns2, outbound2, stats2) = make_relay(DnsMode::RelayAndSnoop, false);
+        feed_udp_443(&relay2, Ipv4Addr::LOCALHOST);
+        assert!(outbound2.try_pop().is_none());
+        assert_eq!(stats2.udp_total.load(Ordering::Relaxed), 1);
+        relay2.clear();
+
+        // Passthrough + drop_quic = true -> untouched, passes through to NAT.
+        let (_rt3, relay3, _dns3, outbound3, stats3) = make_relay(DnsMode::Passthrough, true);
+        feed_udp_443(&relay3, Ipv4Addr::LOCALHOST);
+        assert!(outbound3.try_pop().is_none());
+        assert_eq!(stats3.udp_total.load(Ordering::Relaxed), 1);
+        relay3.clear();
     }
 }

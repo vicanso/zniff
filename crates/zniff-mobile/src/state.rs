@@ -189,8 +189,10 @@ pub struct MobileAppState {
     pub ca_banner_dismissed: Signal<bool>,
     pub ca_guard_open: Signal<bool>,
     pub passthrough_all_tls: Signal<bool>,
+    pub vpn_memory_pressure: Signal<bool>,
     pub capture_mode: Signal<MobileCaptureMode>,
     pub dns_mode: Signal<MobileDnsMode>,
+    pub block_quic: Signal<bool>,
 
     pub filter: Signal<String>,
     pub filter_draft: Signal<String>,
@@ -330,8 +332,10 @@ impl MobileAppState {
             ca_banner_dismissed: signal(false),
             ca_guard_open: signal(false),
             passthrough_all_tls: signal(false),
+            vpn_memory_pressure: signal(false),
             capture_mode: signal(MobileCaptureMode::LocalMitm),
             dns_mode: signal(prefs.dns_mode),
+            block_quic: signal(prefs.block_quic),
             filter: signal(prefs.filter.clone()),
             filter_draft: signal(prefs.filter),
             filter_sheet_open: signal(false),
@@ -809,11 +813,13 @@ impl MobileAppState {
             HostEvent::VpnStateChanged {
                 active,
                 mode,
+                memory_pressure,
                 error,
                 ..
             } => {
                 self.capturing.set(active);
                 self.capture_mode.set(mode);
+                self.vpn_memory_pressure.set(active && memory_pressure);
                 if !active || mode == MobileCaptureMode::DesktopBridge {
                     self.passthrough_all_tls.set(false);
                 }
