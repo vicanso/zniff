@@ -717,27 +717,21 @@ pub(super) fn scan_segment_frames(expected_epoch: u64, path: &Path) -> Result<Se
     })
 }
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct SegmentVerifyKey {
-    #[cfg(unix)]
     ino: u64,
 }
 
+#[cfg(unix)]
 impl SegmentVerifyKey {
     fn from_meta(meta: &std::fs::Metadata) -> Self {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            Self { ino: meta.ino() }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = meta;
-            Self {}
-        }
+        use std::os::unix::fs::MetadataExt;
+        Self { ino: meta.ino() }
     }
 }
 
+#[cfg(unix)]
 fn parse_segment_filename(name: &str) -> Option<(u64, u64)> {
     let body = name.strip_prefix("seg-")?.strip_suffix(".ring")?;
     let (ep_hex, seg_hex) = body.split_once('-')?;
@@ -749,11 +743,49 @@ fn parse_segment_filename(name: &str) -> Option<(u64, u64)> {
     Some((epoch, segment_id))
 }
 
-pub(super) fn discover_segments(dir: &Path) -> Result<Vec<SegmentFileMeta>> {
-    let mut verified = std::collections::HashMap::new();
-    discover_segments_cached(dir, &mut verified)
+fn probe_segment_file(path: PathBuf) -> Option<(SegmentFileMeta, std::fs::Metadata)> {
+    let mut file = File::open(&path).ok()?;
+    let file_meta = file.metadata().ok()?;
+    if file_meta.len() < SEGMENT_HEADER_LEN {
+        return None;
+    }
+    let mut hdr = [0u8; SEGMENT_HEADER_LEN as usize];
+    if file.read_exact(&mut hdr).is_err() {
+        return None;
+    }
+    let (epoch, segment_id) = decode_segment_header(&hdr)?;
+    let len = file_meta.len();
+    Some((
+        SegmentFileMeta {
+            epoch,
+            segment_id,
+            path,
+            len,
+        },
+        file_meta,
+    ))
 }
 
+pub(super) fn discover_segments(dir: &Path) -> Result<Vec<SegmentFileMeta>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("ring") {
+            continue;
+        }
+        if let Some((seg, _)) = probe_segment_file(path) {
+            out.push(seg);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(unix)]
 pub(super) fn discover_segments_cached(
     dir: &Path,
     verified: &mut std::collections::HashMap<(u64, u64), SegmentVerifyKey>,
@@ -793,31 +825,13 @@ pub(super) fn discover_segments_cached(
             });
             continue;
         }
-        let Ok(mut file) = File::open(&path) else {
-            continue;
-        };
-        let Ok(file_meta) = file.metadata() else {
-            continue;
-        };
-        if file_meta.len() < SEGMENT_HEADER_LEN {
-            continue;
-        }
-        let mut hdr = [0u8; SEGMENT_HEADER_LEN as usize];
-        if file.read_exact(&mut hdr).is_err() {
-            continue;
-        }
-        let Some((epoch, segment_id)) = decode_segment_header(&hdr) else {
+        let Some((seg, file_meta)) = probe_segment_file(path) else {
             continue;
         };
         let file_vkey = SegmentVerifyKey::from_meta(&file_meta);
-        verified.insert((epoch, segment_id), file_vkey);
-        seen_keys.insert((epoch, segment_id));
-        out.push(SegmentFileMeta {
-            epoch,
-            segment_id,
-            path,
-            len: file_meta.len(),
-        });
+        verified.insert((seg.epoch, seg.segment_id), file_vkey);
+        seen_keys.insert((seg.epoch, seg.segment_id));
+        out.push(seg);
     }
     verified.retain(|k, _| seen_keys.contains(k));
     Ok(out)
