@@ -24,11 +24,11 @@ publish = false
 zniff-core = { path = "crates/zniff-core" }
 zniff-ui = { path = "crates/zniff-ui" }
 
-nsh-core = "=0.11.0"
-nsh-base = { version = "=0.11.0", default-features = false, features = ["editor"] }
-nsh-platform-linux = { version = "=0.11.0", default-features = false, features = ["webp"] }
-nsh-platform-macos = { version = "=0.11.0", default-features = false }
-nsh-platform-windows = { version = "=0.11.0", default-features = false, features = ["webp"] }
+nsh-core = "=0.11.1"
+nsh-base = { version = "=0.11.1", default-features = false, features = ["editor"] }
+nsh-platform-linux = { version = "=0.11.1", default-features = false, features = ["webp"] }
+nsh-platform-macos = { version = "=0.11.1", default-features = false }
+nsh-platform-windows = { version = "=0.11.1", default-features = false, features = ["webp"] }
 
 aes = "0.9.4"
 anyhow = "1.0.105"

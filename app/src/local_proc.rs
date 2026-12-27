@@ -90,7 +90,7 @@ fn port_snapshot(peer_port: u16) -> Option<String> {
     })
 }
 
-#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn local_endpoint_port(name: &str) -> Option<u16> {
     let local = name.split("->").next()?.trim();
     let port = local.rsplit(':').next()?.trim();
@@ -111,18 +111,15 @@ fn probe_port_fast(
 
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) fn macos_app_name_from_path(path: &str) -> String {
-    let candidate = if let Some((bundle_prefix, _)) = path.split_once(".app/") {
-        std::path::Path::new(bundle_prefix)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(path)
-    } else {
-        std::path::Path::new(path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(path)
-    };
+    let trimmed = path.trim_end_matches('/');
+    let base = trimmed
+        .split_once(".app/")
+        .map_or(trimmed, |(bundle_prefix, _)| bundle_prefix);
+    let candidate = base
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path);
     clean_process_name(candidate)
 }
 
@@ -458,39 +455,6 @@ fn probe_port_fast(
 }
 
 #[cfg(any(test, target_os = "windows"))]
-pub(crate) fn parse_windows_netstat_tcp(stdout: &str) -> HashMap<u16, u32> {
-    let mut port_pid: HashMap<u16, u32> = HashMap::new();
-    for line in stdout.lines() {
-        let mut cols = line.split_whitespace();
-        let Some(proto) = cols.next() else {
-            continue;
-        };
-        if !proto.eq_ignore_ascii_case("TCP") {
-            continue;
-        }
-        let Some(local) = cols.next() else {
-            continue;
-        };
-        let Some(_remote) = cols.next() else {
-            continue;
-        };
-        let Some(state) = cols.next() else {
-            continue;
-        };
-        let Some(pid) = cols.next().and_then(|text| text.parse::<u32>().ok()) else {
-            continue;
-        };
-        if !state.eq_ignore_ascii_case("ESTABLISHED") || pid == 0 {
-            continue;
-        }
-        if let Some(port) = local_endpoint_port(local) {
-            port_pid.entry(port).or_insert(pid);
-        }
-    }
-    port_pid
-}
-
-#[cfg(any(test, target_os = "windows"))]
 pub(crate) fn parse_windows_tasklist_csv(stdout: &str) -> HashMap<u32, String> {
     let mut pid_name: HashMap<u32, String> = HashMap::new();
     for line in stdout.lines() {
@@ -822,19 +786,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_windows_netstat_and_tasklist_maps_established_ports_to_clean_names() {
-        let netstat = "\
-Active Connections\n\
-  Proto  Local Address          Foreign Address        State           PID\n\
-  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       904\n\
-  TCP    127.0.0.1:54321        127.0.0.1:8877         ESTABLISHED     4242\n\
-  TCP    [::1]:61234            [::1]:8877             ESTABLISHED     4243\n\
-  TCP    127.0.0.1:54322        127.0.0.1:8877         TIME_WAIT       0\n";
-        let port_pid = parse_windows_netstat_tcp(netstat);
-        assert_eq!(port_pid.len(), 2);
-        assert_eq!(port_pid.get(&54321), Some(&4242));
-        assert_eq!(port_pid.get(&61234), Some(&4243));
-
+    fn parse_windows_tasklist_maps_pids_to_clean_names() {
         let tasklist = "\
 \"System Idle Process\",\"0\",\"Services\",\"0\",\"8 K\"\n\
 \"curl.exe\",\"4242\",\"Console\",\"1\",\"12,400 K\"\n\
@@ -886,17 +838,26 @@ Active Connections\n\
         );
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn macos_in_process_libproc_resolves_loopback_socket_owned_by_current_process() {
+    fn macos_app_name_from_path_extracts_outer_bundle_or_binary() {
         assert_eq!(
             macos_app_name_from_path(
                 "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/131.0/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)"
             ),
             "Google Chrome"
         );
+        assert_eq!(
+            macos_app_name_from_path(
+                r"/Applications/Google\x20Chrome.app/Contents/MacOS/Google Chrome"
+            ),
+            "Google Chrome"
+        );
         assert_eq!(macos_app_name_from_path("/usr/bin/curl"), "curl");
+    }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_in_process_libproc_resolves_loopback_socket_owned_by_current_process() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let stream = std::net::TcpStream::connect(addr).unwrap();

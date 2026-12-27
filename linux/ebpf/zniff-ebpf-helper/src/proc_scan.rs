@@ -127,11 +127,6 @@ fn extract_exec_basename(exec_line: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
-pub fn list_proc_entries() -> Vec<ProcEntry> {
-    list_proc_entries_for_mode(false)
-}
-
-#[cfg(target_os = "linux")]
 pub fn list_proc_entries_for_mode(capture_all: bool) -> Vec<ProcEntry> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir("/proc") else {
@@ -175,11 +170,6 @@ pub fn list_proc_entries_for_mode(capture_all: bool) -> Vec<ProcEntry> {
         });
     }
     out
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn list_proc_entries() -> Vec<ProcEntry> {
-    Vec::new()
 }
 
 #[cfg(not(target_os = "linux"))]
