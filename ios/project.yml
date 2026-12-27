@@ -31,11 +31,18 @@ targets:
         excludes:
           - Info.plist
           - ZniffApp.entitlements
+          - PrivacyInfo.xcprivacy
+          - Assets.xcassets
+      - path: App/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: App/Assets.xcassets
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.zniff.app
         PRODUCT_NAME: zniff
         INFOPLIST_FILE: App/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # App Group `group.dev.zniff.app` + NetworkExtension (`packet-tunnel-provider`)
         CODE_SIGN_ENTITLEMENTS: App/ZniffApp.entitlements
         SWIFT_OBJC_BRIDGING_HEADER: App/ZniffApp-Bridging-Header.h
@@ -62,6 +69,8 @@ targets:
       - sdk: CoreTelephony.framework
       - sdk: WebKit.framework
       - sdk: AVFoundation.framework
+      - sdk: CoreImage.framework
+      - sdk: PhotosUI.framework
       - sdk: Security.framework
       - sdk: UniformTypeIdentifiers.framework
       - sdk: SystemConfiguration.framework
@@ -88,6 +97,9 @@ targets:
         excludes:
           - Info.plist
           - PacketTunnel.entitlements
+          - PrivacyInfo.xcprivacy
+      - path: PacketTunnel/PrivacyInfo.xcprivacy
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.zniff.app.tunnel

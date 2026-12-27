@@ -1,0 +1,2 @@
+"NSCameraUsageDescription" = "zniff 使用相机扫描桌面端 zniff 的配对二维码。";
+"NSLocalNetworkUsageDescription" = "zniff 使用本地网络发现并配对局域网内的桌面端 zniff 实例。";

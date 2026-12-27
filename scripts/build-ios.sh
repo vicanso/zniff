@@ -62,11 +62,15 @@ test -f "$BRIDGE_CONTRACT" || { echo "Missing host bridge contract: $BRIDGE_CONT
 SDK_SIM=$(xcrun --sdk iphonesimulator --show-sdk-path)
 test -d "$SDK_SIM" || { echo "iOS Simulator SDK not found" >&2; exit 1; }
 
-echo "==> Linting Info.plist and entitlements"
+echo "==> Linting Info.plist, PrivacyInfo.xcprivacy, InfoPlist.strings, and entitlements"
 plutil -lint \
   "$IOS_DIR/App/Info.plist" \
+  "$IOS_DIR/App/PrivacyInfo.xcprivacy" \
+  "$IOS_DIR/App/en.lproj/InfoPlist.strings" \
+  "$IOS_DIR/App/zh-Hans.lproj/InfoPlist.strings" \
   "$IOS_DIR/App/ZniffApp.entitlements" \
   "$IOS_DIR/PacketTunnel/Info.plist" \
+  "$IOS_DIR/PacketTunnel/PrivacyInfo.xcprivacy" \
   "$IOS_DIR/PacketTunnel/PacketTunnel.entitlements"
 
 SWIFT_TMP_DIR=$(mktemp -d)

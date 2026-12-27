@@ -1,0 +1,2 @@
+"NSCameraUsageDescription" = "zniff uses the camera to scan pairing QR codes from your desktop zniff instance.";
+"NSLocalNetworkUsageDescription" = "zniff discovers and pairs with zniff desktop instances on your local network.";

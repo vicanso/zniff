@@ -11,8 +11,11 @@ bash -n "$ROOT_DIR/scripts/verify-ios-shell.sh"
 
 echo "==> Verifying HostCommand, HostEvent, and zniff_tun.h C-ABI parity"
 python3 - "$ROOT_DIR" <<'PY'
+import json
 import pathlib
+import plistlib
 import re
+import subprocess
 import sys
 
 root = pathlib.Path(sys.argv[1])
@@ -98,6 +101,82 @@ for sym in app_c_syms:
 app_plist = (root / "ios/App/Info.plist").read_text()
 for key in ("NSCameraUsageDescription", "NSLocalNetworkUsageDescription", "NSBonjourServices", "_zniff._tcp", "UIApplicationSceneManifest"):
     assert key in app_plist, f"Missing {key} in ios/App/Info.plist"
+
+app_plist_data = plistlib.loads(app_plist.encode("utf-8"))
+assert app_plist_data.get("ITSAppUsesNonExemptEncryption") is False, "ITSAppUsesNonExemptEncryption must be false"
+assert app_plist_data.get("LSSupportsOpeningDocumentsInPlace") is False, "LSSupportsOpeningDocumentsInPlace must be false"
+localizations = app_plist_data.get("CFBundleLocalizations") or []
+for lang in ("en", "zh-Hans"):
+    assert lang in localizations, f"Missing '{lang}' in CFBundleLocalizations"
+
+doc_types = app_plist_data.get("CFBundleDocumentTypes") or []
+assert any(
+    "com.janodvarko.har" in (entry.get("LSItemContentTypes") or [])
+    and entry.get("LSHandlerRank") == "Alternate"
+    for entry in doc_types
+), "Missing .har CFBundleDocumentTypes entry for com.janodvarko.har with LSHandlerRank=Alternate"
+
+ut_decls = app_plist_data.get("UTImportedTypeDeclarations") or []
+assert any(
+    entry.get("UTTypeIdentifier") == "com.janodvarko.har"
+    and "public.json" in (entry.get("UTTypeConformsTo") or [])
+    and "public.data" in (entry.get("UTTypeConformsTo") or [])
+    and "har" in ((entry.get("UTTypeTagSpecification") or {}).get("public.filename-extension") or [])
+    for entry in ut_decls
+), "Missing .har UTImportedTypeDeclarations entry for com.janodvarko.har"
+
+for locale in ("en", "zh-Hans"):
+    strings_path = root / f"ios/App/{locale}.lproj/InfoPlist.strings"
+    assert strings_path.is_file(), f"Missing {strings_path}"
+    raw_json = subprocess.check_output(["plutil", "-convert", "json", "-o", "-", str(strings_path)])
+    parsed_strings = json.loads(raw_json.decode("utf-8"))
+    for key in ("NSCameraUsageDescription", "NSLocalNetworkUsageDescription"):
+        assert str(parsed_strings.get(key, "")).strip(), f"Missing {key} in {strings_path}"
+
+expected_reasons = {
+    "NSPrivacyAccessedAPICategoryFileTimestamp": ["C617.1"],
+    "NSPrivacyAccessedAPICategorySystemBootTime": ["35F9.1"],
+    "NSPrivacyAccessedAPICategoryDiskSpace": ["E174.1"],
+    "NSPrivacyAccessedAPICategoryUserDefaults": ["CA92.1"],
+}
+for target_dir, rel_manifest in (
+    ("App", "App/PrivacyInfo.xcprivacy"),
+    ("PacketTunnel", "PacketTunnel/PrivacyInfo.xcprivacy"),
+):
+    privacy_path = root / "ios" / rel_manifest
+    assert privacy_path.is_file(), f"Missing {privacy_path}"
+    manifest = plistlib.loads(privacy_path.read_bytes())
+    assert manifest.get("NSPrivacyTracking") is False, f"NSPrivacyTracking must be false in {privacy_path}"
+    assert manifest.get("NSPrivacyTrackingDomains") == [], f"NSPrivacyTrackingDomains must be empty in {privacy_path}"
+    assert manifest.get("NSPrivacyCollectedDataTypes") == [], f"NSPrivacyCollectedDataTypes must be empty in {privacy_path}"
+    api_types = {
+        entry.get("NSPrivacyAccessedAPIType"): entry.get("NSPrivacyAccessedAPITypeReasons")
+        for entry in (manifest.get("NSPrivacyAccessedAPITypes") or [])
+    }
+    assert api_types == expected_reasons, f"PrivacyInfo API reasons mismatch in {privacy_path}: {api_types}"
+    assert rel_manifest in project_yml, f"Missing {rel_manifest} in ios/project.yml"
+
+assert "App/Assets.xcassets" in project_yml, "Missing App/Assets.xcassets in ios/project.yml"
+assert "ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon" in project_yml, "Missing ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon in ios/project.yml"
+assets_root = root / "ios/App/Assets.xcassets"
+assert (assets_root / "Contents.json").is_file(), "Missing ios/App/Assets.xcassets/Contents.json"
+appicon_contents_path = assets_root / "AppIcon.appiconset/Contents.json"
+assert appicon_contents_path.is_file(), f"Missing {appicon_contents_path}"
+appicon_contents = json.loads(appicon_contents_path.read_text())
+assert any(
+    img.get("filename") == "AppIcon-1024.png" and img.get("size") == "1024x1024"
+    for img in (appicon_contents.get("images") or [])
+), "AppIcon.appiconset/Contents.json missing 1024x1024 AppIcon-1024.png entry"
+
+appicon_png = assets_root / "AppIcon.appiconset/AppIcon-1024.png"
+assert appicon_png.is_file(), f"Missing {appicon_png}"
+sips_out = subprocess.check_output(
+    ["sips", "-g", "pixelWidth", "-g", "pixelHeight", "-g", "hasAlpha", str(appicon_png)],
+    text=True,
+)
+assert "pixelWidth: 1024" in sips_out, f"AppIcon-1024.png width is not 1024:\n{sips_out}"
+assert "pixelHeight: 1024" in sips_out, f"AppIcon-1024.png height is not 1024:\n{sips_out}"
+assert "hasAlpha: no" in sips_out, f"AppIcon-1024.png must have no alpha channel:\n{sips_out}"
 
 tun_plist = (root / "ios/PacketTunnel/Info.plist").read_text()
 assert "com.apple.networkextension.packet-tunnel" in tun_plist
