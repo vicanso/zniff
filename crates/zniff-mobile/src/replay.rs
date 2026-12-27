@@ -11,6 +11,7 @@ use nsh_core::prelude::HttpResponse;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use zniff_core::present;
 use zniff_core::session::Flow;
 
 /// Editable single-flow request draft shown inside the mobile Edit & Resend sheet.
@@ -122,6 +123,87 @@ impl ReplayOutcome {
 
     pub fn body_preview(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
+    }
+
+    /// Formats response bytes cleanly using MIME-aware pretty printing or hex dump fallback.
+    pub fn formatted_body(&self) -> String {
+        if self.body.is_empty() {
+            return String::new();
+        }
+        let ct = present::content_type(&self.headers);
+        if let Ok(txt) = std::str::from_utf8(&self.body) {
+            return present::pretty_body(ct, txt);
+        }
+        if let Some(decoded) = present::pretty_binary_body(ct, &self.body) {
+            return decoded;
+        }
+        present::hex_dump_raw(&self.body[..self.body.len().min(65_536)])
+    }
+}
+
+/// Returns `true` when replay must execute through NSH native `fetch` for `current_os` and `url`.
+///
+/// On `Os::Ios | Os::Android`, both `http://` and `https://` route through `fetch` so system TUN,
+/// FakeDNS, active rules, and capture logging handle all traffic uniformly. On non-mobile desktop
+/// and headless test hosts, `http://` uses [`execute_http_direct`] for loopback compatibility.
+pub fn should_use_nsh_fetch_for_os(current_os: nsh_core::platform::Os, url: &str) -> bool {
+    match current_os {
+        nsh_core::platform::Os::Ios | nsh_core::platform::Os::Android => true,
+        _ => !url
+            .trim_start()
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://")),
+    }
+}
+
+fn current_replay_host_os() -> nsh_core::platform::Os {
+    #[cfg(target_os = "ios")]
+    {
+        nsh_core::platform::Os::Ios
+    }
+    #[cfg(target_os = "android")]
+    {
+        nsh_core::platform::Os::Android
+    }
+    #[cfg(target_os = "macos")]
+    {
+        nsh_core::platform::Os::MacOs
+    }
+    #[cfg(target_os = "windows")]
+    {
+        nsh_core::platform::Os::Windows
+    }
+    #[cfg(target_os = "linux")]
+    {
+        nsh_core::platform::Os::Linux
+    }
+    #[cfg(not(any(
+        target_os = "ios",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux"
+    )))]
+    {
+        nsh_core::platform::Os::Unknown
+    }
+}
+
+/// Unified replay entrypoint routing mobile `http://` + `https://` through `fetch`, while keeping
+/// non-mobile `http://` direct TCP execution for loopback tests.
+pub async fn execute_mobile_replay(draft: &ReplayDraft) -> Result<ReplayOutcome, String> {
+    if should_use_nsh_fetch_for_os(current_replay_host_os(), &draft.url) {
+        execute_via_nsh_fetch(draft).await
+    } else {
+        let hdrs = draft.parsed_headers();
+        execute_http_direct(
+            &draft.method,
+            &draft.url,
+            &hdrs,
+            draft.body_text.as_bytes(),
+            Duration::from_secs(10),
+        )
+        .await
     }
 }
 

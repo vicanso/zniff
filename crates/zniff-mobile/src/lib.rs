@@ -63,6 +63,8 @@ mod tests_prefs;
 #[cfg(test)]
 mod tests_quick_rule;
 #[cfg(test)]
+mod tests_replay_ui;
+#[cfg(test)]
 mod tests_sample_har;
 #[cfg(test)]
 mod tests_sync_contract;
