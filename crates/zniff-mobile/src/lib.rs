@@ -1,6 +1,7 @@
 //! Cross-platform iOS / Android NSH UI shell reusing `zniff-ui` and `zniff-core`.
 
 pub mod ca_manager;
+pub mod ca_onboarding;
 pub mod capture_tab;
 pub mod capture_toolbar;
 pub mod detail_page;
@@ -33,6 +34,8 @@ pub mod vpn_disclosure_sheet;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_ca_onboarding;
 #[cfg(test)]
 mod tests_harness;
 #[cfg(test)]

@@ -62,6 +62,16 @@ pub(crate) struct ObservedSnapshot {
     pub(crate) capturing: bool,
     pub(crate) vpn_disclosure_accepted: bool,
     pub(crate) vpn_disclosure_open: bool,
+    pub(crate) ca_banner_dismissed: bool,
+    pub(crate) ca_guard_open: bool,
+    pub(crate) passthrough_all_tls: bool,
+    pub(crate) ca_trust_status: crate::ca_manager::CaStatusKind,
+    pub(crate) ca_os_trusted: bool,
+    pub(crate) ca_fingerprint: String,
+    pub(crate) tls_probe: crate::ca_manager::TlsProbeState,
+    pub(crate) p12_sheet_open: bool,
+    pub(crate) p12_password: String,
+    pub(crate) p12_paste_b64: String,
 }
 
 struct PendingTestHarness {
@@ -368,6 +378,33 @@ impl MobileTree {
         true
     }
 
+    pub(crate) fn has_test_id(&self, id: &str) -> bool {
+        self.live_ids()
+            .into_iter()
+            .any(|nid| self.test_ids.get(&nid).and_then(|s| s.as_deref()) == Some(id))
+    }
+
+    pub(crate) fn label_for_test_id(&self, id: &str) -> Option<String> {
+        let target = self
+            .live_ids()
+            .into_iter()
+            .find(|nid| self.test_ids.get(nid).and_then(|s| s.as_deref()) == Some(id))?;
+        self.labels.get(&target).and_then(|s| s.clone())
+    }
+
+    pub(crate) fn effective_size_for_test_id(&self, id: &str) -> Option<Size<Points>> {
+        let target = self
+            .live_ids()
+            .into_iter()
+            .find(|nid| self.test_ids.get(nid).and_then(|s| s.as_deref()) == Some(id))?;
+        let base = self.frames.get(&target)?.size;
+        let slop = self.hit_slops.get(&target).copied().unwrap_or_default();
+        Some(Size::new(
+            Points(base.width.0 + slop.left.0 + slop.right.0),
+            Points(base.height.0 + slop.top.0 + slop.bottom.0),
+        ))
+    }
+
     pub(crate) fn has_dialog_titled(&self, exact: &str) -> bool {
         self.dialogs
             .front()
@@ -530,6 +567,16 @@ fn TestMobileRoot() -> impl IntoElement {
             capturing: st_effect.capturing.get(),
             vpn_disclosure_accepted: st_effect.vpn_disclosure_accepted.get(),
             vpn_disclosure_open: st_effect.vpn_disclosure_open.get(),
+            ca_banner_dismissed: st_effect.ca_banner_dismissed.get(),
+            ca_guard_open: st_effect.ca_guard_open.get(),
+            passthrough_all_tls: st_effect.passthrough_all_tls.get(),
+            ca_trust_status: st_effect.ca_state.with(|c| c.trust_status),
+            ca_os_trusted: st_effect.ca_state.with(|c| c.os_trusted),
+            ca_fingerprint: st_effect.ca_state.with(|c| c.fingerprint_sha256.clone()),
+            tls_probe: st_effect.ca_state.with(|c| c.tls_probe.clone()),
+            p12_sheet_open: st_effect.p12_sheet_open.get(),
+            p12_password: st_effect.p12_password.get(),
+            p12_paste_b64: st_effect.p12_paste_b64.get(),
         };
         *obs_effect.lock().expect("obs lock") = snap;
     });

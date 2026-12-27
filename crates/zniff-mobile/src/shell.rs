@@ -24,6 +24,7 @@ use zniff_ui::kit::{
 };
 use zniff_ui::theme::{bg_chrome, bg_grouped, bg_plain, fg_muted, fg_primary, separator_hairline};
 
+use crate::ca_onboarding::ca_guard_sheet_overlay;
 use crate::capture_tab::capture_tab_view;
 use crate::detail_page::detail_inspector_view;
 use crate::header_actions::{
@@ -47,6 +48,7 @@ pub fn mobile_root_shell(state: MobileAppState) -> impl IntoElement {
     let bg_state = state.clone();
     let layout_state = state.clone();
     let disclosure_state = state.clone();
+    let guard_state = state.clone();
     let menu_sheet_state = state.clone();
     let toast_state = state.clone();
 
@@ -76,6 +78,7 @@ pub fn mobile_root_shell(state: MobileAppState) -> impl IntoElement {
             }
         }))
         .child(vpn_disclosure_sheet_overlay(disclosure_state))
+        .child(ca_guard_sheet_overlay(guard_state))
         .child(mobile_menu_sheet_host(menu_sheet_state))
         .child(mobile_root_toast_host(toast_state))
 }

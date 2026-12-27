@@ -441,6 +441,7 @@ final class TunnelManager {
             "ring_dir": AppGroupPaths.ringDirectory().path,
             "allow_hosts": (payload["allow_hosts"] as? String) ?? "",
             "rules_text": (payload["rules_text"] as? String) ?? "",
+            "bypass_text": (payload["bypass_text"] as? String) ?? "",
             "dns_mode": (payload["dns_mode"] as? String) ?? "fake_dns",
         ]
         if let bridge = payload["bridge"] as? [String: Any] {

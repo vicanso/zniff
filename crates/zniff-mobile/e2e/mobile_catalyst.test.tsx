@@ -60,6 +60,16 @@ test(
     await app.press("Start");
     await app.waitFor("id:vpn-disclosure-agree");
     await app.press("id:vpn-disclosure-agree");
+    await app.waitFor("id:ca-guard-passthrough");
+    await app.press("id:ca-guard-passthrough");
+    await app.waitFor("Stop");
+    await app.waitFor("text:/TLS Passthrough/");
+    await app.press("Stop");
+    await app.waitFor("Start");
+
+    await app.press("Start");
+    await app.waitFor("id:ca-guard-mitm-anyway");
+    await app.press("id:ca-guard-mitm-anyway");
     await app.waitFor("Stop");
     await app.press("Stop");
     await app.waitFor("Start");

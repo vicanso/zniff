@@ -123,6 +123,7 @@ fn host_bridge_command_and_event_json_roundtrip() {
             ca_dir: "/tmp/ca".into(),
             allow_hosts: "*.vicanso.dev".into(),
             rules_text: "api.vicanso.dev status=200".into(),
+            bypass_text: "*".into(),
             dns_mode: MobileDnsMode::FakeDns,
             bridge: Some(DesktopBridgeTarget {
                 endpoint_url: "http://127.0.0.1:8877".into(),
@@ -438,6 +439,7 @@ fn preview_workspace_seeds_demo_flows_and_handles_bridge_commands() {
         ca_dir: ca_dir.to_string_lossy().into_owned(),
         allow_hosts: String::new(),
         rules_text: String::new(),
+        bypass_text: String::new(),
         dns_mode: MobileDnsMode::FakeDns,
         bridge: None,
     }));

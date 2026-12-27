@@ -31,6 +31,7 @@ pub fn capture_toolbar_view(
 ) -> impl IntoElement {
     let capturing = state.capturing;
     let mode = state.capture_mode;
+    let passthrough = state.passthrough_all_tls;
     let filter_sig = state.filter;
     let total_sig = state.total_flows;
     let matched_count = computed(move || state.flows.with(Vec::len));
@@ -94,6 +95,7 @@ pub fn capture_toolbar_view(
                             status_summary_line(
                                 capturing.get(),
                                 mode.get(),
+                                passthrough.get(),
                                 matched_count.get(),
                                 total_sig.get(),
                                 !filter_sig.with(|f| f.trim().is_empty()),
@@ -220,6 +222,7 @@ fn search_trigger_label(filter: Signal<String>, lang: Lang) -> SharedString {
 fn status_summary_line(
     capturing: bool,
     mode: MobileCaptureMode,
+    passthrough_all_tls: bool,
     matched: usize,
     total: usize,
     filtered: bool,
@@ -232,11 +235,13 @@ fn status_summary_line(
         (false, Lang::Zh) => "未在抓包",
         (false, Lang::En) => "Not capturing",
     };
-    let mode_label = match (mode, lang) {
-        (MobileCaptureMode::LocalMitm, Lang::Zh) => "本机 MITM",
-        (MobileCaptureMode::LocalMitm, Lang::En) => "Local MITM",
-        (MobileCaptureMode::DesktopBridge, Lang::Zh) => "桌面桥接",
-        (MobileCaptureMode::DesktopBridge, Lang::En) => "Bridge",
+    let mode_label = match (mode, capturing && passthrough_all_tls, lang) {
+        (MobileCaptureMode::LocalMitm, true, Lang::Zh) => "本机直通（未解密 HTTPS）",
+        (MobileCaptureMode::LocalMitm, true, Lang::En) => "TLS Passthrough",
+        (MobileCaptureMode::LocalMitm, false, Lang::Zh) => "本机 MITM",
+        (MobileCaptureMode::LocalMitm, false, Lang::En) => "Local MITM",
+        (MobileCaptureMode::DesktopBridge, _, Lang::Zh) => "桌面桥接",
+        (MobileCaptureMode::DesktopBridge, _, Lang::En) => "Bridge",
     };
     let m_str = present::format_thousands(matched as u64);
     let t_str = present::format_thousands(total as u64);

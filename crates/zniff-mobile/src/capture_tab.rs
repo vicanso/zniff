@@ -10,6 +10,7 @@ use zniff_ui::icon::{Glyph, glyph_px};
 use zniff_ui::kit::{FLOW_ROW_MIN_PT, TypeRole, apply_type_role, ui_col};
 use zniff_ui::theme::{bg_plain, fg_muted, fg_primary};
 
+use crate::ca_onboarding::ca_setup_banner_view;
 use crate::capture_toolbar::capture_toolbar_view;
 use crate::filter_sheet::filter_bottom_sheet;
 use crate::flow_row::mobile_flow_row;
@@ -28,6 +29,7 @@ pub fn capture_tab_view(state: MobileAppState) -> impl IntoElement {
         .bg(bg_plain())
         .flex_col()
         .child(capture_toolbar_view(state.clone(), langs))
+        .child(ca_setup_banner_view(state.clone(), langs))
         .child(capture_flow_list(state.clone()))
         .child(filter_bottom_sheet(state))
 }

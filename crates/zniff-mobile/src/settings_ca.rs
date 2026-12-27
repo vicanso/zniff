@@ -22,10 +22,7 @@ use zniff_ui::theme::{
     accent_blue_text, bg_cell_pressed, fg_muted, fg_primary, status_ok_fg, status_warn_fg,
 };
 
-use crate::ca_manager::{
-    CaStatusKind, TlsProbeState, build_install_command, load_ca_snapshot, run_tls_probe,
-    trust_guidance_in,
-};
+use crate::ca_manager::{CaStatusKind, TlsProbeState, run_tls_probe, trust_guidance_in};
 use crate::state::MobileAppState;
 
 /// Renders the grouped `HTTPS Certificate` settings section.
@@ -103,14 +100,7 @@ pub fn settings_ca_section(state: MobileAppState, langs: Signal<Option<Lang>>) -
         RowTrailing::None,
     )
     .on_press(move || {
-        let lang = install_state.lang();
-        match build_install_command(&install_state.ca_dir, lang) {
-            Ok(cmd) => {
-                install_state.host.post(cmd);
-                install_state.notify("已唤起系统证书安装", "Opened system CA installer", false);
-            }
-            Err(err) => install_state.notify_raw(err, true),
-        }
+        install_state.install_ca_profile();
     });
 
     let probing_check: Rc<dyn Fn() -> bool> =
@@ -123,17 +113,24 @@ pub fn settings_ca_section(state: MobileAppState, langs: Signal<Option<Lang>>) -
     )
     .on_press(move || {
         let st = probe_state.clone();
+        if !st.capturing.get_untracked() {
+            st.verify_https_offline();
+            return;
+        }
         st.ca_state
             .update(|ca| ca.tls_probe = TlsProbeState::Probing);
-        spawn(async move {
-            let res = run_tls_probe(None).await;
-            let trusted = matches!(res, TlsProbeState::Trusted(_));
-            st.ca_state.update(|ca| {
-                ca.tls_probe = res.clone();
-                if trusted {
-                    ca.os_trusted = true;
-                    ca.trust_status = CaStatusKind::Trusted;
-                }
+        let owner = st.root_owner;
+        owner.run(move || {
+            spawn(async move {
+                let res = run_tls_probe(None).await;
+                let trusted = matches!(res, TlsProbeState::Trusted(_));
+                st.ca_state.update(|ca| {
+                    ca.tls_probe = res.clone();
+                    if trusted {
+                        ca.os_trusted = true;
+                        ca.trust_status = CaStatusKind::Trusted;
+                    }
+                });
             });
         });
     });
@@ -153,9 +150,7 @@ pub fn settings_ca_section(state: MobileAppState, langs: Signal<Option<Lang>>) -
         RowTrailing::None,
     )
     .on_press(move || {
-        reload_state
-            .ca_state
-            .set(load_ca_snapshot(&reload_state.ca_dir));
+        reload_state.reload_ca_preserving_trust();
     });
 
     let footer = move || {

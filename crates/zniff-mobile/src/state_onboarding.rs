@@ -1,27 +1,34 @@
-//! Onboarding VPN privacy disclosure & capture-gating state transitions for `MobileAppState`.
-//!
-//! Enforces Apple App Store Guideline 5.4 consent before the first `HostCommand::VpnStart`
-//! and centralizes consent persistence and Desktop Bridge prerequisites in a single path.
+//! Onboarding VPN disclosure, 3-step CA setup, untrusted start guard, offline trust verification,
+//! `.p12` reload, and sample/HAR import state transitions for `MobileAppState`.
 
+use zniff_core::i18n::Lang;
 use zniff_core::{rules, sample_har};
 
+use crate::ca_manager::{
+    CaStateSnapshot, CaStatusKind, TlsProbeState, build_install_command, load_ca_snapshot,
+};
 use crate::host_bridge::{BridgeRuleGroup, HostCommand, MobileCaptureMode, VpnStartPayload};
 use crate::state::{MobileAppState, MobileTab};
 use crate::sync_client::PairedDesktop;
 
 impl MobileAppState {
-    /// Toggles VPN capture, opening the prominent VPN disclosure sheet before the first start.
+    /// Toggles VPN capture, gating first start on privacy disclosure and Local MITM on CA trust.
     pub fn toggle_vpn_capture(&self) {
         if self.capturing.get_untracked() {
             self.host.post(HostCommand::VpnStop);
             self.capturing.set(false);
+            self.passthrough_all_tls.set(false);
             return;
         }
         if !self.vpn_disclosure_accepted.get_untracked() {
             self.vpn_disclosure_open.set(true);
             return;
         }
-        self.start_vpn_capture_if_ready();
+        if self.should_open_ca_guard() {
+            self.ca_guard_open.set(true);
+            return;
+        }
+        self.start_vpn_capture_with_passthrough(false);
     }
 
     /// Dismisses the VPN disclosure sheet without accepting or emitting `VpnStart`.
@@ -29,12 +36,135 @@ impl MobileAppState {
         self.vpn_disclosure_open.set(false);
     }
 
-    /// Records user consent for VPN capture, persists `mobile-prefs.json`, and starts capture.
+    /// Records user consent for VPN capture, persists `mobile-prefs.json`, and guards untrusted MITM.
     pub fn accept_vpn_disclosure(&self) {
         self.vpn_disclosure_accepted.set(true);
         self.vpn_disclosure_open.set(false);
-        if !self.start_vpn_capture_if_ready() {
+        if self.should_open_ca_guard() {
             self.persist_prefs();
+            self.ca_guard_open.set(true);
+            return;
+        }
+        if !self.start_vpn_capture_with_passthrough(false) {
+            self.persist_prefs();
+        }
+    }
+
+    /// Hides the 3-step HTTPS setup banner for the current session.
+    pub fn dismiss_ca_banner(&self) {
+        self.ca_banner_dismissed.set(true);
+    }
+
+    /// Closes the Untrusted CA Start Guard sheet without emitting `VpnStart`.
+    pub fn cancel_ca_guard(&self) {
+        self.ca_guard_open.set(false);
+    }
+
+    /// Switches directly to the Settings tab to review CA installation & trust instructions.
+    pub fn open_ca_settings_guide(&self) {
+        self.switch_tab(MobileTab::Settings);
+    }
+
+    /// Dispatches the OS root CA profile/KeyChain installer command and shows confirmation.
+    pub fn install_ca_profile(&self) {
+        let lang = self.lang();
+        match build_install_command(&self.ca_dir, lang) {
+            Ok(cmd) => {
+                self.host.post(cmd);
+                self.notify("已唤起系统证书安装", "Opened system CA installer", false);
+            }
+            Err(err) => self.notify_raw(err, true),
+        }
+    }
+
+    /// Handles `Set Up HTTPS Certificate (Recommended)` from the Untrusted CA Start Guard.
+    pub fn setup_ca_from_guard(&self) {
+        self.ca_guard_open.set(false);
+        let not_installed = self
+            .ca_state
+            .with_untracked(|c| c.trust_status == CaStatusKind::NotInstalled);
+        self.switch_tab(MobileTab::Settings);
+        if not_installed {
+            self.install_ca_profile();
+        }
+    }
+
+    /// Starts VPN capture in TLS passthrough (`bypass_text = "*"`) without breaking HTTPS apps.
+    pub fn start_passthrough_from_guard(&self) {
+        self.ca_guard_open.set(false);
+        self.start_vpn_capture_with_passthrough(true);
+    }
+
+    /// Starts full `LocalMitm` capture even though `zniff CA` is not yet marked trusted.
+    pub fn start_mitm_anyway_from_guard(&self) {
+        self.ca_guard_open.set(false);
+        self.start_vpn_capture_with_passthrough(false);
+    }
+
+    /// Reloads CA metadata from `ca_dir` while preserving host-reported trust for the same cert.
+    pub fn reload_ca_preserving_trust(&self) {
+        let next = self.load_ca_snapshot_preserving_trust();
+        self.ca_state.set(next);
+    }
+
+    /// Performs an offline CA trust check without probing `https://zniff.local/probe` when VPN is off.
+    pub fn verify_https_offline(&self) {
+        let mut next = self.load_ca_snapshot_preserving_trust();
+        let lang = self.lang();
+        if next.os_trusted {
+            let msg = match lang {
+                Lang::Zh => "系统已信任（开启抓包可做连通探测）",
+                Lang::En => "Trusted by OS (start capture for live probe)",
+            }
+            .to_string();
+            next.tls_probe = TlsProbeState::Trusted(msg.clone());
+            self.ca_state.set(next);
+            self.notify_raw(msg, false);
+        } else {
+            let msg = match (next.trust_status, lang) {
+                (CaStatusKind::InstalledUntrusted, Lang::Zh) => {
+                    "请在「证书信任设置」中启用完全信任"
+                }
+                (CaStatusKind::InstalledUntrusted, Lang::En) => {
+                    "Enable Full Trust in Certificate Trust Settings"
+                }
+                (_, Lang::Zh) => "请先安装描述文件并在系统设置中完全信任",
+                (_, Lang::En) => "Install CA profile and enable Full Trust in Settings",
+            }
+            .to_string();
+            next.tls_probe = TlsProbeState::Untrusted(msg.clone());
+            self.ca_state.set(next);
+            self.notify_raw(msg, false);
+        }
+    }
+
+    /// Completes a `.p12` CA swap (file picker or Base64), clears sensitive inputs,
+    /// refreshes fingerprint immediately, and restarts an active `LocalMitm` tunnel.
+    pub(crate) async fn finish_ca_p12_import(&self, trusted_override: Option<bool>) {
+        let mut snap = load_ca_snapshot(&self.ca_dir);
+        apply_ca_trust_override(&mut snap, trusted_override);
+        self.ca_state.set(snap);
+        self.p12_sheet_open.set(false);
+        self.p12_password.set(String::new());
+        self.p12_paste_b64.set(String::new());
+
+        if self.capturing.get_untracked()
+            && self.capture_mode.get_untracked() == MobileCaptureMode::LocalMitm
+        {
+            let was_passthrough = self.passthrough_all_tls.get_untracked();
+            match self.host.call(HostCommand::VpnStop).await {
+                Ok(_) => {
+                    let _ = self.start_vpn_capture_with_passthrough(was_passthrough);
+                    self.notify(
+                        "已切换 CA 证书并重载 VPN",
+                        "Imported CA & reloaded VPN",
+                        false,
+                    );
+                }
+                Err(err) => self.notify_raw(err, true),
+            }
+        } else {
+            self.notify("已切换新 CA 证书", "Imported CA from .p12", false);
         }
     }
 
@@ -106,7 +236,34 @@ impl MobileAppState {
         self.catalog_dirty.set(false);
     }
 
-    fn start_vpn_capture_if_ready(&self) -> bool {
+    fn should_open_ca_guard(&self) -> bool {
+        self.capture_mode.get_untracked() == MobileCaptureMode::LocalMitm
+            && self
+                .ca_state
+                .with_untracked(|c| c.trust_status != CaStatusKind::Trusted)
+    }
+
+    fn load_ca_snapshot_preserving_trust(&self) -> CaStateSnapshot {
+        let prev = self.ca_state.get_untracked();
+        let mut next = load_ca_snapshot(&self.ca_dir);
+        if next.loaded
+            && !next.fingerprint_sha256.is_empty()
+            && next.fingerprint_sha256 == prev.fingerprint_sha256
+            && next.trust_status != CaStatusKind::Trusted
+        {
+            if prev.os_trusted || prev.trust_status == CaStatusKind::Trusted {
+                next.os_trusted = true;
+                next.trust_status = CaStatusKind::Trusted;
+            } else if prev.trust_status == CaStatusKind::InstalledUntrusted
+                && next.trust_status == CaStatusKind::NotInstalled
+            {
+                next.trust_status = CaStatusKind::InstalledUntrusted;
+            }
+        }
+        next
+    }
+
+    fn start_vpn_capture_with_passthrough(&self, passthrough_tls: bool) -> bool {
         let mode = self.capture_mode.get_untracked();
         let bridge = if mode == MobileCaptureMode::DesktopBridge {
             self.paired
@@ -122,9 +279,11 @@ impl MobileAppState {
             );
             return false;
         }
+        let passthrough = passthrough_tls && mode == MobileCaptureMode::LocalMitm;
         let raw_rules = self.rules_text.get_untracked();
         let effective_rules = combine_mobile_rules(&raw_rules, &self.rule_groups.get_untracked());
         self.applied_rules_text.set(raw_rules);
+        self.passthrough_all_tls.set(passthrough);
         self.persist_prefs();
         self.host.post(HostCommand::VpnStart(VpnStartPayload {
             mode,
@@ -132,11 +291,32 @@ impl MobileAppState {
             ca_dir: self.ca_dir.to_string_lossy().into_owned(),
             allow_hosts: self.allow_hosts_text.get_untracked(),
             rules_text: effective_rules,
+            bypass_text: if passthrough {
+                "*".to_string()
+            } else {
+                String::new()
+            },
             dns_mode: self.dns_mode.get_untracked(),
             bridge,
         }));
         self.capturing.set(true);
         true
+    }
+}
+
+fn apply_ca_trust_override(snap: &mut CaStateSnapshot, trusted_override: Option<bool>) {
+    match trusted_override {
+        Some(true) => {
+            snap.os_trusted = true;
+            snap.trust_status = CaStatusKind::Trusted;
+        }
+        Some(false) => {
+            snap.os_trusted = false;
+            if snap.trust_status == CaStatusKind::Trusted {
+                snap.trust_status = CaStatusKind::NotInstalled;
+            }
+        }
+        None => {}
     }
 }
 

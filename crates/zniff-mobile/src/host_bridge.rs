@@ -75,6 +75,8 @@ pub struct VpnStartPayload {
     #[serde(default)]
     pub rules_text: String,
     #[serde(default)]
+    pub bypass_text: String,
+    #[serde(default)]
     pub dns_mode: MobileDnsMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bridge: Option<DesktopBridgeTarget>,

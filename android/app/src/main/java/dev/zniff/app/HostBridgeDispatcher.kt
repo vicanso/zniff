@@ -131,9 +131,9 @@ class HostBridgeDispatcher(
             }.onSuccess { (b64, probe) ->
                 sendEvent(
                     EVENT_CA_TRUST_CHANGED,
-                    linkedMapOf("trusted" to probe.trusted, "detail" to "Imported .p12 CA; tap Reload CA"),
+                    linkedMapOf("trusted" to probe.trusted, "detail" to probe.detail),
                 )
-                pending.reply.resolve(linkedMapOf("ok" to true, "p12_base64" to b64))
+                pending.reply.resolve(linkedMapOf("ok" to true, "p12_base64" to b64, "trusted" to probe.trusted))
             }.onFailure { err ->
                 val msg = err.message ?: "PKCS#12 import failed"
                 Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
@@ -315,6 +315,7 @@ class HostBridgeDispatcher(
         val payloadCaDir = payload.string("ca_dir").ifBlank { caDir.absolutePath }
         val allowHosts = payload.string("allow_hosts")
         val rulesText = payload.string("rules_text")
+        val bypassText = payload.string("bypass_text")
         val dnsMode = payload.string("dns_mode", TunJsonPayloads.DNS_FAKE_DNS)
         val bridgeMap = payload["bridge"] as? Map<*, *>
         val bridgeJson = bridgeMap?.let { JSONObject(it).toString() }
@@ -329,6 +330,7 @@ class HostBridgeDispatcher(
             putExtra(ZniffVpnService.EXTRA_CA_DIR, payloadCaDir)
             putExtra(ZniffVpnService.EXTRA_ALLOW_HOSTS, allowHosts)
             putExtra(ZniffVpnService.EXTRA_RULES_TEXT, rulesText)
+            putExtra(ZniffVpnService.EXTRA_BYPASS_TEXT, bypassText)
             putExtra(ZniffVpnService.EXTRA_DNS_MODE, dnsMode)
             putExtra(ZniffVpnService.EXTRA_BRIDGE_JSON, bridgeJson)
             putStringArrayListExtra(ZniffVpnService.EXTRA_ALLOWED_PACKAGES, allowedApps)
@@ -426,7 +428,7 @@ class HostBridgeDispatcher(
                     EVENT_CA_TRUST_CHANGED,
                     linkedMapOf("trusted" to probe.trusted, "detail" to probe.detail),
                 )
-                reply.resolve(linkedMapOf("ok" to true, "p12_base64" to b64))
+                reply.resolve(linkedMapOf("ok" to true, "p12_base64" to b64, "trusted" to probe.trusted))
             }.onFailure { err ->
                 reply.reject(err.message ?: "PKCS#12 import failed")
             }

@@ -66,6 +66,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     ) throws -> String {
         let dnsMode = (providerConfig["dns_mode"] as? String) ?? "fake_dns"
         let rulesText = (providerConfig["rules_text"] as? String) ?? ""
+        let bypassText = (providerConfig["bypass_text"] as? String) ?? ""
         let allowHosts = (providerConfig["allow_hosts"] as? String) ?? ""
         let ruleGroups = parseRuleGroups(from: providerConfig["rule_groups"] ?? providerConfig["groups"])
 
@@ -78,6 +79,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             rules_text: rulesText,
             rule_groups: ruleGroups,
             rules_enabled: true,
+            bypass_text: bypassText,
             allow_hosts_text: allowHosts,
             dns: TunDnsConfigPayload(
                 mode: dnsMode,

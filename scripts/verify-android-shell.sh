@@ -90,7 +90,7 @@ for field in [
 ]:
     assert field in tun_cfg_rs and f'"{field}"' in bridge_kt, f"Missing TunStats field {field}"
 
-for cfg_key in ["ca_dir", "ring_dir", "mode", "client_label", "mtu", "rules_text", "rules_enabled", "allow_hosts_text", "dns", "rule_groups"]:
+for cfg_key in ["ca_dir", "ring_dir", "mode", "client_label", "mtu", "rules_text", "rules_enabled", "bypass_text", "allow_hosts_text", "dns", "rule_groups"]:
     assert f'"{cfg_key}"' in bridge_kt, f"Missing TunConfig/RulesReloadPayload key '{cfg_key}' in ZniffTunBridge.kt"
 
 # 2. Verify HostBridgeDispatcher.kt <-> crates/zniff-mobile/src/host_bridge.rs
@@ -128,7 +128,7 @@ for ev in event_names:
 # Check key payload field contracts across Kotlin handlers
 combined_kt = "\n".join([disp_kt, vpn_kt, mdns_kt, bridge_kt])
 required_wire_fields = [
-    "ring_dir", "ca_dir", "allow_hosts", "rules_text", "dns_mode", "bridge",
+    "ring_dir", "ca_dir", "allow_hosts", "rules_text", "bypass_text", "dns_mode", "bridge",
     "endpoint_url", "device_token", "groups", "ca_name", "pem", "cert_der_base64",
     "sha256_fingerprint", "password", "p12_base64", "filename", "timeout_ms", "har_json",
     "active", "mode", "bytes_in", "bytes_out", "uptime_secs", "error",

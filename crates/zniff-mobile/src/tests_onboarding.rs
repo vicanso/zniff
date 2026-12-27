@@ -48,6 +48,12 @@ fn vpn_disclosure_gates_first_start_handles_cancel_esc_and_persists_consent() {
             height: px(844.0),
         }),
     );
+    app.run_on_state(|st| {
+        st.apply_host_event(HostEvent::CaTrustChanged {
+            trusted: true,
+            detail: "Trusted in disclosure test setup".to_string(),
+        });
+    });
 
     assert!(!app.snap().vpn_disclosure_accepted);
     assert!(!app.snap().vpn_disclosure_open);
@@ -160,6 +166,12 @@ fn vpn_disclosure_gates_first_start_handles_cancel_esc_and_persists_consent() {
             height: px(844.0),
         }),
     );
+    restored.run_on_state(|st| {
+        st.apply_host_event(HostEvent::CaTrustChanged {
+            trusted: true,
+            detail: "Trusted in disclosure relaunch setup".to_string(),
+        });
+    });
     assert!(restored.snap().vpn_disclosure_accepted);
     assert!(!restored.snap().vpn_disclosure_open);
     assert!(!restored.snap().capturing);

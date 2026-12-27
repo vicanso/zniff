@@ -94,20 +94,35 @@ fn p12_sheet_top_bar(open: Signal<bool>) -> impl IntoElement {
 }
 
 fn p12_sheet_scroll_body(state: MobileAppState) -> impl IntoElement {
+    scroll()
+        .w_full()
+        .max_h(move || px((window().height.0 * 0.82).max(280.0)))
+        .child(uncull_nested_scroll(
+            view()
+                .w_full()
+                .px_4()
+                .pt_2()
+                .pb(move || touch_keyboard_bottom_pad(24.0))
+                .child(
+                    ui_grouped_page_column()
+                        .child(p12_export_group(state.clone()))
+                        .child(p12_base64_group(state)),
+                ),
+        ))
+}
+
+fn p12_export_group(state: MobileAppState) -> impl IntoElement {
     let pwd = state.p12_password;
     let export_s = state.clone();
-    let host_s = state.clone();
-    let paste_b64 = state.p12_paste_b64;
-    let paste_s = state;
+    let host_s = state;
 
     let password_invalid = move || {
         let cur = pwd.get();
         !cur.is_empty() && cur.chars().count() < MIN_P12_EXPORT_PASSWORD_LEN
     };
     let export_disabled = move || pwd.with(|s| s.chars().count() < MIN_P12_EXPORT_PASSWORD_LEN);
-    let b64_empty = move || paste_b64.with(|s| s.trim().is_empty());
 
-    let export_group = ui_col()
+    ui_col()
         .w_full()
         .gap_1p5()
         .child(ui_group_section(
@@ -146,17 +161,7 @@ fn p12_sheet_scroll_body(state: MobileAppState) -> impl IntoElement {
                     }
                 })
                 .into_element(),
-                ui_action_row(
-                    tr("从文件导入", "Pick .p12 File"),
-                    RowTone::Accent,
-                    None,
-                    RowTrailing::None,
-                )
-                .on_press(move || {
-                    let pass = host_s.p12_password.get_untracked();
-                    host_s.host.post(request_host_p12_import(pass));
-                })
-                .into_element(),
+                p12_pick_file_row(host_s).into_element(),
             ]),
         ))
         .child(when(password_invalid, move || {
@@ -170,9 +175,40 @@ fn p12_sheet_scroll_body(state: MobileAppState) -> impl IntoElement {
                 )
                 .text_color(status_err_fg()),
             )
-        }));
+        }))
+}
 
-    let base64_group = ui_group_section(
+fn p12_pick_file_row(state: MobileAppState) -> nsh_base::ButtonElement {
+    ui_action_row(
+        tr("从文件导入", "Pick .p12 File"),
+        RowTone::Accent,
+        None,
+        RowTrailing::None,
+    )
+    .test_id("p12-pick-file")
+    .on_press(move || {
+        let st = state.clone();
+        let pass = st.p12_password.get_untracked();
+        let owner = st.root_owner;
+        owner.run(move || {
+            spawn(async move {
+                match st.host.call(request_host_p12_import(pass)).await {
+                    Ok(reply) => {
+                        let trusted_override = reply.get("trusted").and_then(|v| v.as_bool());
+                        st.finish_ca_p12_import(trusted_override).await;
+                    }
+                    Err(err) => st.notify_raw(err, true),
+                }
+            });
+        });
+    })
+}
+
+fn p12_base64_group(state: MobileAppState) -> impl IntoElement {
+    let paste_b64 = state.p12_paste_b64;
+    let b64_empty = move || paste_b64.with(|s| s.trim().is_empty());
+
+    ui_group_section(
         ui_group_text(tr("Base64 导入", "Base64 Import")),
         None,
         ui_inset_group(vec![
@@ -189,43 +225,32 @@ fn p12_sheet_scroll_body(state: MobileAppState) -> impl IntoElement {
                 None,
                 RowTrailing::None,
             )
+            .test_id("p12-import-b64")
             .disabled(b64_empty)
             .on_press(move || {
                 if b64_empty() {
                     return;
                 }
                 let raw = paste_b64.get_untracked();
-                let pass = paste_s.p12_password.get_untracked();
+                let pass = state.p12_password.get_untracked();
                 let Some(bytes) = decode_base64(raw.trim()) else {
-                    paste_s.notify("Base64 解码失败", "Invalid base64 .p12 data", true);
+                    state.notify("Base64 解码失败", "Invalid base64 .p12 data", true);
                     return;
                 };
-                match import_p12_into_dir_in(&paste_s.ca_dir, &bytes, &pass, paste_s.lang()) {
-                    Ok(snap) => {
-                        paste_s.ca_state.set(snap);
-                        paste_s.p12_sheet_open.set(false);
-                        paste_s.notify("已切换新 CA 证书", "Imported CA from .p12", false);
+                match import_p12_into_dir_in(&state.ca_dir, &bytes, &pass, state.lang()) {
+                    Ok(_) => {
+                        let st = state.clone();
+                        let owner = st.root_owner;
+                        owner.run(move || {
+                            spawn(async move {
+                                st.finish_ca_p12_import(None).await;
+                            });
+                        });
                     }
-                    Err(err) => paste_s.notify_raw(err, true),
+                    Err(err) => state.notify_raw(err, true),
                 }
             })
             .into_element(),
         ]),
-    );
-
-    scroll()
-        .w_full()
-        .max_h(move || px((window().height.0 * 0.82).max(280.0)))
-        .child(uncull_nested_scroll(
-            view()
-                .w_full()
-                .px_4()
-                .pt_2()
-                .pb(move || touch_keyboard_bottom_pad(24.0))
-                .child(
-                    ui_grouped_page_column()
-                        .child(export_group)
-                        .child(base64_group),
-                ),
-        ))
+    )
 }

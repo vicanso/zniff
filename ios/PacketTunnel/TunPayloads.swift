@@ -121,6 +121,7 @@ struct TunConfigPayload: Codable {
     let rules_text: String
     let rule_groups: [TunRuleGroupPayload]
     let rules_enabled: Bool
+    let bypass_text: String
     let allow_hosts_text: String
     let dns: TunDnsConfigPayload
     let memory: TunMemoryThresholdsPayload

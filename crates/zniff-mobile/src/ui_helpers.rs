@@ -1,21 +1,30 @@
 //! Reusable mobile L2/L3 UI building blocks delegating to `zniff_ui` under [`Density::Touch`].
 
+use nsh_base::{SheetDetent, SheetEvent, sheet};
 use nsh_core::EllipsizeMode;
+use nsh_core::keymap::When;
 use nsh_core::prelude::*;
+use zniff_ui::a11y::apply_focus_ring;
 use zniff_ui::appearance::scaled_px;
-use zniff_ui::context::tr;
+use zniff_ui::context::{tr, tr_opt};
 use zniff_ui::icon::{Glyph, glyph_px};
 use zniff_ui::kit::{
-    ButtonVariant, ControlSize, TypeRole, apply_type_role, touch_keyboard_bottom_pad, ui_col,
-    ui_row, ui_row_between,
+    ButtonVariant, ControlSize, MOTION_PRESS_MS, RADIUS_SHEET_TOUCH, TOUCH_ROW_MIN_PT, TypeRole,
+    apply_type_role, bind_escape_while, motion_ms, provide_sheet_surface, touch_cell_pressed_bg,
+    touch_keyboard_bottom_pad, touch_sheet_bg, ui_col, ui_row, ui_row_between,
+    ui_touch_sheet_action, ui_touch_sheet_header,
 };
-pub use zniff_ui::primitives::{http_status_badge_label, uncull_nested_scroll};
+pub use zniff_ui::primitives::http_status_badge_label;
+use zniff_ui::primitives::uncull_nested_scroll;
 use zniff_ui::theme::{
-    accent_blue, accent_blue_text, bg_control, bg_grouped, bg_plain, fg_on_accent, fg_primary,
-    http_status_pill_palette, separator_hairline,
+    accent_blue, accent_blue_text, backdrop_scrim, bg_control, bg_grouped, bg_plain,
+    border_divider, fg_muted, fg_on_accent, fg_primary, http_status_pill_palette,
+    separator_hairline,
 };
 
 use crate::session_store::MobileFlowRow;
+use crate::state::MobileAppState;
+use crate::toast_host::mobile_modal_toast_host;
 
 /// Formats status pill palette `(fg, bg)` from HTTP status or connection state.
 pub fn status_pill_colors(
@@ -164,6 +173,22 @@ pub fn mobile_cta_icon_button(
         )
 }
 
+/// Scrollable body for large modal bottom sheets with keyboard-aware bottom clearance.
+pub fn mobile_sheet_scroll_body(content: impl IntoElement) -> Scroll {
+    scroll()
+        .w_full()
+        .max_h(move || {
+            let insets = safe_area();
+            px((window().height.0 - insets.top.0 - insets.bottom.0 - 96.0).max(220.0))
+        })
+        .child(uncull_nested_scroll(
+            view()
+                .w_full()
+                .pb(move || touch_keyboard_bottom_pad(16.0))
+                .child(content),
+        ))
+}
+
 /// Scrollable detail/subpage column padded on the inner node so full-width children aren't clipped.
 pub fn mobile_page_scroll_body(content: impl IntoElement) -> Scroll {
     scroll()
@@ -209,7 +234,137 @@ pub fn mobile_tab_scroll_body(
         ))
 }
 
+/// Tappable multi-line grouped option row (`>= 44pt`) with leading icon, title, subtitle, and chevron.
+pub fn mobile_grouped_option_row(
+    icon: Glyph,
+    fg: AdaptiveColor,
+    title: (&'static str, &'static str),
+    subtitle: (&'static str, &'static str),
+    id: &'static str,
+    on_press: impl Fn() + 'static,
+) -> AnyElement {
+    nsh_base::button()
+        .w_full()
+        .min_h(move || scaled_px(TOUCH_ROW_MIN_PT))
+        .px_4()
+        .py_3()
+        .gap_3()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .bg(AdaptiveColor::TRANSPARENT)
+        .active(|s| {
+            s.bg(touch_cell_pressed_bg())
+                .duration(move || motion_ms(MOTION_PRESS_MS))
+        })
+        .transition_colors()
+        .duration(move || motion_ms(MOTION_PRESS_MS))
+        .focus_visible(apply_focus_ring)
+        .test_id(id)
+        .on_press(on_press)
+        .child(glyph_px(17.0, move || icon, move || color(fg)))
+        .child(
+            ui_col()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap_0p5()
+                .child(
+                    apply_type_role(text(tr(title.0, title.1)), TypeRole::Body)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(fg),
+                )
+                .child(
+                    apply_type_role(text(tr(subtitle.0, subtitle.1)), TypeRole::Caption)
+                        .text_color(fg_muted()),
+                ),
+        )
+        .child(glyph_px(14.0, || Glyph::ChevronRight, || color(fg_muted())))
+        .into_element()
+}
+
 /// Highlights an active pill button with accent tint.
 pub fn active_pill_bg(active: bool) -> AdaptiveColor {
     if active { accent_blue() } else { bg_control() }
+}
+
+/// Configuration for [`mobile_large_sheet`].
+pub struct MobileSheetChrome {
+    pub title: (&'static str, &'static str),
+    pub sheet_a11y: (&'static str, &'static str),
+    pub grabber_a11y: (&'static str, &'static str),
+    pub cancel_test_id: &'static str,
+}
+
+/// Shared `SheetDetent::Large` iOS-style bottom sheet with grabber, Esc/backdrop dismiss,
+/// elevated `InsideSheetSurface`, top Cancel bar, and modal-scoped toast overlay.
+pub fn mobile_large_sheet(
+    state: MobileAppState,
+    open: Signal<bool>,
+    chrome: MobileSheetChrome,
+    on_close: impl Fn() + 'static,
+    build_body: impl Fn() -> AnyElement + 'static,
+) -> impl IntoElement {
+    let on_close = std::rc::Rc::new(on_close);
+    let close_esc = std::rc::Rc::clone(&on_close);
+    let close_ev = std::rc::Rc::clone(&on_close);
+    let build_body = std::rc::Rc::new(build_body);
+    let body_cb = std::rc::Rc::clone(&build_body);
+    bind_escape_while(move || open.get(), When::Auto, move || close_esc());
+
+    sheet()
+        .open(move || Some(open.get()))
+        .side(Placement::Bottom)
+        .detents(vec![SheetDetent::Large])
+        .auto_focus(false)
+        .accessibility_label(tr_opt(chrome.sheet_a11y.0, chrome.sheet_a11y.1))
+        .backdrop_style(|s| s.bg(backdrop_scrim()))
+        .popup_style(|s| {
+            s.flex_col()
+                .rounded_t(px(RADIUS_SHEET_TOUCH))
+                .bg(touch_sheet_bg())
+                .overflow_hidden()
+        })
+        .grabber(true)
+        .grabber_accessibility_label(tr_opt(chrome.grabber_a11y.0, chrome.grabber_a11y.1))
+        .grabber_style(|s| s.w_full().pt_2().pb_1().items_center().justify_center())
+        .grabber_content(
+            view()
+                .w(px(36.0))
+                .h(px(4.0))
+                .rounded_full()
+                .bg(border_divider()),
+        )
+        .close_on_swipe(true)
+        .close_on_backdrop_press(true)
+        .on_open_change(move |ev: &SheetEvent| {
+            if let SheetEvent::OpenChange(next, _) = ev
+                && !*next
+            {
+                close_ev();
+            }
+        })
+        .child(dynamic(move || {
+            let body = std::rc::Rc::clone(&body_cb);
+            let close_btn = std::rc::Rc::clone(&on_close);
+            untracked(move || {
+                provide_sheet_surface();
+                let cancel = ui_touch_sheet_action(
+                    tr("取消", "Cancel"),
+                    false,
+                    || false,
+                    move || close_btn(),
+                )
+                .test_id(chrome.cancel_test_id);
+                ui_col()
+                    .w_full()
+                    .child(ui_touch_sheet_header(
+                        tr(chrome.title.0, chrome.title.1),
+                        Some(cancel.into_element()),
+                        None,
+                    ))
+                    .child(body())
+                    .into_element()
+            })
+        }))
+        .child(mobile_modal_toast_host(state, move || open.get()))
 }

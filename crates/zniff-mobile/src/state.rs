@@ -185,6 +185,9 @@ pub struct MobileAppState {
     pub capturing: Signal<bool>,
     pub vpn_disclosure_accepted: Signal<bool>,
     pub vpn_disclosure_open: Signal<bool>,
+    pub ca_banner_dismissed: Signal<bool>,
+    pub ca_guard_open: Signal<bool>,
+    pub passthrough_all_tls: Signal<bool>,
     pub capture_mode: Signal<MobileCaptureMode>,
     pub dns_mode: Signal<MobileDnsMode>,
 
@@ -317,6 +320,9 @@ impl MobileAppState {
             capturing: signal(false),
             vpn_disclosure_accepted: signal(prefs.vpn_disclosure_accepted),
             vpn_disclosure_open: signal(false),
+            ca_banner_dismissed: signal(false),
+            ca_guard_open: signal(false),
+            passthrough_all_tls: signal(false),
             capture_mode: signal(MobileCaptureMode::LocalMitm),
             dns_mode: signal(prefs.dns_mode),
             filter: signal(prefs.filter.clone()),
@@ -495,6 +501,7 @@ impl MobileAppState {
         self.rule_group_sheet.examples_open.set(false);
         self.close_pin_pair_sheet();
         self.cancel_vpn_disclosure();
+        self.cancel_ca_guard();
         if self.active_tab.get_untracked() != next {
             self.active_tab.set(next);
         }
@@ -660,6 +667,9 @@ impl MobileAppState {
         } else {
             None
         };
+        if next == MobileCaptureMode::DesktopBridge {
+            self.passthrough_all_tls.set(false);
+        }
         self.capture_mode.set(next);
         self.paired.update(|opt| {
             if let Some(p) = opt {
@@ -790,6 +800,9 @@ impl MobileAppState {
             } => {
                 self.capturing.set(active);
                 self.capture_mode.set(mode);
+                if !active || mode == MobileCaptureMode::DesktopBridge {
+                    self.passthrough_all_tls.set(false);
+                }
                 if let Some(err) = error {
                     self.notify_raw(err, true);
                 }
@@ -879,6 +892,10 @@ impl MobileAppState {
         }
         if self.vpn_disclosure_open.get_untracked() {
             self.cancel_vpn_disclosure();
+            return true;
+        }
+        if self.ca_guard_open.get_untracked() {
+            self.cancel_ca_guard();
             return true;
         }
         if self.pin_pair_sheet.open.get_untracked() {

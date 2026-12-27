@@ -63,6 +63,7 @@ class ZniffVpnService : VpnService() {
         val caDir: String,
         val allowHosts: String,
         val rulesText: String,
+        val bypassText: String,
         val dnsMode: String,
         val bridgeJson: String?,
         val allowedPackages: List<String>,
@@ -75,6 +76,7 @@ class ZniffVpnService : VpnService() {
                 caDir = intent.getStringExtra(EXTRA_CA_DIR).orEmpty(),
                 allowHosts = intent.getStringExtra(EXTRA_ALLOW_HOSTS).orEmpty(),
                 rulesText = intent.getStringExtra(EXTRA_RULES_TEXT).orEmpty(),
+                bypassText = intent.getStringExtra(EXTRA_BYPASS_TEXT).orEmpty(),
                 dnsMode = intent.getStringExtra(EXTRA_DNS_MODE) ?: TunJsonPayloads.DNS_FAKE_DNS,
                 bridgeJson = intent.getStringExtra(EXTRA_BRIDGE_JSON),
                 allowedPackages = intent.getStringArrayListExtra(EXTRA_ALLOWED_PACKAGES) ?: emptyList(),
@@ -213,6 +215,7 @@ class ZniffVpnService : VpnService() {
                 dnsMode = req.dnsMode,
                 allowHosts = req.allowHosts,
                 rulesText = req.rulesText,
+                bypassText = req.bypassText,
                 bridge = bridgeObj,
                 deviceLabel = deviceLabel,
                 mtu = DEFAULT_TUN_MTU,
@@ -639,6 +642,7 @@ class ZniffVpnService : VpnService() {
         const val EXTRA_CA_DIR = "ca_dir"
         const val EXTRA_ALLOW_HOSTS = "allow_hosts"
         const val EXTRA_RULES_TEXT = "rules_text"
+        const val EXTRA_BYPASS_TEXT = "bypass_text"
         const val EXTRA_DNS_MODE = "dns_mode"
         const val EXTRA_BRIDGE_JSON = "bridge_json"
         const val EXTRA_RULES_JSON = "rules_json"

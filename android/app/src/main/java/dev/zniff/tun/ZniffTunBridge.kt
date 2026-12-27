@@ -136,6 +136,7 @@ object TunJsonPayloads {
         dnsMode: String,
         allowHosts: String,
         rulesText: String,
+        bypassText: String = "",
         bridge: JSONObject?,
         deviceLabel: String,
         mtu: Int = 1500,
@@ -152,6 +153,7 @@ object TunJsonPayloads {
             put("mtu", mtu)
             put("rules_text", rulesText)
             put("rules_enabled", true)
+            put("bypass_text", bypassText)
             put("allow_hosts_text", allowHosts)
             put(
                 "dns",
