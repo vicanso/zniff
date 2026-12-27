@@ -236,6 +236,8 @@ pub enum HostEvent {
     MdnsDiscovered { peers: Vec<DiscoveredDesktop> },
     #[serde(rename = "sync.bridge_disconnected")]
     BridgeDisconnected { reason: String },
+    #[serde(rename = "share.har_imported")]
+    HarImported { filename: String, har_json: String },
 }
 
 impl HostEvent {
@@ -256,6 +258,7 @@ impl HostEvent {
             "sync.qr_scanned",
             "sync.mdns_discovered",
             "sync.bridge_disconnected",
+            "share.har_imported",
         ]
     }
 }

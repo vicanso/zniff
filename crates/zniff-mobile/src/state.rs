@@ -247,8 +247,8 @@ pub struct MobileAppState {
     pub(crate) deadline_timer: Rc<RefCell<Option<Spawned<()>>>>,
     pub(crate) scheduled_deadline: Rc<Cell<Option<Instant>>>,
     pub(crate) toast_timer: Rc<RefCell<Option<Spawned<()>>>>,
-    facets_dirty: Rc<Cell<bool>>,
-    catalog_dirty: Rc<Cell<bool>>,
+    pub(crate) facets_dirty: Rc<Cell<bool>>,
+    pub(crate) catalog_dirty: Rc<Cell<bool>>,
     pub(crate) detail_flow_dirty: Rc<Cell<bool>>,
     pub(crate) detail_needs_hydration: Rc<Cell<bool>>,
     pub(crate) detail_body_dirty: Rc<Cell<bool>>,
@@ -830,6 +830,9 @@ impl MobileAppState {
             HostEvent::BridgeDisconnected { reason } => {
                 self.capture_mode.set(MobileCaptureMode::LocalMitm);
                 self.notify_raw(reason, true);
+            }
+            HostEvent::HarImported { filename, har_json } => {
+                self.import_external_har(&filename, &har_json);
             }
         }
     }

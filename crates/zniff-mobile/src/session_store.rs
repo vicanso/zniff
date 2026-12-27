@@ -12,6 +12,8 @@ use zniff_core::session::{
     Direction, Flow, FlowDraft, INLINE_BODY_CAP, Protocol, Session, SessionFacets, is_tunnel_notice,
 };
 
+const SYNTHETIC_RING_ID_BASE: u64 = 1_u64 << 62;
+
 /// Compact 2-row capture list projection bound by virtualized [`nsh_core::prelude::list`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MobileFlowRow {
@@ -67,7 +69,6 @@ pub struct TailPollSummary {
     pub total_flows: usize,
 }
 
-#[derive(Default)]
 struct MobileSessionProjection {
     session: Session,
     ring_to_session: HashMap<u64, u64>,
@@ -75,6 +76,21 @@ struct MobileSessionProjection {
     seen_revs: HashMap<u64, u64>,
     ring_spilled: HashMap<u64, (bool, bool)>,
     cleared_floor: Option<(u64, u64)>,
+    next_synthetic_id: u64,
+}
+
+impl Default for MobileSessionProjection {
+    fn default() -> Self {
+        Self {
+            session: Session::default(),
+            ring_to_session: HashMap::new(),
+            session_to_ring: HashMap::new(),
+            seen_revs: HashMap::new(),
+            ring_spilled: HashMap::new(),
+            cleared_floor: None,
+            next_synthetic_id: SYNTHETIC_RING_ID_BASE,
+        }
+    }
 }
 
 /// Owns the mobile [`RingLogReader`] and keeps a single-session [`Session`] projection in sync.
@@ -159,9 +175,49 @@ impl MobileSessionStore {
     /// entries are not resurrected until a new capture epoch begins.
     pub fn clear(&mut self) {
         let epoch = self.epoch();
-        let max_id = self.proj.ring_to_session.keys().copied().max().unwrap_or(0);
+        let max_id = self
+            .proj
+            .ring_to_session
+            .keys()
+            .copied()
+            .filter(|id| *id < SYNTHETIC_RING_ID_BASE)
+            .max()
+            .unwrap_or(0);
         self.proj.cleared_floor = Some((epoch, max_id));
         self.proj.reset();
+    }
+
+    /// Imports pre-built [`Flow`] entries into the mobile session with non-colliding synthetic IDs.
+    pub fn import_flows(&mut self, flows: Vec<Flow>) -> usize {
+        let mut count = 0;
+        for flow in flows {
+            if flow.is_marker() {
+                self.proj.session.add_marker_at(flow.path, flow.started);
+                continue;
+            }
+            self.proj.insert_imported_flow(flow);
+            count += 1;
+        }
+        count
+    }
+
+    /// Parses and imports a HAR 1.2 JSON document into the mobile session.
+    pub fn import_har_json(&mut self, har_json: &str) -> Result<usize, String> {
+        let value: serde_json::Value =
+            serde_json::from_str(har_json).map_err(|e| format!("Invalid HAR JSON: {e}"))?;
+        let has_entries = value
+            .get("log")
+            .and_then(|l| l.get("entries"))
+            .and_then(|e| e.as_array())
+            .is_some();
+        if !has_entries {
+            return Err("Missing HAR log.entries array".to_string());
+        }
+        let flows: Vec<Flow> = har::import_har(&value)
+            .into_iter()
+            .map(imported_har_to_flow)
+            .collect();
+        Ok(self.import_flows(flows))
     }
 
     /// Returns matching 2-row flow cards, reusing [`Session::plan_filter`] DSL semantics.
@@ -297,6 +353,11 @@ impl MobileSessionStore {
     }
 
     fn hydrate_session_flow(&self, sid: u64, ring_id: u64) -> Option<Flow> {
+        if ring_id >= SYNTHETIC_RING_ID_BASE {
+            let mut flow = self.proj.session.hydrated(sid)?;
+            flow.id = ring_id;
+            return Some(flow);
+        }
         let mut flow = self.proj.session.get(sid)?.clone();
         if let Some(reader) = self.reader.as_ref()
             && let Some(rf) = reader.get(ring_id)
@@ -354,6 +415,72 @@ impl MobileSessionStore {
 }
 
 impl MobileSessionProjection {
+    fn alloc_synthetic_id(&mut self) -> u64 {
+        let id = self.next_synthetic_id.max(SYNTHETIC_RING_ID_BASE);
+        self.next_synthetic_id = id + 1;
+        id
+    }
+
+    fn insert_imported_flow(&mut self, flow: Flow) {
+        let synth_id = self.alloc_synthetic_id();
+        let sid = self.session.open(FlowDraft {
+            protocol: flow.protocol,
+            method: flow.method,
+            host: flow.host,
+            path: flow.path,
+            url: flow.url,
+            request_headers: Vec::new(),
+        });
+        self.session.set_started(sid, flow.started);
+        if !flow.client_ip.is_empty() {
+            self.session.set_client_ip(sid, flow.client_ip);
+        }
+        if !flow.conn_info.is_empty() || flow.conn_info.dialed_before_start {
+            self.session.set_conn_info(sid, (*flow.conn_info).clone());
+        }
+        self.session
+            .replace_request(sid, flow.request_headers, flow.request_body);
+        if let Some(status) = flow.status {
+            self.session
+                .replace_response(sid, status, flow.response_headers, flow.response_body);
+        }
+        if let Some(err) = flow.error {
+            self.session.set_error(sid, err);
+        }
+        for msg in flow.messages {
+            self.session
+                .add_message(sid, msg.direction, msg.kind, msg.text);
+        }
+        if flow.messages_truncated {
+            self.session.mark_messages_truncated(sid);
+        }
+        if !flow.rule_hit.is_empty() || !flow.rule_hits.is_empty() {
+            self.session
+                .set_rule_hit_details(sid, flow.rule_hit, flow.rule_hits);
+        }
+        if !flow.comment.is_empty() {
+            self.session.set_comment(sid, flow.comment);
+        }
+        if flow.pinned {
+            self.session.set_pinned(sid, true);
+        }
+        self.session.restore_imported(
+            sid,
+            flow.response_at,
+            flow.finished_at,
+            Some(flow.request_bytes),
+            Some(flow.response_bytes),
+        );
+        self.ring_to_session.insert(synth_id, sid);
+        self.session_to_ring.insert(sid, synth_id);
+        let spilled = self.session.get(sid).map_or((false, false), |f| {
+            (f.request_spill.is_some(), f.response_spill.is_some())
+        });
+        if spilled.0 || spilled.1 {
+            self.ring_spilled.insert(synth_id, spilled);
+        }
+    }
+
     fn reset(&mut self) {
         self.session.clear();
         self.ring_to_session.clear();
@@ -491,4 +618,48 @@ impl MobileSessionProjection {
             Some(rf.res_bytes() as u64),
         );
     }
+}
+
+fn imported_har_to_flow(item: har::Imported) -> Flow {
+    let mut session = Session::default();
+    if item.protocol == Protocol::Marker {
+        let sid = session.add_marker_at(item.path, item.started);
+        return session.get(sid).expect("marker flow").clone();
+    }
+    let sid = session.open(FlowDraft {
+        protocol: item.protocol,
+        method: item.method,
+        host: item.host,
+        path: item.path,
+        url: item.url,
+        request_headers: Vec::new(),
+    });
+    session.set_started(sid, item.started);
+    if !item.conn_info.is_empty() || item.conn_info.dialed_before_start {
+        session.set_conn_info(sid, item.conn_info);
+    }
+    session.replace_request(sid, item.request_headers, item.request_body);
+    if let Some(status) = item.status {
+        session.replace_response(sid, status, item.response_headers, item.response_body);
+    }
+    if let Some(err) = item.error {
+        session.set_error(sid, err);
+    }
+    for msg in item.messages {
+        session.add_message(sid, msg.direction, msg.kind, msg.text);
+    }
+    if item.messages_truncated {
+        session.mark_messages_truncated(sid);
+    }
+    if let Some(comment) = item.comment {
+        session.set_comment(sid, comment);
+    }
+    session.restore_imported(
+        sid,
+        item.response_at,
+        item.finished_at,
+        item.request_bytes,
+        item.response_bytes,
+    );
+    session.hydrated(sid).expect("imported har flow")
 }

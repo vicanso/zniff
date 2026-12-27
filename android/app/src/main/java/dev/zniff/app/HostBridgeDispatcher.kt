@@ -4,8 +4,10 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
+import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.Log
 import android.widget.Toast
@@ -21,6 +23,7 @@ import com.longbridge.nsh.NshView
 import dev.zniff.tun.TunJsonPayloads
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -180,6 +183,77 @@ class HostBridgeDispatcher(
         if (uri.isNotBlank()) {
             sendEvent(EVENT_SYNC_QR_SCANNED, linkedMapOf("uri" to uri.trim()))
         }
+    }
+
+    fun handleIncomingHarUri(uri: Uri) {
+        if (released) return
+        caProbeExecutor.execute {
+            runCatching {
+                readHarPayloadFromUri(uri)
+            }.onSuccess { (filename, harJson) ->
+                if (!released && !activity.isDestroyed) {
+                    activity.runOnUiThread {
+                        if (!released && !activity.isDestroyed) {
+                            sendEvent(
+                                EVENT_SHARE_HAR_IMPORTED,
+                                linkedMapOf("filename" to filename, "har_json" to harJson),
+                            )
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to read incoming HAR URI: ${err.message}")
+            }
+        }
+    }
+
+    private fun readHarPayloadFromUri(uri: Uri): Pair<String, String> {
+        var displayName: String? = null
+        var reportedSize: Long = -1L
+        runCatching {
+            activity.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) {
+                        displayName = cursor.getString(nameIdx)
+                    }
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        reportedSize = cursor.getLong(sizeIdx)
+                    }
+                }
+            }
+        }
+        if (reportedSize > MAX_IMPORTED_HAR_BYTES) {
+            error("HAR file exceeds 16 MB limit ($reportedSize bytes)")
+        }
+        val filename = displayName?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "capture.har"
+        val stream = activity.contentResolver.openInputStream(uri)
+            ?: error("Unable to open HAR input stream")
+        val bytes = stream.use { input ->
+            val buffer = ByteArray(8192)
+            val out = ByteArrayOutputStream()
+            var total = 0
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                total += read
+                if (total > MAX_IMPORTED_HAR_BYTES) {
+                    error("HAR stream exceeds 16 MB limit")
+                }
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        }
+        return filename to String(bytes, Charsets.UTF_8)
     }
 
     fun refreshCaTrustOnResume() {
@@ -484,6 +558,7 @@ class HostBridgeDispatcher(
 
     companion object {
         private const val TAG = "ZniffHostBridge"
+        private const val MAX_IMPORTED_HAR_BYTES = 16 * 1024 * 1024
 
         // HostCommand methods (`crates/zniff-mobile/src/host_bridge.rs`)
         const val CMD_VPN_START = "vpn.start"
@@ -506,5 +581,6 @@ class HostBridgeDispatcher(
         const val EVENT_SYNC_QR_SCANNED = "sync.qr_scanned"
         const val EVENT_SYNC_MDNS_DISCOVERED = "sync.mdns_discovered"
         const val EVENT_SYNC_BRIDGE_DISCONNECTED = "sync.bridge_disconnected"
+        const val EVENT_SHARE_HAR_IMPORTED = "share.har_imported"
     }
 }

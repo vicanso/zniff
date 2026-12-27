@@ -38,7 +38,7 @@ event_block = re.search(r"pub enum HostEvent \{(.*?)\n\}", host_bridge_rs, re.S)
 rust_events = sorted(re.findall(r'#\[serde\(rename = "([^"]+)"\)\]', event_block))
 swift_events = sorted(re.findall(r'case \w+ = "([^"]+)"', dispatcher_swift.split("enum HostBridgeEvent")[1].split("/// 1:1 native")[0]))
 assert rust_events == swift_events, f"HostEvent mismatch: rust={rust_events} swift={swift_events}"
-assert len(rust_events) == 6, f"Expected 6 HostEvents, got {len(rust_events)}"
+assert len(rust_events) == 7, f"Expected 7 HostEvents, got {len(rust_events)}"
 
 # 2. Verify all required C-ABI symbols from zniff_tun.h are referenced in PacketTunnelProvider.swift.
 expected_c_syms = [

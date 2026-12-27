@@ -322,6 +322,7 @@ fn tab_header_buttons(
     match state.active_tab.get() {
         MobileTab::Capture => {
             let poll_st = state.clone();
+            let sample_st = state.clone();
             let har_st = state.clone();
             let clear_st = state.clone();
             vec![MobileHeaderButton::Menu {
@@ -332,6 +333,11 @@ fn tab_header_buttons(
                 items: vec![
                     MobileMenuEntry::new(t(lang, "刷新", "Refresh"), move || poll_st.poll_ring())
                         .symbol("arrow.clockwise", Glyph::Refresh),
+                    MobileMenuEntry::new(
+                        t(lang, "载入示例会话", "Load Sample Session"),
+                        move || sample_st.load_sample_session(),
+                    )
+                    .symbol("tray.and.arrow.down", Glyph::List),
                     MobileMenuEntry::new(t(lang, "导出 HAR", "Export HAR"), move || {
                         har_st.export_har_via_host()
                     })

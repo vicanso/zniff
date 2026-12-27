@@ -50,7 +50,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         self.window = window
 
         for context in connectionOptions.urlContexts {
-            host.dispatcher.handleIncomingPairingURL(context.url)
+            host.dispatcher.handleIncomingURL(context.url)
         }
     }
 
@@ -65,7 +65,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
         for context in URLContexts {
-            appHost?.dispatcher.handleIncomingPairingURL(context.url)
+            appHost?.dispatcher.handleIncomingURL(context.url)
         }
     }
 }

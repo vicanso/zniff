@@ -2,11 +2,13 @@ package dev.zniff.app
 
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.system.Os
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.core.content.IntentCompat
 import androidx.core.view.WindowCompat
 import com.longbridge.nsh.NshView
 import java.io.File
@@ -109,8 +111,27 @@ class MainActivity : ComponentActivity() {
             dispatcher?.emitQrUri(data.toString())
             return
         }
+        val harUri = extractIncomingHarUri(intent)
+        if (harUri != null) {
+            dispatcher?.handleIncomingHarUri(harUri)
+            return
+        }
         if (data == null || !"file".equals(data.scheme, ignoreCase = true)) {
             view.handleUrlSchemeIntent(intent)
+        }
+    }
+
+    private fun extractIncomingHarUri(intent: Intent): Uri? {
+        return when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data?.takeIf { uri ->
+                "content".equals(uri.scheme, ignoreCase = true) ||
+                    "file".equals(uri.scheme, ignoreCase = true)
+            }
+            Intent.ACTION_SEND -> {
+                val stream = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                stream ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            }
+            else -> null
         }
     }
 

@@ -40,6 +40,7 @@ pub mod rule_vars;
 pub mod rules;
 pub mod rules_cond;
 pub mod rules_portable;
+pub mod sample_har;
 pub mod session;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tls_provider;

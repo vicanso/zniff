@@ -45,6 +45,7 @@ fn capture_flow_list(state: MobileAppState) -> impl IntoElement {
     let refresh_state = state.clone();
     let clear_filter_state = state.clone();
     let start_state = state.clone();
+    let load_sample_state = state.clone();
     let select_state = state;
     let langs = ui_langs();
 
@@ -89,6 +90,7 @@ fn capture_flow_list(state: MobileAppState) -> impl IntoElement {
         filter_sig,
         capturing_sig,
         start_state,
+        load_sample_state,
         clear_filter_state,
     ))
     .flex_1()
@@ -102,6 +104,7 @@ fn capture_empty_state(
     filter_sig: Signal<String>,
     capturing_sig: Signal<bool>,
     start_state: MobileAppState,
+    load_sample_state: MobileAppState,
     clear_filter_state: MobileAppState,
 ) -> impl IntoElement {
     let has_filter_zero = move || total_sig.get() > 0 && !filter_sig.with(|f| f.trim().is_empty());
@@ -184,6 +187,16 @@ fn capture_empty_state(
                 mobile_primary_button(tr("开始抓包", "Start"), move || {
                     st.toggle_vpn_capture();
                 })
+            },
+        ))
+        .child(when(
+            move || !has_filter_zero() && !capturing_sig.get(),
+            move || {
+                let st = load_sample_state.clone();
+                mobile_outline_button(tr("载入示例会话", "Load Sample Session"), move || {
+                    st.load_sample_session();
+                })
+                .test_id("capture-load-sample")
             },
         ))
 }

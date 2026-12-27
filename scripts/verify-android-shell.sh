@@ -115,7 +115,7 @@ for cmd in cmd_methods:
 channels_block = re.search(r'pub\s+const\s+fn\s+channel_names\(\).*?&\[(.*?)\]', host_rs, flags=re.S)
 assert channels_block, "Could not locate HostEvent::channel_names() in host_bridge.rs"
 event_names = re.findall(r'"([^"]+)"', channels_block.group(1))
-assert len(event_names) == 6, f"Expected 6 HostEvent channels, got {len(event_names)}"
+assert len(event_names) == 7, f"Expected 7 HostEvent channels, got {len(event_names)}"
 for ev in event_names:
     m_const = re.search(rf'const\s+val\s+(EVENT_\w+)\s*=\s*"{re.escape(ev)}"', disp_kt)
     assert m_const, f"Missing HostEvent constant for '{ev}' in HostBridgeDispatcher.kt"

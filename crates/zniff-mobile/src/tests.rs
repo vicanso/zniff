@@ -195,6 +195,15 @@ fn host_bridge_command_and_event_json_roundtrip() {
     let decoded = HostEvent::from_channel("sync.mdns_discovered", &val["payload"])
         .expect("decode from channel");
     assert_eq!(decoded, ev);
+
+    let har_ev = HostEvent::HarImported {
+        filename: "capture.har".into(),
+        har_json: r#"{"log":{"entries":[]}}"#.into(),
+    };
+    let har_val = serde_json::to_value(&har_ev).expect("serialize har event");
+    let har_decoded = HostEvent::from_channel("share.har_imported", &har_val["payload"])
+        .expect("decode har event");
+    assert_eq!(har_decoded, har_ev);
 }
 
 #[test]

@@ -27,12 +27,15 @@ enum HostBridgeEvent: String, CaseIterable {
     case qrScanned = "sync.qr_scanned"
     case mdnsDiscovered = "sync.mdns_discovered"
     case bridgeDisconnected = "sync.bridge_disconnected"
+    case harImported = "share.har_imported"
 }
 
 /// 1:1 native dispatcher handling every command and emitting every event in `host_bridge.rs`.
 @MainActor
 final class HostBridgeDispatcher {
     typealias EventSink = @MainActor (String, [String: Any]) -> Void
+
+    private static let maxImportedHarBytes = 16 * 1024 * 1024
 
     private let logger = Logger(subsystem: "dev.zniff.app", category: "HostBridge")
     private let eventSink: EventSink
@@ -102,9 +105,50 @@ final class HostBridgeDispatcher {
         }
     }
 
+    func handleIncomingURL(_ url: URL) {
+        if url.scheme?.lowercased() == "zniff" {
+            handleIncomingPairingURL(url)
+        } else if url.isFileURL {
+            handleIncomingFileURL(url)
+        }
+    }
+
     func handleIncomingPairingURL(_ url: URL) {
         guard url.scheme?.lowercased() == "zniff" else { return }
         emitEvent(.qrScanned, payload: ["uri": url.absoluteString])
+    }
+
+    func handleIncomingFileURL(_ url: URL) {
+        guard url.isFileURL else { return }
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        do {
+            let values = try url.resourceValues(forKeys: [.fileSizeKey])
+            if let fileSize = values.fileSize, fileSize > Self.maxImportedHarBytes {
+                logger.error("Rejected oversized HAR file (\(fileSize, privacy: .public) bytes)")
+                return
+            }
+            let data = try Data(contentsOf: url, options: [.mappedIfSafe])
+            guard data.count <= Self.maxImportedHarBytes else {
+                logger.error("Rejected oversized HAR data (\(data.count, privacy: .public) bytes)")
+                return
+            }
+            guard let harJSON = String(data: data, encoding: .utf8) else {
+                logger.error("Rejected non-UTF-8 HAR file: \(url.lastPathComponent, privacy: .public)")
+                return
+            }
+            let filename = url.lastPathComponent.isEmpty ? "capture.har" : url.lastPathComponent
+            emitEvent(.harImported, payload: [
+                "filename": filename,
+                "har_json": harJSON,
+            ])
+        } catch {
+            logger.error("Failed to open incoming HAR file: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     func refreshStatusAndTrust() {

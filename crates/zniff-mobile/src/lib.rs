@@ -42,6 +42,8 @@ mod tests_perf;
 #[cfg(test)]
 mod tests_prefs;
 #[cfg(test)]
+mod tests_sample_har;
+#[cfg(test)]
 mod tests_sync_contract;
 #[cfg(test)]
 mod tests_ui;

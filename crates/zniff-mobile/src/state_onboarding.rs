@@ -3,10 +3,10 @@
 //! Enforces Apple App Store Guideline 5.4 consent before the first `HostCommand::VpnStart`
 //! and centralizes consent persistence and Desktop Bridge prerequisites in a single path.
 
-use zniff_core::rules;
+use zniff_core::{rules, sample_har};
 
 use crate::host_bridge::{BridgeRuleGroup, HostCommand, MobileCaptureMode, VpnStartPayload};
-use crate::state::MobileAppState;
+use crate::state::{MobileAppState, MobileTab};
 use crate::sync_client::PairedDesktop;
 
 impl MobileAppState {
@@ -36,6 +36,74 @@ impl MobileAppState {
         if !self.start_vpn_capture_if_ready() {
             self.persist_prefs();
         }
+    }
+
+    /// Loads the built-in 7-flow `*.vicanso.dev` sample session for zero-setup exploration.
+    pub fn load_sample_session(&self) {
+        let count = self
+            .store
+            .borrow_mut()
+            .import_flows(sample_har::sample_har_flows());
+        self.apply_imported_session_view();
+        self.notify(
+            &format!("已载入 {count} 条示例请求"),
+            &format!("Loaded {count} sample flows"),
+            false,
+        );
+    }
+
+    /// Imports an external `.har` document sent from iOS / Android Open-in-App handlers.
+    pub fn import_external_har(&self, filename: &str, har_json: &str) {
+        let res = self.store.borrow_mut().import_har_json(har_json);
+        match res {
+            Ok(0) => {
+                self.notify(
+                    "HAR 文件中未包含可导入的请求",
+                    "No importable HTTP flows found in HAR file",
+                    true,
+                );
+            }
+            Ok(count) => {
+                self.apply_imported_session_view();
+                let label = filename.trim();
+                let display = if label.is_empty() {
+                    "capture.har"
+                } else {
+                    label
+                };
+                self.notify(
+                    &format!("已导入 {count} 条请求（{display}）"),
+                    &format!("Imported {count} flows ({display})"),
+                    false,
+                );
+            }
+            Err(err) => {
+                self.notify(
+                    &format!("导入 HAR 失败：{err}"),
+                    &format!("Failed to import HAR: {err}"),
+                    true,
+                );
+            }
+        }
+    }
+
+    fn apply_imported_session_view(&self) {
+        self.switch_tab(MobileTab::Capture);
+        self.pop_detail_route();
+        let had_filter = self.filter.with_untracked(|f| !f.trim().is_empty())
+            || self.filter_draft.with_untracked(|f| !f.trim().is_empty());
+        if had_filter {
+            self.filter.set(String::new());
+            self.filter_draft.set(String::new());
+            self.persist_prefs();
+        }
+        self.refresh_rows_from_store();
+        let facets = self.store.borrow().facets("");
+        self.facets.set(facets);
+        self.facets_dirty.set(false);
+        let catalog = self.store.borrow().filter_catalog();
+        self.filter_catalog.set(catalog);
+        self.catalog_dirty.set(false);
     }
 
     fn start_vpn_capture_if_ready(&self) -> bool {
