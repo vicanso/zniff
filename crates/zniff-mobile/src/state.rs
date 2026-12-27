@@ -512,6 +512,8 @@ impl MobileAppState {
 
     /// Switches primary tabs and closes transient overlays.
     pub fn switch_tab(&self, next: MobileTab) {
+        self.pending_menu_sheet.set(None);
+        self.replay_open.set(false);
         self.filter_sheet_open.set(false);
         self.rule_group_sheet.open.set(false);
         self.rule_group_sheet.examples_open.set(false);

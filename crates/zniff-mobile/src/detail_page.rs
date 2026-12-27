@@ -18,7 +18,6 @@ use zniff_ui::kit::{
 use zniff_ui::theme::{bg_grouped, fg_muted, fg_primary};
 
 use crate::detail_panels::{body_panel, headers_panel, llm_panel, messages_panel, overview_panel};
-use crate::replay_modal::replay_modal_overlay;
 use crate::state::{DetailSection, MobileAppState};
 use crate::ui_helpers::{mobile_cta_button, mobile_page_scroll_body};
 
@@ -52,8 +51,7 @@ pub fn detail_inspector_view(state: MobileAppState) -> impl IntoElement {
                             12.0,
                         )),
                 )
-                .child(detail_bottom_actions(st.clone()))
-                .child(replay_modal_overlay(st))
+                .child(detail_bottom_actions(st))
         },
     )
     .otherwise(move || {

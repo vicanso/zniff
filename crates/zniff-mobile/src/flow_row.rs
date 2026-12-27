@@ -9,12 +9,13 @@ use nsh_core::prelude::*;
 use zniff_core::i18n::Lang;
 use zniff_core::present;
 use zniff_ui::appearance::scaled_px;
-use zniff_ui::context::{ui_lang, ui_langs};
+use zniff_ui::context::{tr_opt, ui_lang, ui_langs};
 use zniff_ui::font::mono;
 use zniff_ui::icon::{Glyph, glyph_px};
 use zniff_ui::kit::{
-    BadgeTone, FLOW_ROW_MIN_PT, MOTION_PRESS_MS, TypeRole, apply_touch_micro, apply_type_role,
-    motion_ms, status_tone_for, ui_col, ui_row, ui_row_between, ui_status_code, ui_tone_badge,
+    BadgeTone, ButtonVariant, ControlSize, FLOW_ROW_MIN_PT, MOTION_PRESS_MS, TypeRole,
+    apply_touch_micro, apply_type_role, control_height_px, motion_ms, status_tone_for,
+    touch_hit_slop, ui_col, ui_icon_button, ui_row, ui_row_between, ui_status_code, ui_tone_badge,
 };
 use zniff_ui::rule_badges::rule_glyph_for_verb;
 use zniff_ui::theme::{
@@ -58,38 +59,117 @@ fn rule_hit_primary_glyph(rule_hit: &str) -> Glyph {
 use crate::session_store::MobileFlowRow;
 use crate::ui_helpers::status_badge_label;
 
-/// Full-bleed mobile flow row (60pt min height) with indented hairline divider below.
+/// Full-bleed mobile flow row (60pt min height) with trailing `⋯` quick actions, or
+/// a crisp non-navigable divider row when `row.is_marker` is true.
 pub fn mobile_flow_row(
     row: Memo<MobileFlowRow>,
-    is_last: impl Fn() -> bool + 'static,
+    is_last: impl Fn() -> bool + Clone + 'static,
     selected_on_tablet: impl Fn() -> bool + Clone + 'static,
     on_select: impl Fn(u64) + Clone + 'static,
+    on_actions: impl Fn(MobileFlowRow) + Clone + 'static,
 ) -> impl IntoElement {
     let langs = ui_langs();
-    let click_cb = on_select;
-    let sel_prop = selected_on_tablet.clone();
-    let sel_bg = selected_on_tablet;
+    let is_last_div = is_last;
 
     ui_col()
         .w_full()
         .child(
+            when(
+                move || row.with(|r| r.is_marker),
+                move || marker_divider_row(row),
+            )
+            .otherwise(move || {
+                non_marker_flow_row(
+                    row,
+                    langs,
+                    selected_on_tablet.clone(),
+                    on_select.clone(),
+                    on_actions.clone(),
+                )
+            }),
+        )
+        .child(when(
+            move || !is_last_div() && !row.with(|r| r.is_marker),
+            || {
+                view()
+                    .w_full()
+                    .h(px(0.5))
+                    .ml(move || px(16.0 + method_lane_w().0 + METHOD_GAP_PT))
+                    .bg(separator_hairline())
+            },
+        ))
+}
+
+fn marker_divider_row(row: Memo<MobileFlowRow>) -> impl IntoElement {
+    ui_row()
+        .w_full()
+        .min_h(move || scaled_px(32.0))
+        .px_4()
+        .py_1p5()
+        .gap_2()
+        .items_center()
+        .test_id("flow-marker-row")
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(12.0))
+                .h(px(0.5))
+                .bg(separator_hairline()),
+        )
+        .child(
+            apply_touch_micro(mono(move || {
+                row.with(|r| {
+                    SharedString::from(format!("── {} · {} ──", r.marker_label, r.started_hms))
+                })
+            }))
+            .number_of_lines(1)
+            .text_overflow(EllipsizeMode::Tail)
+            .tabular_nums()
+            .text_color(fg_muted()),
+        )
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(12.0))
+                .h(px(0.5))
+                .bg(separator_hairline()),
+        )
+}
+
+fn non_marker_flow_row(
+    row: Memo<MobileFlowRow>,
+    langs: Signal<Option<Lang>>,
+    selected_on_tablet: impl Fn() -> bool + Clone + 'static,
+    on_select: impl Fn(u64) + 'static,
+    on_actions: impl Fn(MobileFlowRow) + 'static,
+) -> impl IntoElement {
+    let sel_prop = selected_on_tablet.clone();
+    let sel_bg = selected_on_tablet;
+
+    ui_row()
+        .w_full()
+        .min_h(move || scaled_px(FLOW_ROW_MIN_PT))
+        .items_center()
+        .bg(move || {
+            if sel_bg() {
+                accent_blue_soft()
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .child(
             nsh_base::button()
-                .w_full()
+                .flex_1()
+                .min_w(px(0.0))
                 .min_h(move || scaled_px(FLOW_ROW_MIN_PT))
-                .px_4()
+                .pl_4()
+                .pr_1p5()
                 .py_2p5()
                 .gap_1()
                 .flex_col()
                 .items_stretch()
                 .justify_center()
                 .selected(sel_prop)
-                .bg(move || {
-                    if sel_bg() {
-                        accent_blue_soft()
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
                 .active(|s| s.bg(bg_cell_pressed()))
                 .transition_colors()
                 .duration(move || motion_ms(MOTION_PRESS_MS))
@@ -105,21 +185,32 @@ pub fn mobile_flow_row(
                 })
                 .on_press(move || {
                     let id = row.with_untracked(|r| r.id);
-                    click_cb(id);
+                    on_select(id);
                 })
                 .child(row_line_one(row, langs))
                 .child(row_line_two(row)),
         )
-        .child(when(
-            move || !is_last(),
-            || {
-                view()
-                    .w_full()
-                    .h(px(0.5))
-                    .ml(move || px(16.0 + method_lane_w().0 + METHOD_GAP_PT))
-                    .bg(separator_hairline())
-            },
-        ))
+        .child(
+            view()
+                .pr_3()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .child(
+                    ui_icon_button(ButtonVariant::Ghost, ControlSize::Xs)
+                        .test_id("flow-row-more")
+                        .accessibility_label(tr_opt("更多操作", "Flow actions"))
+                        .hit_slop(move || {
+                            let h = control_height_px(ControlSize::Xs).0;
+                            touch_hit_slop(h, Some(h))
+                        })
+                        .on_press(move || {
+                            let snap = row.get_untracked();
+                            on_actions(snap);
+                        })
+                        .child(glyph_px(15.0, || Glyph::Ellipsis, || color(fg_muted()))),
+                ),
+        )
 }
 
 fn row_line_one(row: Memo<MobileFlowRow>, langs: Signal<Option<Lang>>) -> impl IntoElement {
@@ -225,9 +316,10 @@ fn row_line_two(row: Memo<MobileFlowRow>) -> impl IntoElement {
             apply_touch_micro(mono(move || {
                 row.with(|r| {
                     let size = present::bytes(r.total_bytes as usize);
+                    let hms = &r.started_hms;
                     match r.elapsed_ms {
-                        Some(ms) => SharedString::from(format!("{ms}ms · {size}")),
-                        None => SharedString::from(size),
+                        Some(ms) => SharedString::from(format!("{hms} · {ms}ms · {size}")),
+                        None => SharedString::from(format!("{hms} · {size}")),
                     }
                 })
             }))

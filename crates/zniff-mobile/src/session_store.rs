@@ -32,14 +32,24 @@ pub struct MobileFlowRow {
     pub client_label: String,
     pub is_tunnel: bool,
     pub has_llm: bool,
+    pub started_hms: String,
+    pub is_marker: bool,
+    pub marker_label: String,
+}
+
+fn format_flow_hms(started: SystemTime) -> String {
+    let clock = present::format_clock(started);
+    clock.get(..8).unwrap_or("00:00:00").to_string()
 }
 
 impl MobileFlowRow {
     pub fn from_flow(flow: &Flow) -> Self {
-        let is_tunnel = flow.is_tunnel_passthrough() || flow.is_non_http_tunnel();
-        let has_llm = present::content_type(&flow.response_headers).is_some_and(|ct| {
-            present::find_bytes_ascii_ignore_case(ct.as_bytes(), b"event-stream", 0).is_some()
-        });
+        let is_marker = flow.is_marker();
+        let is_tunnel = !is_marker && (flow.is_tunnel_passthrough() || flow.is_non_http_tunnel());
+        let has_llm = !is_marker
+            && present::content_type(&flow.response_headers).is_some_and(|ct| {
+                present::find_bytes_ascii_ignore_case(ct.as_bytes(), b"event-stream", 0).is_some()
+            });
         Self {
             id: flow.id,
             protocol: flow.protocol,
@@ -56,6 +66,13 @@ impl MobileFlowRow {
             client_label: flow.client_ip.clone(),
             is_tunnel,
             has_llm,
+            started_hms: format_flow_hms(flow.started),
+            is_marker,
+            marker_label: if is_marker {
+                flow.path.clone()
+            } else {
+                String::new()
+            },
         }
     }
 }
@@ -187,12 +204,28 @@ impl MobileSessionStore {
         self.proj.reset();
     }
 
+    /// Inserts a synthetic divider marker with a non-colliding ID that survives incremental
+    /// ring polls, stays out of `total_flow_count()`, appears in `matching_rows()`, and resets
+    /// on `clear()`.
+    pub fn insert_marker(&mut self, label: String) -> u64 {
+        let clean = label.trim();
+        let final_label = if clean.is_empty() { "Marker" } else { clean };
+        let synth_id = self.proj.alloc_synthetic_id();
+        let sid = self.proj.session.add_marker(final_label);
+        self.proj.ring_to_session.insert(synth_id, sid);
+        self.proj.session_to_ring.insert(sid, synth_id);
+        synth_id
+    }
+
     /// Imports pre-built [`Flow`] entries into the mobile session with non-colliding synthetic IDs.
     pub fn import_flows(&mut self, flows: Vec<Flow>) -> usize {
         let mut count = 0;
         for flow in flows {
             if flow.is_marker() {
-                self.proj.session.add_marker_at(flow.path, flow.started);
+                let synth_id = self.proj.alloc_synthetic_id();
+                let sid = self.proj.session.add_marker_at(flow.path, flow.started);
+                self.proj.ring_to_session.insert(synth_id, sid);
+                self.proj.session_to_ring.insert(sid, synth_id);
                 continue;
             }
             self.proj.insert_imported_flow(flow);
@@ -306,12 +339,18 @@ impl MobileSessionStore {
         })
     }
 
-    /// Toggles pin status on a single flow in the local session mirror.
+    /// Toggles pin status on a single non-marker flow in the local session mirror.
     pub fn toggle_pin(&mut self, ring_id: u64) -> bool {
         let Some(&sid) = self.proj.ring_to_session.get(&ring_id) else {
             return false;
         };
-        let next = !self.proj.session.get(sid).is_some_and(|f| f.pinned);
+        let Some(flow) = self.proj.session.get(sid) else {
+            return false;
+        };
+        if flow.is_marker() {
+            return false;
+        }
+        let next = !flow.pinned;
         self.proj.session.set_pinned(sid, next);
         next
     }

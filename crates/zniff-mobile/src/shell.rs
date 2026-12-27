@@ -31,6 +31,7 @@ use crate::header_actions::{
     MobileHeaderButton, MobileMenuEntry, confirm_destructive, fallback_header_buttons,
     mobile_menu_sheet_host, native_header_items,
 };
+use crate::replay_modal::replay_modal_overlay;
 use crate::rules_tab::rules_tab_view;
 use crate::settings_tab::settings_tab_view;
 use crate::state::{MobileAppState, MobileRoute, MobileTab};
@@ -51,6 +52,7 @@ pub fn mobile_root_shell(state: MobileAppState) -> impl IntoElement {
     let disclosure_state = state.clone();
     let guard_state = state.clone();
     let bypass_state = state.clone();
+    let replay_state = state.clone();
     let menu_sheet_state = state.clone();
     let toast_state = state.clone();
 
@@ -82,6 +84,7 @@ pub fn mobile_root_shell(state: MobileAppState) -> impl IntoElement {
         .child(vpn_disclosure_sheet_overlay(disclosure_state))
         .child(ca_guard_sheet_overlay(guard_state))
         .child(tls_bypass_sheet_overlay(bypass_state))
+        .child(replay_modal_overlay(replay_state))
         .child(mobile_menu_sheet_host(menu_sheet_state))
         .child(mobile_root_toast_host(toast_state))
 }
@@ -326,120 +329,126 @@ fn tab_header_buttons(
 ) -> Vec<MobileHeaderButton> {
     let lang = ui_lang(langs);
     match state.active_tab.get() {
-        MobileTab::Capture => {
-            let poll_st = state.clone();
-            let sample_st = state.clone();
-            let har_st = state.clone();
-            let clear_st = state.clone();
-            vec![MobileHeaderButton::Menu {
-                key: "capture-more",
-                sf_symbol: "ellipsis.circle",
-                glyph: Glyph::Ellipsis,
-                label: SharedString::from(t(lang, "更多操作", "More")),
-                items: vec![
-                    MobileMenuEntry::new(t(lang, "刷新", "Refresh"), move || poll_st.poll_ring())
-                        .symbol("arrow.clockwise", Glyph::Refresh),
-                    MobileMenuEntry::new(
-                        t(lang, "载入示例会话", "Load Sample Session"),
-                        move || sample_st.load_sample_session(),
-                    )
-                    .symbol("tray.and.arrow.down", Glyph::List),
-                    MobileMenuEntry::new(t(lang, "导出 HAR", "Export HAR"), move || {
-                        har_st.export_har_via_host()
-                    })
-                    .symbol("square.and.arrow.up", Glyph::Download),
-                    MobileMenuEntry::new(
-                        t(lang, "清空会话…", "Clear Session…"),
-                        move || {
-                            let st = clear_st.clone();
-                            let l = st.lang();
-                            confirm_destructive(
-                                &clear_st,
-                                t(l, "清空当前会话？", "Clear this session?"),
-                                t(
-                                    l,
-                                    "所有未星标的请求都会被删除，无法恢复。",
-                                    "All unpinned flows will be removed. This can't be undone.",
-                                ),
-                                t(l, "清空", "Clear"),
-                                move || st.trigger_clear_session(),
-                            );
-                        },
-                    )
-                    .symbol("trash", Glyph::Trash)
-                    .destructive(true),
-                ],
-            }]
-        }
-        MobileTab::Rules => {
-            let apply_st = state.clone();
-            let save_st = state.clone();
-            let new_st = state.clone();
-            let ex_st = state.clone();
-            let clear_st = state.clone();
-            let dirty = state.rules_dirty.get();
-            let has_workspace_rules = state.rules_text.with(|txt| !txt.trim().is_empty());
-            let mut items = Vec::new();
-            if has_workspace_rules {
-                items.push(
-                    MobileMenuEntry::new(
-                        t(lang, "保存为分组…", "Save as Group…"),
-                        move || save_st.open_save_workspace_as_group(),
-                    )
-                    .symbol("folder.badge.plus", Glyph::Plus),
-                );
-            }
-            items.push(
-                MobileMenuEntry::new(
-                    t(lang, "新建规则分组…", "New Rule Group…"),
-                    move || new_st.open_new_rule_group(),
-                )
-                .symbol("plus.circle", Glyph::Plus),
-            );
-            items.push(
-                MobileMenuEntry::new(
-                    t(lang, "全部规则示例…", "Browse Rule Examples…"),
-                    move || ex_st.rule_group_sheet.examples_open.set(true),
-                )
-                .symbol("list.bullet.rectangle", Glyph::List),
-            );
-            items.push(
-                MobileMenuEntry::new(t(lang, "清空规则…", "Clear Rules…"), move || {
-                    let st = clear_st.clone();
-                    let l = st.lang();
-                    confirm_destructive(
-                        &clear_st,
-                        t(l, "清空规则？", "Clear all rules?"),
-                        t(
-                            l,
-                            "当前工作区编辑的所有规则将被清空。",
-                            "All rules in the editor will be cleared.",
-                        ),
-                        t(l, "清空", "Clear"),
-                        move || st.clear_rules_workspace(),
-                    );
-                })
-                .symbol("trash", Glyph::Trash)
-                .destructive(true),
-            );
-            vec![
-                MobileHeaderButton::Menu {
-                    key: "rules-more",
-                    sf_symbol: "ellipsis.circle",
-                    glyph: Glyph::Ellipsis,
-                    label: SharedString::from(t(lang, "更多操作", "More")),
-                    items,
-                },
-                MobileHeaderButton::Text {
-                    key: "rules-apply",
-                    label: SharedString::from(t(lang, "应用", "Apply")),
-                    disabled: !dirty,
-                    on_press: Rc::new(move || apply_st.reload_rules_on_vpn()),
-                },
-            ]
-        }
+        MobileTab::Capture => capture_tab_header_buttons(state, lang),
+        MobileTab::Rules => rules_tab_header_buttons(state, lang),
         MobileTab::Sync | MobileTab::Settings => Vec::new(),
     }
+}
+
+fn capture_tab_header_buttons(state: &MobileAppState, lang: Lang) -> Vec<MobileHeaderButton> {
+    let poll_st = state.clone();
+    let marker_st = state.clone();
+    let sample_st = state.clone();
+    let har_st = state.clone();
+    let clear_st = state.clone();
+    vec![MobileHeaderButton::Menu {
+        key: "capture-more",
+        sf_symbol: "ellipsis.circle",
+        glyph: Glyph::Ellipsis,
+        label: SharedString::from(t(lang, "更多操作", "More")),
+        items: vec![
+            MobileMenuEntry::new(t(lang, "刷新", "Refresh"), move || poll_st.poll_ring())
+                .symbol("arrow.clockwise", Glyph::Refresh),
+            MobileMenuEntry::new(t(lang, "插入分隔标记", "Insert Marker"), move || {
+                let _ = marker_st.insert_session_marker(None);
+            })
+            .symbol("bookmark", Glyph::Plus),
+            MobileMenuEntry::new(
+                t(lang, "载入示例会话", "Load Sample Session"),
+                move || sample_st.load_sample_session(),
+            )
+            .symbol("tray.and.arrow.down", Glyph::List),
+            MobileMenuEntry::new(t(lang, "导出 HAR", "Export HAR"), move || {
+                har_st.export_har_via_host()
+            })
+            .symbol("square.and.arrow.up", Glyph::Download),
+            MobileMenuEntry::new(t(lang, "清空会话…", "Clear Session…"), move || {
+                let st = clear_st.clone();
+                let l = st.lang();
+                confirm_destructive(
+                    &clear_st,
+                    t(l, "清空当前会话？", "Clear this session?"),
+                    t(
+                        l,
+                        "所有未星标的请求都会被删除，无法恢复。",
+                        "All unpinned flows will be removed. This can't be undone.",
+                    ),
+                    t(l, "清空", "Clear"),
+                    move || st.trigger_clear_session(),
+                );
+            })
+            .symbol("trash", Glyph::Trash)
+            .destructive(true),
+        ],
+    }]
+}
+
+fn rules_tab_header_buttons(state: &MobileAppState, lang: Lang) -> Vec<MobileHeaderButton> {
+    let apply_st = state.clone();
+    let save_st = state.clone();
+    let new_st = state.clone();
+    let ex_st = state.clone();
+    let clear_st = state.clone();
+    let dirty = state.rules_dirty.get();
+    let has_workspace_rules = state.rules_text.with(|txt| !txt.trim().is_empty());
+    let mut items = Vec::new();
+    if has_workspace_rules {
+        items.push(
+            MobileMenuEntry::new(
+                t(lang, "保存为分组…", "Save as Group…"),
+                move || save_st.open_save_workspace_as_group(),
+            )
+            .symbol("folder.badge.plus", Glyph::Plus),
+        );
+    }
+    items.push(
+        MobileMenuEntry::new(
+            t(lang, "新建规则分组…", "New Rule Group…"),
+            move || new_st.open_new_rule_group(),
+        )
+        .symbol("plus.circle", Glyph::Plus),
+    );
+    items.push(
+        MobileMenuEntry::new(
+            t(lang, "全部规则示例…", "Browse Rule Examples…"),
+            move || ex_st.rule_group_sheet.examples_open.set(true),
+        )
+        .symbol("list.bullet.rectangle", Glyph::List),
+    );
+    items.push(
+        MobileMenuEntry::new(t(lang, "清空规则…", "Clear Rules…"), move || {
+            let st = clear_st.clone();
+            let l = st.lang();
+            confirm_destructive(
+                &clear_st,
+                t(l, "清空规则？", "Clear all rules?"),
+                t(
+                    l,
+                    "当前工作区编辑的所有规则将被清空。",
+                    "All rules in the editor will be cleared.",
+                ),
+                t(l, "清空", "Clear"),
+                move || st.clear_rules_workspace(),
+            );
+        })
+        .symbol("trash", Glyph::Trash)
+        .destructive(true),
+    );
+    vec![
+        MobileHeaderButton::Menu {
+            key: "rules-more",
+            sf_symbol: "ellipsis.circle",
+            glyph: Glyph::Ellipsis,
+            label: SharedString::from(t(lang, "更多操作", "More")),
+            items,
+        },
+        MobileHeaderButton::Text {
+            key: "rules-apply",
+            label: SharedString::from(t(lang, "应用", "Apply")),
+            disabled: !dirty,
+            on_press: Rc::new(move || apply_st.reload_rules_on_vpn()),
+        },
+    ]
 }
 
 fn detail_header_buttons(

@@ -48,6 +48,7 @@ fn capture_flow_list(state: MobileAppState) -> impl IntoElement {
     let clear_filter_state = state.clone();
     let start_state = state.clone();
     let load_sample_state = state.clone();
+    let menu_state = state.clone();
     let select_state = state;
     let langs = ui_langs();
 
@@ -61,6 +62,7 @@ fn capture_flow_list(state: MobileAppState) -> impl IntoElement {
             let is_last = move || flows_sig.with(|list| at.index() + 1 >= list.len());
             let tablet_state = tablet_check_state.clone();
             let st = select_state.clone();
+            let menu_st = menu_state.clone();
             mobile_flow_row(
                 row_memo,
                 is_last,
@@ -69,6 +71,7 @@ fn capture_flow_list(state: MobileAppState) -> impl IntoElement {
                         && selected_sig.get() == Some(row_memo.with(|r| r.id))
                 },
                 move |flow_id| st.select_flow(flow_id, true),
+                move |row_snap| menu_st.open_flow_actions_sheet(&row_snap),
             )
         },
     )
@@ -220,5 +223,8 @@ fn placeholder_row() -> crate::session_store::MobileFlowRow {
         client_label: String::new(),
         is_tunnel: false,
         has_llm: false,
+        started_hms: "00:00:00".to_string(),
+        is_marker: false,
+        marker_label: String::new(),
     }
 }

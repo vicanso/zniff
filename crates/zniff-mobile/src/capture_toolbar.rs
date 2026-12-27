@@ -7,19 +7,21 @@
 //! - Active status dot: 8pt dot opacity pulse (`MOTION_PULSE_MS`); static under `reduce_motion()`.
 //! - Search trigger / buttons: `MOTION_PRESS_MS` ease-out press feedback (`PRESS_SCALE`).
 
+use nsh_core::EllipsizeMode;
 use nsh_core::prelude::*;
 use zniff_core::i18n::Lang;
 use zniff_core::present;
-use zniff_ui::context::{tr, ui_lang};
+use zniff_ui::context::{tr, tr_opt, ui_lang};
 use zniff_ui::icon::{Glyph, glyph_px};
 use zniff_ui::kit::{
-    ButtonVariant, ControlSize, MOTION_PULSE_MS, TypeRole, apple_spring_snappy, apply_type_role,
-    ui_button, ui_pulse_animation, ui_row, ui_search_trigger,
+    ButtonVariant, ControlSize, MOTION_PULSE_MS, TOUCH_TARGET_MIN_PT, TypeRole,
+    apple_spring_snappy, apply_type_role, control_height_px, touch_hit_slop, ui_button,
+    ui_pulse_animation, ui_row, ui_search_trigger,
 };
 use zniff_ui::theme::{
-    accent_blue, accent_blue_active, accent_blue_hover, bg_control, bg_control_active,
-    bg_control_hover, bg_plain, fg_muted, fg_on_accent, status_err_fg, status_ok_fg,
-    status_warn_fg,
+    accent_blue, accent_blue_active, accent_blue_hover, accent_blue_text, bg_control,
+    bg_control_active, bg_control_hover, bg_plain, fg_muted, fg_on_accent, status_err_fg,
+    status_ok_fg, status_warn_fg,
 };
 
 use crate::host_bridge::MobileCaptureMode;
@@ -31,16 +33,10 @@ pub fn capture_toolbar_view(
     langs: Signal<Option<Lang>>,
 ) -> impl IntoElement {
     let capturing = state.capturing;
-    let mode = state.capture_mode;
-    let passthrough = state.passthrough_all_tls;
-    let pressure = state.vpn_memory_pressure;
     let filter_sig = state.filter;
-    let total_sig = state.total_flows;
-    let matched_count = computed(move || state.flows.with(Vec::len));
-
     let open_st = state.clone();
     let clear_st = state.clone();
-    let toggle_st = state;
+    let toggle_st = state.clone();
 
     view()
         .w_full()
@@ -69,51 +65,93 @@ pub fn capture_toolbar_view(
                     toggle_st.toggle_vpn_capture();
                 })),
         )
+        .child(capture_status_strip(state, langs))
+}
+
+fn capture_status_strip(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl IntoElement {
+    let capturing = state.capturing;
+    let mode = state.capture_mode;
+    let passthrough = state.passthrough_all_tls;
+    let pressure = state.vpn_memory_pressure;
+    let filter_sig = state.filter;
+    let total_sig = state.total_flows;
+    let flows_sig = state.flows;
+    let matched_count = computed(move || flows_sig.with(Vec::len));
+    let marker_st = state;
+
+    ui_row()
+        .w_full()
+        .gap_1p5()
+        .items_center()
         .child(
-            ui_row()
-                .w_full()
-                .gap_1p5()
-                .items_center()
-                .child(
-                    view()
-                        .w(px(8.0))
-                        .h(px(8.0))
-                        .rounded_full()
-                        .bg(move || {
-                            if capturing.get() {
-                                if pressure.get() {
-                                    status_warn_fg()
-                                } else {
-                                    status_ok_fg()
-                                }
-                            } else {
-                                fg_muted()
-                            }
-                        })
-                        .style_when(
-                            move || capturing.get() && !reduce_motion(),
-                            |s| s.animation(ui_pulse_animation(MOTION_PULSE_MS)),
-                        ),
-                )
-                .child(
-                    apply_type_role(
-                        text(move || {
-                            status_summary_line(ToolbarStatusArgs {
-                                capturing: capturing.get(),
-                                mode: mode.get(),
-                                passthrough_all_tls: passthrough.get(),
-                                memory_pressure: pressure.get(),
-                                matched: matched_count.get(),
-                                total: total_sig.get(),
-                                filtered: !filter_sig.with(|f| f.trim().is_empty()),
-                                lang: ui_lang(langs),
-                            })
-                        }),
-                        TypeRole::Caption,
-                    )
-                    .tabular_nums()
-                    .text_color(fg_muted()),
+            view()
+                .w(px(8.0))
+                .h(px(8.0))
+                .rounded_full()
+                .flex_shrink_0()
+                .bg(move || {
+                    if capturing.get() {
+                        if pressure.get() {
+                            status_warn_fg()
+                        } else {
+                            status_ok_fg()
+                        }
+                    } else {
+                        fg_muted()
+                    }
+                })
+                .style_when(
+                    move || capturing.get() && !reduce_motion(),
+                    |s| s.animation(ui_pulse_animation(MOTION_PULSE_MS)),
                 ),
+        )
+        .child(
+            apply_type_role(
+                text(move || {
+                    status_summary_line(ToolbarStatusArgs {
+                        capturing: capturing.get(),
+                        mode: mode.get(),
+                        passthrough_all_tls: passthrough.get(),
+                        memory_pressure: pressure.get(),
+                        matched: matched_count.get(),
+                        total: total_sig.get(),
+                        filtered: !filter_sig.with(|f| f.trim().is_empty()),
+                        lang: ui_lang(langs),
+                    })
+                }),
+                TypeRole::Caption,
+            )
+            .flex_1()
+            .min_w(px(0.0))
+            .number_of_lines(1)
+            .text_overflow(EllipsizeMode::Tail)
+            .tabular_nums()
+            .text_color(fg_muted()),
+        )
+        .child(when(
+            move || capturing.get() || total_sig.get() > 0,
+            move || insert_marker_strip_button(marker_st.clone()),
+        ))
+}
+
+fn insert_marker_strip_button(state: MobileAppState) -> impl IntoElement {
+    ui_button(ButtonVariant::Ghost, ControlSize::Xs)
+        .test_id("capture-add-marker")
+        .accessibility_label(tr_opt("插入分隔标记", "Insert Marker"))
+        .hit_slop(move || {
+            touch_hit_slop(
+                control_height_px(ControlSize::Xs).0,
+                Some(TOUCH_TARGET_MIN_PT),
+            )
+        })
+        .on_press(move || {
+            let _ = state.insert_session_marker(None);
+        })
+        .child(glyph_px(12.0, || Glyph::Plus, || color(accent_blue_text())))
+        .child(
+            apply_type_role(text(tr("插入标记", "Marker")), TypeRole::Caption)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(accent_blue_text()),
         )
 }
 

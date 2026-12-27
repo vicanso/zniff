@@ -476,7 +476,12 @@ pub fn mobile_menu_sheet_host(state: MobileAppState) -> impl IntoElement {
                 .pt_2()
                 .pb(px(bottom_pad))
                 .gap_3()
-                .child(ui_inset_group(action_rows))
+                .child(
+                    scroll()
+                        .w_full()
+                        .max_h(move || px((window().height.0 * 0.65).max(200.0)))
+                        .child(ui_inset_group(action_rows)),
+                )
                 .child(cancel_group)
                 .into_element()
         }))

@@ -24,6 +24,7 @@ pub mod settings_tab;
 pub mod shell;
 pub mod state;
 mod state_detail;
+mod state_flow_actions;
 mod state_onboarding;
 mod state_timers;
 pub mod state_tls_bypass;
@@ -40,6 +41,8 @@ mod tests;
 mod tests_ca_onboarding;
 #[cfg(test)]
 mod tests_engine_controls;
+#[cfg(test)]
+mod tests_flow_actions;
 #[cfg(test)]
 mod tests_harness;
 #[cfg(test)]

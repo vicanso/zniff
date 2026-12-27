@@ -220,22 +220,19 @@ impl MobileAppState {
         else {
             return;
         };
-        let pinned = self.store.borrow_mut().toggle_pin(id);
-        let new_rev = self.store.borrow().flow_rev(id);
-        self.refresh_rows_from_store();
-        self.detail_flow.update(|opt| {
-            if let Some(snap) = opt {
-                let flow = Arc::make_mut(&mut snap.0);
-                flow.pinned = pinned;
-                if let Some(rev) = new_rev {
-                    flow.rev = rev;
-                }
-            }
-        });
+        let _ = self.toggle_flow_pin(id);
     }
 
     /// Single state transition for selecting a flow (`A -> B` reset vs `A -> A'` refresh).
     pub fn select_flow(&self, flow_id: u64, push_route_on_phone: bool) {
+        if self
+            .store
+            .borrow()
+            .flow_meta_detail(flow_id)
+            .is_some_and(|f| f.is_marker())
+        {
+            return;
+        }
         let prev_id = self.selected_flow_id.get_untracked();
         let hydrated = self
             .store

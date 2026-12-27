@@ -101,6 +101,7 @@ pub(crate) struct MobileTree {
     children: HashMap<NodeId, Vec<NodeId>>,
     frames: HashMap<NodeId, Bounds<Points>>,
     texts: HashMap<NodeId, String>,
+    tabular_nums: HashMap<NodeId, bool>,
     labels: HashMap<NodeId, Option<String>>,
     hit_slops: HashMap<NodeId, EdgeInsets>,
     test_ids: HashMap<NodeId, Option<String>>,
@@ -109,6 +110,7 @@ pub(crate) struct MobileTree {
     kinds: HashMap<NodeId, ViewKind>,
     native_components: HashMap<NodeId, String>,
     native_props: HashMap<NodeId, HashMap<String, JsonValue>>,
+    clipboard_writes: Vec<String>,
     dialogs: VecDeque<AlertDialogRequest>,
 }
 
@@ -157,6 +159,7 @@ impl MobileTree {
                             self.children.remove(id);
                             self.frames.remove(id);
                             self.texts.remove(id);
+                            self.tabular_nums.remove(id);
                             self.labels.remove(id);
                             self.hit_slops.remove(id);
                             self.test_ids.remove(id);
@@ -170,7 +173,15 @@ impl MobileTree {
                             self.frames.insert(*id, *frame);
                         }
                         MountItem::Text { id, text, .. } => {
+                            let is_tabular = text.paragraph_strut.is_some_and(|s| {
+                                s.font_variant.has(nsh_core::FontVariant::TABULAR_NUMS)
+                            }) || text.spans.iter().any(|sp| {
+                                sp.style
+                                    .font_variant
+                                    .has(nsh_core::FontVariant::TABULAR_NUMS)
+                            });
                             self.texts.insert(*id, text.text.clone());
+                            self.tabular_nums.insert(*id, is_tabular);
                         }
                         MountItem::ViewProps { id, props } => {
                             self.labels.insert(
@@ -208,6 +219,9 @@ impl MobileTree {
                             }
                             Command::CloseDialog(dialog_id) => {
                                 self.dialogs.retain(|d| d.id != *dialog_id);
+                            }
+                            Command::SetClipboard(text) => {
+                                self.clipboard_writes.push(text.clone());
                             }
                             _ => {}
                         },
@@ -263,6 +277,85 @@ impl MobileTree {
 
     pub(crate) fn has_text_containing(&self, needle: &str) -> bool {
         self.live_texts().iter().any(|t| t.contains(needle))
+    }
+
+    pub(crate) fn has_tabular_nums_for_text_containing(&self, needle: &str) -> bool {
+        self.live_ids().into_iter().any(|id| {
+            self.texts.get(&id).is_some_and(|t| t.contains(needle))
+                && self.tabular_nums.get(&id).copied() == Some(true)
+        })
+    }
+
+    pub(crate) fn last_clipboard(&self) -> Option<&str> {
+        self.clipboard_writes.last().map(String::as_str)
+    }
+
+    pub(crate) fn press_test_id_near_text(
+        &mut self,
+        core: &mut Core<ApproxTextEngine>,
+        row_text: &str,
+        test_id: &str,
+    ) -> bool {
+        let Some(target) = self.find_test_id_near_text(row_text, test_id) else {
+            return false;
+        };
+        if self.disabled.get(&target).copied() == Some(true) {
+            return false;
+        }
+        core.component_event(
+            target,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent::default()),
+        );
+        self.pump(core);
+        true
+    }
+
+    pub(crate) fn effective_size_for_test_id_near_text(
+        &self,
+        row_text: &str,
+        test_id: &str,
+    ) -> Option<Size<Points>> {
+        let target = self.find_test_id_near_text(row_text, test_id)?;
+        let base = self.frames.get(&target)?.size;
+        let slop = self.hit_slops.get(&target).copied().unwrap_or_default();
+        Some(Size::new(
+            Points(base.width.0 + slop.left.0 + slop.right.0),
+            Points(base.height.0 + slop.top.0 + slop.bottom.0),
+        ))
+    }
+
+    fn find_test_id_near_text(&self, row_text: &str, test_id: &str) -> Option<NodeId> {
+        for text_id in self
+            .live_ids()
+            .into_iter()
+            .filter(|id| self.texts.get(id).is_some_and(|t| t == row_text))
+        {
+            let mut cur = self.parent.get(&text_id).copied();
+            for _ in 0..8 {
+                let Some(ancestor) = cur else {
+                    break;
+                };
+                if let Some(found) = self.find_descendant_test_id(ancestor, test_id) {
+                    return Some(found);
+                }
+                cur = self.parent.get(&ancestor).copied();
+            }
+        }
+        None
+    }
+
+    fn find_descendant_test_id(&self, root: NodeId, test_id: &str) -> Option<NodeId> {
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            if self.test_ids.get(&id).and_then(|s| s.as_deref()) == Some(test_id) {
+                return Some(id);
+            }
+            if let Some(kids) = self.children.get(&id) {
+                stack.extend(kids.iter().copied());
+            }
+        }
+        None
     }
 
     pub(crate) fn has_label(&self, exact: &str) -> bool {
