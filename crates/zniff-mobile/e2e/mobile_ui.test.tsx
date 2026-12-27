@@ -45,9 +45,24 @@ test("capture tab, VPN toggle, and demo flows (dark)", async () => {
   await app.waitFor("checkout.vicanso.dev");
 
   await app.press("Start");
+  await app.waitFor("id:vpn-disclosure-agree");
+  await app.press("Cancel");
+  await app.waitFor("id:vpn-disclosure-agree", { state: "gone" });
+  await app.waitFor("Start");
+
+  await app.press("Start");
+  await app.waitFor("id:vpn-disclosure-agree");
+  await app.wait(200);
+  await maybeShot(app, "01b-mobile-vpn-disclosure-dark.png");
+  await app.press("id:vpn-disclosure-agree");
   await app.waitFor("Stop");
   await maybeShot(app, "01-mobile-capture-dark.png");
 
+  await app.press("Stop");
+  await app.waitFor("Start");
+
+  await app.press("Start");
+  await app.waitFor("Stop");
   await app.press("Stop");
   await app.waitFor("Start");
 });

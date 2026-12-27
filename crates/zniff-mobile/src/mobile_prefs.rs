@@ -61,6 +61,8 @@ pub struct MobilePrefs {
     pub paired: Option<PairedDesktop>,
     #[serde(default = "default_auto_push_flows")]
     pub auto_push_flows: bool,
+    #[serde(default)]
+    pub vpn_disclosure_accepted: bool,
 }
 
 impl Default for MobilePrefs {
@@ -81,6 +83,7 @@ impl Default for MobilePrefs {
             allow_hosts_text: String::new(),
             paired: None,
             auto_push_flows: true,
+            vpn_disclosure_accepted: false,
         }
     }
 }
@@ -272,6 +275,7 @@ impl MobileAppState {
             allow_hosts_text: self.allow_hosts_text.get_untracked(),
             paired: self.paired.get_untracked(),
             auto_push_flows: self.auto_push_flows.get_untracked(),
+            vpn_disclosure_accepted: self.vpn_disclosure_accepted.get_untracked(),
         }
         .sanitized()
     }

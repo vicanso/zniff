@@ -20,6 +20,7 @@ pub fn mobile_root_toast_host(state: MobileAppState) -> impl IntoElement {
     let p12_open = state.p12_sheet_open;
     let group_open = state.rule_group_sheet.open;
     let examples_open = state.rule_group_sheet.examples_open;
+    let disclosure_open = state.vpn_disclosure_open;
     let top_inset = safe_area().top.0;
     toast_host_layer(
         state,
@@ -29,6 +30,7 @@ pub fn mobile_root_toast_host(state: MobileAppState) -> impl IntoElement {
                 && !p12_open.get()
                 && !group_open.get()
                 && !examples_open.get()
+                && !disclosure_open.get()
                 && !toasts.with(Vec::is_empty)
         },
         top_inset + 52.0,

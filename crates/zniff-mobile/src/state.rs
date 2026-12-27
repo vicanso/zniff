@@ -26,7 +26,7 @@ use crate::ca_manager::{CaStateSnapshot, load_ca_snapshot};
 use crate::host_bridge::{
     BridgeRuleGroup, DiscoveredDesktop, HostBridge, HostCommand, HostEvent, MdnsDiscoverPayload,
     MobileCaptureMode, MobileDnsMode, ShareExportHarPayload, VpnClearRingPayload,
-    VpnReloadRulesPayload, VpnSetModePayload, VpnStartPayload,
+    VpnReloadRulesPayload, VpnSetModePayload,
 };
 use crate::mobile_prefs::{MobilePrefs, RuleGroupSheetSignals, load_mobile_prefs};
 use crate::pin_pair_sheet::PinPairSheetSignals;
@@ -183,6 +183,8 @@ pub struct MobileAppState {
     pub active_tab: Signal<MobileTab>,
     pub routes: Signal<Vec<MobileRoute>>,
     pub capturing: Signal<bool>,
+    pub vpn_disclosure_accepted: Signal<bool>,
+    pub vpn_disclosure_open: Signal<bool>,
     pub capture_mode: Signal<MobileCaptureMode>,
     pub dns_mode: Signal<MobileDnsMode>,
 
@@ -313,6 +315,8 @@ impl MobileAppState {
             active_tab: signal(MobileTab::Capture),
             routes: signal(vec![MobileRoute::Root]),
             capturing: signal(false),
+            vpn_disclosure_accepted: signal(prefs.vpn_disclosure_accepted),
+            vpn_disclosure_open: signal(false),
             capture_mode: signal(MobileCaptureMode::LocalMitm),
             dns_mode: signal(prefs.dns_mode),
             filter: signal(prefs.filter.clone()),
@@ -490,6 +494,7 @@ impl MobileAppState {
         self.rule_group_sheet.open.set(false);
         self.rule_group_sheet.examples_open.set(false);
         self.close_pin_pair_sheet();
+        self.cancel_vpn_disclosure();
         if self.active_tab.get_untracked() != next {
             self.active_tab.set(next);
         }
@@ -636,45 +641,6 @@ impl MobileAppState {
                 ring_dir: self.ring_dir.to_string_lossy().into_owned(),
             }));
         self.notify("已清空当前会话", "Session cleared", false);
-    }
-
-    pub fn toggle_vpn_capture(&self) {
-        let active = self.capturing.get_untracked();
-        if active {
-            self.host.post(HostCommand::VpnStop);
-            self.capturing.set(false);
-        } else {
-            let mode = self.capture_mode.get_untracked();
-            let bridge = if mode == MobileCaptureMode::DesktopBridge {
-                self.paired
-                    .with_untracked(|p| p.as_ref().map(PairedDesktop::to_bridge_target))
-            } else {
-                None
-            };
-            if mode == MobileCaptureMode::DesktopBridge && bridge.is_none() {
-                self.notify(
-                    "请先在「协同」页配对桌面端再启用桌面桥接模式",
-                    "Pair a desktop in the Sync tab before starting Desktop Bridge",
-                    true,
-                );
-                return;
-            }
-            let raw_rules = self.rules_text.get_untracked();
-            let effective_rules =
-                combine_mobile_rules(&raw_rules, &self.rule_groups.get_untracked());
-            self.applied_rules_text.set(raw_rules);
-            self.persist_prefs();
-            self.host.post(HostCommand::VpnStart(VpnStartPayload {
-                mode,
-                ring_dir: self.ring_dir.to_string_lossy().into_owned(),
-                ca_dir: self.ca_dir.to_string_lossy().into_owned(),
-                allow_hosts: self.allow_hosts_text.get_untracked(),
-                rules_text: effective_rules,
-                dns_mode: self.dns_mode.get_untracked(),
-                bridge,
-            }));
-            self.capturing.set(true);
-        }
     }
 
     pub fn switch_capture_mode(&self, next: MobileCaptureMode) {
@@ -908,6 +874,10 @@ impl MobileAppState {
             self.pending_menu_sheet.set(None);
             return true;
         }
+        if self.vpn_disclosure_open.get_untracked() {
+            self.cancel_vpn_disclosure();
+            return true;
+        }
         if self.pin_pair_sheet.open.get_untracked() {
             self.close_pin_pair_sheet();
             return true;
@@ -954,16 +924,4 @@ pub(crate) fn default_mobile_rule_groups() -> Vec<BridgeRuleGroup> {
             rules: "no-cache *".to_string(),
         },
     ]
-}
-
-fn combine_mobile_rules(workspace: &str, groups: &[BridgeRuleGroup]) -> String {
-    let converted: Vec<zniff_core::config::RuleGroup> = groups
-        .iter()
-        .map(|g| zniff_core::config::RuleGroup {
-            name: g.name.clone(),
-            enabled: g.enabled,
-            rules: g.rules.clone(),
-        })
-        .collect();
-    rules::combine_effective_rules_text(&converted, workspace)
 }

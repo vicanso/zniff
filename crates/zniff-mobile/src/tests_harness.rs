@@ -59,6 +59,9 @@ pub(crate) struct ObservedSnapshot {
     pub(crate) pair_input: String,
     pub(crate) pin_pair_open: bool,
     pub(crate) pin_pair_draft: String,
+    pub(crate) capturing: bool,
+    pub(crate) vpn_disclosure_accepted: bool,
+    pub(crate) vpn_disclosure_open: bool,
 }
 
 struct PendingTestHarness {
@@ -524,6 +527,9 @@ fn TestMobileRoot() -> impl IntoElement {
             pair_input: st_effect.pair_input.get(),
             pin_pair_open: st_effect.pin_pair_sheet.open.get(),
             pin_pair_draft: st_effect.pin_pair_sheet.draft.get(),
+            capturing: st_effect.capturing.get(),
+            vpn_disclosure_accepted: st_effect.vpn_disclosure_accepted.get(),
+            vpn_disclosure_open: st_effect.vpn_disclosure_open.get(),
         };
         *obs_effect.lock().expect("obs lock") = snap;
     });

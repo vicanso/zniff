@@ -50,6 +50,16 @@ test(
     await app.press("role:button[Start]", {
       position: { x: Math.round(startBox!.width / 2), y: -4 },
     });
+    await app.waitFor("id:vpn-disclosure-agree");
+    await app.wait(200);
+    await maybeShot(app, "01b-mobile-vpn-disclosure-dark.png");
+    await app.press("id:vpn-disclosure-cancel");
+    await app.waitFor("id:vpn-disclosure-agree", { state: "gone" });
+    await app.waitFor("Start");
+
+    await app.press("Start");
+    await app.waitFor("id:vpn-disclosure-agree");
+    await app.press("id:vpn-disclosure-agree");
     await app.waitFor("Stop");
     await app.press("Stop");
     await app.waitFor("Start");

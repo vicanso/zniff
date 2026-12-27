@@ -23,16 +23,20 @@ pub mod settings_tab;
 pub mod shell;
 pub mod state;
 mod state_detail;
+mod state_onboarding;
 mod state_timers;
 pub mod sync_client;
 pub mod sync_tab;
 pub mod toast_host;
 pub mod ui_helpers;
+pub mod vpn_disclosure_sheet;
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_harness;
+#[cfg(test)]
+mod tests_onboarding;
 #[cfg(test)]
 mod tests_perf;
 #[cfg(test)]

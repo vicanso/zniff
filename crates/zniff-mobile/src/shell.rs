@@ -36,6 +36,7 @@ use crate::state::{MobileAppState, MobileRoute, MobileTab};
 use crate::sync_tab::sync_tab_view;
 use crate::toast_host::mobile_root_toast_host;
 use crate::ui_helpers::mobile_nav_header;
+use crate::vpn_disclosure_sheet::vpn_disclosure_sheet_overlay;
 
 /// Adaptive root view choosing between Phone Tab+NavStack (`< 768pt` or `SizeClass::Compact`)
 /// and Tablet SplitView Master-Detail (`>= 768pt`).
@@ -45,6 +46,7 @@ pub fn mobile_root_shell(state: MobileAppState) -> impl IntoElement {
 
     let bg_state = state.clone();
     let layout_state = state.clone();
+    let disclosure_state = state.clone();
     let menu_sheet_state = state.clone();
     let toast_state = state.clone();
 
@@ -73,6 +75,7 @@ pub fn mobile_root_shell(state: MobileAppState) -> impl IntoElement {
                 phone_navigation_shell(state.clone()).into_element()
             }
         }))
+        .child(vpn_disclosure_sheet_overlay(disclosure_state))
         .child(mobile_menu_sheet_host(menu_sheet_state))
         .child(mobile_root_toast_host(toast_state))
 }
