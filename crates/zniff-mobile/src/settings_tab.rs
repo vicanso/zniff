@@ -149,6 +149,8 @@ fn dns_mode_segmented_control(
 }
 
 fn session_section(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl IntoElement {
+    let redact_sig = state.redact_export;
+    let redact_state = state.clone();
     let export_state = state.clone();
     let clear_state = state;
 
@@ -159,6 +161,18 @@ fn session_section(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl I
             "Keeps only the current session; the oldest flows are overwritten when memory is full.",
         )),
         ui_inset_group(vec![
+            ui_switch_row_subtitle(
+                tr("导出时自动脱敏凭证", "Redact Secrets on Export"),
+                tr(
+                    "自动遮罩 Cookie、Authorization 与常见 Token",
+                    "Mask Cookies, Authorization headers, and tokens",
+                ),
+                false,
+                move || redact_sig.get(),
+                move |next| redact_state.set_redact_export(next),
+            )
+            .test_id("settings-redact-export")
+            .into_element(),
             ui_action_row(
                 tr("导出 HAR", "Export HAR"),
                 RowTone::Accent,

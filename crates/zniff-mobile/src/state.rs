@@ -25,8 +25,8 @@ use zniff_ui::primitives::HeaderLine;
 use crate::ca_manager::{CaStateSnapshot, load_ca_snapshot};
 use crate::host_bridge::{
     BridgeRuleGroup, DiscoveredDesktop, HostBridge, HostCommand, HostEvent, MdnsDiscoverPayload,
-    MobileCaptureMode, MobileDnsMode, ShareExportHarPayload, VpnClearRingPayload,
-    VpnReloadRulesPayload, VpnSetModePayload,
+    MobileCaptureMode, MobileDnsMode, VpnClearRingPayload, VpnReloadRulesPayload,
+    VpnSetModePayload,
 };
 use crate::mobile_prefs::{MobilePrefs, RuleGroupSheetSignals, load_mobile_prefs};
 use crate::pin_pair_sheet::PinPairSheetSignals;
@@ -238,6 +238,7 @@ pub struct MobileAppState {
     pub sync_warnings: Signal<Vec<SkippedRuleWarning>>,
     pub sync_busy: Signal<bool>,
     pub auto_push_flows: Signal<bool>,
+    pub redact_export: Signal<bool>,
 
     pub ca_state: Signal<CaStateSnapshot>,
     pub p12_sheet_open: Signal<bool>,
@@ -376,6 +377,7 @@ impl MobileAppState {
             sync_warnings: signal(Vec::new()),
             sync_busy: signal(false),
             auto_push_flows: signal(prefs.auto_push_flows),
+            redact_export: signal(prefs.redact_export),
             ca_state: signal(ca_state),
             p12_sheet_open: signal(false),
             p12_password: signal(String::new()),
@@ -779,16 +781,6 @@ impl MobileAppState {
     pub fn clear_rules_workspace(&self) {
         self.rules_text.set(String::new());
         self.reload_rules_on_vpn();
-    }
-
-    pub fn export_har_via_host(&self) {
-        let har_json = self.store.borrow().export_har(&self.filter.get_untracked());
-        self.host
-            .post(HostCommand::ShareExportHar(ShareExportHarPayload {
-                filename: "zniff-mobile.har".to_string(),
-                har_json,
-            }));
-        self.notify("已准备 HAR 导出", "HAR export ready", false);
     }
 
     pub fn open_replay_for_flow(&self, flow_id: u64) {

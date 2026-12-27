@@ -305,7 +305,7 @@ pub fn ui_switch_row(
     label: impl IntoReactive<SharedString>,
     checked: impl Fn() -> bool + 'static + Clone,
     on_toggle: impl Fn(bool) + 'static,
-) -> impl IntoElement {
+) -> nsh_base::SwitchElement {
     let checked_text = checked.clone();
     switch_row_base(checked, on_toggle).child(
         apply_type_role(text(label), TypeRole::Body)
@@ -328,7 +328,7 @@ pub fn ui_switch_row_subtitle(
     mono_subtitle: bool,
     checked: impl Fn() -> bool + 'static + Clone,
     on_toggle: impl Fn(bool) + 'static,
-) -> impl IntoElement {
+) -> nsh_base::SwitchElement {
     let sub = if mono_subtitle {
         apply_type_role(crate::font::mono(subtitle), TypeRole::Mono)
     } else {

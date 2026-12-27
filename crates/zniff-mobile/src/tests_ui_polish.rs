@@ -216,9 +216,9 @@ fn mdns_spinner_expires_clear_cancel_preserves_flows_and_filter_empty_recovers()
         st.open_filter_sheet();
         st.export_har_via_host();
     });
-    assert!(app.tree.has_text("HAR export ready"));
+    assert!(app.tree.has_text("Ready to export 1 flow (redacted)"));
     advance_toast_to_removal(&mut app);
-    assert!(!app.tree.has_text("HAR export ready"));
+    assert!(!app.tree.has_text("Ready to export 1 flow (redacted)"));
 }
 
 #[test]

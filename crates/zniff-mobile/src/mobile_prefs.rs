@@ -75,6 +75,8 @@ pub struct MobilePrefs {
     pub auto_push_flows: bool,
     #[serde(default)]
     pub vpn_disclosure_accepted: bool,
+    #[serde(default = "default_true")]
+    pub redact_export: bool,
 }
 
 impl Default for MobilePrefs {
@@ -100,6 +102,7 @@ impl Default for MobilePrefs {
             paired: None,
             auto_push_flows: true,
             vpn_disclosure_accepted: false,
+            redact_export: true,
         }
     }
 }
@@ -297,6 +300,7 @@ impl MobileAppState {
             paired: self.paired.get_untracked(),
             auto_push_flows: self.auto_push_flows.get_untracked(),
             vpn_disclosure_accepted: self.vpn_disclosure_accepted.get_untracked(),
+            redact_export: self.redact_export.get_untracked(),
         }
         .sanitized()
     }

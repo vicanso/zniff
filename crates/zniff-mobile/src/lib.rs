@@ -44,6 +44,8 @@ mod tests_engine_controls;
 #[cfg(test)]
 mod tests_flow_actions;
 #[cfg(test)]
+mod tests_har_export;
+#[cfg(test)]
 mod tests_harness;
 #[cfg(test)]
 mod tests_onboarding;

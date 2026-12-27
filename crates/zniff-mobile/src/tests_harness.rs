@@ -82,6 +82,7 @@ pub(crate) struct ObservedSnapshot {
     pub(crate) dns_mode: crate::host_bridge::MobileDnsMode,
     pub(crate) block_quic: bool,
     pub(crate) vpn_memory_pressure: bool,
+    pub(crate) redact_export: bool,
 }
 
 struct PendingTestHarness {
@@ -690,6 +691,7 @@ fn TestMobileRoot() -> impl IntoElement {
             dns_mode: st_effect.dns_mode.get(),
             block_quic: st_effect.block_quic.get(),
             vpn_memory_pressure: st_effect.vpn_memory_pressure.get(),
+            redact_export: st_effect.redact_export.get(),
         };
         *obs_effect.lock().expect("obs lock") = snap;
     });

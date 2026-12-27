@@ -11,6 +11,7 @@ use zniff_ui::filter_tokens::{extract_host_or, set_host_or, split_ui_or_items};
 use zniff_ui::icon::Glyph;
 
 use crate::header_actions::MobileMenuEntry;
+use crate::host_bridge::{HostCommand, ShareExportHarPayload};
 use crate::session_store::MobileFlowRow;
 use crate::state::{MobileAppState, PendingMenuSheet};
 
@@ -254,5 +255,94 @@ impl MobileAppState {
         let st = self.clone();
         MobileMenuEntry::new(label, move || st.open_replay_for_flow(flow_id))
             .symbol("arrow.clockwise", Glyph::Replay)
+    }
+
+    /// Updates automatic credential redaction on HAR export and persists `mobile-prefs.json`.
+    pub fn set_redact_export(&self, enabled: bool) {
+        self.redact_export.set(enabled);
+        self.persist_prefs();
+    }
+
+    /// Exports active-filter matching flows honoring the `redact_export` user preference.
+    pub fn export_har_via_host(&self) {
+        self.export_session_har_with_redact(self.redact_export.get_untracked());
+    }
+
+    /// Exports all non-marker flows matching the active filter with explicit `redact` control.
+    pub fn export_session_har_with_redact(&self, redact: bool) {
+        let filter = self.filter.get_untracked();
+        let (count, har_json) = self.store.borrow().export_har_with_redact(&filter, redact);
+        if count == 0 {
+            self.notify("没有可导出的请求", "No matching flows to export", true);
+            return;
+        }
+        let filename = if redact {
+            "zniff-mobile-redacted.har"
+        } else {
+            "zniff-mobile.har"
+        };
+        self.host
+            .post(HostCommand::ShareExportHar(ShareExportHarPayload {
+                filename: filename.to_string(),
+                har_json,
+            }));
+        let (zh, en) = format_export_count_toast(count, redact);
+        self.notify(&zh, &en, false);
+    }
+
+    /// Exports only the currently selected `detail_flow` as a 1-entry HAR 1.2 file.
+    pub fn export_selected_har_with_redact(&self, redact: bool) {
+        let Some(id) = self
+            .detail_flow
+            .with_untracked(|opt| opt.as_ref().map(|snap| snap.0.id))
+        else {
+            self.notify("请先选择一条请求", "Select a flow to export", true);
+            return;
+        };
+        let Some(har_json) = self
+            .store
+            .borrow()
+            .export_single_har_with_redact(id, redact)
+        else {
+            self.notify(
+                "该条目不可导出为 HAR",
+                "Selected item cannot be exported as HAR",
+                true,
+            );
+            return;
+        };
+        self.host
+            .post(HostCommand::ShareExportHar(ShareExportHarPayload {
+                filename: format!("zniff-flow-{id}.har"),
+                har_json,
+            }));
+        if redact {
+            self.notify(
+                "已准备导出当前请求 HAR（已脱敏）",
+                "Ready to export flow HAR (redacted)",
+                false,
+            );
+        } else {
+            self.notify(
+                "已准备导出当前请求原始 HAR",
+                "Ready to export flow HAR (raw)",
+                false,
+            );
+        }
+    }
+}
+
+fn format_export_count_toast(count: usize, redact: bool) -> (String, String) {
+    let noun = if count == 1 { "flow" } else { "flows" };
+    if redact {
+        (
+            format!("已准备导出 {count} 条请求（已脱敏）"),
+            format!("Ready to export {count} {noun} (redacted)"),
+        )
+    } else {
+        (
+            format!("已准备导出 {count} 条原始请求"),
+            format!("Ready to export {count} {noun} (raw)"),
+        )
     }
 }

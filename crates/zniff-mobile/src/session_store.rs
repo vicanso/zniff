@@ -378,17 +378,46 @@ impl MobileSessionStore {
 
     /// Exports all flows matching `filter` as a pretty-printed HAR 1.2 JSON document.
     pub fn export_har(&self, filter: &str) -> String {
+        self.export_har_with_redact(filter, false).1
+    }
+
+    /// Exports non-marker flows matching `filter` as a pretty-printed HAR 1.2 JSON document,
+    /// returning `(exported_count, har_json)`.
+    pub fn export_har_with_redact(&self, filter: &str, redact: bool) -> (usize, String) {
         let plan = self.proj.session.plan_filter(filter).finish();
         let flows: Vec<Flow> = plan
             .into_iter()
             .filter_map(|(sid, _)| {
+                if self.proj.session.get(sid).is_some_and(Flow::is_marker) {
+                    return None;
+                }
                 let ring_id = self.proj.session_to_ring.get(&sid).copied()?;
                 self.hydrate_session_flow(sid, ring_id)
             })
             .collect();
-        let value =
-            har::export_har_with_redact(&flows, &zniff_core::redact::RedactOptions::default());
-        serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string())
+        let count = flows.len();
+        let opts = zniff_core::redact::RedactOptions {
+            enabled: redact,
+            ..Default::default()
+        };
+        let value = har::export_har_with_redact(&flows, &opts);
+        let json = serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string());
+        (count, json)
+    }
+
+    /// Hydrates only `ring_id` (if present and non-marker) and exports a 1-entry HAR 1.2 JSON document.
+    pub fn export_single_har_with_redact(&self, ring_id: u64, redact: bool) -> Option<String> {
+        let sid = *self.proj.ring_to_session.get(&ring_id)?;
+        if self.proj.session.get(sid).is_some_and(Flow::is_marker) {
+            return None;
+        }
+        let flow = self.hydrate_session_flow(sid, ring_id)?;
+        let opts = zniff_core::redact::RedactOptions {
+            enabled: redact,
+            ..Default::default()
+        };
+        let value = har::export_har_with_redact(&[flow], &opts);
+        Some(serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string()))
     }
 
     fn hydrate_session_flow(&self, sid: u64, ring_id: u64) -> Option<Flow> {

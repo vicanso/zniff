@@ -339,7 +339,8 @@ fn capture_tab_header_buttons(state: &MobileAppState, lang: Lang) -> Vec<MobileH
     let poll_st = state.clone();
     let marker_st = state.clone();
     let sample_st = state.clone();
-    let har_st = state.clone();
+    let har_redacted_st = state.clone();
+    let har_raw_st = state.clone();
     let clear_st = state.clone();
     vec![MobileHeaderButton::Menu {
         key: "capture-more",
@@ -358,8 +359,13 @@ fn capture_tab_header_buttons(state: &MobileAppState, lang: Lang) -> Vec<MobileH
                 move || sample_st.load_sample_session(),
             )
             .symbol("tray.and.arrow.down", Glyph::List),
-            MobileMenuEntry::new(t(lang, "导出 HAR", "Export HAR"), move || {
-                har_st.export_har_via_host()
+            MobileMenuEntry::new(
+                t(lang, "导出会话 HAR（脱敏）", "Export HAR (Redacted)"),
+                move || har_redacted_st.export_session_har_with_redact(true),
+            )
+            .symbol("lock.doc", Glyph::Download),
+            MobileMenuEntry::new(t(lang, "导出原始 HAR", "Export Raw HAR"), move || {
+                har_raw_st.export_session_har_with_redact(false)
             })
             .symbol("square.and.arrow.up", Glyph::Download),
             MobileMenuEntry::new(t(lang, "清空会话…", "Clear Session…"), move || {
@@ -463,7 +469,8 @@ fn detail_header_buttons(
     let pin_st = state.clone();
     let curl_st = state.clone();
     let url_st = state.clone();
-    let har_st = state.clone();
+    let har_redacted_st = state.clone();
+    let har_raw_st = state.clone();
     vec![
         MobileHeaderButton::Symbol {
             key: "detail-pin",
@@ -495,9 +502,15 @@ fn detail_header_buttons(
                     url_st.copy_selected_url()
                 })
                 .symbol("link", Glyph::Copy),
-                MobileMenuEntry::new(t(lang, "导出 HAR", "Export HAR"), move || {
-                    har_st.export_har_via_host()
-                })
+                MobileMenuEntry::new(
+                    t(lang, "导出此请求 HAR（脱敏）", "Export Flow HAR (Redacted)"),
+                    move || har_redacted_st.export_selected_har_with_redact(true),
+                )
+                .symbol("lock.doc", Glyph::Download),
+                MobileMenuEntry::new(
+                    t(lang, "导出此请求原始 HAR", "Export Flow HAR (Raw)"),
+                    move || har_raw_st.export_selected_har_with_redact(false),
+                )
                 .symbol("square.and.arrow.up", Glyph::Download),
             ],
         },
