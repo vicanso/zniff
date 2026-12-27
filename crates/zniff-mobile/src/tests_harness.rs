@@ -48,6 +48,7 @@ pub(crate) struct ObservedSnapshot {
     pub(crate) selected_id: Option<u64>,
     pub(crate) detail_section: DetailSection,
     pub(crate) body_side: u8,
+    pub(crate) body_raw_mode: bool,
     pub(crate) body_search: String,
     pub(crate) theme_mode: ThemeMode,
     pub(crate) replay_open: bool,
@@ -111,6 +112,7 @@ pub(crate) struct MobileTree {
     kinds: HashMap<NodeId, ViewKind>,
     native_components: HashMap<NodeId, String>,
     native_props: HashMap<NodeId, HashMap<String, JsonValue>>,
+    images: HashMap<NodeId, Option<String>>,
     clipboard_writes: Vec<String>,
     dialogs: VecDeque<AlertDialogRequest>,
 }
@@ -169,6 +171,7 @@ impl MobileTree {
                             self.kinds.remove(id);
                             self.native_components.remove(id);
                             self.native_props.remove(id);
+                            self.images.remove(id);
                         }
                         MountItem::Frame { id, frame } => {
                             self.frames.insert(*id, *frame);
@@ -183,6 +186,10 @@ impl MobileTree {
                             });
                             self.texts.insert(*id, text.text.clone());
                             self.tabular_nums.insert(*id, is_tabular);
+                        }
+                        MountItem::Image { id, source, .. } => {
+                            self.images
+                                .insert(*id, source.as_ref().map(|s| s.uri.to_string()));
                         }
                         MountItem::ViewProps { id, props } => {
                             self.labels.insert(
@@ -289,6 +296,15 @@ impl MobileTree {
 
     pub(crate) fn last_clipboard(&self) -> Option<&str> {
         self.clipboard_writes.last().map(String::as_str)
+    }
+
+    pub(crate) fn has_image_uri_containing(&self, needle: &str) -> bool {
+        self.live_ids().into_iter().any(|id| {
+            self.images
+                .get(&id)
+                .and_then(|u| u.as_deref())
+                .is_some_and(|u| u.contains(needle))
+        })
     }
 
     pub(crate) fn press_test_id_near_text(
@@ -657,6 +673,7 @@ fn TestMobileRoot() -> impl IntoElement {
             selected_id: st_effect.selected_flow_id.get(),
             detail_section: st_effect.detail_section.get(),
             body_side: st_effect.body_side.get(),
+            body_raw_mode: st_effect.body_raw_mode.get(),
             body_search: st_effect.body_search.get(),
             theme_mode: st_effect.appearance.theme_mode.get(),
             replay_open: st_effect.replay_open.get(),

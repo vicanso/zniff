@@ -4,9 +4,11 @@ use nsh_base::{SheetDetent, SheetEvent, sheet};
 use nsh_core::EllipsizeMode;
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
+use zniff_core::i18n::Lang;
 use zniff_ui::a11y::apply_focus_ring;
 use zniff_ui::appearance::scaled_px;
-use zniff_ui::context::{tr, tr_opt};
+use zniff_ui::context::{tr, tr_opt, ui_lang, ui_langs};
+use zniff_ui::font::mono;
 use zniff_ui::icon::{Glyph, glyph_px};
 use zniff_ui::kit::{
     ButtonVariant, ControlSize, MOTION_PRESS_MS, RADIUS_SHEET_TOUCH, TOUCH_ROW_MIN_PT, TypeRole,
@@ -17,8 +19,8 @@ use zniff_ui::kit::{
 pub use zniff_ui::primitives::http_status_badge_label;
 use zniff_ui::primitives::uncull_nested_scroll;
 use zniff_ui::theme::{
-    accent_blue, accent_blue_text, backdrop_scrim, bg_control, bg_grouped, bg_plain,
-    border_divider, fg_muted, fg_on_accent, fg_primary, http_status_pill_palette,
+    accent_blue, accent_blue_text, backdrop_scrim, bg_cell_pressed, bg_control, bg_grouped,
+    bg_plain, border_divider, fg_muted, fg_on_accent, fg_primary, http_status_pill_palette,
     separator_hairline,
 };
 
@@ -367,4 +369,80 @@ pub fn mobile_large_sheet(
             })
         }))
         .child(mobile_modal_toast_host(state, move || open.get()))
+}
+
+/// Muted placeholder row (`44pt` min height) inside grouped cards.
+pub(crate) fn empty_cell_row(label: impl IntoReactive<SharedString>) -> AnyElement {
+    view()
+        .w_full()
+        .min_h(move || scaled_px(TOUCH_ROW_MIN_PT))
+        .px_4()
+        .py_3()
+        .items_center()
+        .child(apply_type_role(text(label), TypeRole::Caption).text_color(fg_muted()))
+        .into_element()
+}
+
+/// Full-width tappable grouped key/value row with trailing copy icon and press highlight.
+pub(crate) fn tappable_kv_row(
+    title: impl IntoReactive<SharedString>,
+    value: impl IntoReactive<SharedString>,
+    max_lines: Option<u32>,
+    mono_title: bool,
+    on_press: impl Fn() + 'static,
+) -> AnyElement {
+    let langs = ui_langs();
+    let title_rx = title.into_reactive();
+    let title_a11y = title_rx.clone();
+    let title_el = if mono_title {
+        apply_type_role(mono(title_rx), TypeRole::Caption).font_weight(FontWeight::SEMIBOLD)
+    } else {
+        apply_type_role(text(title_rx), TypeRole::Caption)
+    }
+    .text_color(fg_muted());
+
+    let mut val_el = apply_type_role(mono(value), TypeRole::Mono)
+        .w_full()
+        .text_color(fg_primary());
+    if let Some(lines) = max_lines {
+        val_el = val_el
+            .number_of_lines(lines)
+            .text_overflow(EllipsizeMode::Tail);
+    }
+
+    nsh_base::button()
+        .w_full()
+        .min_h(move || scaled_px(TOUCH_ROW_MIN_PT))
+        .px_4()
+        .py_2p5()
+        .gap_2()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .bg(AdaptiveColor::TRANSPARENT)
+        .active(|s| {
+            s.bg(bg_cell_pressed())
+                .duration(move || motion_ms(MOTION_PRESS_MS))
+        })
+        .transition_colors()
+        .duration(move || motion_ms(MOTION_PRESS_MS))
+        .focus_visible(apply_focus_ring)
+        .accessibility_label(move || {
+            let key = title_a11y.get();
+            Some(SharedString::from(match ui_lang(langs) {
+                Lang::Zh => format!("复制 {key}"),
+                Lang::En => format!("Copy {key}"),
+            }))
+        })
+        .on_press(on_press)
+        .child(
+            ui_col()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap_0p5()
+                .child(title_el)
+                .child(val_el),
+        )
+        .child(glyph_px(13.0, || Glyph::Copy, || color(fg_muted())))
+        .into_element()
 }

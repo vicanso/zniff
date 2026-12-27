@@ -4,6 +4,7 @@ pub mod ca_manager;
 pub mod ca_onboarding;
 pub mod capture_tab;
 pub mod capture_toolbar;
+mod detail_body_mobile;
 pub mod detail_page;
 pub mod detail_panels;
 pub mod filter_sheet;
@@ -39,6 +40,8 @@ pub mod vpn_disclosure_sheet;
 mod tests;
 #[cfg(test)]
 mod tests_ca_onboarding;
+#[cfg(test)]
+mod tests_detail_upgrades;
 #[cfg(test)]
 mod tests_engine_controls;
 #[cfg(test)]
