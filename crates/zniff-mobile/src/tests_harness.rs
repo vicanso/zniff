@@ -72,6 +72,13 @@ pub(crate) struct ObservedSnapshot {
     pub(crate) p12_sheet_open: bool,
     pub(crate) p12_password: String,
     pub(crate) p12_paste_b64: String,
+    pub(crate) bypass_mode_only: bool,
+    pub(crate) bypass_hosts_text: String,
+    pub(crate) system_pinning_bypass: bool,
+    pub(crate) bypass_sheet_open: bool,
+    pub(crate) bypass_mode_only_draft: bool,
+    pub(crate) bypass_hosts_draft: String,
+    pub(crate) system_pinning_draft: bool,
 }
 
 struct PendingTestHarness {
@@ -577,6 +584,13 @@ fn TestMobileRoot() -> impl IntoElement {
             p12_sheet_open: st_effect.p12_sheet_open.get(),
             p12_password: st_effect.p12_password.get(),
             p12_paste_b64: st_effect.p12_paste_b64.get(),
+            bypass_mode_only: st_effect.bypass_mode_only.get(),
+            bypass_hosts_text: st_effect.bypass_hosts_text.get(),
+            system_pinning_bypass: st_effect.system_pinning_bypass.get(),
+            bypass_sheet_open: st_effect.bypass_sheet_open.get(),
+            bypass_mode_only_draft: st_effect.bypass_sheet.mode_only_draft.get(),
+            bypass_hosts_draft: st_effect.bypass_sheet.hosts_draft.get(),
+            system_pinning_draft: st_effect.bypass_sheet.system_pinning_draft.get(),
         };
         *obs_effect.lock().expect("obs lock") = snap;
     });

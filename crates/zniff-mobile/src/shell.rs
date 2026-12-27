@@ -35,6 +35,7 @@ use crate::rules_tab::rules_tab_view;
 use crate::settings_tab::settings_tab_view;
 use crate::state::{MobileAppState, MobileRoute, MobileTab};
 use crate::sync_tab::sync_tab_view;
+use crate::tls_bypass_sheet::tls_bypass_sheet_overlay;
 use crate::toast_host::mobile_root_toast_host;
 use crate::ui_helpers::mobile_nav_header;
 use crate::vpn_disclosure_sheet::vpn_disclosure_sheet_overlay;
@@ -49,6 +50,7 @@ pub fn mobile_root_shell(state: MobileAppState) -> impl IntoElement {
     let layout_state = state.clone();
     let disclosure_state = state.clone();
     let guard_state = state.clone();
+    let bypass_state = state.clone();
     let menu_sheet_state = state.clone();
     let toast_state = state.clone();
 
@@ -79,6 +81,7 @@ pub fn mobile_root_shell(state: MobileAppState) -> impl IntoElement {
         }))
         .child(vpn_disclosure_sheet_overlay(disclosure_state))
         .child(ca_guard_sheet_overlay(guard_state))
+        .child(tls_bypass_sheet_overlay(bypass_state))
         .child(mobile_menu_sheet_host(menu_sheet_state))
         .child(mobile_root_toast_host(toast_state))
 }

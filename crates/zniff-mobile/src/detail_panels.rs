@@ -15,13 +15,15 @@ use zniff_ui::body_search::{
 };
 use zniff_ui::context::{set_clipboard, tr, tr_opt, ui_lang, ui_langs};
 use zniff_ui::detail_timing::summary_timing_bar;
+use zniff_ui::icon::Glyph;
 use zniff_ui::json_tree::json_tree_panel;
 use zniff_ui::kit::{
-    CodeEditorOpts, RADIUS_GROUP_TOUCH, SegmentedTone, TOUCH_ROW_MIN_PT, TypeRole,
-    UI_WEIGHT_MEDIUM, apply_type_role, status_tone_for, ui_col, ui_group_section, ui_group_text,
-    ui_grouped_page_column, ui_inset_group, ui_pick, ui_readonly_code_editor,
-    ui_segmented_radio_track, ui_sliding_indicator, ui_stacked_mono_key_row, ui_stacked_row,
-    ui_stacked_row_clamped, ui_status_code, ui_tracked_radio, ui_value_row_mono, ui_value_slot_row,
+    CodeEditorOpts, RADIUS_GROUP_TOUCH, RowTone, RowTrailing, SegmentedTone, TOUCH_ROW_MIN_PT,
+    TypeRole, UI_WEIGHT_MEDIUM, apply_type_role, status_tone_for, ui_action_row, ui_col,
+    ui_group_section, ui_group_text, ui_grouped_page_column, ui_inset_group, ui_pick,
+    ui_readonly_code_editor, ui_segmented_radio_track, ui_sliding_indicator,
+    ui_stacked_mono_key_row, ui_stacked_row, ui_stacked_row_clamped, ui_status_code,
+    ui_tracked_radio, ui_value_row_mono, ui_value_slot_row,
 };
 use zniff_ui::llm_view::{LlmCopyKind, llm_stream_panel};
 use zniff_ui::primitives::http_status_badge_label;
@@ -88,7 +90,8 @@ pub fn overview_panel(state: MobileAppState, langs: Signal<Option<Lang>>) -> imp
         }))
     });
 
-    let jump_rules = state;
+    let jump_rules = state.clone();
+    let tls_toggle_state = state;
     ui_grouped_page_column()
         .child(ui_group_section(
             None,
@@ -100,6 +103,11 @@ pub fn overview_panel(state: MobileAppState, langs: Signal<Option<Lang>>) -> imp
                 elapsed_row.into_element(),
                 size_row.into_element(),
             ]),
+        ))
+        .child(overview_tls_toggle_section(
+            tls_toggle_state,
+            flow_sig,
+            langs,
         ))
         .child(ui_group_section(
             ui_group_text(tr("时序", "Timing")),
@@ -136,6 +144,103 @@ pub fn overview_panel(state: MobileAppState, langs: Signal<Option<Lang>>) -> imp
                 )
             },
         ))
+}
+
+fn overview_tls_toggle_section(
+    state: MobileAppState,
+    flow_sig: Signal<Option<FlowDetailSnapshot>>,
+    langs: Signal<Option<Lang>>,
+) -> impl IntoElement {
+    let only_sig = state.bypass_mode_only;
+    let can_bypass = move || {
+        !only_sig.get()
+            && flow_sig.with(|opt| {
+                opt.as_ref().is_some_and(|snap| {
+                    snap.0.error.is_some()
+                        && !snap.0.host.is_empty()
+                        && !snap.0.is_tunnel_passthrough()
+                })
+            })
+    };
+    let can_decrypt = move || {
+        only_sig.get()
+            && flow_sig.with(|opt| {
+                opt.as_ref()
+                    .is_some_and(|snap| !snap.0.host.is_empty() && snap.0.is_tunnel_passthrough())
+            })
+    };
+    let bypass_st = state.clone();
+    let decrypt_st = state;
+
+    when(
+        move || can_bypass() || can_decrypt(),
+        move || {
+            let b_st = bypass_st.clone();
+            let d_st = decrypt_st.clone();
+            when(can_bypass, move || {
+                let st = b_st.clone();
+                ui_group_section(
+                    None,
+                    None,
+                    ui_inset_group(vec![
+                        ui_action_row(
+                            move || {
+                                let host = flow_sig.with(|o| {
+                                    o.as_ref().map_or(String::new(), |s| s.0.host.clone())
+                                });
+                                SharedString::from(match ui_lang(langs) {
+                                    Lang::Zh => format!("加入 TLS 直通（不再解密 {host}）"),
+                                    Lang::En => format!("Bypass TLS for {host}"),
+                                })
+                            },
+                            RowTone::Accent,
+                            Some(Glyph::Shield),
+                            RowTrailing::None,
+                        )
+                        .test_id("detail-bypass-host")
+                        .on_press(move || {
+                            let host = flow_sig.with_untracked(|o| {
+                                o.as_ref().map_or(String::new(), |s| s.0.host.clone())
+                            });
+                            st.append_bypass_host(&host);
+                        })
+                        .into_element(),
+                    ]),
+                )
+            })
+            .otherwise(move || {
+                let st = d_st.clone();
+                ui_group_section(
+                    None,
+                    None,
+                    ui_inset_group(vec![
+                        ui_action_row(
+                            move || {
+                                let host = flow_sig.with(|o| {
+                                    o.as_ref().map_or(String::new(), |s| s.0.host.clone())
+                                });
+                                SharedString::from(match ui_lang(langs) {
+                                    Lang::Zh => format!("加入 HTTPS 解密白名单（{host}）"),
+                                    Lang::En => format!("Decrypt HTTPS for {host}"),
+                                })
+                            },
+                            RowTone::Accent,
+                            Some(Glyph::Shield),
+                            RowTrailing::None,
+                        )
+                        .test_id("detail-decrypt-host")
+                        .on_press(move || {
+                            let host = flow_sig.with_untracked(|o| {
+                                o.as_ref().map_or(String::new(), |s| s.0.host.clone())
+                            });
+                            st.append_decrypt_host(&host);
+                        })
+                        .into_element(),
+                    ]),
+                )
+            })
+        },
+    )
 }
 
 pub fn headers_panel(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl IntoElement {

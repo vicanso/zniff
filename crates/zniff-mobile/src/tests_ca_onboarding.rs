@@ -210,7 +210,7 @@ fn untrusted_ca_start_guard_routes_setup_safe_passthrough_mitm_and_resets_cleanl
     });
     assert!(!app.snap().passthrough_all_tls);
 
-    // Stop -> switch back LocalMitm -> Start -> MITM Anyway emits bypass_text = "".
+    // Stop -> switch back LocalMitm -> Start -> MITM Anyway protects system pinning without skipping normal hosts.
     assert!(app.tree.press_text(&mut app.core, "Stop"));
     assert!(!app.snap().capturing);
     app.run_on_state(|st| st.switch_capture_mode(MobileCaptureMode::LocalMitm));
@@ -227,7 +227,11 @@ fn untrusted_ca_start_guard_routes_setup_safe_passthrough_mitm_and_resets_cleanl
     let mitm_cmds = app.mock.take_commands();
     assert!(matches!(
         mitm_cmds.as_slice(),
-        [HostCommand::VpnStart(p)] if p.mode == MobileCaptureMode::LocalMitm && p.bypass_text.is_empty()
+        [HostCommand::VpnStart(p)]
+            if p.mode == MobileCaptureMode::LocalMitm
+                && p.bypass_text != "*"
+                && !zniff_core::bypass::BypassRules::parse(&p.bypass_text).skips("api.vicanso.dev")
+                && zniff_core::bypass::BypassRules::parse(&p.bypass_text).skips("gateway.icloud.com")
     ));
 }
 

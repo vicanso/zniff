@@ -165,7 +165,11 @@ object TunJsonPayloads {
         }
     }
 
-    fun buildRulesReloadJson(rulesText: String, groups: JSONArray?): JSONObject {
+    fun buildRulesReloadJson(
+        rulesText: String,
+        groups: JSONArray?,
+        bypassText: String = "",
+    ): JSONObject {
         val normalizedGroups = JSONArray()
         if (groups != null) {
             for (i in 0 until groups.length()) {
@@ -182,6 +186,7 @@ object TunJsonPayloads {
         return JSONObject().apply {
             put("rules_text", rulesText)
             put("rule_groups", normalizedGroups)
+            put("bypass_text", bypassText)
         }
     }
 }

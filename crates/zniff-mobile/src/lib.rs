@@ -26,8 +26,10 @@ pub mod state;
 mod state_detail;
 mod state_onboarding;
 mod state_timers;
+pub mod state_tls_bypass;
 pub mod sync_client;
 pub mod sync_tab;
+pub mod tls_bypass_sheet;
 pub mod toast_host;
 pub mod ui_helpers;
 pub mod vpn_disclosure_sheet;
@@ -48,6 +50,8 @@ mod tests_prefs;
 mod tests_sample_har;
 #[cfg(test)]
 mod tests_sync_contract;
+#[cfg(test)]
+mod tests_tls_bypass;
 #[cfg(test)]
 mod tests_ui;
 #[cfg(test)]

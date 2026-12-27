@@ -94,6 +94,8 @@ pub struct VpnReloadRulesPayload {
     pub rules_text: String,
     #[serde(default)]
     pub groups: Vec<BridgeRuleGroup>,
+    #[serde(default)]
+    pub bypass_text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

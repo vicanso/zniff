@@ -24,6 +24,7 @@ use zniff_ui::theme::{
 
 use crate::ca_manager::{CaStatusKind, TlsProbeState, run_tls_probe, trust_guidance_in};
 use crate::state::MobileAppState;
+use crate::state_tls_bypass::tls_bypass_scope_status;
 
 /// Renders the grouped `HTTPS Certificate` settings section.
 pub fn settings_ca_section(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl IntoElement {
@@ -33,46 +34,7 @@ pub fn settings_ca_section(state: MobileAppState, langs: Signal<Option<Lang>>) -
     let p12_state = state.clone();
     let reload_state = state.clone();
 
-    let status_row = ui_value_slot_row(
-        tr("信任状态", "Status"),
-        ui_row()
-            .gap_1p5()
-            .items_center()
-            .child(view().w(px(8.0)).h(px(8.0)).rounded_full().bg(move || {
-                match ca_sig.with(|ca| ca.trust_status) {
-                    CaStatusKind::Trusted => status_ok_fg(),
-                    CaStatusKind::InstalledUntrusted => status_warn_fg(),
-                    CaStatusKind::NotInstalled => fg_muted(),
-                }
-            }))
-            .child(
-                apply_type_role(
-                    text(move || {
-                        let lang = ui_lang(langs);
-                        ca_sig.with(|ca| match (ca.trust_status, lang) {
-                            (CaStatusKind::Trusted, Lang::Zh) => SharedString::from("已信任"),
-                            (CaStatusKind::Trusted, Lang::En) => SharedString::from("Trusted"),
-                            (CaStatusKind::InstalledUntrusted, Lang::Zh) => {
-                                SharedString::from("已安装待信任")
-                            }
-                            (CaStatusKind::InstalledUntrusted, Lang::En) => {
-                                SharedString::from("Needs Trust")
-                            }
-                            (CaStatusKind::NotInstalled, Lang::Zh) => SharedString::from("未安装"),
-                            (CaStatusKind::NotInstalled, Lang::En) => {
-                                SharedString::from("Not Installed")
-                            }
-                        })
-                    }),
-                    TypeRole::Body,
-                )
-                .text_color(move || match ca_sig.with(|ca| ca.trust_status) {
-                    CaStatusKind::Trusted => status_ok_fg(),
-                    CaStatusKind::InstalledUntrusted => status_warn_fg(),
-                    CaStatusKind::NotInstalled => fg_muted(),
-                }),
-            ),
-    );
+    let status_row = ca_status_row(ca_sig, langs);
 
     let name_row = ui_value_row_mono(tr("证书名称", "CA Name"), move || {
         SharedString::from(ca_sig.with(|c| c.ca_name.clone()))
@@ -143,6 +105,8 @@ pub fn settings_ca_section(state: MobileAppState, langs: Signal<Option<Lang>>) -
     )
     .on_press(move || p12_state.p12_sheet_open.set(true));
 
+    let tls_scope_row = ca_tls_scope_row(&reload_state, langs);
+
     let reload_row = ui_action_row(
         tr("重新载入证书", "Reload CA"),
         RowTone::Accent,
@@ -166,11 +130,86 @@ pub fn settings_ca_section(state: MobileAppState, langs: Signal<Option<Lang>>) -
             name_row.into_element(),
             fp_row.into_element(),
             probe_row.into_element(),
+            tls_scope_row.into_element(),
             install_row.into_element(),
             verify_row.into_element(),
             p12_row.into_element(),
             reload_row.into_element(),
         ]),
+    )
+}
+
+fn ca_tls_scope_row(
+    state: &MobileAppState,
+    langs: Signal<Option<Lang>>,
+) -> nsh_base::ButtonElement {
+    let only_sig = state.bypass_mode_only;
+    let hosts_sig = state.bypass_hosts_text;
+    let pin_sig = state.system_pinning_bypass;
+    let open_st = state.clone();
+    ui_action_row(
+        tr("TLS 解密范围", "TLS Decryption Scope"),
+        RowTone::Default,
+        None,
+        RowTrailing::Value(
+            (move || {
+                SharedString::from(tls_bypass_scope_status(
+                    only_sig.get(),
+                    &hosts_sig.get(),
+                    pin_sig.get(),
+                    ui_lang(langs),
+                ))
+            })
+            .into_reactive(),
+        ),
+    )
+    .test_id("tls-bypass-open")
+    .on_press(move || open_st.open_tls_bypass_sheet())
+}
+
+fn ca_status_row(
+    ca_sig: Signal<crate::ca_manager::CaStateSnapshot>,
+    langs: Signal<Option<Lang>>,
+) -> View {
+    ui_value_slot_row(
+        tr("信任状态", "Status"),
+        ui_row()
+            .gap_1p5()
+            .items_center()
+            .child(view().w(px(8.0)).h(px(8.0)).rounded_full().bg(move || {
+                match ca_sig.with(|ca| ca.trust_status) {
+                    CaStatusKind::Trusted => status_ok_fg(),
+                    CaStatusKind::InstalledUntrusted => status_warn_fg(),
+                    CaStatusKind::NotInstalled => fg_muted(),
+                }
+            }))
+            .child(
+                apply_type_role(
+                    text(move || {
+                        let lang = ui_lang(langs);
+                        ca_sig.with(|ca| match (ca.trust_status, lang) {
+                            (CaStatusKind::Trusted, Lang::Zh) => SharedString::from("已信任"),
+                            (CaStatusKind::Trusted, Lang::En) => SharedString::from("Trusted"),
+                            (CaStatusKind::InstalledUntrusted, Lang::Zh) => {
+                                SharedString::from("已安装待信任")
+                            }
+                            (CaStatusKind::InstalledUntrusted, Lang::En) => {
+                                SharedString::from("Needs Trust")
+                            }
+                            (CaStatusKind::NotInstalled, Lang::Zh) => SharedString::from("未安装"),
+                            (CaStatusKind::NotInstalled, Lang::En) => {
+                                SharedString::from("Not Installed")
+                            }
+                        })
+                    }),
+                    TypeRole::Body,
+                )
+                .text_color(move || match ca_sig.with(|ca| ca.trust_status) {
+                    CaStatusKind::Trusted => status_ok_fg(),
+                    CaStatusKind::InstalledUntrusted => status_warn_fg(),
+                    CaStatusKind::NotInstalled => fg_muted(),
+                }),
+            ),
     )
 }
 

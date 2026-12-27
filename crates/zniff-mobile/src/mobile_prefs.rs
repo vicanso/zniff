@@ -38,6 +38,10 @@ fn default_auto_push_flows() -> bool {
     true
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Persisted mobile user settings, saved filters, and active/custom rule groups.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -57,6 +61,12 @@ pub struct MobilePrefs {
     pub rule_groups: Vec<BridgeRuleGroup>,
     pub dns_mode: MobileDnsMode,
     pub allow_hosts_text: String,
+    #[serde(default)]
+    pub bypass_mode_only: bool,
+    #[serde(default)]
+    pub bypass_hosts_text: String,
+    #[serde(default = "default_true")]
+    pub system_pinning_bypass: bool,
     #[serde(default)]
     pub paired: Option<PairedDesktop>,
     #[serde(default = "default_auto_push_flows")]
@@ -81,6 +91,9 @@ impl Default for MobilePrefs {
             rule_groups: default_mobile_rule_groups(),
             dns_mode: MobileDnsMode::FakeDns,
             allow_hosts_text: String::new(),
+            bypass_mode_only: false,
+            bypass_hosts_text: String::new(),
+            system_pinning_bypass: true,
             paired: None,
             auto_push_flows: true,
             vpn_disclosure_accepted: false,
@@ -131,6 +144,7 @@ impl MobilePrefs {
             self.rule_groups = default_mobile_rule_groups();
         }
         self.allow_hosts_text = self.allow_hosts_text.trim().to_string();
+        self.bypass_hosts_text = self.bypass_hosts_text.trim().to_string();
         self.paired = self.paired.take().and_then(|mut p| {
             p.host = p.host.trim().to_string();
             if p.host.is_empty() || p.control_port == 0 || p.device_token.trim().is_empty() {
@@ -273,6 +287,9 @@ impl MobileAppState {
             rule_groups: self.rule_groups.get_untracked(),
             dns_mode: self.dns_mode.get_untracked(),
             allow_hosts_text: self.allow_hosts_text.get_untracked(),
+            bypass_mode_only: self.bypass_mode_only.get_untracked(),
+            bypass_hosts_text: self.bypass_hosts_text.get_untracked(),
+            system_pinning_bypass: self.system_pinning_bypass.get_untracked(),
             paired: self.paired.get_untracked(),
             auto_push_flows: self.auto_push_flows.get_untracked(),
             vpn_disclosure_accepted: self.vpn_disclosure_accepted.get_untracked(),
@@ -388,6 +405,7 @@ impl MobileAppState {
             .post(HostCommand::VpnReloadRules(VpnReloadRulesPayload {
                 rules_text: applied,
                 groups,
+                bypass_text: self.effective_bypass_text(),
             }));
         self.persist_prefs();
     }

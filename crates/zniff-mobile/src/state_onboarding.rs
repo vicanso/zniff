@@ -9,6 +9,7 @@ use crate::ca_manager::{
 };
 use crate::host_bridge::{BridgeRuleGroup, HostCommand, MobileCaptureMode, VpnStartPayload};
 use crate::state::{MobileAppState, MobileTab};
+use crate::state_tls_bypass::effective_mobile_bypass_text;
 use crate::sync_client::PairedDesktop;
 
 impl MobileAppState {
@@ -291,11 +292,12 @@ impl MobileAppState {
             ca_dir: self.ca_dir.to_string_lossy().into_owned(),
             allow_hosts: self.allow_hosts_text.get_untracked(),
             rules_text: effective_rules,
-            bypass_text: if passthrough {
-                "*".to_string()
-            } else {
-                String::new()
-            },
+            bypass_text: effective_mobile_bypass_text(
+                self.bypass_mode_only.get_untracked(),
+                &self.bypass_hosts_text.get_untracked(),
+                self.system_pinning_bypass.get_untracked(),
+                passthrough,
+            ),
             dns_mode: self.dns_mode.get_untracked(),
             bridge,
         }));

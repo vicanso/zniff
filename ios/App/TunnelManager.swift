@@ -317,7 +317,11 @@ final class TunnelManager {
         with payload: [String: Any],
         completion: @escaping @MainActor (Result<[String: Any], Error>) -> Void
     ) {
-        sendControlMessage(action: "reload_rules", payload: payload) { [weak self] result in
+        var normalized = payload
+        if normalized["bypass_text"] == nil {
+            normalized["bypass_text"] = ""
+        }
+        sendControlMessage(action: "reload_rules", payload: normalized) { [weak self] result in
             switch result {
             case .success(let reply):
                 completion(.success(reply))

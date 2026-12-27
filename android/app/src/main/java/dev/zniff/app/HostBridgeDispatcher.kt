@@ -371,9 +371,10 @@ class HostBridgeDispatcher(
 
     private fun handleVpnReloadRules(payload: Map<String, Any?>, reply: NshHostReply) {
         val rulesText = payload.string("rules_text")
+        val bypassText = payload.string("bypass_text")
         val groupsList = payload["groups"] as? List<*>
         val groupsJson = groupsList?.let { JSONArray(it as Collection<*>) }
-        val reloadJson = TunJsonPayloads.buildRulesReloadJson(rulesText, groupsJson).toString()
+        val reloadJson = TunJsonPayloads.buildRulesReloadJson(rulesText, groupsJson, bypassText).toString()
 
         val intent = Intent(activity, ZniffVpnService::class.java).apply {
             action = ZniffVpnService.ACTION_RELOAD_RULES

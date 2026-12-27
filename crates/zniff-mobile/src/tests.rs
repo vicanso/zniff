@@ -146,6 +146,7 @@ fn host_bridge_command_and_event_json_roundtrip() {
                 enabled: true,
                 rules: "*.vicanso.dev cors".into(),
             }],
+            bypass_text: "only: api.vicanso.dev".into(),
         }),
         HostCommand::VpnClearRing(VpnClearRingPayload {
             ring_dir: "/tmp/ring".into(),

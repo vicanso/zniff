@@ -32,6 +32,7 @@ use crate::mobile_prefs::{MobilePrefs, RuleGroupSheetSignals, load_mobile_prefs}
 use crate::pin_pair_sheet::PinPairSheetSignals;
 use crate::replay::{ReplayDraft, ReplayOutcome};
 use crate::session_store::{MobileFlowRow, MobileSessionStore};
+use crate::state_tls_bypass::TlsBypassSheetSignals;
 use crate::sync_client::{IncrementalFlowPusher, PairedDesktop, SkippedRuleWarning};
 
 use zniff_core::session::{Flow, RuleHit, SessionFacets};
@@ -222,6 +223,11 @@ pub struct MobileAppState {
     pub allow_hosts_text: Signal<String>,
     pub denied_summary: Signal<zniff_core::allow_hosts::AllowDeniedSummary>,
     pub allow_hosts_locked: Signal<bool>,
+    pub bypass_mode_only: Signal<bool>,
+    pub bypass_hosts_text: Signal<String>,
+    pub system_pinning_bypass: Signal<bool>,
+    pub bypass_sheet_open: Signal<bool>,
+    pub bypass_sheet: TlsBypassSheetSignals,
 
     pub pair_input: Signal<String>,
     pub paired: Signal<Option<PairedDesktop>>,
@@ -301,6 +307,7 @@ impl MobileAppState {
 
         let applied_rules = prefs.resolved_applied_rules();
         let initial_groups = prefs.resolved_rule_groups();
+        let bypass_sheet = TlsBypassSheetSignals::new(&prefs);
         let rules_text = signal(prefs.rules_text);
         let applied_rules_text = signal(applied_rules);
         let rules_dirty =
@@ -353,6 +360,11 @@ impl MobileAppState {
             allow_hosts_text: signal(prefs.allow_hosts_text),
             denied_summary: signal(zniff_core::allow_hosts::AllowDeniedSummary::default()),
             allow_hosts_locked: signal(false),
+            bypass_mode_only: signal(prefs.bypass_mode_only),
+            bypass_hosts_text: signal(prefs.bypass_hosts_text),
+            system_pinning_bypass: signal(prefs.system_pinning_bypass),
+            bypass_sheet_open: signal(false),
+            bypass_sheet,
             pair_input: signal(String::new()),
             paired: signal(prefs.paired.clone()),
             pin_pair_sheet: PinPairSheetSignals::new(),
@@ -502,6 +514,7 @@ impl MobileAppState {
         self.close_pin_pair_sheet();
         self.cancel_vpn_disclosure();
         self.cancel_ca_guard();
+        self.cancel_tls_bypass_sheet();
         if self.active_tab.get_untracked() != next {
             self.active_tab.set(next);
         }
@@ -744,6 +757,7 @@ impl MobileAppState {
             .post(HostCommand::VpnReloadRules(VpnReloadRulesPayload {
                 rules_text,
                 groups,
+                bypass_text: self.effective_bypass_text(),
             }));
         if bad.is_empty() {
             self.notify("已应用规则", "Rules applied", false);
@@ -896,6 +910,10 @@ impl MobileAppState {
         }
         if self.ca_guard_open.get_untracked() {
             self.cancel_ca_guard();
+            return true;
+        }
+        if self.bypass_sheet_open.get_untracked() {
+            self.cancel_tls_bypass_sheet();
             return true;
         }
         if self.pin_pair_sheet.open.get_untracked() {

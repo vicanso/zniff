@@ -25,6 +25,7 @@ use zniff_ui::theme::{accent_blue_text, fg_muted, status_err_fg, status_ok_fg};
 
 use crate::rule_group_sheet::{rule_examples_sheet_overlay, rule_group_sheet_overlay};
 use crate::state::MobileAppState;
+use crate::state_tls_bypass::tls_bypass_scope_status;
 use crate::ui_helpers::mobile_tab_scroll_body;
 
 /// Pure-Rust rules workspace (`Rule Groups`, horizontal `Quick Insert`, `Rules` editor + sheets).
@@ -44,11 +45,45 @@ pub fn rules_tab_view(state: MobileAppState) -> impl IntoElement {
                 .gap_6()
                 .pt_2()
                 .child(rule_groups_section(state.clone(), langs))
+                .child(tls_scope_quick_section(state.clone(), langs))
                 .child(quick_insert_section(state.clone()))
                 .child(rule_editor_section(state.clone(), langs)),
         ))
         .child(rule_group_sheet_overlay(state.clone()))
         .child(rule_examples_sheet_overlay(state))
+}
+
+fn tls_scope_quick_section(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl IntoElement {
+    let only_sig = state.bypass_mode_only;
+    let hosts_sig = state.bypass_hosts_text;
+    let pin_sig = state.system_pinning_bypass;
+    let open_st = state;
+
+    zniff_ui::kit::ui_group_section(
+        None,
+        None,
+        ui_inset_group(vec![
+            ui_action_row(
+                tr("TLS 解密范围", "TLS Decryption Scope"),
+                RowTone::Default,
+                Some(Glyph::Shield),
+                RowTrailing::Value(
+                    (move || {
+                        SharedString::from(tls_bypass_scope_status(
+                            only_sig.get(),
+                            &hosts_sig.get(),
+                            pin_sig.get(),
+                            ui_lang(langs),
+                        ))
+                    })
+                    .into_reactive(),
+                ),
+            )
+            .test_id("rules-tls-bypass-open")
+            .on_press(move || open_st.open_tls_bypass_sheet())
+            .into_element(),
+        ]),
+    )
 }
 
 fn section_header_action(
