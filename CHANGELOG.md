@@ -45,6 +45,7 @@
 ### 🧪 Testing
 
 - *(mobile)* Adapt Mac Catalyst UI test runner for nsh 0.11.1
+
 ## [0.8.0] - 2026-12-20
 
 ### 🚀 Features
@@ -96,6 +97,7 @@
 
 - *(docs,ci)* Update AGENTS, known-issues, Makefile, and CI for ADR-0003 mobile workspace
 - *(nsh)* Upgrade to nsh 0.10.0 and quickjs-jit 0.15.0
+
 ## [0.7.2] - 2026-12-12
 
 ### 🚀 Features
@@ -110,6 +112,7 @@
 ### 🎨 Styling
 
 - *(ui)* Redesign theme, materials, springs, and typography with Apple design principles
+
 ## [0.7.1] - 2026-12-09
 
 ### 🚀 Features
@@ -120,6 +123,7 @@
 ### ⚙️ Miscellaneous Tasks
 
 - Update rust version
+
 ## [0.7.0] - 2026-12-05
 
 ### 🚀 Features
@@ -163,6 +167,7 @@
 
 - *(nsh)* Upgrade to nsh 0.8.0 and adopt native UI components
 - *(nsh)* Upgrade to nsh 0.8.1
+
 ## [0.6.0] - 2026-11-30
 
 ### 🚀 Features
@@ -256,6 +261,7 @@
 ### ⚙️ Miscellaneous Tasks
 
 - Remove cli-macos and cli-windows release jobs
+
 ## [0.5.1] - 2026-11-22
 
 ### 🚀 Features
@@ -266,6 +272,7 @@
 
 - *(ui)* Allow copying response/request header and query values (fixes #30)
 - *(docker)* Copy app/benches so Cargo manifest parses large_session bench
+
 ## [0.5.0] - 2026-11-22
 
 ### 🚀 Features
@@ -329,6 +336,7 @@
 
 - *(e2e)* Add comprehensive v0.5 real-process E2E functional test script
 - *(ui)* Add headless functional UI test suite for v0.4.x & v0.5.x features
+
 ## [0.4.0] - 2026-11-21
 
 ### 🚀 Features
@@ -374,6 +382,7 @@
 ### ⚙️ Miscellaneous Tasks
 
 - Upgrade nsh to 0.6.1
+
 ## [0.3.1] - 2026-11-18
 
 ### 🚀 Features
@@ -402,6 +411,7 @@
 
 - Version 0.2.1
 - Version 0.3.0
+
 ## [0.3.0] - 2026-11-18
 
 ### 🚀 Features
@@ -429,6 +439,7 @@
 ### ⚙️ Miscellaneous Tasks
 
 - Version 0.2.1
+
 ## [0.2.1] - 2026-11-15
 
 ### 🚀 Features
@@ -556,6 +567,7 @@
 ### 💼 Other
 
 - Add right padding in scrollable containers and rightmost table column
+
 ## [0.2.0] - 2026-11-15
 
 ### 🚀 Features
@@ -681,6 +693,7 @@
 ### 💼 Other
 
 - Add right padding in scrollable containers and rightmost table column
+
 ## [unreleased]
 
 ### 🚀 Features
