@@ -163,4 +163,16 @@ test("chinese locale mobile shell", async () => {
   await app.waitFor("设置");
   await app.wait(150);
   await maybeShot(app, "10-mobile-zh-dark.png");
+
+  let seenDialogTitle = "";
+  app.onDialog((d) => {
+    seenDialogTitle = d.title ?? "";
+    return "清空";
+  });
+  await app.press("设置");
+  await app.waitFor("清空会话…");
+  await app.press("清空会话…");
+  expect(seenDialogTitle).toBe("清空当前会话？");
+  await app.press("抓包");
+  await app.waitFor("暂无抓包记录");
 });

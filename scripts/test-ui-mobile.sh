@@ -223,49 +223,181 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-if [ "$TARGET" = "catalyst" ]; then
-  unset ZNIFF_MOBILE_FALLBACK_TABS
-  CATALYST_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
-  echo "==> Starting Mac Catalyst host (port=$CATALYST_PORT, mobile_data_dir=$ZNIFF_MOBILE_DATA_DIR)..."
+start_catalyst_host() {
+  local data_dir="$1"
+  local port="$2"
+  local log_file="$3"
+  mkdir -p "$data_dir"
   (
     cd "$MOBILE_CRATE_DIR"
-    exec env ZNIFF_MOBILE_LANG=en ZNIFF_MOBILE_THEME=dark \
-      "$NSH_BIN" run e2e/CatalystPreview.tsx --target catalyst --port "$CATALYST_PORT"
-  ) >"$TMP_DIR/catalyst.log" 2>&1 &
+    exec env ZNIFF_MOBILE_DATA_DIR="$data_dir" ZNIFF_MOBILE_LANG=en ZNIFF_MOBILE_THEME=dark \
+      "$NSH_BIN" run e2e/CatalystPreview.tsx --target catalyst --port "$port"
+  ) >"$log_file" 2>&1 &
   CATALYST_PID=$!
 
-  READY=0
+  local ready=0
   for _ in $(seq 1 480); do
     if ! kill -0 "$CATALYST_PID" >/dev/null 2>&1; then
       echo "ERROR: Mac Catalyst host exited unexpectedly:" >&2
-      cat "$TMP_DIR/catalyst.log" >&2 || true
+      cat "$log_file" >&2 || true
       exit 1
     fi
-    if [ -f "$MOBILE_DATA_DIR/ca.crt" ] && nc -z 127.0.0.1 "$CATALYST_PORT" >/dev/null 2>&1; then
-      READY=1
+    if [ -f "$data_dir/ca.crt" ] && nc -z 127.0.0.1 "$port" >/dev/null 2>&1; then
+      ready=1
       break
     fi
     sleep 0.5
   done
-  if [ "$READY" -ne 1 ]; then
-    echo "ERROR: Timed out waiting for Mac Catalyst host on port $CATALYST_PORT:" >&2
-    cat "$TMP_DIR/catalyst.log" >&2 || true
+  if [ "$ready" -ne 1 ]; then
+    echo "ERROR: Timed out waiting for Mac Catalyst host on port $port:" >&2
+    cat "$log_file" >&2 || true
     exit 1
+  fi
+  if [ "$data_dir" != "$MOBILE_DATA_DIR" ] && [ ! -f "$MOBILE_DATA_DIR/ca.crt" ]; then
+    cp -f "$data_dir/ca.crt" "$MOBILE_DATA_DIR/ca.crt"
   fi
   # Give UIKit window & host socket a brief settle window after preview CA seed.
   sleep 1
+}
 
-  CMD=("$NSH_BIN" test e2e/mobile_catalyst.test.tsx --attach="$CATALYST_PORT")
-  if [ -n "$FILTER" ]; then
-    CMD+=(--filter "$FILTER")
-  fi
-  if [ "$VERBOSE" -eq 1 ]; then
-    CMD+=(-v)
-  fi
+if [ "$TARGET" = "catalyst" ]; then
+  unset ZNIFF_MOBILE_FALLBACK_TABS
+  CASES_DIR="$TMP_DIR/catalyst-cases"
+  mkdir -p "$CASES_DIR"
+  python3 - "$MOBILE_CRATE_DIR/e2e/mobile_catalyst.test.tsx" "$CASES_DIR" "$FILTER" <<'PY'
+import pathlib, re, sys
 
-  echo "==> Running Catalyst attach UI tests (port=$CATALYST_PORT)..."
-  (cd "$MOBILE_CRATE_DIR" && "${CMD[@]}")
-  stop_catalyst_host
+src = pathlib.Path(sys.argv[1]).read_text()
+out_dir = pathlib.Path(sys.argv[2])
+filter_pat = sys.argv[3]
+
+def find_matching(text, open_idx, open_ch, close_ch):
+    depth = 0
+    brace_depth = 0
+    i = open_idx
+    n = len(text)
+    in_str = None
+    tpl_depths = []
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if in_str == "`" and ch == "$" and nxt == "{":
+                tpl_depths.append(brace_depth)
+                brace_depth += 1
+                if open_ch == "{":
+                    depth += 1
+                in_str = None
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            nl = text.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+            continue
+        if ch == "/" and nxt == "*":
+            end = text.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            continue
+        if ch in ("'", '"', "`"):
+            in_str = ch
+            i += 1
+            continue
+        if ch == "{":
+            brace_depth += 1
+        elif ch == "}":
+            brace_depth -= 1
+            if tpl_depths and brace_depth == tpl_depths[-1]:
+                tpl_depths.pop()
+                if open_ch == "{":
+                    depth -= 1
+                in_str = "`"
+                i += 1
+                continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    raise ValueError(f"Unmatched {open_ch} starting at {open_idx}")
+
+tests = []
+spans = []
+pos = 0
+test_re = re.compile(r"\btest\s*\(\s*(['\"])((?:\\.|(?!\1).)*)\1\s*,\s*async\s*\(\s*\)\s*=>\s*\{", re.S)
+while True:
+    m = test_re.search(src, pos)
+    if not m:
+        break
+    open_brace = m.end() - 1
+    close_brace = find_matching(src, open_brace, "{", "}")
+    open_paren = src.find("(", m.start())
+    close_paren = find_matching(src, open_paren, "(", ")")
+    end = close_paren + 1
+    if end < len(src) and src[end] == ";":
+        end += 1
+    title = m.group(2)
+    body = src[open_brace + 1 : close_brace]
+    body = re.sub(r"^\s*const\s+app\s*=\s*await\s+open\([^)]*\)\s*;?\s*\n?", "", body, count=1)
+    tests.append((title, body))
+    spans.append((m.start(), end))
+    pos = end
+
+if not tests:
+    raise SystemExit(f"ERROR: Found 0 test(...) blocks in {sys.argv[1]}")
+
+# Shared helpers come from everything outside test(...) blocks, minus top-level import lines.
+chunks = []
+last = 0
+for s, e in spans:
+    chunks.append(src[last:s])
+    last = e
+chunks.append(src[last:])
+helpers = "\n".join(chunks)
+helpers = re.sub(r"^\s*import\b[^;]*;\s*$", "", helpers, flags=re.M).strip()
+
+matched = [(title, body) for (title, body) in tests if not filter_pat or filter_pat in title]
+if not matched:
+    raise SystemExit(f"ERROR: No Catalyst tests in {sys.argv[1]} match --filter '{filter_pat}'")
+
+for idx, (title, body) in enumerate(matched, 1):
+    (out_dir / f"{idx:03d}.title").write_text(title)
+    (out_dir / f"{idx:03d}.steps.ts").write_text(f"{helpers}\n\n{body.strip()}\n")
+PY
+
+  CASE_FILES=("$CASES_DIR"/*.steps.ts)
+  TOTAL_CASES="${#CASE_FILES[@]}"
+  CASE_INDEX=0
+  for steps_file in "${CASE_FILES[@]}"; do
+    CASE_INDEX=$((CASE_INDEX + 1))
+    case_title="$(cat "${steps_file%.steps.ts}.title")"
+    CASE_DATA_DIR="$TMP_DIR/data-case-${CASE_INDEX}"
+    CATALYST_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+
+    echo "==> [$CASE_INDEX/$TOTAL_CASES] Starting Mac Catalyst host (port=$CATALYST_PORT, case='$case_title')..."
+    start_catalyst_host "$CASE_DATA_DIR" "$CATALYST_PORT" "$TMP_DIR/catalyst-${CASE_INDEX}.log"
+
+    # nsh 0.11.1 `nsh test --attach=<PORT>` reads test steps from stdin only and always names the
+    # generated test "steps", so `--filter` is applied above before piping each test case.
+    ATTACH_CMD=("$NSH_BIN" test --attach="$CATALYST_PORT")
+    if [ "$VERBOSE" -eq 1 ]; then
+      ATTACH_CMD+=(-v)
+    fi
+
+    echo "==> [$CASE_INDEX/$TOTAL_CASES] Running Catalyst attach UI test '$case_title' (port=$CATALYST_PORT)..."
+    (cd "$MOBILE_CRATE_DIR" && "${ATTACH_CMD[@]}" < "$steps_file")
+    stop_catalyst_host
+    sleep 0.3
+  done
+  echo "==> Passed $TOTAL_CASES Catalyst UI test(s)."
 else
   if [ "$TARGET" = "headless" ]; then
     export ZNIFF_MOBILE_FALLBACK_TABS=1
