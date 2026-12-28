@@ -1,3 +1,50 @@
+## [0.9.0] - 2026-12-28
+
+### 🚀 Features
+
+- *(rules)* Support request body/header match conditions and directional delay (#34)
+- *(ui)* Adopt nsh 0.11 native components and customizable shortcuts
+- *(ios)* Add App Store privacy manifests, opaque AppIcon, localized plists, and QR photo picker
+- *(mobile)* Add Guideline 5.4 VPN prominent disclosure and consent sheet
+- *(mobile)* Add sample session loader and external HAR file import
+- *(mobile)* Add HTTPS CA setup guard, offline trust check, and live p12 reload
+- *(mobile)* Wire TLS bypass and allowlist modes with system pinning protection
+- *(mobile)* Expose DNS/QUIC fallback controls and live memory-pressure status
+- *(mobile)* Add flow timestamps, session markers, and per-row quick action menu
+- *(mobile)* Add tap-to-copy headers, query/form KV inspector, image preview, and JSON raw toggle
+- *(mobile)* Add one-tap visual rule builder sheet from captured flows
+- *(mobile)* Unify replay execution path and upgrade replay response inspector
+- *(ios)* Add AppIntents shortcuts and Live Activity capture status support
+
+### 🐛 Bug Fixes
+
+- *(ci)* Fix cross-platform dead-code lints, consolidate macOS job, and upgrade nsh to 0.11.1
+- *(core)* Use handle-backed segment metadata for Windows ring log reader
+- *(mobile)* Scope detail HAR export to single flow and add redacted HAR sharing
+
+### 📚 Documentation
+
+- *(docker)* Document /data UID 1000 ownership for host bind mounts
+
+### ⚡ Performance
+
+- *(core)* Use Arc<File> in SpillStore, rev check on commit, and SIMD body search
+- *(core)* Accelerate facets aggregation, filter evaluation, and GraphQL detection
+- *(proxy)* Make rule matching zero-alloc, cache cert dirs, and avoid identity body copies
+- *(scripts)* Cache interceptor registry in memory and eliminate extra inspect runtime
+- *(proc)* Use in-process socket attribution and fix stale port cache
+- *(ui)* Reduce 16ms sync scans, isolate DataTable cell memos, and cut idle clones
+- *(ui)* Memoize detail body/tree search, deduplicate JSON parsing, and cache facet tokens
+- *(mobile)* Eliminate main-thread full-session disk hydration and idle 80ms timer
+- *(tun)* Eliminate idle 4Hz wakeups, double TCP copies, FakeDNS write locks, and ring copies
+- *(native)* Add PacketTunnel autoreleasepool, throttle Android VPN notifications, and trim syscalls
+- *(web)* Hydrate outside Session lock, cache TLS/gzip in relay, and optimize sync/MCP
+- *(core)* Cut cold-start config/sync I/O and optimize redact, hex dump, and LLM SSE parsing
+- *(session)* Box cold Flow metadata to shrink per-flow footprint and boost cache locality
+
+### 🧪 Testing
+
+- *(mobile)* Adapt Mac Catalyst UI test runner for nsh 0.11.1
 ## [0.8.0] - 2026-12-20
 
 ### 🚀 Features
