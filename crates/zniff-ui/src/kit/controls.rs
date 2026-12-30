@@ -37,6 +37,12 @@ fn text_input_core(
         .value(value)
         .placeholder(placeholder)
         .placeholder_color(move || color(fg_muted()))
+        // Technical inputs (URLs, hostnames, filter DSL, headers, credentials) must
+        // suppress OS autocorrect, autocapitalization, and spellcheck squiggles by default;
+        // static setters let callers override explicitly when prose input is desired.
+        .auto_capitalize(AutoCapitalize::None)
+        .auto_correct(false)
+        .spell_check(false)
         .w_full()
         .h(move || {
             if current_density().is_touch() {
@@ -125,7 +131,8 @@ fn sized_text_input_core(
     }
 }
 
-/// Standard single-line styled `nsh_base::Input` (`28px` on `Compact`, `44px` borderless `RADIUS_LG` on `Touch`).
+/// Standard single-line styled `nsh_base::Input` (`28px` on `Compact`, `44px` borderless `RADIUS_LG` on `Touch`),
+/// with autocorrect, autocapitalization, and spellcheck disabled by default.
 pub fn ui_text_input(
     value: impl IntoReactive<String> + 'static,
     a11y_label: impl IntoReactive<SharedString> + 'static,
@@ -135,7 +142,8 @@ pub fn ui_text_input(
     text_input_core(value, a11y_label, placeholder, on_change, false)
 }
 
-/// Borderless, transparent grouped-cell `nsh_base::Input` aligned with `px_4` touch rows.
+/// Borderless, transparent grouped-cell `nsh_base::Input` aligned with `px_4` touch rows,
+/// with technical-input defaults (`auto_capitalize(None)`, `auto_correct(false)`, `spell_check(false)`).
 pub fn ui_cell_text_input(
     value: impl IntoReactive<String> + 'static,
     a11y_label: impl IntoReactive<SharedString> + 'static,
@@ -145,7 +153,7 @@ pub fn ui_cell_text_input(
     text_input_core(value, a11y_label, placeholder, on_change, true)
 }
 
-/// Height-customizable styled `Input` supporting single-line or multiline modes.
+/// Height-customizable styled `Input` supporting single-line or multiline modes with technical-input defaults.
 pub fn ui_text_input_sized(
     value: impl IntoReactive<String> + 'static,
     a11y_label: impl IntoReactive<SharedString> + 'static,
@@ -165,7 +173,7 @@ pub fn ui_text_input_sized(
     )
 }
 
-/// Height-customizable grouped-cell `Input` aligned with `px_4` touch rows.
+/// Height-customizable grouped-cell `Input` aligned with `px_4` touch rows with technical-input defaults.
 pub fn ui_cell_text_input_sized(
     value: impl IntoReactive<String> + 'static,
     a11y_label: impl IntoReactive<SharedString> + 'static,
@@ -185,7 +193,7 @@ pub fn ui_cell_text_input_sized(
     )
 }
 
-/// Validated `Input` supporting dynamic invalid borders and optional password masking.
+/// Validated `Input` supporting dynamic invalid borders, optional password masking, and technical-input defaults.
 pub fn ui_validated_input(
     value: impl IntoReactive<String> + 'static,
     a11y_label: impl IntoReactive<SharedString> + 'static,

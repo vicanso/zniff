@@ -1,10 +1,17 @@
+use std::collections::HashMap;
+
 use nsh_base::button;
-use nsh_core::NodeId;
 use nsh_core::prelude::*;
+use nsh_core::{
+    ApproxTextEngine, Core, EventKind, EventPayload, InputConfig, MountItem, NodeId, PressEvent,
+    ROOT_ID, platform::Os,
+};
 
 use crate::appearance::scaled_px;
 use crate::prelude::*;
-use crate::test_harness::{HeadlessTree, desktop_env, mount_env, provide_base_contexts};
+use crate::test_harness::{
+    HeadlessTree, desktop_env, init_core, ios_phone_env, mount_env, provide_base_contexts,
+};
 use crate::theme::{
     accent_blue, bg_canvas, bg_card, build_nsh_theme, build_nsh_theme_with_fonts, danger_button_bg,
     fg_on_accent, fg_primary, focus_ring,
@@ -536,4 +543,348 @@ fn ui_weight_medium_matches_platform_native_medium() {
     assert_eq!(UI_WEIGHT_MEDIUM, nsh_core::prelude::FontWeight::MEDIUM);
     assert_eq!(TypeRole::Label.weight(), UI_WEIGHT_MEDIUM);
     assert_eq!(TypeRole::Caption.weight(), UI_WEIGHT_MEDIUM);
+}
+
+#[derive(Default)]
+struct InputProbeTree {
+    parent: HashMap<NodeId, NodeId>,
+    children: HashMap<NodeId, Vec<NodeId>>,
+    frames: HashMap<NodeId, Bounds<Points>>,
+    texts: HashMap<NodeId, String>,
+    labels: HashMap<NodeId, Option<String>>,
+    roles: HashMap<NodeId, AccessibilityRole>,
+    configs: HashMap<NodeId, Box<InputConfig>>,
+}
+
+impl InputProbeTree {
+    fn apply_item(&mut self, item: &MountItem) {
+        match item {
+            MountItem::Insert {
+                parent,
+                child,
+                before,
+            } => {
+                if let Some(old) = self.parent.insert(*child, *parent)
+                    && let Some(list) = self.children.get_mut(&old)
+                {
+                    list.retain(|c| c != child);
+                }
+                let list = self.children.entry(*parent).or_default();
+                list.retain(|c| c != child);
+                match before.and_then(|b| list.iter().position(|c| *c == b)) {
+                    Some(pos) => list.insert(pos, *child),
+                    None => list.push(*child),
+                }
+            }
+            MountItem::Remove { id } => {
+                if let Some(old) = self.parent.remove(id)
+                    && let Some(list) = self.children.get_mut(&old)
+                {
+                    list.retain(|c| c != id);
+                }
+            }
+            MountItem::Delete { id } => {
+                if let Some(old) = self.parent.remove(id)
+                    && let Some(list) = self.children.get_mut(&old)
+                {
+                    list.retain(|c| c != id);
+                }
+                self.children.remove(id);
+                self.frames.remove(id);
+                self.texts.remove(id);
+                self.labels.remove(id);
+                self.roles.remove(id);
+                self.configs.remove(id);
+            }
+            MountItem::Frame { id, frame } => {
+                self.frames.insert(*id, *frame);
+            }
+            MountItem::Text { id, text, .. } => {
+                self.texts.insert(*id, text.text.clone());
+            }
+            MountItem::Input { id, config } => {
+                self.configs.insert(*id, config.clone());
+            }
+            MountItem::ViewProps { id, props } => {
+                self.roles.insert(*id, props.accessibility.role);
+                self.labels.insert(
+                    *id,
+                    props.accessibility.label.as_deref().map(str::to_string),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn pump(&mut self, core: &mut Core<ApproxTextEngine>) -> bool {
+        let mut any_commit = false;
+        let mut evs = Vec::new();
+        for _ in 0..16 {
+            let batch = core.commit();
+            if let Some(b) = &batch {
+                any_commit = true;
+                for item in &b.items {
+                    self.apply_item(item);
+                }
+            }
+            evs.clear();
+            core.take_events(&mut evs);
+            let mut any = false;
+            for ev in evs.drain(..) {
+                if let nsh_core::element::JsEvent::Event(id, kind, payload) = ev {
+                    any |= core.component_event(id, kind, &payload);
+                }
+            }
+            if batch.is_none() && !any {
+                break;
+            }
+        }
+        any_commit
+    }
+
+    fn live_node_ids(&self) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let mut stack = vec![ROOT_ID];
+        while let Some(id) = stack.pop() {
+            out.push(id);
+            if let Some(kids) = self.children.get(&id) {
+                for &child in kids.iter().rev() {
+                    stack.push(child);
+                }
+            }
+        }
+        out
+    }
+
+    fn input_by_label(&self, label: &str) -> (NodeId, &InputConfig) {
+        let id = self
+            .live_node_ids()
+            .into_iter()
+            .find(|id| self.labels.get(id).and_then(|l| l.as_deref()) == Some(label))
+            .unwrap_or_else(|| panic!("missing input with label {label:?}"));
+        let cfg = self
+            .configs
+            .get(&id)
+            .unwrap_or_else(|| panic!("missing InputConfig for {label:?}"));
+        (id, cfg)
+    }
+
+    fn press_text(&mut self, core: &mut Core<ApproxTextEngine>, exact: &str) -> bool {
+        let Some(text_id) = self
+            .live_node_ids()
+            .into_iter()
+            .find(|id| self.texts.get(id).is_some_and(|s| s == exact))
+        else {
+            return false;
+        };
+        let Some(mut cur) = self.parent.get(&text_id).copied() else {
+            return false;
+        };
+        for _ in 0..3 {
+            core.component_event(
+                cur,
+                EventKind::Press,
+                &EventPayload::Press(PressEvent::default()),
+            );
+            if self.pump(core) {
+                return true;
+            }
+            let Some(&next) = self.parent.get(&cur) else {
+                break;
+            };
+            cur = next;
+        }
+        true
+    }
+}
+
+fn technical_default_inputs_group(val: Signal<String>) -> View {
+    view()
+        .w_full()
+        .flex_col()
+        .gap_1()
+        .child(ui_input_a11y(input(), "raw_input").placeholder("Raw prose"))
+        .child(ui_text_input(
+            val,
+            "tech_text",
+            "api.vicanso.dev",
+            move |_| {},
+        ))
+        .child(ui_cell_text_input(
+            val,
+            "tech_cell",
+            "*.vicanso.dev",
+            move |_| {},
+        ))
+        .child(ui_text_input_sized(
+            val,
+            "tech_sized_single",
+            "edge.vicanso.dev",
+            24.0,
+            false,
+            move |_| {},
+        ))
+        .child(ui_text_input_sized(
+            val,
+            "tech_sized_multi",
+            "https://api.vicanso.dev/v1",
+            72.0,
+            true,
+            move |_| {},
+        ))
+        .child(ui_cell_text_input_sized(
+            val,
+            "tech_cell_sized",
+            "auth.vicanso.dev",
+            64.0,
+            true,
+            move |_| {},
+        ))
+        .child(ui_validated_input(
+            val,
+            "tech_validated",
+            "relay.vicanso.dev",
+            || false,
+            || false,
+            move |_| {},
+        ))
+        .child(ui_validated_input(
+            val,
+            "tech_validated_masked",
+            "token",
+            || true,
+            || true,
+            move |_| {},
+        ))
+}
+
+#[component]
+fn TechnicalInputsHarness() -> impl IntoElement {
+    provide_base_contexts(Lang::En);
+    let val = signal(String::new());
+    let override_on = signal(false);
+
+    view()
+        .w(px(480.0))
+        .h(px(640.0))
+        .flex_col()
+        .gap_2()
+        .child(technical_default_inputs_group(val))
+        .child(
+            ui_text_input(val, "static_override", "Notes", move |_| {})
+                .spell_check(true)
+                .auto_correct(true)
+                .auto_capitalize(AutoCapitalize::Words),
+        )
+        .child(
+            ui_cell_text_input(val, "reactive_override", "Body", move |_| {})
+                .spell_check(move || override_on.get())
+                .auto_correct(move || override_on.get())
+                .auto_capitalize(move || {
+                    if override_on.get() {
+                        AutoCapitalize::Sentences
+                    } else {
+                        AutoCapitalize::None
+                    }
+                }),
+        )
+        .child(
+            button()
+                .on_press(move |_: &()| override_on.update(|on| *on = !*on))
+                .child(text("TOGGLE_INPUT_OVERRIDE")),
+        )
+}
+
+fn assert_technical_defaults(tree: &InputProbeTree, label: &str) {
+    let (id, cfg) = tree.input_by_label(label);
+    assert_eq!(
+        cfg.auto_capitalize,
+        AutoCapitalize::None,
+        "{label} must disable auto_capitalize"
+    );
+    assert!(!cfg.auto_correct, "{label} must disable auto_correct");
+    assert_eq!(
+        cfg.spell_check,
+        Some(false),
+        "{label} must set spell_check(false)"
+    );
+    for os in [Os::MacOs, Os::Ios, Os::Android, Os::Windows, Os::Web] {
+        assert!(
+            !cfg.checks_spelling(os),
+            "{label} must disable checks_spelling on {os:?}"
+        );
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    assert_eq!(tree.roles.get(&id), Some(&AccessibilityRole::Textbox));
+}
+
+#[test]
+fn headless_technical_inputs_disable_spellcheck_autocorrect_and_allow_overrides() {
+    let size = Size::new(px(480.0), px(640.0));
+    let mut core = init_core::<TechnicalInputsHarness>(size);
+    core.set_environment(desktop_env(size));
+    let mut tree = InputProbeTree::default();
+    tree.pump(&mut core);
+
+    // Baseline raw input() retains NSH prose defaults so the assertions below prove active kit override.
+    let (_, raw_cfg) = tree.input_by_label("raw_input");
+    assert_eq!(raw_cfg.auto_capitalize, AutoCapitalize::Sentences);
+    assert!(raw_cfg.auto_correct);
+    assert_eq!(raw_cfg.spell_check, None);
+    assert!(raw_cfg.checks_spelling(Os::Ios));
+
+    for label in [
+        "tech_text",
+        "tech_cell",
+        "tech_sized_single",
+        "tech_sized_multi",
+        "tech_cell_sized",
+        "tech_validated",
+        "tech_validated_masked",
+    ] {
+        assert_technical_defaults(&tree, label);
+    }
+
+    let (text_id, text_cfg) = tree.input_by_label("tech_text");
+    assert_eq!(text_cfg.placeholder, "api.vicanso.dev");
+    assert_eq!(tree.frames[&text_id].size.height.0, 28.0);
+    assert!(!tree.input_by_label("tech_sized_single").1.multiline);
+    assert!(tree.input_by_label("tech_sized_multi").1.multiline);
+    assert!(tree.input_by_label("tech_cell_sized").1.multiline);
+    assert!(!tree.input_by_label("tech_validated").1.secure);
+    assert!(tree.input_by_label("tech_validated_masked").1.secure);
+
+    // Explicit static overrides work without being shadowed by kit defaults.
+    let (_, static_cfg) = tree.input_by_label("static_override");
+    assert_eq!(static_cfg.spell_check, Some(true));
+    assert!(static_cfg.auto_correct);
+    assert_eq!(static_cfg.auto_capitalize, AutoCapitalize::Words);
+    assert!(static_cfg.checks_spelling(Os::MacOs));
+    assert!(static_cfg.checks_spelling(Os::Ios));
+
+    // Explicit reactive overrides transition cleanly off -> on -> off via UI press.
+    let (_, rx_cfg) = tree.input_by_label("reactive_override");
+    assert_eq!(rx_cfg.spell_check, Some(false));
+    assert!(!rx_cfg.auto_correct);
+    assert_eq!(rx_cfg.auto_capitalize, AutoCapitalize::None);
+
+    assert!(tree.press_text(&mut core, "TOGGLE_INPUT_OVERRIDE"));
+    let (_, rx_cfg) = tree.input_by_label("reactive_override");
+    assert_eq!(rx_cfg.spell_check, Some(true));
+    assert!(rx_cfg.auto_correct);
+    assert_eq!(rx_cfg.auto_capitalize, AutoCapitalize::Sentences);
+    assert!(rx_cfg.checks_spelling(Os::Ios));
+
+    assert!(tree.press_text(&mut core, "TOGGLE_INPUT_OVERRIDE"));
+    let (_, rx_cfg) = tree.input_by_label("reactive_override");
+    assert_eq!(rx_cfg.spell_check, Some(false));
+    assert!(!rx_cfg.auto_correct);
+    assert_eq!(rx_cfg.auto_capitalize, AutoCapitalize::None);
+    assert!(!rx_cfg.checks_spelling(Os::Ios));
+
+    // Switching to Touch preserves technical defaults while BoundStyle adapts height >= 44pt.
+    core.set_environment(ios_phone_env(size));
+    tree.pump(&mut core);
+    assert_technical_defaults(&tree, "tech_text");
+    assert_eq!(tree.frames[&text_id].size.height.0, TOUCH_TARGET_MIN_PT);
 }
