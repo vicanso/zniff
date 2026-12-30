@@ -2100,9 +2100,11 @@ async fn nested_scroll_widgets_emit_scroll_content_under_content_culling() {
                                                     .font_size(Points(12.0))
                                                     .line_height(Points(18.0))
                                                     .scroll_beyond_last_line(false)
-                                                    .on_change(move |t: &SharedString| {
-                                                        editable.set(t.to_string());
-                                                    })
+                                                    .on_change(
+                                                        move |change: &nsh_base::EditorChange| {
+                                                            editable.set(change.value.to_string());
+                                                        },
+                                                    )
                                                     .size_full(),
                                             ),
                                     )

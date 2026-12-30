@@ -216,7 +216,9 @@ pub(crate) fn rules_editor(
                         "One rule per line: break example.com/api",
                     )())
                 })
-                .on_change(move |text: &SharedString| target.commit(&controls, text.to_string()))
+                .on_change(move |change: &nsh_base::EditorChange| {
+                    target.commit(&controls, change.value.to_string())
+                })
                 .size_full(),
         )
 }

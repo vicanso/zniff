@@ -251,7 +251,9 @@ fn profile_import_editor(import_text: Signal<String>) -> View {
                         "Paste TOML preset, Whistle rules, or Charles XML…",
                     )())
                 })
-                .on_change(move |text: &SharedString| import_text.set(text.to_string()))
+                .on_change(move |change: &nsh_base::EditorChange| {
+                    import_text.set(change.value.to_string())
+                })
                 .size_full(),
         )
 }

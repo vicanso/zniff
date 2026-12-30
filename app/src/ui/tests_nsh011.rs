@@ -384,7 +384,7 @@ fn custom_layout_resizable_handles_and_sidebar_collapse_zh_en() {
             t.live_node_ids()
                 .into_iter()
                 .filter(|id| {
-                    t.roles.get(id) == Some(&AccessibilityRole::Adjustable)
+                    t.roles.get(id) == Some(&AccessibilityRole::Splitter)
                         && t.labels.get(id).and_then(|l| l.as_deref()) == Some(handle_lbl)
                 })
                 .count()

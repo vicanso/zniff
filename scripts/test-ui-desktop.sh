@@ -6,7 +6,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-NSH_VERSION="0.11.1"
+NSH_VERSION="0.12.0"
 
 usage() {
   cat <<'EOF'

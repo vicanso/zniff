@@ -304,7 +304,7 @@ where
             .scroll_beyond_last_line(false)
             .size_full();
         if let Some(cb) = on_change {
-            ed = ed.on_change(move |next: &SharedString| cb(next));
+            ed = ed.on_change(move |next: &nsh_base::EditorChange| cb(&next.value));
         }
         ed
     })

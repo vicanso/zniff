@@ -628,9 +628,9 @@ where
                 .font_size(move || scaled_px(12.0))
                 .line_height(move || scaled_px(18.0))
                 .scroll_beyond_last_line(false)
-                .on_change(move |text: &SharedString| {
+                .on_change(move |change: &nsh_base::EditorChange| {
                     controls.hub.touch_break();
-                    value.set(text.to_string());
+                    value.set(change.value.to_string());
                 })
                 .size_full(),
         )

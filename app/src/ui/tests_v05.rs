@@ -3638,12 +3638,7 @@ async fn popover_trigger_tooltips_stay_suppressed_while_open_and_single_escape_c
             );
 
             // A single Escape keystroke flips the open signal and unmounts the popover immediately.
-            core.component_event(
-                ROOT_ID,
-                EventKind::KeyCommand,
-                &EventPayload::Value(nsh_core::PayloadValue::Number(u32::MAX as f64)),
-            );
-            tree.pump(&mut core);
+            assert!(tree.press_escape(&mut core, false));
             assert!(
                 tree.has_text("OPEN|false|false|false"),
                 "single Escape must close open signal for {trigger_label} in {lang:?}; texts={:?}",
