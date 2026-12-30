@@ -309,4 +309,6 @@ mod tests_apple_design;
 #[cfg(test)]
 mod tests_nsh011;
 #[cfg(test)]
+mod tests_nsh012;
+#[cfg(test)]
 mod tests_v05;

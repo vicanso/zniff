@@ -12,6 +12,63 @@ pub struct BodySearchSignals {
     pub pane_width: Signal<f32>,
 }
 
+/// Clean line-filter result for `Editor` code bodies without `[L{n}] ` text prefixes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilteredCodeLines {
+    pub hits: usize,
+    pub text: String,
+    pub line_numbers: Arc<Vec<u32>>,
+}
+
+fn count_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> usize {
+    if needle.is_empty() {
+        return 0;
+    }
+    let mut count = 0usize;
+    let mut pos = 0usize;
+    while let Some(hit) = present::find_bytes_ascii_ignore_case(haystack, needle, pos) {
+        count += 1;
+        pos = hit + needle.len();
+    }
+    count
+}
+
+/// Case-insensitive line search returning prefix-free matching lines and 1-based original line numbers.
+pub fn filter_code_body_lines(text: &str, query: &str) -> FilteredCodeLines {
+    let trimmed = query.trim();
+    if trimmed.is_empty() || text.is_empty() {
+        return FilteredCodeLines {
+            hits: 0,
+            text: text.to_string(),
+            line_numbers: Arc::new(Vec::new()),
+        };
+    }
+    let ascii_query = trimmed.is_ascii().then_some(trimmed.as_bytes());
+    let lower_query = trimmed.to_lowercase();
+    let mut hits = 0usize;
+    let mut out = String::new();
+    let mut line_numbers = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        let line_hits = match ascii_query {
+            Some(needle) if line.is_ascii() => count_ascii_ignore_case(line.as_bytes(), needle),
+            _ => line.to_lowercase().matches(&lower_query).count(),
+        };
+        if line_hits > 0 {
+            hits += line_hits;
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(line);
+            line_numbers.push(u32::try_from(idx + 1).unwrap_or(u32::MAX));
+        }
+    }
+    FilteredCodeLines {
+        hits,
+        text: out,
+        line_numbers: Arc::new(line_numbers),
+    }
+}
+
 pub fn filtered_plain_body(body: &str, hex: &[u8], pane_width: f32, query: &str) -> String {
     if query.trim().is_empty() {
         return if hex.is_empty() {
@@ -340,5 +397,52 @@ mod tests {
             total: uni.len(),
         };
         assert_eq!(next_paged_match_offset(&uni, page1_uni, "CAFÉ"), Some(0));
+    }
+
+    #[test]
+    fn filter_code_body_lines_preserves_clean_syntax_and_original_line_numbers() {
+        let json = concat!(
+            "{\n",
+            "  \"service\": \"gateway\",\n",
+            "  \"primary\": \"https://api.vicanso.dev/v1\",\n",
+            "  \"port\": 8443,\n",
+            "  \"fallback\": \"auth.vicanso.dev\",\n",
+            "  \"label\": \"Café VICANSO\"\n",
+            "}"
+        );
+
+        let unfiltered = filter_code_body_lines(json, "   ");
+        assert_eq!(unfiltered.hits, 0);
+        assert_eq!(unfiltered.text, json);
+        assert!(unfiltered.line_numbers.is_empty());
+
+        let filtered = filter_code_body_lines(json, "vicanso");
+        assert_eq!(filtered.hits, 3);
+        assert_eq!(*filtered.line_numbers, vec![3, 5, 6]);
+        assert_eq!(
+            filtered.text,
+            concat!(
+                "  \"primary\": \"https://api.vicanso.dev/v1\",\n",
+                "  \"fallback\": \"auth.vicanso.dev\",\n",
+                "  \"label\": \"Café VICANSO\""
+            )
+        );
+        assert!(!filtered.text.contains("[L"));
+        assert_eq!(filtered.hits, present::filter_body_lines(json, "vicanso").0);
+
+        let uni = filter_code_body_lines(json, "CAFÉ");
+        assert_eq!(uni.hits, 1);
+        assert_eq!(*uni.line_numbers, vec![6]);
+        assert_eq!(uni.text, "  \"label\": \"Café VICANSO\"");
+
+        let none = filter_code_body_lines(json, "missing.vicanso.dev");
+        assert_eq!(none.hits, 0);
+        assert!(none.text.is_empty());
+        assert!(none.line_numbers.is_empty());
+
+        let empty_src = filter_code_body_lines("", "vicanso");
+        assert_eq!(empty_src.hits, 0);
+        assert!(empty_src.text.is_empty());
+        assert!(empty_src.line_numbers.is_empty());
     }
 }

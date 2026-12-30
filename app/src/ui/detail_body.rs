@@ -13,6 +13,7 @@ struct FilteredCodeBody {
     text: SharedString,
     hits: usize,
     filtered: bool,
+    line_numbers: Arc<Vec<u32>>,
 }
 
 #[derive(Clone, Copy)]
@@ -373,18 +374,34 @@ fn filtered_code_memo(body: Signal<String>, search: Signal<String>) -> Memo<Filt
                         text: SharedString::from(raw.clone()),
                         hits: 0,
                         filtered: false,
+                        line_numbers: Arc::new(Vec::new()),
                     }
                 } else {
-                    let (hits, text) = present::filter_body_lines(raw, trimmed);
+                    let res = zniff_ui::body_search::filter_code_body_lines(raw, trimmed);
                     FilteredCodeBody {
-                        text: SharedString::from(text),
-                        hits,
+                        text: SharedString::from(res.text),
+                        hits: res.hits,
                         filtered: true,
+                        line_numbers: res.line_numbers,
                     }
                 }
             })
         })
     })
+}
+
+fn editor_line_numbers_for(filtered: &FilteredCodeBody) -> nsh_base::EditorLineNumbers {
+    if !filtered.filtered {
+        nsh_base::EditorLineNumbers::Lines
+    } else if filtered.line_numbers.is_empty() {
+        nsh_base::EditorLineNumbers::None
+    } else {
+        let nums = Arc::clone(&filtered.line_numbers);
+        nsh_base::EditorLineNumbers::from_fn(move |idx| {
+            nums.get(idx as usize)
+                .map_or_else(SharedString::default, |n| SharedString::from(n.to_string()))
+        })
+    }
 }
 
 fn body_code_view(
@@ -402,7 +419,6 @@ fn body_code_view(
             .child(code_body_from_memo(
                 filtered_code,
                 s.code,
-                s.search,
                 reset_key,
                 component_ref::<Editor>(),
             ))
@@ -760,13 +776,12 @@ pub(crate) fn code_body_with_ref(
     editor_ref: ComponentRef<Editor>,
 ) -> impl IntoElement {
     let filtered_code = filtered_code_memo(body, search);
-    code_body_from_memo(filtered_code, code, search, reset_key, editor_ref)
+    code_body_from_memo(filtered_code, code, reset_key, editor_ref)
 }
 
 fn code_body_from_memo(
     filtered_code: Memo<FilteredCodeBody>,
     code: Signal<String>,
-    search: Signal<String>,
     reset_key: Memo<(Option<u64>, usize)>,
     editor_ref: ComponentRef<Editor>,
 ) -> impl IntoElement {
@@ -793,14 +808,8 @@ fn code_body_from_memo(
                 .component_ref(&editor_ref)
                 .value(move || filtered_code.with(|c| c.text.clone()))
                 .read_only(true)
-                .language(move || {
-                    SharedString::from(if search.get().trim().is_empty() {
-                        code.get()
-                    } else {
-                        "plaintext".into()
-                    })
-                })
-                .line_numbers(true)
+                .language(move || SharedString::from(code.get()))
+                .line_numbers(move || filtered_code.with(editor_line_numbers_for))
                 .folding(true)
                 .soft_wrap(true)
                 .font_size(move || scaled_px(12.0))
