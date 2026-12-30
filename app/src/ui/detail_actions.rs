@@ -84,8 +84,10 @@ pub(crate) fn summary_primary_actions(
         .on_press(move || replay_flow(&rep_c, selected.get(), ReplayOverride::default()))
         .child(glyph(|| Glyph::Replay, || color(fg_secondary())))
         .child(control_text(tr("重放", "Replay")).text_color(fg_secondary()));
-    ui_row()
+    nsh_base::toolbar()
+        .items_center()
         .gap_1p5()
+        .accessibility_label(tr_opt("流量主要操作", "Primary flow actions"))
         .child(
             view()
                 .tooltip(label_tip(

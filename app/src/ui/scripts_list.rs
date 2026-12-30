@@ -68,10 +68,12 @@ fn dir_action_row(state: ScriptsUiState, controls: Arc<Controls>) -> impl IntoEl
         };
         t(ui_lang(langs), zh, en).into()
     };
-    let row = ui_row()
+    let row = nsh_base::toolbar()
+        .items_center()
         .w_full()
         .flex_wrap()
         .gap_1p5()
+        .accessibility_label(tr_opt("脚本目录操作", "Scripts directory actions"))
         .child(xs_label_button(
             ButtonVariant::Outline,
             init_label,
@@ -118,8 +120,10 @@ fn scripts_dir_top_row(state: ScriptsUiState, controls: Arc<Controls>) -> impl I
                 .child(ui_section_header(tr("脚本", "Scripts"))),
         )
         .child(
-            ui_row()
+            nsh_base::toolbar()
+                .items_center()
                 .gap_1()
+                .accessibility_label(tr_opt("脚本列表操作", "Scripts list actions"))
                 .child(xs_label_button(
                     ButtonVariant::Ghost,
                     tr("刷新", "Reload"),

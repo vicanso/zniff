@@ -108,9 +108,11 @@ fn editor_action_buttons(ctx: ScriptsEditorCtx) -> impl IntoElement {
     );
     let is_tripped = move || selected_script_entry(state).is_some_and(|e| e.circuit_tripped);
 
-    ui_row()
+    let check_group = nsh_base::toolbar_group()
+        .items_center()
         .flex_wrap()
         .gap_1p5()
+        .accessibility_label(tr_opt("脚本检查与运行", "Script checks and execution"))
         .child(
             xs_label_button(
                 ButtonVariant::Outline,
@@ -135,7 +137,13 @@ fn editor_action_buttons(ctx: ScriptsEditorCtx) -> impl IntoElement {
                     }
                 },
             )
-        }))
+        }));
+
+    let save_group = nsh_base::toolbar_group()
+        .items_center()
+        .flex_wrap()
+        .gap_1p5()
+        .accessibility_label(tr_opt("脚本保存与删除", "Script save and delete"))
         .child(editor_delete_btn(state, controls_del))
         .child(
             scripts_accent_button(
@@ -144,7 +152,15 @@ fn editor_action_buttons(ctx: ScriptsEditorCtx) -> impl IntoElement {
                 move || save_draft_script(state, controls_save.clone()),
             )
             .disabled(move || state.busy.get()),
-        )
+        );
+
+    nsh_base::toolbar()
+        .items_center()
+        .flex_wrap()
+        .gap_1p5()
+        .accessibility_label(tr_opt("脚本编辑器操作", "Script editor actions"))
+        .child(check_group)
+        .child(save_group)
 }
 
 fn editor_top_bar(ctx: ScriptsEditorCtx) -> impl IntoElement {
