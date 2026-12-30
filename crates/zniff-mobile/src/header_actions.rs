@@ -38,6 +38,7 @@ pub struct MobileMenuEntry {
     pub glyph: Option<Glyph>,
     pub checked: bool,
     pub destructive: bool,
+    pub close_on_select: bool,
     pub on_select: Rc<dyn Fn()>,
 }
 
@@ -49,6 +50,7 @@ impl MobileMenuEntry {
             glyph: None,
             checked: false,
             destructive: false,
+            close_on_select: true,
             on_select: Rc::new(on_select),
         }
     }
@@ -66,6 +68,11 @@ impl MobileMenuEntry {
 
     pub fn destructive(mut self, destructive: bool) -> Self {
         self.destructive = destructive;
+        self
+    }
+
+    pub fn close_on_select(mut self, close: bool) -> Self {
+        self.close_on_select = close;
         self
     }
 }
@@ -111,80 +118,85 @@ pub fn native_header_items(
     buttons
         .into_iter()
         .rev()
-        .map(|btn| match btn {
-            MobileHeaderButton::Symbol {
-                key,
-                sf_symbol,
-                label,
-                on_press,
-                ..
-            } => {
-                let cb = on_press;
-                HeaderItem::symbol(sf_symbol)
-                    .key(key)
-                    .label(label.as_ref())
-                    .on_press(move || cb())
-            }
-            MobileHeaderButton::Text {
-                key,
-                label,
-                disabled,
-                on_press,
-            } => {
-                let cb = on_press;
-                HeaderItem::new(label.as_ref())
-                    .key(key)
-                    .disabled(disabled)
-                    .on_press(move || {
-                        if !disabled {
-                            cb();
-                        }
-                    })
-            }
-            MobileHeaderButton::Menu {
-                key,
-                sf_symbol,
-                label,
-                items,
-                ..
-            } if use_menu_sheet => {
-                let st = state.clone();
-                let title = label.clone();
-                HeaderItem::symbol(sf_symbol)
-                    .key(key)
-                    .label(label.as_ref())
-                    .on_press(move || {
-                        st.pending_menu_sheet.set(Some(PendingMenuSheet {
-                            tag: Rc::new(()),
-                            title: title.clone(),
-                            items: items.clone(),
-                        }));
-                    })
-            }
-            MobileHeaderButton::Menu {
-                key,
-                sf_symbol,
-                label,
-                items,
-                ..
-            } => {
-                let menu_items = items.into_iter().map(|entry| {
-                    let cb = entry.on_select;
-                    let mut item = MenuItem::new(entry.label.as_ref())
-                        .destructive(entry.destructive)
-                        .on_select(move || cb());
-                    if let Some(sym) = entry.sf_symbol {
-                        item = item.symbol(sym);
-                    }
-                    item
-                });
-                HeaderItem::symbol(sf_symbol)
-                    .key(key)
-                    .label(label.as_ref())
-                    .menu(menu_items)
-            }
-        })
+        .map(|btn| native_header_item(state, use_menu_sheet, btn))
         .collect()
+}
+
+fn native_header_item(
+    state: &MobileAppState,
+    use_menu_sheet: bool,
+    btn: MobileHeaderButton,
+) -> HeaderItem {
+    match btn {
+        MobileHeaderButton::Symbol {
+            key,
+            sf_symbol,
+            label,
+            on_press,
+            ..
+        } => HeaderItem::symbol(sf_symbol)
+            .key(key)
+            .label(label.as_ref())
+            .on_press(move || on_press()),
+        MobileHeaderButton::Text {
+            key,
+            label,
+            disabled,
+            on_press,
+        } => HeaderItem::new(label.as_ref())
+            .key(key)
+            .disabled(disabled)
+            .on_press(move || {
+                if !disabled {
+                    on_press();
+                }
+            }),
+        MobileHeaderButton::Menu {
+            key,
+            sf_symbol,
+            label,
+            items,
+            ..
+        } if use_menu_sheet => {
+            let st = state.clone();
+            let title = label.clone();
+            HeaderItem::symbol(sf_symbol)
+                .key(key)
+                .label(label.as_ref())
+                .on_press(move || {
+                    st.pending_menu_sheet.set(Some(PendingMenuSheet {
+                        tag: Rc::new(()),
+                        title: title.clone(),
+                        items: items.clone(),
+                    }));
+                })
+        }
+        MobileHeaderButton::Menu {
+            key,
+            sf_symbol,
+            label,
+            items,
+            ..
+        } => {
+            let menu_items = items.into_iter().map(|entry| {
+                let cb = entry.on_select;
+                let mut item = MenuItem::new(entry.label.as_ref())
+                    .destructive(entry.destructive)
+                    .on_select(move || cb());
+                if entry.checked {
+                    item = item.checked(true);
+                }
+                if let Some(sym) = entry.sf_symbol {
+                    item = item.symbol(sym);
+                }
+                item
+            });
+            HeaderItem::symbol(sf_symbol)
+                .key(key)
+                .label(label.as_ref())
+                .menu(menu_items)
+        }
+    }
 }
 
 /// Renders trailing header actions as NSH buttons / menus (used by Android toolbar & fallback header).
@@ -267,59 +279,65 @@ fn render_fallback_header_button(btn: MobileHeaderButton) -> AnyElement {
     }
 }
 
-fn render_fallback_header_menu(
+fn render_native_menu_button(
     key: &'static str,
     glyph_kind: Glyph,
     label: SharedString,
     items: Vec<MobileMenuEntry>,
 ) -> AnyElement {
-    if matches!(os(), Os::Ios | Os::Android) {
-        let callbacks: Rc<Vec<Rc<dyn Fn()>>> =
-            Rc::new(items.iter().map(|e| Rc::clone(&e.on_select)).collect());
-        let menu_items: Vec<MenuButtonItem> = items
-            .into_iter()
-            .enumerate()
-            .map(|(idx, entry)| {
-                let mut item = MenuButtonItem::new(idx.to_string(), entry.label)
-                    .destructive(entry.destructive);
-                if let Some(sym) = entry.sf_symbol {
-                    item = item.icon(sym);
-                }
-                if entry.checked {
-                    item = item.checked(true);
-                }
-                item
-            })
-            .collect();
-        return menu_button()
-            .test_id(key)
-            .accessibility_label(label)
-            .items(menu_items)
-            .on_select(move |id: &SharedString| {
-                if let Ok(idx) = id.parse::<usize>()
-                    && let Some(cb) = callbacks.get(idx)
-                {
-                    cb();
-                }
-            })
-            .w(move || scaled_px(TOUCH_TARGET_MIN_PT))
-            .h(move || control_height_px(ControlSize::Xs).max(scaled_px(TOUCH_TARGET_MIN_PT)))
-            .items_center()
-            .justify_center()
-            .child(
-                view()
-                    .w(move || control_height_px(ControlSize::Xs))
-                    .h(move || control_height_px(ControlSize::Xs))
-                    .rounded_full()
-                    .items_center()
-                    .justify_center()
-                    .bg(bg_control())
-                    .hover(|s| s.bg(bg_control_hover()))
-                    .child(glyph_px(16.0, move || glyph_kind, || color(fg_secondary()))),
-            )
-            .into_element();
-    }
+    let callbacks: Rc<Vec<Rc<dyn Fn()>>> =
+        Rc::new(items.iter().map(|e| Rc::clone(&e.on_select)).collect());
+    let menu_items: Vec<MenuButtonItem> = items
+        .into_iter()
+        .enumerate()
+        .map(|(idx, entry)| {
+            let mut item = MenuButtonItem::new(idx.to_string(), entry.label)
+                .destructive(entry.destructive)
+                .close_on_select(entry.close_on_select);
+            if let Some(sym) = entry.sf_symbol {
+                item = item.icon(sym);
+            }
+            if entry.checked {
+                item = item.checked(true);
+            }
+            item
+        })
+        .collect();
+    menu_button()
+        .test_id(key)
+        .accessibility_label(label)
+        .items(menu_items)
+        .on_select(move |id: &SharedString| {
+            if let Ok(idx) = id.parse::<usize>()
+                && let Some(cb) = callbacks.get(idx)
+            {
+                cb();
+            }
+        })
+        .w(move || scaled_px(TOUCH_TARGET_MIN_PT))
+        .h(move || control_height_px(ControlSize::Xs).max(scaled_px(TOUCH_TARGET_MIN_PT)))
+        .items_center()
+        .justify_center()
+        .child(
+            view()
+                .w(move || control_height_px(ControlSize::Xs))
+                .h(move || control_height_px(ControlSize::Xs))
+                .rounded_full()
+                .items_center()
+                .justify_center()
+                .bg(bg_control())
+                .hover(|s| s.bg(bg_control_hover()))
+                .child(glyph_px(16.0, move || glyph_kind, || color(fg_secondary()))),
+        )
+        .into_element()
+}
 
+fn render_desktop_fallback_menu(
+    key: &'static str,
+    glyph_kind: Glyph,
+    label: SharedString,
+    items: Vec<MobileMenuEntry>,
+) -> AnyElement {
     let open = signal(false);
     let trigger = view()
         .role(AccessibilityRole::Button)
@@ -347,7 +365,10 @@ fn render_fallback_header_menu(
         .children(items.into_iter().map(move |entry| {
             let cb = entry.on_select;
             let destructive = entry.destructive;
-            let row = ui_menu_item_base().on_select(move || cb());
+            let row = ui_menu_item_base()
+                .close_on_select(entry.close_on_select)
+                .checked(entry.checked.then_some(true))
+                .on_select(move || cb());
             let row = if let Some(g) = entry.glyph {
                 row.child(glyph_px(
                     15.0,
@@ -363,18 +384,111 @@ fn render_fallback_header_menu(
             } else {
                 row
             };
-            row.child(
-                apply_type_role(text(entry.label), TypeRole::Body).text_color(if destructive {
-                    status_err_fg()
-                } else {
-                    fg_primary()
-                }),
-            )
+            let row = row.child(
+                apply_type_role(text(entry.label), TypeRole::Body)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .text_color(if destructive {
+                        status_err_fg()
+                    } else {
+                        fg_primary()
+                    }),
+            );
+            if entry.checked {
+                row.child(glyph_px(
+                    14.0,
+                    || Glyph::Check,
+                    || color(accent_blue_text()),
+                ))
+            } else {
+                row
+            }
         }));
 
     ui_menu(open, Placement::Bottom, Align::End)
         .trigger(trigger)
         .child(ui_menu_scroll_body(220.0, list))
+        .into_element()
+}
+
+fn render_fallback_header_menu(
+    key: &'static str,
+    glyph_kind: Glyph,
+    label: SharedString,
+    items: Vec<MobileMenuEntry>,
+) -> AnyElement {
+    if matches!(os(), Os::Ios | Os::Android) {
+        render_native_menu_button(key, glyph_kind, label, items)
+    } else {
+        render_desktop_fallback_menu(key, glyph_kind, label, items)
+    }
+}
+
+fn build_menu_sheet_body(content_state: MobileAppState) -> AnyElement {
+    let Some(menu) = content_state.pending_menu_sheet.get() else {
+        return view().into_element();
+    };
+    provide_sheet_surface();
+    let menu_tag = Rc::clone(&menu.tag);
+    let action_rows: Vec<AnyElement> = menu
+        .items
+        .into_iter()
+        .map(|entry| {
+            let st = content_state.clone();
+            let tag = Rc::clone(&menu_tag);
+            let cb = entry.on_select;
+            let close_on_select = entry.close_on_select;
+            let tone = if entry.destructive {
+                RowTone::Destructive
+            } else {
+                RowTone::Default
+            };
+            let mut row = ui_action_row(entry.label, tone, entry.glyph, RowTrailing::None)
+                .on_press(move || {
+                    cb();
+                    if close_on_select
+                        && st.pending_menu_sheet.with_untracked(|cur| {
+                            cur.as_ref().is_some_and(|s| Rc::ptr_eq(&s.tag, &tag))
+                        })
+                    {
+                        st.pending_menu_sheet.set(None);
+                    }
+                });
+            if entry.checked {
+                row = row.child(glyph_px(
+                    16.0,
+                    || Glyph::Check,
+                    || color(accent_blue_text()),
+                ));
+            }
+            row.into_element()
+        })
+        .collect();
+    let cancel_state = content_state.clone();
+    let cancel_group = ui_inset_group(vec![
+        ui_action_row(
+            tr("取消", "Cancel"),
+            RowTone::Accent,
+            None,
+            RowTrailing::None,
+        )
+        .on_press(move || cancel_state.pending_menu_sheet.set(None))
+        .into_element(),
+    ]);
+    let bottom_pad = safe_area().bottom.0.max(16.0);
+    ui_col()
+        .w_full()
+        .px_4()
+        .pt_2()
+        .pb(px(bottom_pad))
+        .gap_3()
+        .child(
+            scroll()
+                .w_full()
+                .max_h(move || px((window().height.0 * 0.65).max(200.0)))
+                .child(ui_inset_group(action_rows)),
+        )
+        .child(cancel_group)
         .into_element()
 }
 
@@ -426,64 +540,7 @@ pub fn mobile_menu_sheet_host(state: MobileAppState) -> impl IntoElement {
             }
         })
         .child(dynamic(move || {
-            let Some(menu) = content_state.pending_menu_sheet.get() else {
-                return view().into_element();
-            };
-            provide_sheet_surface();
-            let action_rows: Vec<AnyElement> = menu
-                .items
-                .into_iter()
-                .map(|entry| {
-                    let st = content_state.clone();
-                    let cb = entry.on_select;
-                    let tone = if entry.destructive {
-                        RowTone::Destructive
-                    } else {
-                        RowTone::Default
-                    };
-                    let mut row = ui_action_row(entry.label, tone, entry.glyph, RowTrailing::None)
-                        .on_press(move || {
-                            cb();
-                            if st.pending_menu_sheet.with_untracked(Option::is_some) {
-                                st.pending_menu_sheet.set(None);
-                            }
-                        });
-                    if entry.checked {
-                        row = row.child(glyph_px(
-                            16.0,
-                            || Glyph::Check,
-                            || color(accent_blue_text()),
-                        ));
-                    }
-                    row.into_element()
-                })
-                .collect();
-            let cancel_state = content_state.clone();
-            let cancel_group = ui_inset_group(vec![
-                ui_action_row(
-                    tr("取消", "Cancel"),
-                    RowTone::Accent,
-                    None,
-                    RowTrailing::None,
-                )
-                .on_press(move || cancel_state.pending_menu_sheet.set(None))
-                .into_element(),
-            ]);
-            let bottom_pad = safe_area().bottom.0.max(16.0);
-            ui_col()
-                .w_full()
-                .px_4()
-                .pt_2()
-                .pb(px(bottom_pad))
-                .gap_3()
-                .child(
-                    scroll()
-                        .w_full()
-                        .max_h(move || px((window().height.0 * 0.65).max(200.0)))
-                        .child(ui_inset_group(action_rows)),
-                )
-                .child(cancel_group)
-                .into_element()
+            build_menu_sheet_body(content_state.clone())
         }))
 }
 

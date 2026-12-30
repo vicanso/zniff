@@ -1,14 +1,28 @@
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use nsh_core::prelude::*;
+use nsh_core::{
+    ApproxTextEngine, Core, EventKind, EventPayload, JsonValue, MountItem, NodeId, Op, PressEvent,
+    Prop, ROOT_ID, Tag, platform::MENU_BUTTON_COMPONENT,
+};
+use zniff_core::config::ThemeMode;
 use zniff_core::i18n::Lang;
 use zniff_core::ring_log::{
     RingFlowCreated, RingFlowUpdate, RingLogConfig, RingLogSink, RingResponseHead,
 };
 use zniff_core::session::{Direction, FlowDraft, Protocol};
+use zniff_ui::appearance::provide_appearance_prefs;
+use zniff_ui::font::provide_mono_font;
+use zniff_ui::icon::Glyph;
+use zniff_ui::kit::{Density, provide_density};
 
+use crate::header_actions::{MobileHeaderButton, MobileMenuEntry, fallback_header_buttons};
 use crate::host_bridge::{DiscoveredDesktop, HostEvent};
-use crate::state::{DetailSection, MobileTab};
+use crate::register_components;
+use crate::state::{DetailSection, MobileTab, PendingMenuSheet};
 use crate::tests::write_sample_ring_flow;
 use crate::tests_harness::{MountedMobile, UiTempDir, phone_env, tablet_env};
 
@@ -463,4 +477,441 @@ fn search_network_pin_pair_sheet_state_transitions_a_to_b_and_esc_reset() {
     assert!(!app.snap().pin_pair_open);
     assert_eq!(app.snap().pin_pair_draft, "");
     assert!(!app.tree.has_text("Enter 6-Digit PIN"));
+}
+
+#[derive(Default)]
+struct MenuProbeTree {
+    parent: HashMap<NodeId, NodeId>,
+    children: HashMap<NodeId, Vec<NodeId>>,
+    texts: HashMap<NodeId, String>,
+    test_ids: HashMap<NodeId, Option<String>>,
+    native_components: HashMap<NodeId, String>,
+    native_props: HashMap<NodeId, HashMap<String, JsonValue>>,
+}
+
+impl MenuProbeTree {
+    fn apply_item(&mut self, item: &MountItem) {
+        match item {
+            MountItem::Insert {
+                parent,
+                child,
+                before,
+            } => {
+                if let Some(old) = self.parent.insert(*child, *parent)
+                    && let Some(list) = self.children.get_mut(&old)
+                {
+                    list.retain(|c| c != child);
+                }
+                let list = self.children.entry(*parent).or_default();
+                list.retain(|c| c != child);
+                match before.and_then(|x| list.iter().position(|c| *c == x)) {
+                    Some(pos) => list.insert(pos, *child),
+                    None => list.push(*child),
+                }
+            }
+            MountItem::Remove { id } => {
+                if let Some(old) = self.parent.remove(id)
+                    && let Some(list) = self.children.get_mut(&old)
+                {
+                    list.retain(|c| c != id);
+                }
+            }
+            MountItem::Delete { id } => {
+                if let Some(old) = self.parent.remove(id)
+                    && let Some(list) = self.children.get_mut(&old)
+                {
+                    list.retain(|c| c != id);
+                }
+                self.children.remove(id);
+                self.texts.remove(id);
+                self.test_ids.remove(id);
+                self.native_components.remove(id);
+                self.native_props.remove(id);
+            }
+            MountItem::Text { id, text, .. } => {
+                self.texts.insert(*id, text.text.clone());
+            }
+            MountItem::ViewProps { id, props } => {
+                self.test_ids
+                    .insert(*id, props.test_id.as_deref().map(str::to_string));
+            }
+            MountItem::Component { id, name } => {
+                self.native_components.insert(*id, name.to_string());
+            }
+            MountItem::ComponentProps { id, props } => {
+                let entry = self.native_props.entry(*id).or_default();
+                for (name, value) in props {
+                    if let Some(val) = value {
+                        entry.insert(name.to_string(), val.clone());
+                    } else {
+                        entry.remove(name.as_ref());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn pump(&mut self, core: &mut Core<ApproxTextEngine>) {
+        let mut evs = Vec::new();
+        for _ in 0..16 {
+            core.run_component_tasks();
+            let batch = core.commit();
+            if let Some(b) = &batch {
+                for item in &b.items {
+                    self.apply_item(item);
+                }
+            }
+            evs.clear();
+            core.take_events(&mut evs);
+            let mut any = false;
+            for ev in evs.drain(..) {
+                if let nsh_core::element::JsEvent::Event(id, kind, payload) = ev {
+                    any |= core.component_event(id, kind, &payload);
+                }
+            }
+            if batch.is_none() && !any && !core.has_due_answers() {
+                break;
+            }
+        }
+    }
+
+    fn live_ids(&self) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let mut stack = vec![ROOT_ID];
+        while let Some(id) = stack.pop() {
+            out.push(id);
+            if let Some(kids) = self.children.get(&id) {
+                for &k in kids.iter().rev() {
+                    stack.push(k);
+                }
+            }
+        }
+        out
+    }
+
+    fn has_text(&self, exact: &str) -> bool {
+        self.live_ids()
+            .into_iter()
+            .any(|id| self.texts.get(&id).is_some_and(|s| s == exact))
+    }
+
+    fn press_test_id(&mut self, core: &mut Core<ApproxTextEngine>, test_id: &str) -> bool {
+        let Some(target) = self
+            .live_ids()
+            .into_iter()
+            .find(|id| self.test_ids.get(id).and_then(|s| s.as_deref()) == Some(test_id))
+        else {
+            return false;
+        };
+        core.component_event(
+            target,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent::default()),
+        );
+        self.pump(core);
+        true
+    }
+
+    fn press_text(&mut self, core: &mut Core<ApproxTextEngine>, exact: &str) -> bool {
+        let Some(text_id) = self
+            .live_ids()
+            .into_iter()
+            .rev()
+            .find(|id| self.texts.get(id).is_some_and(|s| s == exact))
+        else {
+            return false;
+        };
+        let Some(mut cur) = self.parent.get(&text_id).copied() else {
+            return false;
+        };
+        for _ in 0..4 {
+            core.component_event(
+                cur,
+                EventKind::Press,
+                &EventPayload::Press(PressEvent::default()),
+            );
+            self.pump(core);
+            let Some(&next) = self.parent.get(&cur) else {
+                break;
+            };
+            cur = next;
+        }
+        true
+    }
+
+    fn native_menu_node(&self) -> Option<(NodeId, &[JsonValue])> {
+        self.live_ids().into_iter().find_map(|id| {
+            let is_menu = self
+                .native_components
+                .get(&id)
+                .is_some_and(|n| n == MENU_BUTTON_COMPONENT);
+            if !is_menu {
+                return None;
+            }
+            let items = self
+                .native_props
+                .get(&id)
+                .and_then(|p| p.get("items"))
+                .and_then(JsonValue::as_array)?;
+            Some((id, items.as_slice()))
+        })
+    }
+
+    fn send_native_select(
+        &mut self,
+        core: &mut Core<ApproxTextEngine>,
+        native_id: NodeId,
+        event_name: &'static str,
+        item_id: &str,
+    ) {
+        core.component_event(
+            native_id,
+            EventKind::NativeEvent,
+            &EventPayload::Native {
+                name: event_name.into(),
+                data: JsonValue::String(item_id.to_owned()),
+            },
+        );
+        self.pump(core);
+    }
+}
+
+#[derive(Clone, Default)]
+struct MenuCounts {
+    keep: Rc<Cell<usize>>,
+    close: Rc<Cell<usize>>,
+}
+
+struct MountedMenuHarness {
+    core: Core<ApproxTextEngine>,
+    tree: MenuProbeTree,
+    counts: MenuCounts,
+}
+
+std::thread_local! {
+    static HEADER_MENU_COUNTS: RefCell<Option<MenuCounts>> = const { RefCell::new(None) };
+}
+
+#[component]
+fn HeaderMenuHarness() -> impl IntoElement {
+    let counts = HEADER_MENU_COUNTS
+        .with(|c| c.borrow_mut().take())
+        .expect("header menu counters");
+    provide_density(Some(Density::Touch));
+    provide_context(signal(Some(Lang::En)));
+    provide_mono_font(false);
+    provide_appearance_prefs(ThemeMode::Light, 100, false);
+
+    view().size_full().child(fallback_header_buttons(move || {
+        let keep_cb = Rc::clone(&counts.keep);
+        let close_cb = Rc::clone(&counts.close);
+        let keep_entry = MobileMenuEntry::new("Toggle Keep Open", move || {
+            keep_cb.set(keep_cb.get() + 1);
+        })
+        .symbol("checkmark.circle", Glyph::Check)
+        .checked(true)
+        .close_on_select(false);
+        let close_entry = MobileMenuEntry::new("Action Close", move || {
+            close_cb.set(close_cb.get() + 1);
+        })
+        .symbol("arrow.clockwise", Glyph::Refresh);
+        assert!(close_entry.close_on_select);
+        vec![MobileHeaderButton::Menu {
+            key: "overflow-test",
+            sf_symbol: "ellipsis.circle",
+            glyph: Glyph::Ellipsis,
+            label: "More".into(),
+            items: vec![keep_entry, close_entry],
+        }]
+    }))
+}
+
+fn mount_header_menu_harness(env: nsh_core::element::Environment) -> MountedMenuHarness {
+    let counts = MenuCounts::default();
+    HEADER_MENU_COUNTS.with(|c| {
+        *c.borrow_mut() = Some(counts.clone());
+    });
+    let mut core = Core::new(ApproxTextEngine, env.window);
+    let mut registry = Registry::new();
+    register_components(&mut registry);
+    registry.register::<HeaderMenuHarness>();
+    let mut sets: Vec<Registry> = nsh_core::runtime::registries().to_vec();
+    sets.push(registry);
+    core.set_components(Registry::merged(&sets));
+    core.set_environment(env);
+    for op in [
+        Op::Create {
+            id: 2,
+            tag: Tag::View,
+        },
+        Op::SetProp {
+            id: 2,
+            prop: Prop::Component(std::any::type_name::<HeaderMenuHarness>().into()),
+        },
+        Op::Insert {
+            parent: ROOT_ID,
+            child: 2,
+            before: None,
+        },
+    ] {
+        core.apply(op).expect("apply harness op");
+    }
+    let mut tree = MenuProbeTree::default();
+    tree.pump(&mut core);
+    MountedMenuHarness { core, tree, counts }
+}
+
+#[test]
+fn pending_menu_sheet_respects_close_on_select_true_and_false() {
+    let dir = UiTempDir::new("polish-menu-sheet-close");
+    let mut app = MountedMobile::mount(
+        &dir,
+        tablet_env(Size {
+            width: px(1024.0),
+            height: px(768.0),
+        }),
+    );
+
+    let keep_hits = Rc::new(Cell::new(0usize));
+    let close_hits = Rc::new(Cell::new(0usize));
+    let keep_cb = Rc::clone(&keep_hits);
+    let close_cb = Rc::clone(&close_hits);
+    let sheet_open = Rc::new(Cell::new(false));
+    let sheet_open_check = Rc::clone(&sheet_open);
+
+    app.run_on_state(move |st| {
+        let keep_entry = MobileMenuEntry::new("Keep Sheet Open", move || {
+            keep_cb.set(keep_cb.get() + 1);
+        })
+        .checked(true)
+        .close_on_select(false);
+        let close_entry = MobileMenuEntry::new("Close Sheet Action", move || {
+            close_cb.set(close_cb.get() + 1);
+        });
+        assert!(close_entry.close_on_select);
+        st.pending_menu_sheet.set(Some(PendingMenuSheet {
+            tag: Rc::new(()),
+            title: "Overflow".into(),
+            items: vec![keep_entry, close_entry],
+        }));
+    });
+
+    assert!(app.tree.has_text("Keep Sheet Open"));
+    assert!(app.tree.has_text("Close Sheet Action"));
+
+    // Selecting `close_on_select: false` runs callback and keeps PendingMenuSheet open.
+    assert!(app.tree.press_text(&mut app.core, "Keep Sheet Open"));
+    assert_eq!(keep_hits.get(), 1);
+    assert_eq!(close_hits.get(), 0);
+    app.run_on_state(move |st| {
+        sheet_open_check.set(st.pending_menu_sheet.with_untracked(Option::is_some));
+    });
+    assert!(
+        sheet_open.get(),
+        "sheet must stay open after keep-open item"
+    );
+    assert!(app.tree.has_text("Close Sheet Action"));
+
+    // Selecting `close_on_select: true` runs callback and clears PendingMenuSheet.
+    assert!(app.tree.press_text(&mut app.core, "Close Sheet Action"));
+    assert_eq!(keep_hits.get(), 1);
+    assert_eq!(close_hits.get(), 1);
+    let sheet_open_after = Rc::clone(&sheet_open);
+    app.run_on_state(move |st| {
+        sheet_open_after.set(st.pending_menu_sheet.with_untracked(Option::is_some));
+    });
+    assert!(!sheet_open.get(), "sheet must close after standard item");
+    assert!(!app.tree.has_text("Keep Sheet Open"));
+}
+
+#[test]
+fn fallback_header_menu_respects_close_on_select_on_desktop_and_native_menu_button() {
+    let size = Size {
+        width: px(640.0),
+        height: px(480.0),
+    };
+    let desktop_env = nsh_core::element::Environment {
+        window: size,
+        os: nsh_core::platform::Os::MacOs,
+        idiom: nsh_core::platform::Idiom::Desktop,
+        reduce_motion: true,
+        ..Default::default()
+    };
+    let mut desktop = mount_header_menu_harness(desktop_env);
+
+    assert!(
+        desktop
+            .tree
+            .press_test_id(&mut desktop.core, "overflow-test")
+    );
+    assert!(desktop.tree.has_text("Toggle Keep Open"));
+    assert!(desktop.tree.has_text("Action Close"));
+
+    assert!(
+        desktop
+            .tree
+            .press_text(&mut desktop.core, "Toggle Keep Open")
+    );
+    assert_eq!(desktop.counts.keep.get(), 1);
+    assert_eq!(desktop.counts.close.get(), 0);
+    assert!(
+        desktop.tree.has_text("Action Close"),
+        "desktop fallback menu must remain open on close_on_select(false)"
+    );
+
+    assert!(desktop.tree.press_text(&mut desktop.core, "Action Close"));
+    assert_eq!(desktop.counts.keep.get(), 1);
+    assert_eq!(desktop.counts.close.get(), 1);
+    assert!(
+        !desktop.tree.has_text("Toggle Keep Open"),
+        "desktop fallback menu must close on close_on_select(true)"
+    );
+
+    // Native iOS & Android MenuButton paths emit `closeOnSelect: false` only on keep-open items.
+    let android_env = nsh_core::element::Environment {
+        window: size,
+        os: nsh_core::platform::Os::Android,
+        idiom: nsh_core::platform::Idiom::Phone,
+        reduce_motion: true,
+        ..Default::default()
+    };
+    for env in [phone_env(size), android_env] {
+        let mut native = mount_header_menu_harness(env);
+        let (native_id, items) = native
+            .tree
+            .native_menu_node()
+            .expect("native MenuButton items must mount");
+        assert_eq!(items.len(), 2);
+        let first = items[0].as_object().expect("item 0 object");
+        assert_eq!(
+            first.get("label").and_then(JsonValue::as_str),
+            Some("Toggle Keep Open")
+        );
+        assert_eq!(
+            first.get("checked").and_then(JsonValue::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            first.get("closeOnSelect").and_then(JsonValue::as_bool),
+            Some(false)
+        );
+        let second = items[1].as_object().expect("item 1 object");
+        assert_eq!(
+            second.get("label").and_then(JsonValue::as_str),
+            Some("Action Close")
+        );
+        assert!(!second.contains_key("closeOnSelect"));
+
+        native
+            .tree
+            .send_native_select(&mut native.core, native_id, "selectOpen", "0");
+        assert_eq!(native.counts.keep.get(), 1);
+        assert_eq!(native.counts.close.get(), 0);
+        native
+            .tree
+            .send_native_select(&mut native.core, native_id, "select", "1");
+        assert_eq!(native.counts.keep.get(), 1);
+        assert_eq!(native.counts.close.get(), 1);
+    }
 }
