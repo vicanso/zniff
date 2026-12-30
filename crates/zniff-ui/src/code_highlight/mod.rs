@@ -2,6 +2,8 @@
 //! `nsh_base::editor::register_highlighter` so `nsh-base` can omit `syntect` / `two-face` / `onig`.
 
 mod specs;
+#[cfg(test)]
+mod tests;
 
 use std::ops::Range;
 use std::time::Duration;
@@ -210,6 +212,166 @@ fn scan_diff(line: &str, out: &mut Vec<(Range<usize>, EditorToken)>) {
     }
 }
 
+fn next_char_step(line: &str, i: usize) -> usize {
+    if line.as_bytes()[i] < 0x80 {
+        1
+    } else {
+        line[i..].chars().next().map_or(1, char::len_utf8)
+    }
+}
+
+fn skip_escape(line: &str, i: usize) -> usize {
+    i + 1 + line[i + 1..].chars().next().map_or(0, char::len_utf8)
+}
+
+fn advance_backtick_run(bytes: &[u8], mut j: usize) -> usize {
+    while j < bytes.len() && bytes[j] == b'`' {
+        j += 1;
+    }
+    j
+}
+
+fn is_md_underscore_boundary(ch: Option<char>) -> bool {
+    ch.is_none_or(|c| !c.is_alphanumeric() && c != '_')
+}
+
+fn find_inline_code_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let ticks = advance_backtick_run(bytes, start) - start;
+    if ticks == 0 {
+        return None;
+    }
+    let mut j = start + ticks;
+    while j < bytes.len() {
+        if bytes[j] == b'`' {
+            let end = advance_backtick_run(bytes, j);
+            if end - j == ticks {
+                return Some(end);
+            }
+            j = end;
+            continue;
+        }
+        j += 1;
+    }
+    None
+}
+
+fn find_md_bracket_close(line: &str, mut i: usize) -> Option<usize> {
+    let bytes = line.as_bytes();
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i = skip_escape(line, i);
+            continue;
+        }
+        if bytes[i] == b']' {
+            return Some(i);
+        }
+        i += next_char_step(line, i);
+    }
+    None
+}
+
+fn find_md_delim_close(line: &str, open_end: usize, delim: u8, run: usize) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut j = open_end;
+    while j < bytes.len() {
+        if bytes[j] == b'\\' {
+            j = skip_escape(line, j);
+            continue;
+        }
+        if bytes[j] == b'`' {
+            j = find_inline_code_end(bytes, j).unwrap_or_else(|| advance_backtick_run(bytes, j));
+            continue;
+        }
+        if bytes[j] == delim {
+            let mut close_run = 0;
+            while j + close_run < bytes.len() && bytes[j + close_run] == delim {
+                close_run += 1;
+            }
+            let valid_prev = j > open_end
+                && line[..j]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| !c.is_whitespace());
+            let valid_after =
+                delim != b'_' || is_md_underscore_boundary(line[j + close_run..].chars().next());
+            if close_run == run && valid_prev && valid_after {
+                return Some(j + close_run);
+            }
+            j += close_run;
+            continue;
+        }
+        j += next_char_step(line, j);
+    }
+    None
+}
+
+fn push_md_emph_spans(
+    line: &str,
+    start: usize,
+    open_end: usize,
+    close_end: usize,
+    tok: EditorToken,
+    out: &mut Vec<(Range<usize>, EditorToken)>,
+) {
+    let bytes = line.as_bytes();
+    let close_start = close_end - (open_end - start);
+    let mut seg_start = start;
+    let mut j = open_end;
+    while j < close_start {
+        if bytes[j] == b'\\' {
+            j = skip_escape(line, j);
+            continue;
+        }
+        if bytes[j] == b'`'
+            && let Some(code_end) = find_inline_code_end(bytes, j)
+            && code_end <= close_start
+        {
+            if seg_start < j {
+                out.push((seg_start..j, tok));
+            }
+            out.push((j..code_end, EditorToken::String));
+            seg_start = code_end;
+            j = code_end;
+            continue;
+        }
+        j += next_char_step(line, j);
+    }
+    if seg_start < close_end {
+        out.push((seg_start..close_end, tok));
+    }
+}
+
+fn try_scan_md_emphasis(line: &str, i: usize, out: &mut Vec<(Range<usize>, EditorToken)>) -> usize {
+    let bytes = line.as_bytes();
+    let delim = bytes[i];
+    let mut run = 0;
+    while i + run < bytes.len() && bytes[i + run] == delim {
+        run += 1;
+    }
+    if run > 3 {
+        return i + run;
+    }
+    if delim == b'_' && !is_md_underscore_boundary(line[..i].chars().next_back()) {
+        return i + run;
+    }
+    let Some(next_ch) = line[i + run..].chars().next() else {
+        return i + run;
+    };
+    if next_ch.is_whitespace() {
+        return i + run;
+    }
+    let Some(close_end) = find_md_delim_close(line, i + run, delim, run) else {
+        return i + run;
+    };
+    let tok = if run >= 2 {
+        EditorToken::Bold
+    } else {
+        EditorToken::Italic
+    };
+    push_md_emph_spans(line, i, i + run, close_end, tok, out);
+    close_end
+}
+
 fn scan_markdown(line: &str, out: &mut Vec<(Range<usize>, EditorToken)>) {
     let trimmed = line.trim_start();
     if trimmed.starts_with('#') || trimmed.starts_with("```") {
@@ -231,23 +393,31 @@ fn scan_markdown(line: &str, out: &mut Vec<(Range<usize>, EditorToken)>) {
     let bytes = line.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'`'
-            && let Some(end) = bytes[i + 1..].iter().position(|&b| b == b'`')
-        {
-            let close = i + 1 + end + 1;
-            out.push((i..close, EditorToken::String));
-            i = close;
+        if bytes[i] == b'\\' {
+            i = skip_escape(line, i);
+            continue;
+        }
+        if bytes[i] == b'`' {
+            if let Some(close) = find_inline_code_end(bytes, i) {
+                out.push((i..close, EditorToken::String));
+                i = close;
+            } else {
+                i = advance_backtick_run(bytes, i);
+            }
+            continue;
+        }
+        if bytes[i] == b'*' || bytes[i] == b'_' {
+            i = try_scan_md_emphasis(line, i, out);
             continue;
         }
         if bytes[i] == b'['
-            && let Some(rb) = bytes[i + 1..].iter().position(|&b| b == b']')
+            && let Some(rb) = find_md_bracket_close(line, i + 1)
         {
-            let rb_abs = i + 1 + rb;
-            out.push((i..rb_abs + 1, EditorToken::Attr));
-            i = rb_abs + 1;
+            out.push((i..rb + 1, EditorToken::Attr));
+            i = rb + 1;
             continue;
         }
-        i += 1;
+        i += next_char_step(line, i);
     }
 }
 
@@ -291,7 +461,7 @@ fn scan_value_tail(line: &str, mut i: usize, out: &mut Vec<(Range<usize>, Editor
             return;
         }
         if b == b'"' || b == b'\'' {
-            let end = find_string_end(bytes, i + 1, b);
+            let end = find_string_end(line, i + 1, b);
             out.push((i..end, EditorToken::String));
             i = end;
             continue;
@@ -310,7 +480,7 @@ fn scan_value_tail(line: &str, mut i: usize, out: &mut Vec<(Range<usize>, Editor
             i = end;
             continue;
         }
-        i += 1;
+        i += next_char_step(line, i);
     }
 }
 
@@ -348,7 +518,7 @@ fn scan_markup(
             i = scan_tag(line, i, out);
             continue;
         }
-        i += 1;
+        i += next_char_step(line, i);
     }
     mode
 }
@@ -377,7 +547,7 @@ fn scan_tag(line: &str, start: usize, out: &mut Vec<(Range<usize>, EditorToken)>
             return i + 1;
         }
         if bytes[i] == b'"' || bytes[i] == b'\'' {
-            let end = find_string_end(bytes, i + 1, bytes[i]);
+            let end = find_string_end(line, i + 1, bytes[i]);
             out.push((i..end, EditorToken::String));
             i = end;
             continue;
@@ -394,9 +564,132 @@ fn scan_tag(line: &str, start: usize, out: &mut Vec<(Range<usize>, EditorToken)>
             i = end;
             continue;
         }
-        i += 1;
+        i += next_char_step(line, i);
     }
     bytes.len()
+}
+
+fn try_scan_jsx_tag(
+    bytes: &[u8],
+    i: usize,
+    out: &mut Vec<(Range<usize>, EditorToken)>,
+) -> Option<usize> {
+    if bytes[i] != b'<'
+        || !bytes
+            .get(i + 1)
+            .is_some_and(|b| *b == b'/' || b.is_ascii_alphabetic())
+    {
+        return None;
+    }
+    let prev = bytes[..i]
+        .iter()
+        .rfind(|b| !b.is_ascii_whitespace())
+        .copied();
+    if !matches!(
+        prev,
+        None | Some(b'(' | b'=' | b'?' | b':' | b',' | b'[' | b'>')
+    ) {
+        return None;
+    }
+    let name_start = i + 1 + usize::from(bytes[i + 1] == b'/');
+    let name_end = scan_tag_ident(bytes, name_start);
+    if name_end <= name_start {
+        return None;
+    }
+    let tok = if bytes[name_start].is_ascii_uppercase() {
+        EditorToken::Title
+    } else {
+        EditorToken::Built
+    };
+    out.push((name_start..name_end, tok));
+    Some(name_end)
+}
+
+fn scan_code_word(
+    spec: &LangSpec,
+    line: &str,
+    i: usize,
+    out: &mut Vec<(Range<usize>, EditorToken)>,
+) -> usize {
+    let bytes = line.as_bytes();
+    let end = scan_ident(bytes, i + usize::from(bytes[i] == b'@'));
+    let word = &line[i..end];
+    if spec.literals.binary_search(&word).is_ok() {
+        out.push((i..end, EditorToken::Number));
+    } else if spec.keywords.binary_search(&word).is_ok() {
+        out.push((i..end, EditorToken::Keyword));
+    } else if spec.builtins.binary_search(&word).is_ok() {
+        out.push((i..end, EditorToken::Built));
+    } else if spec.kind == LangKind::JsLike && bytes.get(end) == Some(&b'(') {
+        out.push((i..end, EditorToken::Title));
+    } else if spec.kind == LangKind::JsLike && followed_by_colon(bytes, end) {
+        out.push((i..end, EditorToken::Attr));
+    }
+    end
+}
+
+fn match_operator_len(bytes: &[u8], i: usize) -> Option<usize> {
+    const MULTI_CHAR_OPS: &[&[u8]] = &[
+        b">>>=", b"===", b"!==", b">>>", b"<<=", b">>=", b"&&=", b"||=", b"??=", b"**=", b"//=",
+        b"..=", b"...", b"=>", b"->", b"<-", b"|>", b"==", b"!=", b"<=", b">=", b"<>", b"&&",
+        b"||", b"??", b"+=", b"-=", b"*=", b"/=", b"%=", b"&=", b"|=", b"^=", b":=", b"++", b"--",
+        b"<<", b">>", b"**", b"//", b"..",
+    ];
+    let rest = &bytes[i..];
+    if let Some(op) = MULTI_CHAR_OPS.iter().find(|op| rest.starts_with(op)) {
+        return Some(op.len());
+    }
+    matches!(
+        bytes[i],
+        b'=' | b'+'
+            | b'-'
+            | b'*'
+            | b'/'
+            | b'%'
+            | b'<'
+            | b'>'
+            | b'!'
+            | b'&'
+            | b'|'
+            | b'^'
+            | b'~'
+            | b'?'
+    )
+    .then_some(1)
+}
+
+fn scan_block_comment(
+    line: &str,
+    i: &mut usize,
+    open_len: usize,
+    out: &mut Vec<(Range<usize>, EditorToken)>,
+) -> Option<LineMode> {
+    let Some(end) = line[*i + open_len..].find("*/") else {
+        out.push((*i..line.len(), EditorToken::Comment));
+        return Some(LineMode::BlockComment);
+    };
+    let stop = *i + open_len + end + 2;
+    out.push((*i..stop, EditorToken::Comment));
+    *i = stop;
+    None
+}
+
+fn scan_code_string(
+    spec: &LangSpec,
+    line: &str,
+    i: &mut usize,
+    out: &mut Vec<(Range<usize>, EditorToken)>,
+) -> Option<LineMode> {
+    let bytes = line.as_bytes();
+    let quote = bytes[*i];
+    let (end, closed) = find_delim_end(line, *i + 1, quote);
+    let mut tok = EditorToken::String;
+    if spec.kind == LangKind::Json && quote == b'"' && followed_by_colon(bytes, end) {
+        tok = EditorToken::Attr;
+    }
+    out.push((*i..end, tok));
+    *i = end;
+    (quote == b'`' && !closed).then_some(LineMode::TemplateString)
 }
 
 fn scan_code(
@@ -409,18 +702,14 @@ fn scan_code(
     let mut i = 0;
     while i < bytes.len() {
         if mode == LineMode::BlockComment {
-            if let Some(end) = line[i..].find("*/") {
-                let stop = i + end + 2;
-                out.push((i..stop, EditorToken::Comment));
-                i = stop;
-                mode = LineMode::Normal;
-                continue;
+            if let Some(next_mode) = scan_block_comment(line, &mut i, 0, out) {
+                return next_mode;
             }
-            out.push((i..bytes.len(), EditorToken::Comment));
-            return LineMode::BlockComment;
+            mode = LineMode::Normal;
+            continue;
         }
         if mode == LineMode::TemplateString {
-            let (end, closed) = find_delim_end(bytes, i, b'`');
+            let (end, closed) = find_delim_end(line, i, b'`');
             out.push((i..end, EditorToken::String));
             if !closed {
                 return LineMode::TemplateString;
@@ -434,13 +723,8 @@ fn scan_code(
             return LineMode::Normal;
         }
         if spec.block_comments && bytes[i..].starts_with(b"/*") {
-            if let Some(end) = line[i + 2..].find("*/") {
-                let stop = i + 2 + end + 2;
-                out.push((i..stop, EditorToken::Comment));
-                i = stop;
-            } else {
-                out.push((i..bytes.len(), EditorToken::Comment));
-                return LineMode::BlockComment;
+            if let Some(next_mode) = scan_block_comment(line, &mut i, 2, out) {
+                return next_mode;
             }
             continue;
         }
@@ -448,76 +732,38 @@ fn scan_code(
             || bytes[i] == b'\''
             || (spec.kind == LangKind::JsLike && bytes[i] == b'`')
         {
-            let quote = bytes[i];
-            let (end, closed) = find_delim_end(bytes, i + 1, quote);
-            let mut tok = EditorToken::String;
-            if spec.kind == LangKind::Json && quote == b'"' && followed_by_colon(bytes, end) {
-                tok = EditorToken::Attr;
+            if let Some(next_mode) = scan_code_string(spec, line, &mut i, out) {
+                return next_mode;
             }
-            out.push((i..end, tok));
-            if quote == b'`' && !closed {
-                return LineMode::TemplateString;
-            }
-            i = end;
             continue;
         }
         if spec.kind == LangKind::JsLike
-            && bytes[i] == b'<'
-            && bytes
-                .get(i + 1)
-                .is_some_and(|b| *b == b'/' || b.is_ascii_alphabetic())
+            && let Some(end) = try_scan_jsx_tag(bytes, i, out)
         {
-            let prev = bytes[..i]
-                .iter()
-                .rfind(|b| !b.is_ascii_whitespace())
-                .copied();
-            if matches!(
-                prev,
-                None | Some(b'(' | b'=' | b'?' | b':' | b',' | b'[' | b'>')
-            ) {
-                let name_start = i + usize::from(bytes[i + 1] == b'/');
-                let name_end = scan_tag_ident(bytes, name_start);
-                if name_end > name_start {
-                    let tok = if bytes[name_start].is_ascii_uppercase() {
-                        EditorToken::Title
-                    } else {
-                        EditorToken::Built
-                    };
-                    out.push((name_start..name_end, tok));
-                    i = name_end;
-                    continue;
-                }
-            }
-        }
-        if bytes[i].is_ascii_digit()
-            || (bytes[i] == b'-' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))
-        {
-            let prev_ident = i > 0 && is_ident_cont(bytes[i - 1]);
-            if !prev_ident {
-                let end = scan_number(bytes, i);
-                out.push((i..end, EditorToken::Number));
-                i = end;
-                continue;
-            }
-        }
-        if is_ident_start(bytes[i]) || (bytes[i] == b'@' && spec.kind == LangKind::CStyle) {
-            let end = scan_ident(bytes, i + usize::from(bytes[i] == b'@'));
-            let word = &line[i..end];
-            if spec.literals.binary_search(&word).is_ok() {
-                out.push((i..end, EditorToken::Number));
-            } else if spec.keywords.binary_search(&word).is_ok() {
-                out.push((i..end, EditorToken::Keyword));
-            } else if spec.builtins.binary_search(&word).is_ok() {
-                out.push((i..end, EditorToken::Built));
-            } else if spec.kind == LangKind::JsLike && bytes.get(end) == Some(&b'(') {
-                out.push((i..end, EditorToken::Title));
-            } else if spec.kind == LangKind::JsLike && followed_by_colon(bytes, end) {
-                out.push((i..end, EditorToken::Attr));
-            }
             i = end;
             continue;
         }
-        i += 1;
+        if (bytes[i].is_ascii_digit()
+            || (bytes[i] == b'-' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)))
+            && (i == 0 || !is_ident_cont(bytes[i - 1]))
+        {
+            let end = scan_number(bytes, i);
+            out.push((i..end, EditorToken::Number));
+            i = end;
+            continue;
+        }
+        if is_ident_start(bytes[i]) || (bytes[i] == b'@' && spec.kind == LangKind::CStyle) {
+            i = scan_code_word(spec, line, i, out);
+            continue;
+        }
+        if spec.kind != LangKind::Json
+            && let Some(op_len) = match_operator_len(bytes, i)
+        {
+            out.push((i..i + op_len, EditorToken::Operator));
+            i += op_len;
+            continue;
+        }
+        i += next_char_step(line, i);
     }
     mode
 }
@@ -529,20 +775,21 @@ fn followed_by_colon(bytes: &[u8], mut i: usize) -> bool {
     bytes.get(i) == Some(&b':')
 }
 
-fn find_string_end(bytes: &[u8], start: usize, quote: u8) -> usize {
-    find_delim_end(bytes, start, quote).0
+fn find_string_end(line: &str, start: usize, quote: u8) -> usize {
+    find_delim_end(line, start, quote).0
 }
 
-fn find_delim_end(bytes: &[u8], mut i: usize, quote: u8) -> (usize, bool) {
+fn find_delim_end(line: &str, mut i: usize, quote: u8) -> (usize, bool) {
+    let bytes = line.as_bytes();
     while i < bytes.len() {
         if bytes[i] == b'\\' {
-            i = (i + 2).min(bytes.len());
+            i = skip_escape(line, i);
             continue;
         }
         if bytes[i] == quote {
             return (i + 1, true);
         }
-        i += 1;
+        i += next_char_step(line, i);
     }
     (bytes.len(), false)
 }
@@ -552,6 +799,9 @@ fn scan_number(bytes: &[u8], start: usize) -> usize {
     while i < bytes.len()
         && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'.' | b'_' | b'+' | b'-'))
     {
+        if bytes[i] == b'.' && bytes.get(i + 1) == Some(&b'.') {
+            break;
+        }
         if matches!(bytes[i], b'+' | b'-')
             && !bytes.get(i - 1).is_some_and(|b| matches!(*b, b'e' | b'E'))
         {
@@ -628,170 +878,5 @@ pub fn ensure_highlighters_registered() {
     }
     for &(language, spec) in REGISTERED_HIGHLIGHTERS {
         register_highlighter(language, move || Box::new(NativeHighlighter::new(spec)));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn scan_tokens(
-        spec: LangSpec,
-        line: &str,
-        mode: LineMode,
-    ) -> (Vec<(Range<usize>, EditorToken)>, LineMode) {
-        let mut out = Vec::new();
-        let next = scan_line(&spec, line, mode, &mut out);
-        (out, next)
-    }
-
-    #[test]
-    fn highlights_json_keys_values_and_literals() {
-        let line = r#"  "host": "api.vicanso.dev", "ok": true, "ms": 42"#;
-        let (toks, next) = scan_tokens(JSON_SPEC, line, LineMode::Normal);
-        assert_eq!(next, LineMode::Normal);
-        assert!(
-            toks.iter()
-                .any(|(r, t)| &line[r.clone()] == "\"host\"" && *t == EditorToken::Attr)
-        );
-        assert!(
-            toks.iter().any(
-                |(r, t)| &line[r.clone()] == "\"api.vicanso.dev\"" && *t == EditorToken::String
-            )
-        );
-        assert!(
-            toks.iter()
-                .any(|(r, t)| &line[r.clone()] == "true" && *t == EditorToken::Number)
-        );
-        assert!(
-            toks.iter()
-                .any(|(r, t)| &line[r.clone()] == "42" && *t == EditorToken::Number)
-        );
-    }
-
-    #[test]
-    fn highlights_tsx_html_toml_diff_and_multiline_state() {
-        // Multiline block comment state carries across lines and converges back to Normal.
-        let mut mode = LineMode::Normal;
-        let mut spans = Vec::new();
-        mode = scan_line(&JS_SPEC, "/* open", mode, &mut spans);
-        assert_eq!(mode, LineMode::BlockComment);
-        assert_eq!(spans, vec![(0..7, EditorToken::Comment)]);
-
-        spans.clear();
-        mode = scan_line(
-            &JS_SPEC,
-            "still comment */ export const x = 1;",
-            mode,
-            &mut spans,
-        );
-        assert_eq!(mode, LineMode::Normal);
-        assert!(
-            spans
-                .iter()
-                .any(|(r, t)| r == &(0..16) && *t == EditorToken::Comment)
-        );
-        assert!(spans.iter().any(|(_, t)| *t == EditorToken::Keyword));
-        assert!(spans.iter().any(|(_, t)| *t == EditorToken::Number));
-
-        // HTML multiline comment + tag/attr/string.
-        spans.clear();
-        mode = scan_line(&MARKUP_SPEC, "<!-- hidden", LineMode::Normal, &mut spans);
-        assert_eq!(mode, LineMode::HtmlComment);
-        spans.clear();
-        mode = scan_line(
-            &MARKUP_SPEC,
-            "end --><div id=\"app\">hi</div>",
-            mode,
-            &mut spans,
-        );
-        assert_eq!(mode, LineMode::Normal);
-        assert!(spans.iter().any(|(_, t)| *t == EditorToken::Built));
-        assert!(spans.iter().any(|(_, t)| *t == EditorToken::Attr));
-        assert!(spans.iter().any(|(_, t)| *t == EditorToken::String));
-
-        // TOML & Diff.
-        let (toml_toks, _) = scan_tokens(CONFIG_SPEC, "port = 8877 # proxy", LineMode::Normal);
-        assert!(toml_toks.iter().any(|(_, t)| *t == EditorToken::Attr));
-        assert!(toml_toks.iter().any(|(_, t)| *t == EditorToken::Number));
-        assert!(toml_toks.iter().any(|(_, t)| *t == EditorToken::Comment));
-
-        let (diff_toks, _) = scan_tokens(DIFF_SPEC, "+added line", LineMode::Normal);
-        assert_eq!(diff_toks, vec![(0..11, EditorToken::String)]);
-        let (del_toks, _) = scan_tokens(DIFF_SPEC, "-removed line", LineMode::Normal);
-        assert_eq!(del_toks, vec![(0..13, EditorToken::Deletion)]);
-    }
-
-    #[test]
-    fn native_highlighter_edited_resets_frontier() {
-        let mut hl = NativeHighlighter::new(JS_SPEC);
-        hl.lines = vec![
-            LineMeta {
-                start: LineMode::Normal,
-                done: true,
-                len: 5,
-            },
-            LineMeta {
-                start: LineMode::BlockComment,
-                done: true,
-                len: 6,
-            },
-            LineMeta {
-                start: LineMode::Normal,
-                done: true,
-                len: 4,
-            },
-        ];
-        hl.parsed = 3;
-        hl.offset = 15;
-        hl.edited(&EditorTextEdit::lines(1, 1, 2));
-        assert_eq!(hl.frontier(), 1);
-        assert_eq!(hl.offset, 5);
-        assert_eq!(hl.lines.len(), 4);
-        assert_eq!(hl.lines[1].start, LineMode::BlockComment);
-        assert!(!hl.lines[1].done);
-    }
-
-    #[test]
-    fn all_lang_spec_slices_are_sorted_and_minified_line_is_capped() {
-        for spec in [
-            JSON_SPEC,
-            JS_SPEC,
-            MARKUP_SPEC,
-            CONFIG_SPEC,
-            HASH_SPEC,
-            C_SPEC,
-            MD_SPEC,
-            DIFF_SPEC,
-        ] {
-            assert!(spec.keywords.is_sorted(), "keywords must be sorted");
-            assert!(spec.builtins.is_sorted(), "builtins must be sorted");
-            assert!(spec.literals.is_sorted(), "literals must be sorted");
-        }
-        assert!(C_SPEC.keywords.binary_search(&"SELECT").is_ok());
-        assert!(C_SPEC.keywords.binary_search(&"!important").is_ok());
-        assert!(JS_SPEC.literals.binary_search(&"Infinity").is_ok());
-
-        let mut minified = String::from("const host=\"api.vicanso.dev\";");
-        while minified.len() < 48_000 {
-            minified.push_str("return true;");
-        }
-        let mut spans = Vec::new();
-        let mode = scan_line(&JS_SPEC, &minified, LineMode::Normal, &mut spans);
-        assert_eq!(mode, LineMode::Normal);
-        assert!(spans.iter().all(|(r, _)| r.end <= MAX_LINE_HIGHLIGHT_BYTES));
-
-        let mut hl = NativeHighlighter::new(JS_SPEC);
-        assert_eq!(
-            hl.scan_line_into("export const a = 1;", LineMode::Normal),
-            LineMode::Normal
-        );
-        let spans_cap = hl.spans.capacity();
-        assert!(spans_cap > 0);
-        assert_eq!(
-            hl.scan_line_into("return false;", LineMode::Normal),
-            LineMode::Normal
-        );
-        assert_eq!(hl.spans.capacity(), spans_cap);
     }
 }
