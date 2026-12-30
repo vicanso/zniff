@@ -5129,6 +5129,101 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn postprocess_web_injects_boot_progress_and_is_idempotent() {
+        let dir =
+            std::env::temp_dir().join(format!("zniff-postprocess-web-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("icons")).unwrap();
+        std::fs::write(dir.join("nsh.cccccccccc.wasm"), b"\x00asm\x01\x00\x00\x00").unwrap();
+        std::fs::write(dir.join("icons/180.dddddddddd.png"), b"png").unwrap();
+        std::fs::write(
+            dir.join("nsh-page.aaaaaaaaaa.css"),
+            b"html, body { margin: 0; }\n.spinner { width: 22px; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("nsh-start.bbbbbbbbbb.js"),
+            concat!(
+                "const app = {};\n",
+                "let player;\n",
+                "try {\n",
+                "  const { createPlayer } = await import(url(app.runtime));\n",
+                "  player = await createPlayer(null, {\n",
+                "    wasm: take(app.wasm),\n",
+                "  });\n",
+                "} catch (err) {}\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("index.html"),
+            concat!(
+                "<!doctype html><html><head>",
+                "<meta name=\"theme-color\" content=\"#ffffff\" media=\"(prefers-color-scheme: light)\">",
+                "<meta name=\"theme-color\" content=\"#000000\" media=\"(prefers-color-scheme: dark)\">",
+                "<link rel=\"stylesheet\" href=\"nsh-page.aaaaaaaaaa.css\">",
+                "</head><body>",
+                "<div id=\"status\" role=\"status\" aria-live=\"polite\"><div class=\"spinner\" aria-label=\"Loading\"></div></div>",
+                "<script type=\"application/json\" id=\"nsh-app\">{\"id\":\"dev.zniff.app\",\"wasm\":\"nsh.cccccccccc.wasm\",\"runtime\":\"./nsh.0000000000.js\"}</script>",
+                "<script type=\"module\" src=\"nsh-start.bbbbbbbbbb.js\"></script>",
+                "</body></html>\n",
+            ),
+        )
+        .unwrap();
+
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let script = repo_root.join("scripts/postprocess-web.sh");
+        let fonts = repo_root.join("app/assets/fonts");
+        let run = || {
+            std::process::Command::new("sh")
+                .args([&script, &dir, &fonts])
+                .output()
+                .unwrap()
+        };
+        let first = run();
+        assert!(
+            first.status.success(),
+            "first postprocess run failed: {}",
+            String::from_utf8_lossy(&first.stderr)
+        );
+        let find_one = |prefix: &str, ext: &str| {
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+                .find(|name| name.starts_with(prefix) && name.ends_with(ext))
+                .unwrap_or_else(|| panic!("missing {prefix}*{ext}"))
+        };
+        let wasm_name = find_one("nsh.", ".wasm");
+        let css_name = find_one("nsh-page.", ".css");
+        let js_name = find_one("nsh-start.", ".js");
+        assert_ne!(css_name, "nsh-page.aaaaaaaaaa.css");
+        assert_ne!(js_name, "nsh-start.bbbbbbbbbb.js");
+
+        let wasm_len = std::fs::metadata(dir.join(&wasm_name)).unwrap().len();
+        let html_1 = std::fs::read(dir.join("index.html")).unwrap();
+        let css_1 = std::fs::read(dir.join(&css_name)).unwrap();
+        let js_1 = std::fs::read(dir.join(&js_name)).unwrap();
+        let html_text = std::str::from_utf8(&html_1).unwrap();
+        assert!(html_text.contains(&format!("\"wasmBytes\":{wasm_len},")));
+        assert!(html_text.contains("class=\"zniff-boot\""));
+        assert!(html_text.contains("role=\"progressbar\""));
+        assert!(html_text.contains(&css_name) && html_text.contains(&js_name));
+        assert!(dir.join("index.html.gz").is_file());
+
+        let second = run();
+        assert!(
+            second.status.success(),
+            "second postprocess run failed: {}",
+            String::from_utf8_lossy(&second.stderr)
+        );
+        assert_eq!(std::fs::read(dir.join("index.html")).unwrap(), html_1);
+        assert_eq!(std::fs::read(dir.join(&css_name)).unwrap(), css_1);
+        assert_eq!(std::fs::read(dir.join(&js_name)).unwrap(), js_1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn reserve_port() -> u16 {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.local_addr().unwrap().port()
