@@ -15,6 +15,8 @@ struct EditorProbeTree {
     kinds: HashMap<NodeId, ViewKind>,
     parent: HashMap<NodeId, NodeId>,
     children: HashMap<NodeId, Vec<NodeId>>,
+    frames: HashMap<NodeId, Bounds<Points>>,
+    scroll_contents: HashMap<NodeId, Size<Points>>,
     texts: HashMap<NodeId, String>,
     text_spans: HashMap<NodeId, Vec<TextSpan>>,
     labels: HashMap<NodeId, Option<String>>,
@@ -58,9 +60,17 @@ impl EditorProbeTree {
                 }
                 self.children.remove(id);
                 self.kinds.remove(id);
+                self.frames.remove(id);
+                self.scroll_contents.remove(id);
                 self.texts.remove(id);
                 self.text_spans.remove(id);
                 self.labels.remove(id);
+            }
+            MountItem::Frame { id, frame } => {
+                self.frames.insert(*id, *frame);
+            }
+            MountItem::ScrollContent { id, size } => {
+                self.scroll_contents.insert(*id, *size);
             }
             MountItem::Text { id, text, .. } => {
                 self.texts.insert(*id, text.text.clone());
@@ -160,6 +170,26 @@ impl EditorProbeTree {
                 (sp.start <= u16_start && sp.end >= u16_end).then_some(sp.style.color)
             })
         })
+    }
+
+    fn first_editor_scroll_metrics(&self) -> (f32, f32) {
+        self.live_ids()
+            .into_iter()
+            .find_map(|id| {
+                (self.kinds.get(&id) == Some(&ViewKind::Scroll))
+                    .then(|| (self.frames.get(&id), self.scroll_contents.get(&id)))
+                    .and_then(|(f, c)| Some((f?.size.height.0, c?.height.0)))
+            })
+            .expect("missing editor Scroll node")
+    }
+
+    fn label_frame_height(&self, label: &str) -> f32 {
+        let id = self
+            .live_ids()
+            .into_iter()
+            .find(|id| self.labels.get(id).and_then(|l| l.as_deref()) == Some(label))
+            .unwrap_or_else(|| panic!("missing node labeled `{label}`"));
+        self.frames[&id].size.height.0
     }
 
     async fn set_search_input(
@@ -422,4 +452,165 @@ async fn filtered_code_body_keeps_clean_syntax_highlighting_and_original_line_nu
         tree.color_for_text("\"cdn.vicanso.dev\""),
         unfiltered_str_color
     );
+}
+
+fn numbered_json_lines(count: usize) -> String {
+    let body = (0..count)
+        .map(|i| format!("  \"host_{i}\": \"api-{i}.vicanso.dev\""))
+        .collect::<Vec<_>>()
+        .join(",\n");
+    format!("{{\n{body}\n}}")
+}
+
+#[component]
+fn CodeBodyIntrinsicHeightHarness() -> impl IntoElement {
+    provide_base_contexts(Lang::En);
+    let body = signal(r#"{"host":"api.vicanso.dev"}"#.to_string());
+    let code = signal("json".to_string());
+    let search = signal(String::new());
+    let box_w = signal(520.0_f32);
+    let reset_key = computed(|| (Some(1_u64), 0usize));
+
+    view()
+        .w(px(640.0))
+        .h(px(640.0))
+        .flex_col()
+        .gap_2()
+        .child(
+            view()
+                .w(move || px(box_w.get()))
+                .label("CODE_WRAPPER")
+                .child(super::code_body(body, code, search, reset_key)),
+        )
+        .child(view().label("SET_FIVE_LINES").on_press(move || {
+            body.set(numbered_json_lines(3));
+        }))
+        .child(view().label("SET_FORTY_LINES").on_press(move || {
+            body.set(numbered_json_lines(38));
+        }))
+        .child(view().label("SET_ONE_SHORT").on_press(move || {
+            body.set(r#"{"host":"edge.vicanso.dev"}"#.to_string());
+        }))
+        .child(view().label("SET_LONG_SINGLE_NARROW").on_press(move || {
+            box_w.set(180.0);
+            body.set(
+                "https://api.vicanso.dev/v1/services/orders/items/detail/metadata?region=ap-east-1&format=json&trace=enabled"
+                    .to_string(),
+            );
+        }))
+}
+
+#[tokio::test]
+async fn code_body_min_rows_max_rows_grows_wraps_caps_and_resizes_across_transitions() {
+    let (mut core, mut tree) =
+        mount_editor_harness::<CodeBodyIntrinsicHeightHarness>(Size::new(px(640.0), px(640.0)))
+            .await;
+
+    // 1. Single-line body uses min_rows(1) = 18pt.
+    assert_eq!(tree.label_frame_height("CODE_WRAPPER"), 18.0);
+
+    // 2. Multi-line body grows naturally to 5 * 18pt = 90pt.
+    tree.press_label(&mut core, "SET_FIVE_LINES").await;
+    assert_eq!(tree.label_frame_height("CODE_WRAPPER"), 90.0);
+
+    // 3. Long 40-line body caps at max_rows(BODY_LINES = 15) = 270pt and overflows internal scroll.
+    tree.press_label(&mut core, "SET_FORTY_LINES").await;
+    assert_eq!(
+        tree.label_frame_height("CODE_WRAPPER"),
+        BODY_LINES as f32 * 18.0
+    );
+    let (frame_h, content_h) = tree.first_editor_scroll_metrics();
+    assert_eq!(frame_h, BODY_LINES as f32 * 18.0);
+    assert!(
+        content_h > frame_h,
+        "capped code_body must overflow vertically: content={content_h}, frame={frame_h}"
+    );
+
+    // 4. Transition back to 1-line shrinks immediately with zero stale cached height.
+    tree.press_label(&mut core, "SET_ONE_SHORT").await;
+    assert_eq!(tree.label_frame_height("CODE_WRAPPER"), 18.0);
+
+    // 5. Long single-line URL in a narrowed container wraps natively and grows past 18pt.
+    tree.press_label(&mut core, "SET_LONG_SINGLE_NARROW").await;
+    let wrapped_h = tree.label_frame_height("CODE_WRAPPER");
+    assert!(
+        wrapped_h > 18.0,
+        "wrapped single line must grow past 1 row without manual width estimation, got {wrapped_h}"
+    );
+}
+
+#[component]
+fn PreviewCodeIntrinsicHeightHarness() -> impl IntoElement {
+    use crate::script_spec::{HookViewAction, PreviewCardNode};
+
+    provide_base_contexts(Lang::En);
+    let snippet = signal("export const host = 'api.vicanso.dev';".to_string());
+
+    view()
+        .w(px(640.0))
+        .h(px(720.0))
+        .flex_col()
+        .gap_2()
+        .child(
+            view()
+                .w(px(520.0))
+                .label("PREVIEW_CODE_HOST")
+                .child(dynamic(move || {
+                    super::preview_cards::render_card_node(
+                        PreviewCardNode::Code {
+                            language: Some("tsx".to_string()),
+                            code: snippet.get(),
+                            action: HookViewAction::default(),
+                        },
+                        &super::preview_cards::InspectActionCtx::default(),
+                    )
+                })),
+        )
+        .child(view().label("PREVIEW_SIX").on_press(move || {
+            snippet.set(
+                (1..=6)
+                    .map(|i| format!("export const k{i} = 'v{i}.vicanso.dev';"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+        }))
+        .child(view().label("PREVIEW_THIRTY_FIVE").on_press(move || {
+            snippet.set(
+                (1..=35)
+                    .map(|i| format!("export const k{i} = 'v{i}.vicanso.dev';"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+        }))
+        .child(view().label("PREVIEW_TWO").on_press(move || {
+            snippet.set("const a = 'api.vicanso.dev';\nconst b = 'cdn.vicanso.dev';".into());
+        }))
+}
+
+#[tokio::test]
+async fn preview_cards_code_node_uses_intrinsic_min_rows_max_rows_bounds() {
+    let (mut core, mut tree) =
+        mount_editor_harness::<PreviewCodeIntrinsicHeightHarness>(Size::new(px(640.0), px(720.0)))
+            .await;
+
+    let (h1, c1) = tree.first_editor_scroll_metrics();
+    assert_eq!(h1, 18.0);
+    assert!(c1 <= 18.5);
+
+    tree.press_label(&mut core, "PREVIEW_SIX").await;
+    let (h6, _) = tree.first_editor_scroll_metrics();
+    assert_eq!(h6, 6.0 * 18.0);
+
+    // 35 lines > INSPECT_CODE_MAX_LINES (22): caps at 22 * 18 = 396pt and scrolls internally.
+    tree.press_label(&mut core, "PREVIEW_THIRTY_FIVE").await;
+    let (h35, c35) = tree.first_editor_scroll_metrics();
+    assert_eq!(h35, 22.0 * 18.0);
+    assert!(
+        c35 > h35,
+        "preview code editor must scroll internally past 22 rows: content={c35}, frame={h35}"
+    );
+
+    tree.press_label(&mut core, "PREVIEW_TWO").await;
+    let (h2, _) = tree.first_editor_scroll_metrics();
+    assert_eq!(h2, 2.0 * 18.0);
 }

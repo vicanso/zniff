@@ -454,19 +454,6 @@ pub(crate) fn resolve_code_editor_language(language: Option<&str>, code: &str) -
     (present::editor_language(None, code) == Some("json")).then(|| "json".to_string())
 }
 
-fn inspect_code_box_height(text: &str, width: f32) -> f32 {
-    let cols = editor_wrap_cols(width).max(1);
-    let mut rows = 0usize;
-    for line in text.lines() {
-        rows += line.chars().count().div_ceil(cols).max(1);
-        if rows >= INSPECT_CODE_MAX_LINES {
-            rows = INSPECT_CODE_MAX_LINES;
-            break;
-        }
-    }
-    rows.clamp(1, INSPECT_CODE_MAX_LINES) as f32 * BODY_LINE_H + BODY_CHROME
-}
-
 fn parse_inspect_code_json(editor_lang: &str, code: &str) -> Option<JsonBody> {
     if editor_lang != "json" {
         return None;
@@ -508,32 +495,25 @@ fn code_mode_toggle(tree_mode: Signal<bool>) -> impl IntoElement {
 }
 
 fn render_highlighted_code_editor(code: String, lang: String) -> impl IntoElement {
-    let width = signal(0.0_f32);
-    let code_for_h = code.clone();
     ensure_highlighters_registered();
     guard_culled_pointer_events(view())
         .w_full()
-        .h(move || px(inspect_code_box_height(&code_for_h, width.get())))
-        .on_layout(move |bounds: &Bounds<Points>| {
-            let w = bounds.size.width.0;
-            if editor_wrap_cols(w) != editor_wrap_cols(width.get_untracked()) {
-                width.set(w);
-            }
-        })
         .bg(bg_code())
         .overflow_hidden()
         .child(
             editor()
+                .w_full()
                 .value(SharedString::from(code))
                 .read_only(true)
                 .language(SharedString::from(lang))
                 .line_numbers(true)
                 .folding(true)
                 .soft_wrap(true)
+                .min_rows(Some(1))
+                .max_rows(Some(INSPECT_CODE_MAX_LINES as u32))
                 .font_size(move || scaled_px(12.0))
                 .line_height(move || scaled_px(18.0))
-                .scroll_beyond_last_line(false)
-                .size_full(),
+                .scroll_beyond_last_line(false),
         )
 }
 

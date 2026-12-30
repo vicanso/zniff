@@ -785,7 +785,6 @@ fn code_body_from_memo(
     reset_key: Memo<(Option<u64>, usize)>,
     editor_ref: ComponentRef<Editor>,
 ) -> impl IntoElement {
-    let width = signal(0.0_f32);
     on_body_scroll_reset(reset_key, move || {
         if let Some(api) = editor_ref.api::<EditorApi>() {
             api.set_scroll_offset(Point::new(px(0.0), px(0.0)));
@@ -794,28 +793,23 @@ fn code_body_from_memo(
     ensure_highlighters_registered();
     guard_culled_pointer_events(view())
         .w_full()
-        .h(move || filtered_code.with(|c| px(editor_box_height(&c.text, width.get()))))
-        .on_layout(move |b: &Bounds<Points>| {
-            let w = b.size.width.0;
-            if editor_wrap_cols(w) != editor_wrap_cols(width.get_untracked()) {
-                width.set(w);
-            }
-        })
         .bg(bg_code())
         .overflow_hidden()
         .child(
             editor()
                 .component_ref(&editor_ref)
+                .w_full()
                 .value(move || filtered_code.with(|c| c.text.clone()))
                 .read_only(true)
                 .language(move || SharedString::from(code.get()))
                 .line_numbers(move || filtered_code.with(editor_line_numbers_for))
                 .folding(true)
                 .soft_wrap(true)
+                .min_rows(Some(1))
+                .max_rows(Some(BODY_LINES as u32))
                 .font_size(move || scaled_px(12.0))
                 .line_height(move || scaled_px(18.0))
-                .scroll_beyond_last_line(false)
-                .size_full(),
+                .scroll_beyond_last_line(false),
         )
 }
 
