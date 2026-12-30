@@ -254,6 +254,13 @@ pub(crate) fn more_menu(
         update_state,
     };
     let mut items = view().w_full().p_1().gap_0p5();
+    items = items
+        .child(menu_layout_section(
+            ctx.open,
+            ctx.profiles,
+            ctx.controls.clone(),
+        ))
+        .child(menu_rule());
     items = append_export_items(items, &ctx, export_har);
     items = append_tools_items(items, &ctx, copy_env, clear_unpinned);
     items = append_help_items(items, &ctx);

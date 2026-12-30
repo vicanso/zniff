@@ -350,6 +350,7 @@ struct PaletteCtx {
     shown: Shown,
     action_scripts: Vec<crate::script_spec::ScriptSummary>,
     baseline: Signal<Option<u64>>,
+    layout_ui: Option<LayoutUiState>,
     scripts_ui: Option<ScriptsUiState>,
     langs: Signal<Option<Lang>>,
 }
@@ -393,13 +394,12 @@ fn dispatch_palette_toggles(id: &str, ctx: &PaletteCtx) -> bool {
     let c = &ctx.controls;
     match id {
         "toggle_layout" => {
-            let next = if ctx.profiles.layout_mode.get() == config::LayoutMode::Split {
+            let next = if ctx.profiles.layout_mode.get_untracked() == config::LayoutMode::Split {
                 config::LayoutMode::TopBottom
             } else {
                 config::LayoutMode::Split
             };
-            ctx.profiles.layout_mode.set(next);
-            save_config_or_notify(c, PrefName::List, |cfg| cfg.layout_mode = next);
+            apply_builtin_layout_mode(ctx.layout_ui, ctx.profiles.layout_mode, next, c);
         }
         "toggle_sidebar" => {
             let next = !ctx.profiles.sidebar_collapsed.get();
@@ -728,6 +728,7 @@ pub(crate) fn command_palette_modal(
                 shown,
                 action_scripts: load_action_scripts(&controls),
                 baseline,
+                layout_ui: use_context::<LayoutUiState>(),
                 scripts_ui: use_context::<ScriptsUiState>(),
                 langs: ui_langs(),
             };

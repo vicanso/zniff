@@ -2964,6 +2964,7 @@ fn toolbar_start_stop_clears_right_and_left_title_bar_controls() {
 
         let mut profiles = super::tests_v05::make_profiles();
         profiles.filter = filter;
+        let mode_sig = profiles.layout_mode;
         let compose = super::tests_v05::make_compose();
         let seq_builder = super::tests_v05::make_seq_builder();
 
@@ -3001,7 +3002,18 @@ fn toolbar_start_stop_clears_right_and_left_title_bar_controls() {
             update_state,
         );
 
-        view().w(px(800.0)).h(px(500.0)).child(bar)
+        view()
+            .w(px(800.0))
+            .h(px(500.0))
+            .flex_col()
+            .child(bar)
+            .child(
+                button()
+                    .on_press(move |_: &()| {
+                        mode_sig.set(crate::config::LayoutMode::TopBottom);
+                    })
+                    .child(text("TB")),
+            )
     }
 
     let mut core =
@@ -3101,9 +3113,17 @@ fn toolbar_start_stop_clears_right_and_left_title_bar_controls() {
     assert_eq!(tree.kinds.get(&toolbar_id), Some(&ViewKind::View));
     assert_eq!(tree.window_drag.get(&toolbar_id), Some(&Some(true)));
 
-    let toolbar_kids = &tree.children[&toolbar_id];
+    let live_kids = |tree: &MountedToolbar| -> Vec<NodeId> {
+        tree.children[&toolbar_id]
+            .iter()
+            .copied()
+            .filter(|id| tree.parent.get(id) == Some(&toolbar_id))
+            .collect()
+    };
+    let toolbar_kids = live_kids(&tree);
+    let initial_kid_count = toolbar_kids.len();
     let toggle_id = toolbar_kids[0];
-    let brand_id = toolbar_kids[1];
+    let divider_id = toolbar_kids[1];
     let start_btn_id = *toolbar_kids.last().expect("Start button child");
     assert_eq!(
         tree.window_drag.get(&toggle_id),
@@ -3155,7 +3175,7 @@ fn toolbar_start_stop_clears_right_and_left_title_bar_controls() {
 
     // 1. Default environment (`title_bar` = 0): standard edge insets.
     assert!((tree.frames[&toggle_id].origin.x.0 - super::LIST_INSET).abs() < 0.5);
-    assert!(tree.frames[&brand_id].origin.x.0 > tree.frames[&toggle_id].origin.x.0);
+    assert!(tree.frames[&divider_id].origin.x.0 > tree.frames[&toggle_id].origin.x.0);
     let default_btn = tree.frames[&start_btn_id];
     assert!(
         (default_btn.origin.x.0 + default_btn.size.width.0 - (800.0 - super::TOOLBAR_PAD_END))
@@ -3223,8 +3243,8 @@ fn toolbar_start_stop_clears_right_and_left_title_bar_controls() {
         "sidebar toggle must clear macOS traffic lights on the left"
     );
     assert!(
-        tree.frames[&brand_id].origin.x.0 > tree.frames[&toggle_id].origin.x.0,
-        "brand must sit right of the sidebar toggle and clear macOS traffic lights"
+        tree.frames[&divider_id].origin.x.0 > tree.frames[&toggle_id].origin.x.0,
+        "leading divider must sit right of the sidebar toggle and clear macOS traffic lights"
     );
     let mac_btn = tree.frames[&start_btn_id];
     assert!(
@@ -3265,6 +3285,31 @@ fn toolbar_start_stop_clears_right_and_left_title_bar_controls() {
         assert!(!trace.running);
         assert_eq!(trace.toggles, 2);
     });
+
+    // 6. Switching to TopBottom unmounts both the sidebar toggle and its leading divider cleanly.
+    let tb_btn_id = tree.children[&2][1];
+    assert!(core.component_event(
+        tb_btn_id,
+        EventKind::Press,
+        &EventPayload::Press(PressEvent::default()),
+    ));
+    pump(&mut core, &mut tree);
+    let tb_kids = live_kids(&tree);
+    assert_eq!(
+        tb_kids.len(),
+        initial_kid_count - 2,
+        "TopBottom must unmount both sidebar toggle and leading divider"
+    );
+    assert!(!tb_kids.contains(&toggle_id));
+    assert!(!tb_kids.contains(&divider_id));
+    assert!(
+        tree.frames[&tb_kids[0]].size.width.0 > 10.0,
+        "first child in TopBottom must be center strip, not an orphan 1px divider"
+    );
+    assert!(
+        tree.frames[&tb_kids[0]].origin.x.0 >= 78.0 - 0.5,
+        "center strip clears macOS traffic lights when left chrome is hidden"
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]

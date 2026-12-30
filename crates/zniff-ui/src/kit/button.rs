@@ -330,7 +330,7 @@ pub fn ui_chip_button(
     active: impl Fn() -> bool + 'static + Copy,
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
+) -> nsh_base::ButtonElement {
     button()
         .selected(active)
         .h(move || control_height_px(size))

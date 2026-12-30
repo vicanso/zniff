@@ -526,12 +526,7 @@ pub(crate) fn settings_layout_row(
                     checked,
                     tr_opt(zh, en),
                     move || {
-                        if let Some(ui) = layout_ui {
-                            select_builtin_layout(ui, layout_mode, mode, &c);
-                        } else {
-                            layout_mode.set(mode);
-                            save_config_or_notify(&c, PrefName::List, |cfg| cfg.layout_mode = mode);
-                        }
+                        apply_builtin_layout_mode(layout_ui, layout_mode, mode, &c);
                     },
                     compact_control_text(tr(zh, en), TEXT_XS)
                         .text_color(move || ui_pick(checked(), accent_blue_text(), fg_secondary())),

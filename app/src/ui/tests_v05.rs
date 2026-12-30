@@ -4596,7 +4596,16 @@ fn a11y_backdrop_hidden_inputs_labeled_and_native_layout_and_kind_controls() {
         let lang = TEST_LANG.with(Cell::get);
         provide_base_contexts(lang);
         let controls = make_controls("a11y-controls");
-        let layout_mode = signal(config::LayoutMode::Split);
+        let profiles = make_profiles();
+        let layout_ui = init_layout_ui_state(
+            "",
+            &std::collections::BTreeMap::new(),
+            profiles.layout_mode.get_untracked(),
+        );
+        provide_context(profiles);
+        provide_context(layout_ui);
+        let _ = provide_popover_dismiss();
+        let more_open = signal(false);
         let draft = make_rule_draft();
         let backdrop_closed = signal(false);
         let sample_val = signal(String::new());
@@ -4614,7 +4623,22 @@ fn a11y_backdrop_hidden_inputs_labeled_and_native_layout_and_kind_controls() {
                     .value(move || sample_val.get())
                     .placeholder(tr("输入 api.vicanso.dev", "Enter api.vicanso.dev")),
             )
-            .child(toolbar_layout_switcher(layout_mode, controls))
+            .child(
+                more_popover(more_open)
+                    .trigger(more_trigger(
+                        signal(ca::CaStatus::Trusted),
+                        signal(false),
+                        signal(UpdateState::default()),
+                        more_open,
+                    ))
+                    .child(ui_scroll_popup(
+                        304.0,
+                        None,
+                        16.0,
+                        68.0,
+                        menu_layout_section(more_open, profiles, controls),
+                    )),
+            )
             .child(quick_kind_dropdown(draft))
             .child(text(move || {
                 format!("BACKDROP_CLOSED|{}", backdrop_closed.get())
@@ -4667,16 +4691,22 @@ fn a11y_backdrop_hidden_inputs_labeled_and_native_layout_and_kind_controls() {
             Some(&AccessibilityRole::Combobox)
         );
 
-        // 4. Layout switcher opens native Button menu items with labels.
-        let switcher_label = t(lang, "分栏布局", "Split layout");
-        assert!(tree.press_label(&mut core, switcher_label));
-        let tb_label = t(lang, "上下分栏", "Top / Bottom split");
-        let tb_btn = tree
-            .live_node_ids()
-            .into_iter()
-            .find(|id| tree.labels.get(id).and_then(|l| l.as_deref()) == Some(tb_label))
-            .expect("top/bottom layout button");
-        assert_eq!(tree.roles.get(&tb_btn), Some(&AccessibilityRole::Button));
+        // 4. More menu exposes native Button layout pills and custom layout trigger with labels.
+        let more_label = t(lang, "更多", "More");
+        assert!(tree.press_label(&mut core, more_label));
+        for (zh, en) in [
+            ("左右分栏", "Left / Right split"),
+            ("上下分栏", "Top / Bottom split"),
+            ("自定义布局…", "Custom layouts…"),
+        ] {
+            let expected = t(lang, zh, en);
+            let btn = tree
+                .live_node_ids()
+                .into_iter()
+                .find(|id| tree.labels.get(id).and_then(|l| l.as_deref()) == Some(expected))
+                .unwrap_or_else(|| panic!("layout button `{expected}`"));
+            assert_eq!(tree.roles.get(&btn), Some(&AccessibilityRole::Button));
+        }
     }
 }
 
@@ -5820,6 +5850,7 @@ export default () => (
             );
 
             let draft_controls = controls.clone();
+            let more_open = signal(false);
             view()
                 .w(px(1200.0))
                 .h(px(760.0))
@@ -5833,10 +5864,26 @@ export default () => (
                             profiles.sidebar_collapsed,
                             draft_controls.clone(),
                         ))
-                        .child(toolbar_layout_switcher(
-                            profiles.layout_mode,
-                            draft_controls.clone(),
-                        ))
+                        .child(
+                            more_popover(more_open)
+                                .trigger(more_trigger(
+                                    signal(ca::CaStatus::Trusted),
+                                    signal(false),
+                                    signal(UpdateState::default()),
+                                    more_open,
+                                ))
+                                .child(ui_scroll_popup(
+                                    304.0,
+                                    None,
+                                    16.0,
+                                    68.0,
+                                    menu_layout_section(
+                                        more_open,
+                                        profiles,
+                                        draft_controls.clone(),
+                                    ),
+                                )),
+                        )
                         .child(
                             button()
                                 .on_press(move |_: &()| {
@@ -5846,6 +5893,9 @@ export default () => (
                                 .child(text("FILL_MINIMAL_TSX")),
                         ),
                 )
+                .child(text(move || {
+                    format!("ACTIVE_ID|{}", layout_ui.active_id.get())
+                }))
                 .child(layout_error_banner(
                     layout_ui,
                     profiles,
@@ -5871,6 +5921,8 @@ export default () => (
 
         let (
             switcher_lbl,
+            split_lbl,
+            tb_lbl,
             collapse_lbl,
             expand_lbl,
             custom_menu_lbl,
@@ -5884,7 +5936,9 @@ export default () => (
             err_prefix,
         ) = match lang {
             Lang::Zh => (
-                "分栏布局",
+                "更多",
+                "左右分栏",
+                "上下分栏",
                 "收起域名与应用栏",
                 "展开域名与应用栏",
                 "自定义布局…",
@@ -5898,7 +5952,9 @@ export default () => (
                 "自定义布局出错",
             ),
             Lang::En => (
-                "Split layout",
+                "More",
+                "Left / Right split",
+                "Top / Bottom split",
                 "Collapse Domains & Apps sidebar",
                 "Expand Domains & Apps sidebar",
                 "Custom layouts…",
@@ -5924,20 +5980,57 @@ export default () => (
                 )
             })
         };
+        let find_labels = |tree: &HeadlessTree, exact: &str| -> Vec<NodeId> {
+            tree.live_node_ids()
+                .into_iter()
+                .filter(|id| tree.labels.get(id).and_then(|l| l.as_deref()) == Some(exact))
+                .collect()
+        };
 
         // Initial built-in split shows sidebar toggle and bottom footer.
         assert!(has_sidebar_toggle(&tree));
         assert!(tree.has_text("FOOTER_BOTTOM_SLOT"));
         assert!(!tree.has_text("STANDALONE_SUMMARY_SLOT"));
 
-        // 1. Open toolbar layout popover and switch to pre-populated `focus.tsx` (`Focus QA`).
+        // 1. Open More popover and switch to pre-populated `focus.tsx` (`Focus QA`).
         assert!(tree.press_label(&mut core, switcher_lbl));
-        assert!(tree.has_text(custom_menu_lbl));
-        assert!(tree.press_text(&mut core, "Focus QA"));
+        assert!(
+            tree.labels
+                .values()
+                .any(|l| l.as_deref() == Some(custom_menu_lbl))
+        );
+        let focus_id = *find_labels(&tree, "Focus QA")
+            .last()
+            .expect("Focus QA menu item inside More popover");
+        assert!(tree.press_node(&mut core, focus_id));
+        assert!(find_labels(&tree, tb_lbl).is_empty());
+        assert!(tree.has_text("ACTIVE_ID|focus"));
         assert!(has_sidebar_toggle(&tree));
         assert!(tree.has_text("STANDALONE_SUMMARY_SLOT"));
         assert!(tree.has_text("FOOTER_TOP_SLOT"));
         assert!(!tree.has_text("FOOTER_BOTTOM_SLOT"));
+
+        // Switching from custom TSX layout back to built-in `Top / Bottom` resets `active_id`.
+        assert!(tree.press_label(&mut core, switcher_lbl));
+        assert!(tree.press_label(&mut core, tb_lbl));
+        assert!(find_labels(&tree, tb_lbl).is_empty());
+        assert!(tree.has_text("ACTIVE_ID|"));
+        assert!(!has_sidebar_toggle(&tree));
+        assert!(tree.has_text("FOOTER_BOTTOM_SLOT"));
+
+        // Restore built-in `Split` before re-selecting `Focus QA` so fallback restores sidebar.
+        assert!(tree.press_label(&mut core, switcher_lbl));
+        assert!(tree.press_label(&mut core, split_lbl));
+        assert!(find_labels(&tree, split_lbl).is_empty());
+        assert!(tree.has_text("ACTIVE_ID|"));
+        assert!(has_sidebar_toggle(&tree));
+
+        assert!(tree.press_label(&mut core, switcher_lbl));
+        let focus_id = *find_labels(&tree, "Focus QA")
+            .last()
+            .expect("Focus QA menu item inside More popover");
+        assert!(tree.press_node(&mut core, focus_id));
+        assert!(tree.has_text("ACTIVE_ID|focus"));
 
         // 2. Open editor via Settings "New", type `minimal` ID, load `minimal.tsx` without sidebar, validate + save.
         assert!(tree.press_text(&mut core, new_lbl));
@@ -5960,9 +6053,13 @@ export default () => (
         assert!(!has_sidebar_toggle(&tree), "minimal layout has no sidebar");
         assert!(tree.has_text("FOOTER_BOTTOM_SLOT"));
 
-        // 3. Switch to `broken.tsx` via toolbar popover -> falls back to built-in Split + banner -> Use built-in clears it.
+        // 3. Switch to `broken.tsx` via More popover -> falls back to built-in Split + banner -> Use built-in clears it.
         assert!(tree.press_label(&mut core, switcher_lbl));
-        assert!(tree.press_text(&mut core, "broken"));
+        let broken_id = *find_labels(&tree, "broken")
+            .last()
+            .expect("broken menu item inside More popover");
+        assert!(tree.press_node(&mut core, broken_id));
+        assert!(find_labels(&tree, tb_lbl).is_empty());
         assert!(
             tree.has_text_containing(err_prefix),
             "expected error banner `{err_prefix}`; texts={:?}",
@@ -6458,10 +6555,26 @@ export default () => (
         provide_context(profiles);
         provide_context(layout_ui);
         let _ = provide_popover_dismiss();
+        let more_open = signal(false);
         view()
             .w(px(1200.0))
             .h(px(760.0))
-            .child(toolbar_layout_switcher(profiles.layout_mode, controls))
+            .child(
+                more_popover(more_open)
+                    .trigger(more_trigger(
+                        signal(ca::CaStatus::Trusted),
+                        signal(false),
+                        signal(UpdateState::default()),
+                        more_open,
+                    ))
+                    .child(ui_scroll_popup(
+                        304.0,
+                        None,
+                        16.0,
+                        68.0,
+                        menu_layout_section(more_open, profiles, controls),
+                    )),
+            )
             .child(text(move || {
                 format!(
                     "LAZY_STATE|loaded={}|count={}",
@@ -6477,8 +6590,8 @@ export default () => (
     assert!(!layouts_dir.join("zniff-layout.d.ts").exists());
     assert!(tree.has_text("LAZY_STATE|loaded=false|count=0"));
 
-    // Opening the toolbar layout switcher lazily loads custom layouts and generates `.d.ts`.
-    assert!(tree.press_label(&mut core, "Split layout"));
+    // Opening the More popover lazily loads custom layouts and generates `.d.ts`.
+    assert!(tree.press_label(&mut core, "More"));
     assert!(tree.has_text("LAZY_STATE|loaded=true|count=1"));
     assert!(layouts_dir.join("zniff-layout.d.ts").exists());
     assert!(tree.has_text("Lazy Focus"));

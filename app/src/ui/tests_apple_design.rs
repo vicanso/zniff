@@ -436,11 +436,30 @@ fn toolbar_three_zone_summary_pill_and_network_preset_placement() {
         "expected >= 7 toolbar buttons, got {pressable_count}"
     );
 
-    // 2. Icon-only Layout switcher opens popover via its accessibility label and closes on Esc.
-    assert!(tree.press_label(&mut core, "Split layout"));
-    assert!(tree.has_text("Top / Bottom split"));
+    // 2. Layout switcher lives inside `More` menu (not top-left toolbar) and preserves dirty workspace state across A -> B -> A.
+    assert!(find_label_ids(&tree, "Split layout").is_empty());
+    assert!(!find_label_ids(&tree, "Collapse Domains & Apps sidebar").is_empty());
+    assert!(tree.press_label(&mut core, "More"));
+    assert!(tree.has_text("Layout"));
+    assert!(tree.has_text("Top / Bottom"));
     assert!(tree.press_escape(&mut core, false));
-    assert!(!tree.has_text("Top / Bottom split"));
+    assert!(!tree.has_text("Top / Bottom"));
+
+    assert!(tree.press_label(&mut core, "More"));
+    assert!(tree.press_label(&mut core, "Top / Bottom split"));
+    assert!(!tree.has_text("Top / Bottom"));
+    assert!(find_label_ids(&tree, "Collapse Domains & Apps sidebar").is_empty());
+    assert!(tree.has_text("SEL:Some(1)"));
+    assert!(tree.has_text("api"));
+    assert!(tree.has_text("3 / 5"));
+
+    assert!(tree.press_label(&mut core, "More"));
+    assert!(tree.press_label(&mut core, "Left / Right split"));
+    assert!(!tree.has_text("Top / Bottom"));
+    assert!(!find_label_ids(&tree, "Collapse Domains & Apps sidebar").is_empty());
+    assert!(tree.has_text("SEL:Some(1)"));
+    assert!(tree.has_text("api"));
+    assert!(tree.has_text("3 / 5"));
 
     // 3. Idle Network preset lives in Footer (not Toolbar); Summary lives in Flow List toolbar.
     assert!(tree.has_text("Network"));

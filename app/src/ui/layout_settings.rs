@@ -377,6 +377,25 @@ fn apply_active_layout_outcome(
     }
 }
 
+/// Applies a built-in `LayoutMode`, exiting any active custom TSX layout if needed and
+/// short-circuiting when that exact built-in mode is already active.
+pub(crate) fn apply_builtin_layout_mode(
+    layout_ui: Option<LayoutUiState>,
+    layout_mode_sig: Signal<config::LayoutMode>,
+    mode: config::LayoutMode,
+    controls: &Controls,
+) {
+    if let Some(ui) = layout_ui {
+        if layout_mode_sig.get_untracked() != mode || !ui.active_id.with_untracked(String::is_empty)
+        {
+            select_builtin_layout(ui, layout_mode_sig, mode, controls);
+        }
+    } else if layout_mode_sig.get_untracked() != mode {
+        layout_mode_sig.set(mode);
+        save_config_or_notify(controls, PrefName::List, |cfg| cfg.layout_mode = mode);
+    }
+}
+
 pub(crate) fn select_builtin_layout(
     state: LayoutUiState,
     layout_mode_sig: Signal<config::LayoutMode>,

@@ -5,8 +5,174 @@ pub(crate) fn menu_inline_pill(
     label: impl IntoReactive<SharedString>,
     active: impl Fn() -> bool + 'static + Copy,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
+) -> nsh_base::ButtonElement {
     ui_chip_button(ControlSize::Xs, active, label, on_press)
+}
+
+fn layout_inline_row(
+    icon: impl Fn() -> Glyph + 'static,
+    label: impl IntoReactive<SharedString>,
+) -> View {
+    ui_row()
+        .h(move || control_height_px(ControlSize::Md))
+        .px_2p5()
+        .gap_2()
+        .rounded(px(RADIUS_MD))
+        .child(glyph(icon, || color(fg_secondary())))
+        .child(control_text(label).flex_1().text_color(fg_secondary()))
+}
+
+fn layout_menu_row(
+    icon: Glyph,
+    label: impl IntoReactive<SharedString>,
+    selected: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    ui_row_button(selected, on_press)
+        .h(move || scaled_px(ControlSize::Sm.height()))
+        .px_2p5()
+        .py_0()
+        .justify_start()
+        .child(glyph_px(
+            ControlSize::Sm.icon_size(),
+            move || icon,
+            move || color(ui_pick(selected(), accent_blue_text(), fg_muted())),
+        ))
+        .child(
+            ui_sm_text(label)
+                .text_color(move || ui_pick(selected(), accent_blue_text(), fg_primary())),
+        )
+}
+
+fn menu_custom_layout_btn(
+    open: Signal<bool>,
+    ui: LayoutUiState,
+    profiles: ProfileSignals,
+) -> impl IntoElement {
+    let has_custom = move || !ui.active_id.with(String::is_empty);
+    view()
+        .flex_shrink_0()
+        .tooltip(ui_tooltip(tr("自定义布局…", "Custom layouts…")))
+        .child(
+            ui_icon_button(ButtonVariant::Outline, ControlSize::Xs)
+                .border_color(move || ui_pick(has_custom(), accent_blue_border(), border_control()))
+                .bg(move || ui_pick(has_custom(), accent_blue_soft(), bg_control()))
+                .hover(move |s| {
+                    s.bg(move || {
+                        ui_pick(has_custom(), accent_blue_soft_hover(), bg_control_hover())
+                    })
+                })
+                .accessibility_label(tr_opt("自定义布局…", "Custom layouts…"))
+                .on_press(move || {
+                    open.set(false);
+                    let cur = ui.active_id.get_untracked();
+                    open_custom_layout_in_editor(ui, (!cur.is_empty()).then_some(cur).as_deref());
+                    open_settings_tab(profiles, SettingsTab::General);
+                })
+                .child(glyph_px(
+                    12.0,
+                    || Glyph::RuleRewrite,
+                    move || color(ui_pick(has_custom(), accent_blue_text(), fg_secondary())),
+                )),
+        )
+}
+
+fn custom_layout_rows(
+    ui: LayoutUiState,
+    open: Signal<bool>,
+    controls: Arc<Controls>,
+) -> impl IntoElement {
+    when(
+        move || !ui.custom_layouts.with(Vec::is_empty),
+        move || {
+            let c = controls.clone();
+            ui_col().w_full().gap_0p5().child(each(
+                move || ui.custom_layouts.get(),
+                |item| (item.id.clone(), item.label.clone()),
+                move |item, _| {
+                    let (item_id, label) =
+                        item.with_untracked(|it| (it.id.clone(), it.label.clone()));
+                    let c = c.clone();
+                    layout_menu_row(
+                        Glyph::Columns,
+                        label.clone(),
+                        move || item.with(|it| ui.active_id.with(|cur| *cur == it.id)),
+                        move || {
+                            open.set(false);
+                            select_custom_layout(ui, &item_id, &c);
+                        },
+                    )
+                    .accessibility_label(Some(SharedString::from(label)))
+                },
+            ))
+        },
+    )
+}
+
+/// View / Layout switcher section rendered inside the `More` menu.
+pub(crate) fn menu_layout_section(
+    open: Signal<bool>,
+    profiles: ProfileSignals,
+    controls: Arc<Controls>,
+) -> View {
+    let layout_ui = use_context::<LayoutUiState>();
+    let layout_mode = profiles.layout_mode;
+    let current_icon = move || {
+        if layout_ui.is_some_and(|ui| !ui.active_id.with(String::is_empty)) {
+            return Glyph::Columns;
+        }
+        match layout_mode.get() {
+            config::LayoutMode::Split => Glyph::LayoutSplit,
+            config::LayoutMode::TopBottom => Glyph::LayoutTopBottom,
+        }
+    };
+    let is_split = move || {
+        layout_mode.get() == config::LayoutMode::Split
+            && layout_ui.is_none_or(|ui| ui.active_id.with(String::is_empty))
+    };
+    let is_tb = move || {
+        layout_mode.get() == config::LayoutMode::TopBottom
+            && layout_ui.is_none_or(|ui| ui.active_id.with(String::is_empty))
+    };
+    let (split_c, tb_c) = (controls.clone(), controls.clone());
+    let mut pills = pills_row()
+        .child(
+            menu_inline_pill(tr("左右", "Split"), is_split, move || {
+                open.set(false);
+                apply_builtin_layout_mode(
+                    layout_ui,
+                    layout_mode,
+                    config::LayoutMode::Split,
+                    &split_c,
+                );
+            })
+            .accessibility_label(tr_opt("左右分栏", "Left / Right split")),
+        )
+        .child(
+            menu_inline_pill(tr("上下", "Top / Bottom"), is_tb, move || {
+                open.set(false);
+                apply_builtin_layout_mode(
+                    layout_ui,
+                    layout_mode,
+                    config::LayoutMode::TopBottom,
+                    &tb_c,
+                );
+            })
+            .accessibility_label(tr_opt("上下分栏", "Top / Bottom split")),
+        );
+    if let Some(ui) = layout_ui {
+        pills = pills.child(menu_custom_layout_btn(open, ui, profiles));
+    }
+    let section = ui_col()
+        .w_full()
+        .gap_0p5()
+        .child(ui_menu_group_label("视图", "View"))
+        .child(layout_inline_row(current_icon, tr("分栏布局", "Layout")).child(pills));
+    if let Some(ui) = layout_ui {
+        section.child(custom_layout_rows(ui, open, controls))
+    } else {
+        section
+    }
 }
 
 pub(crate) fn menu_rule() -> impl IntoElement {

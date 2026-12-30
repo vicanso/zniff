@@ -165,15 +165,15 @@ test("command palette, shortcuts modal, layout switcher, viewport resize, and li
   await app.keyboard.press("escape");
   await app.waitFor("Navigation & View", { state: "gone" });
 
-  await app.press("label:Split layout");
-  await app.waitFor("Top / Bottom split");
-  await app.press("Top / Bottom split");
-  await app.waitFor("Top / Bottom split", { state: "gone" });
+  await app.press("More");
+  await app.waitFor("label:Top / Bottom split");
+  await app.press("label:Top / Bottom split");
+  await app.waitFor("label:Top / Bottom split", { state: "gone" });
 
-  await app.press("label:Split layout");
-  await app.waitFor("Left / Right split");
-  await app.press("Left / Right split");
-  await app.waitFor("Left / Right split", { state: "gone" });
+  await app.press("More");
+  await app.waitFor("label:Left / Right split");
+  await app.press("label:Left / Right split");
+  await app.waitFor("label:Left / Right split", { state: "gone" });
 
   await app.setViewport(980, 680);
   expect(app.shows("Filter")).toBe(true);

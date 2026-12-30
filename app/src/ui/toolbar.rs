@@ -73,7 +73,6 @@ pub(crate) fn toolbar_sidebar_toggle(
             view()
                 .window_drag(false)
                 .ml(move || px(toolbar_lead_gap()))
-                .mr_1()
                 .flex_shrink_0()
                 .tooltip(ui_tooltip(move || {
                     tr(
@@ -85,7 +84,6 @@ pub(crate) fn toolbar_sidebar_toggle(
                     ui_icon_button(ButtonVariant::Ghost, ControlSize::Sm)
                         .selected(move || !c())
                         .expanded(move || Some(!c()))
-                        .selected_style(|s| s.bg(bg_control()))
                         .accessibility_label(move || {
                             Some(SharedString::from(tr(
                                 ui_pick(c(), "展开域名与应用栏", "收起域名与应用栏"),
@@ -159,12 +157,22 @@ pub(crate) fn format_filter_pill_tooltip(
 }
 
 #[cfg(target_arch = "wasm32")]
-fn toolbar_brand_view() -> View {
-    ui_row().pr_1().child(
-        apply_type_role(text("zniff"), TypeRole::Heading)
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(fg_primary()),
-    )
+fn toolbar_brand_view(show_sidebar: impl Fn() -> bool + Copy + 'static) -> View {
+    ui_row()
+        .ml(move || {
+            px(if show_sidebar() {
+                0.0
+            } else {
+                toolbar_lead_gap()
+            })
+        })
+        .pl(move || px(if show_sidebar() { 2.0 } else { 0.0 }))
+        .pr_1p5()
+        .child(
+            apply_type_role(text("zniff"), TypeRole::Heading)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(fg_primary()),
+        )
 }
 
 fn toolbar_filter_toggle_pill(
@@ -278,6 +286,7 @@ fn toolbar_center_strip(
     controls: &Arc<Controls>,
     draft: QuickRuleDraftSignals,
     update_state: Signal<UpdateState>,
+    show_sidebar: impl Fn() -> bool + Copy + 'static,
 ) -> View {
     let langs = ui_langs();
     let (preset_c, net_c) = (controls.clone(), controls.clone());
@@ -347,7 +356,14 @@ fn toolbar_center_strip(
     ui_row()
         .flex_1()
         .min_w(px(0.0))
-        .px_2()
+        .pl(move || {
+            px(if cfg!(target_arch = "wasm32") || show_sidebar() {
+                8.0
+            } else {
+                toolbar_lead_gap().max(8.0)
+            })
+        })
+        .pr_2()
         .justify_center()
         .overflow_hidden()
         .child(island)
@@ -426,25 +442,28 @@ fn toolbar_lead_bar(
     draft: QuickRuleDraftSignals,
     update_state: Signal<UpdateState>,
 ) -> nsh_base::TitleBarElement {
-    let left = toolbar_frame()
-        .child(toolbar_sidebar_toggle(
-            profiles.layout_mode,
-            profiles.sidebar_collapsed,
-            controls.clone(),
-        ))
-        .child(toolbar_layout_switcher(
-            profiles.layout_mode,
-            controls.clone(),
-        ));
+    let layout_ui = use_context::<LayoutUiState>();
+    let layout_mode = profiles.layout_mode;
+    let show_sidebar = move || toolbar_shows_sidebar_toggle(layout_mode, layout_ui);
+    let left = toolbar_frame().child(toolbar_sidebar_toggle(
+        layout_mode,
+        profiles.sidebar_collapsed,
+        controls.clone(),
+    ));
     #[cfg(target_arch = "wasm32")]
-    let left = left.child(toolbar_brand_view());
-    left.child(toolbar_divider()).child(toolbar_center_strip(
+    let left = left
+        .child(toolbar_brand_view(show_sidebar))
+        .child(toolbar_divider());
+    #[cfg(not(target_arch = "wasm32"))]
+    let left = left.child(when(show_sidebar, toolbar_divider));
+    left.child(toolbar_center_strip(
         status,
         profiles,
         filter,
         controls,
         draft,
         update_state,
+        show_sidebar,
     ))
 }
 
@@ -481,7 +500,7 @@ pub(crate) fn toolbar(
         .child(rules_menu_popover(profiles, ic.clone(), draft))
         .child(toolbar_scripts_button(profiles, ic.clone()))
         .child(
-            ui_popover(more_open, Placement::Bottom, Align::End)
+            more_popover(more_open)
                 .trigger(more_trigger(
                     ca_ui.status,
                     use_system_proxy,
@@ -534,192 +553,6 @@ pub(crate) fn flow_count_now(
         flow_total.get(),
         !filter.get().is_empty(),
     )
-}
-
-fn layout_menu_row(
-    icon: Glyph,
-    label: impl IntoReactive<SharedString>,
-    selected: impl Fn() -> bool + Copy + 'static,
-    on_press: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
-    ui_row_button(selected, on_press)
-        .h(px(ControlSize::Sm.height()))
-        .px_2()
-        .py_0()
-        .justify_start()
-        .child(glyph_px(
-            ControlSize::Sm.icon_size(),
-            move || icon,
-            move || color(ui_pick(selected(), accent_blue_text(), fg_muted())),
-        ))
-        .child(
-            ui_sm_text(label)
-                .text_color(move || ui_pick(selected(), accent_blue_text(), fg_primary())),
-        )
-}
-
-fn custom_layout_section(
-    ui: LayoutUiState,
-    open: Signal<bool>,
-    controls: Arc<Controls>,
-) -> impl IntoElement {
-    when(
-        move || !ui.custom_layouts.with(Vec::is_empty),
-        move || {
-            let c = controls.clone();
-            ui_col()
-                .w_full()
-                .gap_0p5()
-                .child(ui_divider().bg(border_subtle()).my_0p5())
-                .child(
-                    scroll()
-                        .w_full()
-                        .max_h(px(216.0))
-                        .child(ui_col().w_full().gap_0p5().child(each(
-                            move || ui.custom_layouts.get(),
-                            |item| (item.id.clone(), item.label.clone()),
-                            move |item, _| {
-                                let (item_id, label) =
-                                    item.with_untracked(|it| (it.id.clone(), it.label.clone()));
-                                let c = c.clone();
-                                layout_menu_row(
-                                    Glyph::Columns,
-                                    label.clone(),
-                                    move || item.with(|it| ui.active_id.with(|cur| *cur == it.id)),
-                                    move || {
-                                        open.set(false);
-                                        select_custom_layout(ui, &item_id, &c);
-                                    },
-                                )
-                                .accessibility_label(Some(SharedString::from(label)))
-                            },
-                        ))),
-                )
-        },
-    )
-}
-
-fn layout_switcher_menu(
-    layout_mode: Signal<config::LayoutMode>,
-    controls: Arc<Controls>,
-    layout_ui: Option<LayoutUiState>,
-    profiles: Option<ProfileSignals>,
-    open: Signal<bool>,
-) -> View {
-    const MODES: [(config::LayoutMode, Glyph, &str, &str); 2] = [
-        (
-            config::LayoutMode::Split,
-            Glyph::LayoutSplit,
-            "左右分栏",
-            "Left / Right split",
-        ),
-        (
-            config::LayoutMode::TopBottom,
-            Glyph::LayoutTopBottom,
-            "上下分栏",
-            "Top / Bottom split",
-        ),
-    ];
-    let mut menu = view().w(px(196.0)).p_1().gap_0p5().flex_col();
-    for (mode, icon, zh, en) in MODES {
-        let mode_c = controls.clone();
-        let is_active = move || {
-            layout_mode.get() == mode
-                && layout_ui.is_none_or(|ui| ui.active_id.with(String::is_empty))
-        };
-        menu = menu.child(
-            layout_menu_row(icon, tr(zh, en), is_active, move || {
-                open.set(false);
-                if let Some(ui) = layout_ui {
-                    if !is_active() {
-                        select_builtin_layout(ui, layout_mode, mode, &mode_c);
-                    }
-                } else if layout_mode.get() != mode {
-                    layout_mode.set(mode);
-                    ui_save_pref(&mode_c, PrefName::List, |cfg| cfg.layout_mode = mode);
-                }
-            })
-            .accessibility_label(tr_opt(zh, en)),
-        );
-    }
-    if let Some(ui) = layout_ui {
-        menu = menu
-            .child(custom_layout_section(ui, open, controls))
-            .child(ui_divider().bg(border_subtle()).my_0p5())
-            .child(
-                layout_menu_row(
-                    Glyph::RuleRewrite,
-                    tr("自定义布局…", "Custom layouts…"),
-                    || false,
-                    move || {
-                        open.set(false);
-                        let cur = ui.active_id.get_untracked();
-                        open_custom_layout_in_editor(
-                            ui,
-                            (!cur.is_empty()).then_some(cur).as_deref(),
-                        );
-                        if let Some(p) = profiles {
-                            p.settings_tab.set(SettingsTab::General);
-                            p.settings_open.set(true);
-                        }
-                    },
-                )
-                .accessibility_label(tr_opt("自定义布局…", "Custom layouts…")),
-            );
-    }
-    menu
-}
-
-pub(crate) fn toolbar_layout_switcher(
-    layout_mode: Signal<config::LayoutMode>,
-    controls: Arc<Controls>,
-) -> impl IntoElement {
-    let (layout_ui, profiles, open) = (
-        use_context::<LayoutUiState>(),
-        use_context::<ProfileSignals>(),
-        signal(false),
-    );
-    let current_icon = move || {
-        if layout_ui.is_some_and(|ui| !ui.active_id.with(String::is_empty)) {
-            return Glyph::Columns;
-        }
-        match layout_mode.get() {
-            config::LayoutMode::Split => Glyph::LayoutSplit,
-            config::LayoutMode::TopBottom => Glyph::LayoutTopBottom,
-        }
-    };
-    let fg = move || color(ui_pick(open.get(), accent_blue_text(), fg_secondary()));
-    let trigger = ui_toolbar_trigger(move || open.get())
-        .h(move || scaled_chrome_px(CONTROL_H))
-        .px_1p5()
-        .label(tr("分栏布局", "Split layout"))
-        .tooltip(label_tip_unless(
-            open,
-            "切换分栏布局",
-            "Switch split layout",
-        ))
-        .child(glyph_px(ControlSize::Sm.icon_size(), current_icon, fg));
-
-    ui_popover_with(open, Placement::Bottom, Align::End, move |next| {
-        if next && let Some(ui) = layout_ui {
-            ensure_custom_layouts_loaded(ui);
-        }
-    })
-    .ml(move || {
-        px(if toolbar_shows_sidebar_toggle(layout_mode, layout_ui) {
-            0.0
-        } else {
-            toolbar_lead_gap()
-        })
-    })
-    .trigger(trigger)
-    .child(layout_switcher_menu(
-        layout_mode,
-        controls,
-        layout_ui,
-        profiles,
-        open,
-    ))
 }
 
 /// Workspace context powering the Session Summary toggle pill inside `flow_list_toolbar`.
@@ -784,6 +617,16 @@ pub(crate) fn flow_list_summary_button(props: FlowListSummaryProps) -> impl Into
         )
 }
 
+/// Anchored `More` menu popover that lazily loads custom TSX layouts only when opened.
+pub(crate) fn more_popover(open: Signal<bool>) -> nsh_base::PopoverElement {
+    let layout_ui = use_context::<LayoutUiState>();
+    ui_popover_with(open, Placement::Bottom, Align::End, move |next| {
+        if next && let Some(ui) = layout_ui {
+            ensure_custom_layouts_loaded(ui);
+        }
+    })
+}
+
 pub(crate) fn more_trigger(
     ca_status: Signal<ca::CaStatus>,
     proxy_on: Signal<bool>,
@@ -797,6 +640,7 @@ pub(crate) fn more_trigger(
         .pl(px(8.5))
         .pr(px(7.0))
         .gap_1()
+        .label(tr("更多", "More"))
         .child(when(
             move || {
                 #[cfg(target_arch = "wasm32")]
