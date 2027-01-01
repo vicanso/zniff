@@ -53,6 +53,7 @@ pub enum PrefName {
     Upstream,
     ProxyAuth,
     AllowHosts,
+    SslKeylog,
     Profiles,
     Port,
     Lan,

@@ -520,6 +520,9 @@ pub struct Config {
     /// Optional allowed host rules enforced on the capture port, map-remote, and replay.
     /// Belongs to this machine; omitted from saved profiles.
     pub allow_hosts: String,
+    /// Optional NSS `SSLKEYLOGFILE` destination for dumping TLS session secrets.
+    /// Belongs to this machine; omitted from saved profiles.
+    pub ssl_keylog_path: String,
     /// Active external root CA provider id (`"whistle"`, `"mitmproxy"`, `"mkcert"`, `"proxyman"`),
     /// or empty when using zniff's own built-in root CA.
     pub external_ca: String,
@@ -616,6 +619,7 @@ impl Default for Config {
             web_auth: String::new(),
             proxy_auth: String::new(),
             allow_hosts: String::new(),
+            ssl_keylog_path: String::new(),
             external_ca: String::new(),
             tp_capture_all: false,
             tp_targets: String::new(),

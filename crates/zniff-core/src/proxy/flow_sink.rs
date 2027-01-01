@@ -704,8 +704,11 @@ impl Hub {
         crate::tls_provider::install_default_crypto_provider();
         let mut roots = RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let default_client_config = legacy_tls::build_client_config(&roots, false);
-        let legacy_client_config = legacy_tls::build_client_config(&roots, true);
+        let key_log = Arc::clone(ca.key_logger());
+        let key_log_dyn: Arc<dyn rustls::KeyLog> = Arc::clone(&key_log) as Arc<dyn rustls::KeyLog>;
+        let default_client_config =
+            legacy_tls::build_client_config(&roots, false, Arc::clone(&key_log_dyn));
+        let legacy_client_config = legacy_tls::build_client_config(&roots, true, key_log_dyn);
         let (state_tx, _) = watch::channel(0_u64);
         let cfg_init = HubConfigSnap::default();
         Ok(Self {
@@ -722,6 +725,7 @@ impl Hub {
             body_touch_ms: AtomicU64::new(0),
             ca,
             roots,
+            key_log,
             default_client_config,
             legacy_client_config,
             has_legacy_tls_hosts: AtomicBool::new(false),
@@ -734,6 +738,7 @@ impl Hub {
             show_tunnel_failures: AtomicBool::new(false),
             allow_hosts_strict: AtomicBool::new(false),
             allow_hosts_locked: AtomicBool::new(false),
+            ssl_keylog_locked: AtomicBool::new(false),
             allow_denied: Mutex::new(crate::allow_hosts::DeniedHostStats::default()),
             pool: tokio::sync::Mutex::new(HashMap::new()),
             h2_pool: Mutex::new(HashMap::new()),

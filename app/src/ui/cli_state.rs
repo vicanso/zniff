@@ -186,6 +186,8 @@ pub(crate) struct ProfileSignals {
     pub(crate) allow_hosts_strict: Signal<bool>,
     pub(crate) allow_hosts_locked: Signal<bool>,
     pub(crate) allow_denied: Signal<allow_hosts::AllowDeniedSummary>,
+    pub(crate) ssl_keylog_path: Signal<String>,
+    pub(crate) ssl_keylog_locked: Signal<bool>,
     pub(crate) relay_url: Signal<String>,
     pub(crate) relay_accept: Signal<bool>,
     pub(crate) list_width: Signal<f32>,
@@ -243,6 +245,7 @@ impl ProfileSignals {
         #[cfg(target_arch = "wasm32")]
         let (rules_val, groups_val) = (saved.rules.clone(), saved.rule_groups.clone());
         let allow_rt = config::runtime_allow_hosts(&saved.allow_hosts);
+        let keylog_rt = config::runtime_ssl_keylog(&saved.ssl_keylog_path);
         Self {
             saved: saved_sig,
             history: signal(saved.profile_history.clone()),
@@ -267,6 +270,8 @@ impl ProfileSignals {
             allow_hosts_strict: signal(allow_rt.strict),
             allow_hosts_locked: signal(allow_rt.locked),
             allow_denied: signal(snap.allow_denied.clone()),
+            ssl_keylog_path: signal(keylog_rt.path),
+            ssl_keylog_locked: signal(keylog_rt.locked),
             relay_url: signal(saved.relay_url.clone()),
             relay_accept: signal(saved.relay_accept),
             list_width: signal(saved.list_width as f32),

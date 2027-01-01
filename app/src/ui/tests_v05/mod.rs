@@ -23,6 +23,7 @@ use inspect_cards_and_stamps::wait_preview_rev_gt;
 mod reverse_proxy_and_selection;
 mod scripts_window_and_jose;
 mod session_save_restore;
+mod ssl_keylog_and_pcap;
 mod tunnels_and_transparent;
 mod watch_actions;
 mod web_pagination;

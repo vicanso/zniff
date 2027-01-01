@@ -354,6 +354,20 @@ fn save_exported_bytes(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn export_pcap_file(controls: Arc<Controls>, filter: &str) {
+    let redact = redact_options(&controls);
+    let flows = matched_hydrated_flows(&controls, filter);
+    let bytes = pcap::export_pcap_with_redact(&flows, &redact);
+    save_exported_bytes(
+        controls,
+        format!("zniff-{}.pcap", unix_secs_now()),
+        "PCAP",
+        &["pcap"],
+        bytes,
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn export_har_file(controls: Arc<Controls>, filter: &str) {
     let redact = redact_options(&controls);
     let value = if is_active_tab_read_only(&controls) {
@@ -530,6 +544,12 @@ fn export_filter_query(controls: &Controls, filter: &str) -> String {
 #[cfg(target_arch = "wasm32")]
 fn web_export_download(controls: Arc<Controls>, rel: String, exported_name: &'static str) {
     spawn_web_open(controls, rel, StatusMsg::Exported(exported_name.into()));
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn export_pcap_file(controls: Arc<Controls>, filter: &str) {
+    let rel = format!("api/export.pcap?{}", export_filter_query(&controls, filter));
+    web_export_download(controls, rel, "zniff.pcap");
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -944,6 +964,10 @@ pub(crate) fn apply_saved_prefs(hub: &Hub) {
     hub.set_proxy_auth(&config::runtime_proxy_auth(&saved.proxy_auth));
     let allow = config::runtime_allow_hosts(&saved.allow_hosts);
     hub.configure_allow_hosts(&allow.text, allow.strict, allow.locked);
+    let keylog = config::runtime_ssl_keylog(&saved.ssl_keylog_path);
+    if let Err(err) = hub.configure_ssl_keylog(&keylog.path, keylog.locked) {
+        eprintln!("zniff: 无法启用 TLS 密钥日志 ({}): {err}", keylog.path);
+    }
     hub.set_rules_enabled(saved.rules_enabled);
     hub.set_breaks_enabled(saved.breaks_enabled);
     hub.set_show_tunnel_failures(saved.show_tunnel_failures);

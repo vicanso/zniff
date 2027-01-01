@@ -91,6 +91,8 @@ pub struct Hub {
     allow_hosts: Mutex<String>,
     allow_hosts_strict: AtomicBool,
     allow_hosts_locked: AtomicBool,
+    ssl_keylog_path: Mutex<String>,
+    ssl_keylog_locked: AtomicBool,
     allow_denied: Mutex<crate::allow_hosts::AllowDeniedSummary>,
     rules_on: AtomicBool,
     breaks_on: AtomicBool,
@@ -125,6 +127,8 @@ impl Hub {
             allow_hosts: Mutex::new(String::new()),
             allow_hosts_strict: AtomicBool::new(false),
             allow_hosts_locked: AtomicBool::new(false),
+            ssl_keylog_path: Mutex::new(String::new()),
+            ssl_keylog_locked: AtomicBool::new(false),
             allow_denied: Mutex::new(crate::allow_hosts::AllowDeniedSummary::default()),
             rules_on: AtomicBool::new(true),
             breaks_on: AtomicBool::new(true),
@@ -195,6 +199,21 @@ impl Hub {
         }
         if let Some(locked) = prefs.get("allow_hosts_locked").and_then(Value::as_bool)
             && self.allow_hosts_locked.swap(locked, Ordering::Relaxed) != locked
+        {
+            changed = true;
+        }
+        if let Some(path) = prefs.get("ssl_keylog_path").and_then(Value::as_str) {
+            let mut guard = self
+                .ssl_keylog_path
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if *guard != path {
+                *guard = path.to_string();
+                changed = true;
+            }
+        }
+        if let Some(locked) = prefs.get("ssl_keylog_locked").and_then(Value::as_bool)
+            && self.ssl_keylog_locked.swap(locked, Ordering::Relaxed) != locked
         {
             changed = true;
         }

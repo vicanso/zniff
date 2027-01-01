@@ -111,6 +111,7 @@ pub struct Ca {
     custom_certs: Mutex<Vec<CachedCustomCert>>,
     server_cert_dir: RwLock<DirCertCache>,
     client_cert_dir: RwLock<DirCertCache>,
+    key_logger: Arc<crate::tls_keylog::TlsKeyLogger>,
 }
 
 pub struct ClientIdentity {
@@ -180,7 +181,18 @@ impl Ca {
             custom_certs: Mutex::new(Vec::new()),
             server_cert_dir: RwLock::new(DirCertCache::default()),
             client_cert_dir: RwLock::new(DirCertCache::default()),
+            key_logger: crate::tls_keylog::TlsKeyLogger::new_disabled(),
         })
+    }
+
+    /// Returns the shared runtime-configurable NSS key logger attached to CA configs.
+    pub fn key_logger(&self) -> &Arc<crate::tls_keylog::TlsKeyLogger> {
+        &self.key_logger
+    }
+
+    /// Updates or disables TLS key logging (`SSLKEYLOGFILE`) on all CA server configs.
+    pub fn set_key_log_path(&self, path: Option<PathBuf>) -> Result<()> {
+        self.key_logger.set_path(path)
     }
 
     pub fn ca_name(&self) -> String {
@@ -339,6 +351,7 @@ impl Ca {
                     .unwrap_or_else(|err| err.into_inner())
                     .session_storage,
             );
+            config.key_log = Arc::clone(&self.key_logger) as Arc<dyn rustls::KeyLog>;
             config.alpn_protocols = vec![alpn.to_vec()];
             return Ok(Arc::new(config));
         }
@@ -552,6 +565,7 @@ impl Ca {
             .with_single_cert(vec![leaf_der, active.ca_der.clone()], key_der)
             .context("组装叶子证书")?;
         base.session_storage = Arc::clone(&active.session_storage);
+        base.key_log = Arc::clone(&self.key_logger) as Arc<dyn rustls::KeyLog>;
         drop(active);
         let mut h1_cfg = base.clone();
         h1_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];

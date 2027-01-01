@@ -132,7 +132,7 @@ pub(crate) fn is_valid_proxy_auth_draft(raw: &str) -> bool {
             .is_some_and(|(user, pass)| !user.is_empty() && !pass.is_empty())
 }
 
-fn sync_draft_from_source(source: Signal<String>, draft: Signal<String>) {
+pub(crate) fn sync_draft_from_source(source: Signal<String>, draft: Signal<String>) {
     let last_synced = RefCell::new(source.get_untracked());
     effect(move || {
         let cur = source.get();
@@ -287,7 +287,7 @@ pub(crate) fn proxy_auth_section(
         ))
 }
 
-fn draft_action_bar(
+pub(crate) fn draft_action_bar(
     is_dirty: impl Fn() -> bool + Copy + 'static,
     can_apply: impl Fn() -> bool + Copy + 'static,
     has_saved: impl Fn() -> bool + Copy + 'static,

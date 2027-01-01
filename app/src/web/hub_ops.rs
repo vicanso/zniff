@@ -99,6 +99,29 @@ fn save_inline_mock_op(
     Ok((target.display().to_string(), next_rules))
 }
 
+fn apply_set_ssl_keylog_path(
+    slot: &mut Slot,
+    value: &Value,
+    save_error: &mut Option<String>,
+) -> std::result::Result<(), Box<Reply>> {
+    let raw = value
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| json_text(value));
+    if let Err(err) = slot.hub.set_ssl_keylog_path(&raw) {
+        let (status, reason) = if slot.hub.ssl_keylog_locked() {
+            (403, "Forbidden")
+        } else {
+            (400, "Bad Request")
+        };
+        return Err(Box::new(json_reply(status, reason, &json!({"error": err}))));
+    }
+    let stored = slot.hub.ssl_keylog_path();
+    *save_error = persist_slot_config(slot, |cfg| cfg.ssl_keylog_path = stored);
+    Ok(())
+}
+
 fn apply_config_hub_op(
     slot: &mut Slot,
     op: &str,
@@ -179,6 +202,11 @@ fn apply_config_hub_op(
             }
             let trimmed = slot.hub.allow_hosts_text();
             *save_error = persist_slot_config(slot, |cfg| cfg.allow_hosts = trimmed);
+        }
+        "set_ssl_keylog_path" => {
+            if let Err(err) = apply_set_ssl_keylog_path(slot, value, save_error) {
+                return Some(Err(err));
+            }
         }
         "reset_allow_denied" => slot.hub.reset_allow_denied(),
         "set_relay_token" => {
@@ -696,6 +724,7 @@ fn sync_hub_op(slot: &mut Slot, op: &str, value: &Value) -> Reply {
             | "set_max_body_mb"
             | "set_proxy_auth"
             | "set_allow_hosts"
+            | "set_ssl_keylog_path"
             | "set_relay_token"
             | "set_relay_url"
             | "set_filter"

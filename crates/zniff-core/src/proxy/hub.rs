@@ -100,6 +100,7 @@ pub struct Hub {
     pub(super) body_touch_ms: AtomicU64,
     pub ca: Arc<Ca>,
     pub(super) roots: RootCertStore,
+    pub(super) key_log: Arc<crate::tls_keylog::TlsKeyLogger>,
     pub(super) default_client_config: ClientConfig,
     pub(super) legacy_client_config: ClientConfig,
     pub(super) has_legacy_tls_hosts: AtomicBool,
@@ -115,6 +116,7 @@ pub struct Hub {
     pub(super) show_tunnel_failures: AtomicBool,
     pub(super) allow_hosts_strict: AtomicBool,
     pub(super) allow_hosts_locked: AtomicBool,
+    pub(super) ssl_keylog_locked: AtomicBool,
     pub(super) allow_denied: Mutex<crate::allow_hosts::DeniedHostStats>,
     /// Idle plaintext origin sockets, used only on the proxy runtime.
     pub(super) pool: tokio::sync::Mutex<PlainPoolMap>,
@@ -570,6 +572,44 @@ impl Hub {
         self.allow_hosts_locked.load(Ordering::Relaxed)
     }
 
+    /// Configures `SSLKEYLOGFILE` destination and lock state at startup or from tests.
+    pub fn configure_ssl_keylog(
+        &self,
+        path: &str,
+        locked: bool,
+    ) -> std::result::Result<(), String> {
+        let next = crate::tls_keylog::normalize_keylog_path(path).map(std::path::PathBuf::from);
+        self.key_log
+            .set_path(next)
+            .map_err(|err| format!("{err:#}"))?;
+        self.ssl_keylog_locked.store(locked, Ordering::Relaxed);
+        self.state_tx.send_modify(|v| *v = v.wrapping_add(1));
+        Ok(())
+    }
+
+    /// Updates the runtime `SSLKEYLOGFILE` destination unless locked by CLI or env.
+    pub fn set_ssl_keylog_path(&self, path: &str) -> std::result::Result<(), String> {
+        if self.ssl_keylog_locked.load(Ordering::Relaxed) {
+            return Err("TLS 密钥日志路径已由启动参数或环境变量锁定".to_string());
+        }
+        let next = crate::tls_keylog::normalize_keylog_path(path).map(std::path::PathBuf::from);
+        self.key_log
+            .set_path(next)
+            .map_err(|err| format!("{err:#}"))?;
+        self.state_tx.send_modify(|v| *v = v.wrapping_add(1));
+        Ok(())
+    }
+
+    /// Returns the active `SSLKEYLOGFILE` path (empty when disabled).
+    pub fn ssl_keylog_path(&self) -> String {
+        self.key_log.path_string()
+    }
+
+    /// Returns whether `SSLKEYLOGFILE` editing is locked by startup CLI/env overrides.
+    pub fn ssl_keylog_locked(&self) -> bool {
+        self.ssl_keylog_locked.load(Ordering::Relaxed)
+    }
+
     /// Returns whether the current policy denies every proxied host.
     pub fn allow_hosts_denies_all(&self) -> bool {
         self.cfg_snap.load().allow_hosts.denies_all()
@@ -825,6 +865,7 @@ impl Hub {
                     id.certs,
                     id.key,
                     legacy_cbc,
+                    Arc::clone(&self.key_log) as Arc<dyn rustls::KeyLog>,
                 )
                 .with_context(|| match &key_display {
                     Some(kp) => {

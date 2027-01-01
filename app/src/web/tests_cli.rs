@@ -726,3 +726,24 @@ fn postprocess_web_injects_boot_progress_and_is_idempotent() {
     assert_eq!(std::fs::read(dir.join(&js_name)).unwrap(), js_1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn web_cli_accepts_ssl_keylog_flag() {
+    let args = vec![
+        "--web".into(),
+        "--ssl-keylog".into(),
+        "/tmp/zniff-web.keys".into(),
+        "--port".into(),
+        "9001".into(),
+    ];
+    let parsed = super::super::cli::cli_settings(&args, 8877).unwrap();
+    assert_eq!(parsed.capture_port, 9001);
+
+    let eq_args = vec![
+        "--web".into(),
+        "--ssl-keylog=/tmp/zniff-web.keys".into(),
+        "--port=9002".into(),
+    ];
+    let eq_parsed = super::super::cli::cli_settings(&eq_args, 8877).unwrap();
+    assert_eq!(eq_parsed.capture_port, 9002);
+}

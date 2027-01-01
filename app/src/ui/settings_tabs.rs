@@ -478,6 +478,140 @@ pub(crate) fn settings_security_tab(
                 )),
         ))
         .child(security_redaction_card(&props, close_on_preview))
+        .child(security_tls_keylog_card(&props))
+}
+
+pub(crate) fn apply_ssl_keylog_change(
+    controls: &Controls,
+    ssl_keylog_path: Signal<String>,
+    raw: &str,
+) {
+    let trimmed = raw.trim();
+    if let Err(err) = controls.hub.set_ssl_keylog_path(trimmed) {
+        ssl_keylog_path.set(controls.hub.ssl_keylog_path());
+        set_status(
+            controls,
+            StatusMsg::PrefUnsaved {
+                name: PrefName::SslKeylog,
+                err,
+            },
+        );
+        return;
+    }
+    let stored = controls.hub.ssl_keylog_path();
+    ssl_keylog_path.set(stored.clone());
+    if let Err(err) = save_config(|config| config.ssl_keylog_path = stored) {
+        set_status(
+            controls,
+            StatusMsg::PrefUnsaved {
+                name: PrefName::SslKeylog,
+                err: err.to_string(),
+            },
+        );
+    }
+}
+
+fn keylog_status_badge(path: Signal<String>, locked: Signal<bool>) -> impl IntoElement {
+    let langs = ui_langs();
+    ui_row()
+        .w_full()
+        .justify_between()
+        .items_center()
+        .child(ui_xs(tr("写入格式: NSS Key Log", "Format: NSS Key Log")).text_color(fg_muted()))
+        .child(
+            ui_xs(move || -> SharedString {
+                let lang = ui_lang(langs);
+                let active = !path.get().trim().is_empty();
+                match (locked.get(), active) {
+                    (true, true) => t(lang, "已锁定 · 已启用", "Locked · Active").into(),
+                    (true, false) => t(lang, "已锁定 · 未启用", "Locked · Disabled").into(),
+                    (false, true) => t(lang, "已启用", "Active").into(),
+                    (false, false) => t(lang, "未启用", "Disabled").into(),
+                }
+            })
+            .text_color(move || {
+                if locked.get() {
+                    status_warn_fg()
+                } else if !path.get().trim().is_empty() {
+                    status_ok_fg()
+                } else {
+                    fg_muted()
+                }
+            }),
+        )
+}
+
+pub(crate) fn security_tls_keylog_card(props: &SettingsWindowProps) -> impl IntoElement {
+    let profiles = props.profiles;
+    let path_sig = profiles.ssl_keylog_path;
+    let locked_sig = profiles.ssl_keylog_locked;
+    let draft = signal(path_sig.get_untracked());
+    sync_draft_from_source(path_sig, draft);
+    let is_dirty = move || draft.get().trim() != path_sig.get().trim();
+    let apply_ctrl = props.controls.clone();
+    let clear_ctrl = props.controls.clone();
+
+    settings_card(
+        "TLS 密钥日志 (SSLKEYLOGFILE)",
+        "TLS Key Log (SSLKEYLOGFILE)",
+        view()
+            .w_full()
+            .gap_1p5()
+            .flex_col()
+            .child(
+                ui_xs(tr(
+                    "配置后将把 MITM 与上游 TLS 会话密钥实时追加到该文件，配合导出的 PCAP 可在 Wireshark 中解密。",
+                    "Appends MITM & upstream TLS secrets to this file for Wireshark decryption alongside exported PCAPs.",
+                ))
+                .text_color(fg_muted()),
+            )
+            .child(keylog_status_badge(path_sig, locked_sig))
+            .child(
+                when(move || locked_sig.get(), move || {
+                    let langs = ui_langs();
+                    ui_card()
+                        .p_2()
+                        .rounded(px(RADIUS_MD))
+                        .border_color(border_control())
+                        .bg(bg_code())
+                        .child(
+                            ui_mono_xs(move || -> SharedString {
+                                let raw = path_sig.get();
+                                if raw.trim().is_empty() {
+                                    t(ui_lang(langs), "（未启用）", "(disabled)").into()
+                                } else {
+                                    raw.into()
+                                }
+                            })
+                            .text_color(fg_secondary()),
+                        )
+                })
+                .otherwise(move || {
+                    let (apply_ctrl, clear_ctrl) = (apply_ctrl.clone(), clear_ctrl.clone());
+                    view()
+                        .w_full()
+                        .gap_1p5()
+                        .child(ui_text_input(
+                            move || draft.get(),
+                            tr("TLS 密钥日志路径", "TLS key log path"),
+                            "/tmp/zniff-sslkeylog.log",
+                            move |val| draft.set(val.to_string()),
+                        ))
+                        .child(draft_action_bar(
+                            is_dirty,
+                            || true,
+                            move || !path_sig.get().trim().is_empty(),
+                            ("还原", "Reset"),
+                            move || draft.set(path_sig.get_untracked()),
+                            move || apply_ssl_keylog_change(&apply_ctrl, path_sig, &draft.get_untracked()),
+                            move || {
+                                draft.set(String::new());
+                                apply_ssl_keylog_change(&clear_ctrl, path_sig, "");
+                            },
+                        ))
+                }),
+            ),
+    )
 }
 
 pub(crate) fn settings_relay_tab(props: SettingsWindowProps) -> impl IntoElement {

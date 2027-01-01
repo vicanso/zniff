@@ -165,6 +165,8 @@ pub(super) struct RawConfig {
     pub(super) proxy_auth: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(super) allow_hosts: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) ssl_keylog_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) external_ca: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -470,6 +472,7 @@ impl From<RawConfig> for Config {
             web_auth: raw.web_auth,
             proxy_auth: raw.proxy_auth,
             allow_hosts: raw.allow_hosts,
+            ssl_keylog_path: raw.ssl_keylog_path,
             external_ca: normalize_external_ca(raw.external_ca.as_deref().unwrap_or("")),
             tp_capture_all: raw.tp_capture_all,
             tp_targets: raw.tp_targets,
@@ -552,6 +555,7 @@ impl From<Config> for RawConfig {
             web_auth: config.web_auth,
             proxy_auth: config.proxy_auth,
             allow_hosts: config.allow_hosts,
+            ssl_keylog_path: config.ssl_keylog_path,
             external_ca: {
                 let norm = normalize_external_ca(&config.external_ca);
                 (!norm.is_empty()).then_some(norm)

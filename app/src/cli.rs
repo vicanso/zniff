@@ -27,6 +27,7 @@ pub fn cli_info_output(args: &[String]) -> Option<String> {
                 "  --proxy-auth <user:pass> Require HTTP Basic / SOCKS5 auth on capture port (env: ZNIFF_PROXY_AUTH)\n",
                 "  --allow-hosts <hosts>    Restrict proxied domains, comma/line separated (env: ZNIFF_ALLOW_HOSTS)\n",
                 "  --strict-allow-hosts     Deny all proxied domains when allow_hosts is empty (env: ZNIFF_STRICT_ALLOW_HOSTS)\n",
+                "  --ssl-keylog <path>      Append TLS session keys in NSS SSLKEYLOGFILE format (env: ZNIFF_SSLKEYLOGFILE)\n",
                 "  --web-prefix <path>      URL path prefix for --web console (env: ZNIFF_WEB_PREFIX)\n",
                 "  --web-auth <user:pass>   Require Basic auth on the --web console\n",
                 "                           (env: ZNIFF_WEB_AUTH, config: web_auth)\n",
@@ -97,6 +98,13 @@ pub(crate) fn apply_global_cli_flags(args: &[String]) -> std::result::Result<(),
             "缺少允许域名列表 (--allow-hosts <hosts>)",
         )? {
             config::set_allow_hosts_override(v);
+        } else if let Some(v) = take_val(
+            &mut idx,
+            "--ssl-keylog",
+            true,
+            "缺少 TLS 密钥日志路径 (--ssl-keylog <path>)",
+        )? {
+            config::set_ssl_keylog_override(v);
         } else {
             let arg = args[idx].as_str();
             if arg == "--strict-allow-hosts" {
@@ -134,9 +142,17 @@ fn parse_mcp_port(args: &[String], default_port: u16) -> u16 {
             }
         } else if matches!(
             arg,
-            "--data-dir" | "--proxy-auth" | "--reverse" | "--reverse-port" | "--reverse-bind"
+            "--data-dir"
+                | "--proxy-auth"
+                | "--allow-hosts"
+                | "--ssl-keylog"
+                | "--reverse"
+                | "--reverse-port"
+                | "--reverse-bind"
         ) {
             idx += 1;
+        } else if arg == "--strict-allow-hosts" {
+            // Standalone boolean global flag without value.
         }
         idx += 1;
     }
@@ -178,4 +194,20 @@ pub fn maybe_run_cli_mode() -> Option<i32> {
         ));
     }
     mcp.then(|| mcp::run_stdio_bridge(parse_mcp_port(&args, saved.listen_port)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_help_documents_ssl_keylog_and_validates_flag_values() {
+        let help = cli_info_output(&["--help".to_string()]).expect("help text");
+        assert!(help.contains("--ssl-keylog <path>"), "{help}");
+        assert!(help.contains("ZNIFF_SSLKEYLOGFILE"), "{help}");
+
+        assert!(apply_global_cli_flags(&["--ssl-keylog".to_string()]).is_err());
+        assert!(apply_global_cli_flags(&["--ssl-keylog=".to_string()]).is_err());
+        assert!(apply_global_cli_flags(&["--ssl-keylog=   ".to_string()]).is_err());
+    }
 }

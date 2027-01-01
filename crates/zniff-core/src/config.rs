@@ -55,6 +55,53 @@ pub fn resolve_proxy_auth(cli: Option<&str>, env: Option<&str>, saved: &str) -> 
 
 pub const ALLOW_HOSTS_ENV: &str = "ZNIFF_ALLOW_HOSTS";
 pub const STRICT_ALLOW_HOSTS_ENV: &str = "ZNIFF_STRICT_ALLOW_HOSTS";
+pub const SSL_KEYLOG_ENV: &str = "ZNIFF_SSLKEYLOGFILE";
+
+static SSL_KEYLOG_OVERRIDE: Mutex<Option<String>> = Mutex::new(None);
+
+/// Overrides `ssl_keylog_path` for the current process (used by `--ssl-keylog`).
+pub fn set_ssl_keylog_override(path: impl Into<String>) {
+    *SSL_KEYLOG_OVERRIDE
+        .lock()
+        .unwrap_or_else(|err| err.into_inner()) = Some(path.into().trim().to_string());
+}
+
+/// Resolved machine-level `SSLKEYLOGFILE` destination at startup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeSslKeylog {
+    pub path: String,
+    pub locked: bool,
+}
+
+/// Resolves `SSLKEYLOGFILE` priority (`--ssl-keylog` > `ZNIFF_SSLKEYLOGFILE` > saved config).
+pub fn resolve_ssl_keylog(cli: Option<&str>, env: Option<&str>, saved: &str) -> RuntimeSslKeylog {
+    if let Some(cli) = cli {
+        return RuntimeSslKeylog {
+            path: cli.trim().to_string(),
+            locked: true,
+        };
+    }
+    if let Some(env) = env.map(str::trim).filter(|s| !s.is_empty()) {
+        return RuntimeSslKeylog {
+            path: env.to_string(),
+            locked: true,
+        };
+    }
+    RuntimeSslKeylog {
+        path: saved.trim().to_string(),
+        locked: false,
+    }
+}
+
+/// Resolves the effective runtime `SSLKEYLOGFILE` path from process overrides, env, and saved config.
+pub fn runtime_ssl_keylog(saved: &str) -> RuntimeSslKeylog {
+    let cli = SSL_KEYLOG_OVERRIDE
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    let env = std::env::var(SSL_KEYLOG_ENV).ok();
+    resolve_ssl_keylog(cli.as_deref(), env.as_deref(), saved)
+}
 
 /// Resolved machine-level proxy host allow-list state at startup.
 #[derive(Debug, Clone, PartialEq, Eq)]

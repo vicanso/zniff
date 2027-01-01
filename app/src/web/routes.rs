@@ -12,8 +12,8 @@ use super::http::{
 use super::hub_ops::hub_dispatch;
 use super::state_export::{
     StateBody, cached_lan_info, export_collection_reply, export_har_reply, export_html_reply,
-    export_openapi_reply, flow_body_reply, flow_detail, flow_list_paged, redact_options_for_target,
-    state_lite_value, state_of, state_value, state_value_from,
+    export_openapi_reply, export_pcap_reply, flow_body_reply, flow_detail, flow_list_paged,
+    redact_options_for_target, state_lite_value, state_of, state_value, state_value_from,
 };
 use super::static_assets::static_reply;
 use super::{
@@ -126,6 +126,17 @@ async fn route_get_flows_or_export(head: &Head, path: &str, slot: &Mutex<Slot>) 
         };
         return Some(export_har_reply(&hub, &filter, &redact));
     }
+    if path == "/api/export.pcap" {
+        let filter = query_value(&head.target, "filter");
+        let (hub, redact) = {
+            let guard = lock(slot);
+            (
+                Arc::clone(&guard.hub),
+                redact_options_for_target(&guard.prefs, &head.target),
+            )
+        };
+        return Some(export_pcap_reply(&hub, &filter, &redact));
+    }
     if path == "/api/export.openapi.json" || path == "/api/export.openapi.yaml" {
         let filter = query_value(&head.target, "filter");
         let yaml = path.ends_with(".yaml");
@@ -230,6 +241,8 @@ async fn route_get(
             "allow_hosts": slot.hub.allow_hosts_text(),
             "allow_hosts_strict": slot.hub.allow_hosts_strict(),
             "allow_hosts_locked": slot.hub.allow_hosts_locked(),
+            "ssl_keylog_path": slot.hub.ssl_keylog_path(),
+            "ssl_keylog_locked": slot.hub.ssl_keylog_locked(),
             "allow_denied_total": denied.total,
             "allow_denied_hosts": denied.hosts,
         });

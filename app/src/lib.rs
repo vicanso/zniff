@@ -76,6 +76,8 @@ mod layout_spec;
 mod layout_tsx;
 pub use zniff_core::llm_stream;
 pub use zniff_core::multipart_build;
+pub use zniff_core::pcap;
+pub use zniff_core::tls_keylog;
 #[cfg(not(target_arch = "wasm32"))]
 mod local_proc;
 #[cfg(not(target_arch = "wasm32"))]

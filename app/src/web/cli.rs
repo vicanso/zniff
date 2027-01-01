@@ -118,7 +118,11 @@ fn consume_web_and_capture_arg(
     } else if arg == "--web-auth" {
         let next = next_arg(args, index, "缺少操作台认证 (--web-auth <user:pass>)")?;
         state.web_auth = Some(next.to_string());
-    } else if arg == "--data-dir" || arg == "--proxy-auth" {
+    } else if arg == "--data-dir"
+        || arg == "--proxy-auth"
+        || arg == "--allow-hosts"
+        || arg == "--ssl-keylog"
+    {
         *index += 1;
     } else {
         return Ok(false);
@@ -319,6 +323,10 @@ fn load_config_into_hub(hub: &Hub, data_dir: &Path, dev_mode: bool) -> crate::co
     hub.set_max_body_mb(loaded.max_body_mb);
     let allow = crate::config::runtime_allow_hosts(&loaded.allow_hosts);
     hub.configure_allow_hosts(&allow.text, allow.strict, allow.locked);
+    let keylog = crate::config::runtime_ssl_keylog(&loaded.ssl_keylog_path);
+    if let Err(err) = hub.configure_ssl_keylog(&keylog.path, keylog.locked) {
+        eprintln!("zniff: 无法启用 TLS 密钥日志 ({}): {err}", keylog.path);
+    }
     hub.set_proxy_auth(&crate::config::runtime_proxy_auth(&loaded.proxy_auth));
     hub.set_rules_enabled(loaded.rules_enabled);
     hub.set_breaks_enabled(loaded.breaks_enabled);

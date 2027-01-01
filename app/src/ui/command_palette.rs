@@ -56,6 +56,7 @@ const COPY_CMDS: &[&str] = &[
 const EXPORT_CMDS: &[&str] = &[
     "save_session|保存会话…|Save session…|save session har export 保存 会话 存档",
     "export_har|导出 HAR 1.2|Export HAR 1.2|har export 导出",
+    "export_pcap|导出 PCAP 抓包|Export PCAP capture|pcap tcpdump wireshark export 导出",
     "export_diagnostics|导出诊断包…|Export Diagnostics…|diagnostics debug issue bug support export 诊断 排查 导出",
     "export_html|导出 HTML 快照|Export HTML snapshot|html snapshot export 快照 导出",
     "export_openapi_json|导出 OpenAPI 3.0 JSON|Export OpenAPI 3.0 JSON|openapi swagger json api 导出",
@@ -569,6 +570,7 @@ fn dispatch_general_command(id: &str, ctx: &PaletteCtx) {
         ),
         "save_session" => save_session_file(c),
         "export_har" => export_har_file(c, &ctx.filter.get()),
+        "export_pcap" => export_pcap_file(c, &ctx.filter.get()),
         "export_diagnostics" => export_diagnostics_file(c),
         "export_html" => export_html_file(c, &ctx.filter.get(), ui_lang(ctx.langs) == Lang::Zh),
         "export_openapi_json" | "export_openapi_yaml" => {

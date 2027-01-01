@@ -143,6 +143,8 @@ fn apply_live_prefs_snapshot(
     sync_str_sig(prefs, "allow_hosts", ui.profiles.allow_hosts);
     sync_bool_sig(prefs, "allow_hosts_strict", ui.profiles.allow_hosts_strict);
     sync_bool_sig(prefs, "allow_hosts_locked", ui.profiles.allow_hosts_locked);
+    sync_str_sig(prefs, "ssl_keylog_path", ui.profiles.ssl_keylog_path);
+    sync_bool_sig(prefs, "ssl_keylog_locked", ui.profiles.ssl_keylog_locked);
     let cfg_err = json_str(prefs, "config_error")
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -439,6 +441,11 @@ fn seed_web_profiles_and_redaction(
     }
     sync_bool_sig(prefs, "allow_hosts_strict", profiles.allow_hosts_strict);
     sync_bool_sig(prefs, "allow_hosts_locked", profiles.allow_hosts_locked);
+    if let Some(keylog) = json_str(prefs, "ssl_keylog_path") {
+        cfg.ssl_keylog_path = keylog.to_string();
+        profiles.ssl_keylog_path.set(keylog.to_string());
+    }
+    sync_bool_sig(prefs, "ssl_keylog_locked", profiles.ssl_keylog_locked);
     if let Some(url) = json_str(prefs, "relay_url") {
         cfg.relay_url = url.to_string();
         profiles.relay_url.set(url.to_string());

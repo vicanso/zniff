@@ -363,6 +363,7 @@ pub(super) fn normalize_for(mut config: Config, dev: bool) -> Config {
     config.web_auth = config.web_auth.trim().to_string();
     config.proxy_auth = config.proxy_auth.trim().to_string();
     config.allow_hosts = config.allow_hosts.trim().to_string();
+    config.ssl_keylog_path = config.ssl_keylog_path.trim().to_string();
     config.external_ca = normalize_external_ca(&config.external_ca);
     clamp_saved_filters(&mut config.saved_filters);
     clamp_saved_rules(&mut config.saved_rules);

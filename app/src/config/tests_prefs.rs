@@ -627,6 +627,54 @@ fn allow_hosts_persists_at_machine_level_and_resolves_overrides() {
 }
 
 #[test]
+fn ssl_keylog_path_persists_at_machine_level_and_resolves_overrides() {
+    let dir = Scratch::new();
+    let config = load(dir.path());
+    assert_eq!(config.ssl_keylog_path, "");
+    let text = fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert!(!text.contains("ssl_keylog_path"), "{text}");
+
+    update(dir.path(), |config| {
+        config.ssl_keylog_path = "  /tmp/zniff-test.keys  ".into();
+    })
+    .unwrap();
+    let config = load(dir.path());
+    assert_eq!(config.ssl_keylog_path, "/tmp/zniff-test.keys");
+    let text = fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert!(text.contains("ssl_keylog_path ="), "{text}");
+
+    update(dir.path(), |config| config.ssl_keylog_path.clear()).unwrap();
+    let text = fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert!(!text.contains("ssl_keylog_path"), "{text}");
+
+    assert_eq!(
+        resolve_ssl_keylog(
+            Some(" /cli/keys.log "),
+            Some("/env/keys.log"),
+            "/cfg/keys.log"
+        ),
+        RuntimeSslKeylog {
+            path: "/cli/keys.log".into(),
+            locked: true,
+        }
+    );
+    assert_eq!(
+        resolve_ssl_keylog(None, Some("  /env/keys.log  "), "/cfg/keys.log"),
+        RuntimeSslKeylog {
+            path: "/env/keys.log".into(),
+            locked: true,
+        }
+    );
+    assert_eq!(
+        resolve_ssl_keylog(None, Some("   "), " /cfg/keys.log "),
+        RuntimeSslKeylog {
+            path: "/cfg/keys.log".into(),
+            locked: false,
+        }
+    );
+}
+
+#[test]
 fn external_ca_persists_normalized_and_omits_default_empty() {
     let dir = Scratch::new();
     fs::write(dir.path().join("config.toml"), "listen_port = 9\n").unwrap();

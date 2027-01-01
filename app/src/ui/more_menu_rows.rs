@@ -213,7 +213,7 @@ pub(crate) fn menu_export_row(
     filter: Signal<String>,
 ) -> impl IntoElement {
     let langs = ui_langs();
-    let (html_ctrl, save_ctrl) = (controls.clone(), controls);
+    let (pcap_ctrl, html_ctrl, save_ctrl) = (controls.clone(), controls.clone(), controls);
     ui_menu_inline_row(Glyph::Download, tr("导出", "Export"))
         .child(when(
             move || !filter.get().is_empty(),
@@ -227,6 +227,9 @@ pub(crate) fn menu_export_row(
         .child(
             pills_row()
                 .child(ui_action_pill(open, "HAR", export_har))
+                .child(ui_action_pill(open, "PCAP", move || {
+                    export_pcap_file(pcap_ctrl.clone(), &filter.get());
+                }))
                 .child(ui_action_pill(open, "HTML", move || {
                     export_html_file(html_ctrl.clone(), &filter.get(), ui_lang(langs) == Lang::Zh);
                 }))

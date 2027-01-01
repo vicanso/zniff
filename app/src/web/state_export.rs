@@ -71,6 +71,8 @@ pub(super) struct PrefsBody {
     allow_hosts: String,
     allow_hosts_strict: bool,
     allow_hosts_locked: bool,
+    ssl_keylog_path: String,
+    ssl_keylog_locked: bool,
     rules_enabled: bool,
     breaks_enabled: bool,
     show_tunnels: bool,
@@ -99,6 +101,8 @@ pub(super) struct PrefsLiteBody {
     allow_hosts: String,
     allow_hosts_strict: bool,
     allow_hosts_locked: bool,
+    ssl_keylog_path: String,
+    ssl_keylog_locked: bool,
     rules_enabled: bool,
     breaks_enabled: bool,
     show_tunnels: bool,
@@ -225,6 +229,8 @@ pub(super) fn state_of(slot: &mut Slot) -> StateBody {
             allow_hosts: slot.hub.allow_hosts_text(),
             allow_hosts_strict: slot.hub.allow_hosts_strict(),
             allow_hosts_locked: slot.hub.allow_hosts_locked(),
+            ssl_keylog_path: slot.hub.ssl_keylog_path(),
+            ssl_keylog_locked: slot.hub.ssl_keylog_locked(),
             rules_enabled: slot.hub.rules_enabled(),
             breaks_enabled: slot.hub.breaks_enabled(),
             show_tunnels: slot.hub.tunnel_failures_shown(),
@@ -270,6 +276,8 @@ pub(super) fn state_lite_value(slot: &mut Slot) -> Value {
             allow_hosts: slot.hub.allow_hosts_text(),
             allow_hosts_strict: slot.hub.allow_hosts_strict(),
             allow_hosts_locked: slot.hub.allow_hosts_locked(),
+            ssl_keylog_path: slot.hub.ssl_keylog_path(),
+            ssl_keylog_locked: slot.hub.ssl_keylog_locked(),
             rules_enabled: slot.hub.rules_enabled(),
             breaks_enabled: slot.hub.breaks_enabled(),
             show_tunnels: slot.hub.tunnel_failures_shown(),
@@ -670,6 +678,40 @@ pub(super) fn export_collection_reply(
         reason: "OK",
         content_type: std::borrow::Cow::Borrowed(format.content_type()),
         attachment: Some(format!("zniff-{secs}.{}", format.file_suffix())),
+        location: None,
+        encoding: None,
+        vary_encoding: false,
+        cache_control: "no-store",
+        body,
+    }
+}
+
+pub(super) fn export_pcap_reply(
+    hub: &Hub,
+    filter: &str,
+    redact: &crate::share::RedactOptions,
+) -> Reply {
+    let (matched, _) = hub.matching_ids(filter);
+    let plans = hub.with_session(|session| {
+        matched
+            .into_iter()
+            .filter_map(|(id, _)| session.deferred_hydration(id))
+            .collect::<Vec<_>>()
+    });
+    let flows: Vec<_> = plans
+        .into_iter()
+        .map(crate::session::DeferredFlowHydration::hydrate)
+        .collect();
+    let body = crate::pcap::export_pcap_with_redact(&flows, redact);
+    let secs = crate::clock::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Reply {
+        status: 200,
+        reason: "OK",
+        content_type: std::borrow::Cow::Borrowed("application/vnd.tcpdump.pcap"),
+        attachment: Some(format!("zniff-{secs}.pcap")),
         location: None,
         encoding: None,
         vary_encoding: false,

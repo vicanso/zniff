@@ -539,6 +539,8 @@ pub(in crate::ui) fn make_profiles() -> ProfileSignals {
         allow_hosts_strict: signal(false),
         allow_hosts_locked: signal(false),
         allow_denied: signal(allow_hosts::AllowDeniedSummary::default()),
+        ssl_keylog_path: signal(String::new()),
+        ssl_keylog_locked: signal(false),
         relay_url: signal(String::new()),
         relay_accept: signal(false),
         list_width: signal(660.0),

@@ -491,17 +491,23 @@ pub(super) fn legacy_compat_provider() -> Arc<CryptoProvider> {
     }))
 }
 
-pub(super) fn build_client_config(roots: &RootCertStore, legacy_cbc: bool) -> ClientConfig {
+pub(super) fn build_client_config(
+    roots: &RootCertStore,
+    legacy_cbc: bool,
+    key_log: Arc<dyn rustls::KeyLog>,
+) -> ClientConfig {
     let provider = if legacy_cbc {
         legacy_compat_provider()
     } else {
         ring_provider()
     };
-    ClientConfig::builder_with_provider(provider)
+    let mut cfg = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .expect("supported TLS protocol versions")
         .with_root_certificates(roots.clone())
-        .with_no_client_auth()
+        .with_no_client_auth();
+    cfg.key_log = key_log;
+    cfg
 }
 
 pub(super) fn build_client_config_with_auth(
@@ -509,16 +515,19 @@ pub(super) fn build_client_config_with_auth(
     certs: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
     legacy_cbc: bool,
+    key_log: Arc<dyn rustls::KeyLog>,
 ) -> Result<ClientConfig, Error> {
     let provider = if legacy_cbc {
         legacy_compat_provider()
     } else {
         ring_provider()
     };
-    ClientConfig::builder_with_provider(provider)
+    let mut cfg = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .with_root_certificates(roots.clone())
-        .with_client_auth_cert(certs, key)
+        .with_client_auth_cert(certs, key)?;
+    cfg.key_log = key_log;
+    Ok(cfg)
 }
 
 pub(super) fn allows_legacy_cbc_alpn(alpn: &[Vec<u8>]) -> bool {
@@ -962,13 +971,16 @@ mod tests {
             });
 
             let default_conn = tokio::net::TcpStream::connect(addr).await.unwrap();
-            let default_tls =
-                tokio_rustls::TlsConnector::from(Arc::new(build_client_config(&roots, false)))
-                    .connect(
-                        ServerName::try_from("api.vicanso.dev").unwrap(),
-                        default_conn,
-                    )
-                    .await;
+            let default_tls = tokio_rustls::TlsConnector::from(Arc::new(build_client_config(
+                &roots,
+                false,
+                Arc::new(rustls::NoKeyLog {}),
+            )))
+            .connect(
+                ServerName::try_from("api.vicanso.dev").unwrap(),
+                default_conn,
+            )
+            .await;
             assert!(
                 default_tls.is_err(),
                 "default AEAD config must fail against CBC-only {:?}",
@@ -976,14 +988,17 @@ mod tests {
             );
 
             let compat_conn = tokio::net::TcpStream::connect(addr).await.unwrap();
-            let mut compat_tls =
-                tokio_rustls::TlsConnector::from(Arc::new(build_client_config(&roots, true)))
-                    .connect(
-                        ServerName::try_from("api.vicanso.dev").unwrap(),
-                        compat_conn,
-                    )
-                    .await
-                    .unwrap();
+            let mut compat_tls = tokio_rustls::TlsConnector::from(Arc::new(build_client_config(
+                &roots,
+                true,
+                Arc::new(rustls::NoKeyLog {}),
+            )))
+            .connect(
+                ServerName::try_from("api.vicanso.dev").unwrap(),
+                compat_conn,
+            )
+            .await
+            .unwrap();
             assert_eq!(
                 compat_tls.get_ref().1.negotiated_cipher_suite(),
                 Some(suite)

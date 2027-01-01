@@ -813,3 +813,180 @@ async fn web_color_op_sets_clears_rejects_invalid_and_filters_flows() {
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn web_exports_pcap_with_filter_and_redaction() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let dir = std::env::temp_dir().join(format!("zniff-web-pcap-export-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(new_desktop_hub(ca).unwrap());
+
+    // Record two flows into Session so /api/export.pcap can test filtering and redaction.
+    hub.with_session(|session| {
+        let f1 = session.open(crate::session::FlowDraft {
+            protocol: crate::session::Protocol::Http11,
+            method: "GET".into(),
+            host: "api.vicanso.dev".into(),
+            path: "/orders?token=secret-token".into(),
+            url: "https://api.vicanso.dev/orders?token=secret-token".into(),
+            request_headers: vec![
+                ("Host".into(), "api.vicanso.dev".into()),
+                ("Authorization".into(), "Bearer super-secret-jwt".into()),
+            ],
+        });
+        session.set_response(
+            f1,
+            200,
+            vec![("Content-Type".into(), "application/json".into())],
+            None,
+        );
+        session.append_body(f1, crate::session::Direction::Response, br#"{"ok":true}"#);
+
+        let f2 = session.open(crate::session::FlowDraft {
+            protocol: crate::session::Protocol::Http11,
+            method: "GET".into(),
+            host: "test.vicanso.dev".into(),
+            path: "/health".into(),
+            url: "https://test.vicanso.dev/health".into(),
+            request_headers: vec![("Host".into(), "test.vicanso.dev".into())],
+        });
+        session.set_response(f2, 204, vec![], None);
+    });
+
+    let server = WebServer::start(
+        "127.0.0.1:0".parse().unwrap(),
+        hub,
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        reserve_port(),
+    )
+    .unwrap();
+    let web = server.addr();
+
+    let mut socket = tokio::net::TcpStream::connect(web).await.unwrap();
+    socket
+        .write_all(
+            b"GET /api/export.pcap?filter=api.vicanso.dev&redact=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let mut raw_resp = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut raw_resp))
+        .await
+        .unwrap()
+        .unwrap();
+    let split = raw_resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let hdr = String::from_utf8_lossy(&raw_resp[..split]);
+    assert!(hdr.starts_with("HTTP/1.1 200"), "{hdr}");
+    let body = &raw_resp[split + 4..];
+    assert!(
+        hdr.contains("Content-Type: application/vnd.tcpdump.pcap"),
+        "{hdr}"
+    );
+    assert!(hdr.contains(".pcap\""), "{hdr}");
+    assert!(body.len() > 24);
+    assert_eq!(
+        u32::from_le_bytes(body[0..4].try_into().unwrap()),
+        crate::pcap::PCAP_MAGIC_LE
+    );
+    assert_eq!(
+        u32::from_le_bytes(body[20..24].try_into().unwrap()),
+        crate::pcap::LINKTYPE_RAW
+    );
+    assert!(body.windows(15).any(|w| w == b"api.vicanso.dev"));
+    assert!(!body.windows(16).any(|w| w == b"test.vicanso.dev"));
+    assert!(!body.windows(16).any(|w| w == b"super-secret-jwt"));
+    assert!(!body.windows(12).any(|w| w == b"secret-token"));
+    assert!(body.windows(10).any(|w| w == b"[REDACTED]"));
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn web_updates_ssl_keylog_path_and_enforces_lock() {
+    let dir = std::env::temp_dir().join(format!("zniff-web-keylog-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(new_desktop_hub(ca).unwrap());
+    let initial_cfg = crate::config::Config::default_for(false);
+    let prefs = WebPrefs::from_loaded(&initial_cfg, dir.clone(), false);
+    let server = WebServer::start_with_prefs(
+        "127.0.0.1:0".parse().unwrap(),
+        hub.clone(),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        reserve_port(),
+        None,
+        prefs,
+    )
+    .unwrap();
+    let web = server.addr();
+
+    let keylog_path = dir.join("web.keys");
+    let (status, _) = post(
+        web,
+        "/api/hub",
+        &json!({
+            "op": "set_ssl_keylog_path",
+            "path": format!(" {} ", keylog_path.display())
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(hub.ssl_keylog_path(), keylog_path.display().to_string());
+    let persisted = crate::config::load_mode(&dir, false);
+    assert_eq!(persisted.ssl_keylog_path, keylog_path.display().to_string());
+
+    // Invalid directory path returns 400 and preserves previous path.
+    let (status_bad, _) = post(
+        web,
+        "/api/hub",
+        &json!({
+            "op": "set_ssl_keylog_path",
+            "path": dir.display().to_string()
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(status_bad, 400);
+    assert_eq!(hub.ssl_keylog_path(), keylog_path.display().to_string());
+
+    let (status_hub, raw_hub) = exchange(
+        web,
+        "GET /api/hub HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status_hub, 200);
+    let hub_json: Value = serde_json::from_str(body_of(&raw_hub)).unwrap();
+    assert_eq!(
+        hub_json["ssl_keylog_path"],
+        keylog_path.display().to_string()
+    );
+    assert_eq!(hub_json["ssl_keylog_locked"], false);
+
+    hub.configure_ssl_keylog(&keylog_path.display().to_string(), true)
+        .unwrap();
+    let (status_locked, _) = post(
+        web,
+        "/api/hub",
+        &json!({"op": "set_ssl_keylog_path", "path": ""}).to_string(),
+    )
+    .await;
+    assert_eq!(status_locked, 403);
+    let (_, raw_state) = exchange(
+        web,
+        "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    let state_json: Value = serde_json::from_str(body_of(&raw_state)).unwrap();
+    assert_eq!(
+        state_json["prefs"]["ssl_keylog_path"],
+        keylog_path.display().to_string()
+    );
+    assert_eq!(state_json["prefs"]["ssl_keylog_locked"], true);
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}

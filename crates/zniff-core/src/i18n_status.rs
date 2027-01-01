@@ -840,6 +840,11 @@ fn pref_unsaved_text(name: PrefName, err: &str, lang: Lang) -> String {
         PrefName::Upstream => t(lang, "上游代理没有记住:", "Upstream proxy was not saved:"),
         PrefName::ProxyAuth => t(lang, "代理认证没有记住:", "Proxy auth was not saved:"),
         PrefName::AllowHosts => t(lang, "允许域名没有记住:", "Allowed hosts were not saved:"),
+        PrefName::SslKeylog => t(
+            lang,
+            "TLS 密钥日志没有记住:",
+            "TLS key log path was not saved:",
+        ),
         PrefName::Profiles => t(lang, "预设没有记住:", "Presets were not saved:"),
         PrefName::Port => t(lang, "端口没有记住:", "Port was not saved:"),
         PrefName::Lan => t(lang, "局域网开关没有记住:", "LAN switch was not saved:"),

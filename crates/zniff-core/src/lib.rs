@@ -28,6 +28,7 @@ pub mod json_diff;
 pub mod lan_addrs;
 pub mod llm_stream;
 pub mod multipart_build;
+pub mod pcap;
 pub mod present;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod proto_schema;
@@ -46,6 +47,7 @@ pub mod rules_cond;
 pub mod rules_portable;
 pub mod sample_har;
 pub mod session;
+pub mod tls_keylog;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tls_provider;
 pub mod ws;

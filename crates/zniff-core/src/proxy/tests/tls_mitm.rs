@@ -386,3 +386,122 @@ async fn https_mitm_legacy_tls12_cbc_only_origin_succeeds_instead_of_tunneling()
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn assert_nss_keylog_entries(keylog_path: &std::path::Path, min_handshakes: usize) {
+    let contents = std::fs::read_to_string(keylog_path).unwrap();
+    let mut client_randoms = std::collections::HashSet::new();
+    for line in contents.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        assert_eq!(parts.len(), 3, "invalid NSS keylog line: {line}");
+        assert_eq!(
+            parts[1].len(),
+            64,
+            "client_random must be 32-byte hex: {line}"
+        );
+        assert!(
+            parts[1].chars().all(|c| c.is_ascii_hexdigit()),
+            "non-hex client_random: {line}"
+        );
+        assert!(
+            !parts[2].is_empty() && parts[2].chars().all(|c| c.is_ascii_hexdigit()),
+            "non-hex secret: {line}"
+        );
+        client_randoms.insert(parts[1].to_string());
+    }
+    assert!(
+        client_randoms.len() >= min_handshakes,
+        "expected >= {min_handshakes} distinct TLS handshakes logged, got {contents}"
+    );
+}
+
+#[tokio::test]
+async fn ssl_keylog_file_captures_live_mitm_and_upstream_secrets_and_respects_lock() {
+    crate::tls_provider::install_default_crypto_provider();
+    let dir = std::env::temp_dir().join(format!("zniff-mitm-keylog-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let keylog_path = dir.join("keys").join("zniff-sslkeylog.log");
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let (origin_ca, origin_leaf, leaf_key) = test_origin_cert();
+    let mut hub = Hub::new(ca.clone()).unwrap();
+    hub.add_trust_anchor(origin_ca.der().clone());
+    hub.set_ssl_keylog_path(&keylog_path.display().to_string())
+        .unwrap();
+    let hub = Arc::new(hub);
+
+    let server_config = origin_tls_config(
+        &origin_ca,
+        &origin_leaf,
+        &leaf_key,
+        vec![b"http/1.1".to_vec()],
+    );
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    tokio::spawn(async move {
+        for _ in 0..2 {
+            let Ok((sock, _)) = origin.accept().await else {
+                break;
+            };
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let mut tls = acceptor.accept(sock).await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = tls.read(&mut buf).await.unwrap();
+                let resp = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+                let _ = tls.write_all(resp).await;
+            });
+        }
+    });
+
+    let proxy = listen().await.unwrap();
+    let proxy_addr = proxy.local_addr().unwrap();
+    let stop_hub = hub.clone();
+    let server_task = tokio::spawn(async move {
+        for _ in 0..2 {
+            let Ok((client, _)) = proxy.accept().await else {
+                break;
+            };
+            let h = stop_hub.clone();
+            tokio::spawn(async move {
+                let _ = handle_conn(client, h).await;
+            });
+        }
+    });
+
+    // First HTTPS MITM request while SSLKEYLOGFILE is enabled.
+    let mut tls1 = connect_mitm(proxy_addr, origin_addr, &ca, vec![b"http/1.1".to_vec()]).await;
+    let req = b"GET /keylog HTTP/1.1\r\nHost: api.vicanso.dev\r\nConnection: close\r\n\r\n";
+    tls1.write_all(req).await.unwrap();
+    let mut resp = Vec::new();
+    timeout(Duration::from_secs(5), tls1.read_to_end(&mut resp))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&resp).contains("ok"));
+
+    // Both client<->proxy MITM handshake and proxy<->origin upstream handshake log secrets.
+    assert_nss_keylog_entries(&keylog_path, 2);
+
+    // Disable logging and verify second connection appends nothing.
+    hub.set_ssl_keylog_path("").unwrap();
+    let len_before_disable = std::fs::read_to_string(&keylog_path).unwrap().len();
+    let mut tls2 = connect_mitm(proxy_addr, origin_addr, &ca, vec![b"http/1.1".to_vec()]).await;
+    tls2.write_all(req).await.unwrap();
+    let mut resp2 = Vec::new();
+    timeout(Duration::from_secs(5), tls2.read_to_end(&mut resp2))
+        .await
+        .unwrap()
+        .unwrap();
+    let len_after_disable = std::fs::read_to_string(&keylog_path).unwrap().len();
+    assert_eq!(len_before_disable, len_after_disable);
+
+    // CLI/env locked keylog refuses runtime edits.
+    hub.configure_ssl_keylog(&keylog_path.display().to_string(), true)
+        .unwrap();
+    assert!(hub.ssl_keylog_locked());
+    assert!(hub.set_ssl_keylog_path("").is_err());
+    assert_eq!(hub.ssl_keylog_path(), keylog_path.display().to_string());
+
+    drop(server_task);
+    let _ = std::fs::remove_dir_all(&dir);
+}

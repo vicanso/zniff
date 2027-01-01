@@ -92,6 +92,47 @@ impl Hub {
         .denies_all()
     }
 
+    /// Configures `SSLKEYLOGFILE` destination and lock state locally in wasm/test state.
+    pub fn configure_ssl_keylog(
+        &self,
+        path: &str,
+        locked: bool,
+    ) -> std::result::Result<(), String> {
+        *self
+            .ssl_keylog_path
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = path.trim().to_string();
+        self.ssl_keylog_locked.store(locked, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Updates `SSLKEYLOGFILE` path on the server unless locked by CLI flags or env.
+    pub fn set_ssl_keylog_path(&self, path: &str) -> std::result::Result<(), String> {
+        if self.ssl_keylog_locked.load(Ordering::Relaxed) {
+            return Err("TLS 密钥日志路径已由启动参数或环境变量锁定".to_string());
+        }
+        let trimmed = path.trim().to_string();
+        *self
+            .ssl_keylog_path
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = trimmed.clone();
+        post_op(json!({"op": "set_ssl_keylog_path", "path": trimmed}));
+        Ok(())
+    }
+
+    /// Returns the cached `SSLKEYLOGFILE` path.
+    pub fn ssl_keylog_path(&self) -> String {
+        self.ssl_keylog_path
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+    }
+
+    /// Returns whether `SSLKEYLOGFILE` editing is locked.
+    pub fn ssl_keylog_locked(&self) -> bool {
+        self.ssl_keylog_locked.load(Ordering::Relaxed)
+    }
+
     /// Returns the cached `allow_hosts` denial summary synced from the server.
     pub fn allow_denied_summary(&self) -> crate::allow_hosts::AllowDeniedSummary {
         self.allow_denied
