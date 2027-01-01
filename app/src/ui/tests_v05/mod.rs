@@ -1,0 +1,20 @@
+//! Headless UI functional tests for v0.4.x & v0.5.x features in both Zh and En.
+
+use super::*;
+
+mod harness;
+pub(super) use harness::*;
+
+mod a11y_settings_and_tray;
+mod detail_and_resize;
+mod feature_waves_a_to_c;
+mod feature_waves_d_to_i;
+mod inspect_cards_and_stamps;
+mod layout_host_and_tsx;
+mod nsh_controls_and_escape;
+mod rules_and_quick_add;
+mod tray_reopen_and_layout_perf;
+use inspect_cards_and_stamps::wait_preview_rev_gt;
+mod reverse_proxy_and_selection;
+mod scripts_window_and_jose;
+mod tunnels_and_transparent;

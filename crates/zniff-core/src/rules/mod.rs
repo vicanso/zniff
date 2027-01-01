@@ -34,7 +34,7 @@ mod parse_tokens;
 mod quick;
 
 #[cfg(test)]
-#[path = "../rules_tests.rs"]
+#[path = "../rules_tests/mod.rs"]
 mod tests;
 
 use std::path::PathBuf;
