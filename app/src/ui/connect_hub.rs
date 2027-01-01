@@ -6,6 +6,8 @@ pub(crate) struct ConnectHubProps {
     pub(crate) controls: Arc<Controls>,
     pub(crate) running: Signal<bool>,
     pub(crate) listen: Signal<String>,
+    pub(crate) listen_all: Signal<bool>,
+    pub(crate) proxy_auth: Signal<String>,
     pub(crate) ca_ui: CaSignals,
     pub(crate) use_system_proxy: Signal<bool>,
     pub(crate) adb_count: Signal<usize>,
@@ -186,7 +188,7 @@ fn connect_hub_panel(
         Vec<crate::mobile_sync::PairedDevicePublic>,
     >,
 ) -> impl IntoElement {
-    let body = ui_col()
+    let body = uncull_nested_scroll(ui_col())
         .w_full()
         .p_3()
         .gap_2p5()
@@ -205,13 +207,16 @@ fn connect_hub_panel(
     #[cfg(not(target_arch = "wasm32"))]
     let body = body
         .child(hub_desktop_section(&props, open))
+        .child(hub_docker_section(&props))
         .child(ui_divider())
         .child(hub_mobile_section(&props, open, qr_mode, paired_devices));
     #[cfg(target_arch = "wasm32")]
-    let body = body.child(hub_web_section(&props, open));
+    let body = body
+        .child(hub_web_section(&props, open))
+        .child(hub_docker_section(&props));
 
     view()
-        .w(move || px((window().width.0 - 20.0).clamp(280.0, 344.0)))
+        .w(move || px((window().width.0 - 20.0).clamp(290.0, 372.0)))
         .max_h(move || px((window().height.0 - 72.0).max(200.0)))
         .overflow_hidden()
         .child(

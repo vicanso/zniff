@@ -32,6 +32,11 @@ mod desktop_hub_tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop_routes;
 mod diagnostics;
+#[cfg_attr(
+    not(any(feature = "desktop", target_arch = "wasm32")),
+    allow(dead_code)
+)]
+mod docker_connect;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub use zniff_core::external_ca;

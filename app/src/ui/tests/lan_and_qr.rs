@@ -465,6 +465,8 @@ fn connect_hub_pairing_trigger_and_two_step_device_revoke() {
             controls,
             running: signal(true),
             listen: signal("0.0.0.0:8877".to_string()),
+            listen_all: signal(true),
+            proxy_auth: signal(String::new()),
             ca_ui: make_ca_signals(true),
             use_system_proxy: signal(false),
             adb_count: signal(0),

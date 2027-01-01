@@ -273,19 +273,24 @@ fn encode_userinfo_component(raw: &str) -> String {
     out
 }
 
-/// Formats a local proxy URL (`http` or `socks5h`) with optional URL-encoded `user:pass` auth.
-pub fn local_proxy_url(scheme: &str, port: u16, proxy_auth: &str) -> String {
+/// Formats a proxy URL (`http` or `socks5h`) targeting `host:port` with optional URL-encoded `user:pass` auth.
+pub fn proxy_url_for_host(scheme: &str, host: &str, port: u16, proxy_auth: &str) -> String {
     let trimmed_auth = proxy_auth.trim();
     if trimmed_auth.is_empty() {
-        format!("{scheme}://127.0.0.1:{port}")
+        format!("{scheme}://{host}:{port}")
     } else {
         let (user, pass) = trimmed_auth.split_once(':').unwrap_or((trimmed_auth, ""));
         format!(
-            "{scheme}://{}:{}@127.0.0.1:{port}",
+            "{scheme}://{}:{}@{host}:{port}",
             encode_userinfo_component(user),
             encode_userinfo_component(pass)
         )
     }
+}
+
+/// Formats a local proxy URL (`http` or `socks5h`) with optional URL-encoded `user:pass` auth.
+pub fn local_proxy_url(scheme: &str, port: u16, proxy_auth: &str) -> String {
+    proxy_url_for_host(scheme, "127.0.0.1", port, proxy_auth)
 }
 
 /// Formats zniff's inbound `socks5h://` listener URL with optional auth.

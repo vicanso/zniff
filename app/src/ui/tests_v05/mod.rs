@@ -7,6 +7,7 @@ pub(super) use harness::*;
 
 mod a11y_settings_and_tray;
 mod compose_multipart;
+mod connect_docker;
 mod detail_and_resize;
 mod feature_waves_a_to_c;
 mod feature_waves_d_to_i;

@@ -868,6 +868,8 @@ fn build_footer_fn(
                 controls: controls.clone(),
                 running,
                 listen,
+                listen_all: ws.listen_all,
+                proxy_auth: ws.profiles.proxy_auth,
                 ca_ui: ws.ca_ui,
                 use_system_proxy,
                 adb_count: ws.adb_count,

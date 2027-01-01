@@ -337,6 +337,8 @@ fn toolbar_three_zone_summary_pill_and_network_preset_placement() {
             controls: controls.clone(),
             running: signal(false),
             listen: signal("127.0.0.1:8877".into()),
+            listen_all: signal(false),
+            proxy_auth: profiles.proxy_auth,
             ca_ui: make_ca_signals(true),
             use_system_proxy: signal(false),
             adb_count: signal(0),
