@@ -579,8 +579,12 @@ pub(in crate::ui) fn make_compose() -> Compose {
         url: signal(String::new()),
         headers: signal(String::new()),
         body: signal(String::new()),
+        body_mode: signal(ComposeBodyMode::Raw),
+        multipart_parts: signal(Vec::new()),
+        multipart_error: signal(String::new()),
         status: signal(String::new()),
         draft_saved: signal((String::new(), String::new(), String::new(), String::new())),
+        multipart_draft_saved: signal((ComposeBodyMode::Raw, Vec::new())),
         recent: signal(Vec::new()),
         inline_mock: InlineMockSignals::new(),
     }

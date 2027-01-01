@@ -73,6 +73,7 @@ mod layout_spec;
 #[cfg(not(target_arch = "wasm32"))]
 mod layout_tsx;
 pub use zniff_core::llm_stream;
+pub use zniff_core::multipart_build;
 #[cfg(not(target_arch = "wasm32"))]
 mod local_proc;
 #[cfg(not(target_arch = "wasm32"))]

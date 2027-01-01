@@ -3,10 +3,26 @@
 #[allow(unused_imports)]
 use super::*;
 
+pub(crate) fn current_ui_lang_or_en() -> Lang {
+    if nsh_core::prelude::try_os().is_some() {
+        ui_lang(ui_langs())
+    } else {
+        Lang::En
+    }
+}
+
 pub(crate) fn apply_url_edit(compose: Compose, text: &str) {
     if looks_like_curl(text)
         && let Some(parsed) = present::parse_curl(text)
     {
+        apply_parsed_curl(compose, parsed);
+        return;
+    }
+    compose.url.set(text.to_string());
+}
+
+fn apply_parsed_curl(compose: Compose, parsed: present::CurlRequest) {
+    if parsed.form_parts.is_empty() {
         set_compose_draft(
             compose,
             parsed.method,
@@ -16,7 +32,18 @@ pub(crate) fn apply_url_edit(compose: Compose, text: &str) {
         );
         return;
     }
-    compose.url.set(text.to_string());
+    compose.method.set(parsed.method);
+    compose.url.set(parsed.url);
+    compose.headers.set(header_text(&parsed.headers));
+    compose.body.set(parsed.body);
+    let rows = parsed
+        .form_parts
+        .iter()
+        .map(ComposeMultipartRow::from_curl)
+        .collect();
+    compose.multipart_parts.set(rows);
+    compose.body_mode.set(ComposeBodyMode::Multipart);
+    compose.multipart_error.set(String::new());
 }
 
 pub(crate) fn looks_like_curl(text: &str) -> bool {
@@ -52,17 +79,152 @@ pub(super) fn set_compose_draft(
     compose.url.set(url);
     compose.headers.set(headers);
     compose.body.set(body);
+    compose.body_mode.set(ComposeBodyMode::Raw);
+    compose.multipart_parts.set(Vec::new());
+    compose.multipart_error.set(String::new());
+}
+
+pub(crate) fn clear_compose_draft(compose: Compose) {
+    set_compose_draft(
+        compose,
+        "GET".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+    );
+    compose.draft_saved.set((
+        "GET".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+    ));
+    compose
+        .multipart_draft_saved
+        .set((ComposeBodyMode::Raw, Vec::new()));
+}
+
+pub(crate) fn sync_compose_new_draft(compose: Compose, selected_id: Option<u64>) {
+    if compose.composing.get() && !compose.response.get() && selected_id.is_none() {
+        let draft = (
+            compose.method.get(),
+            compose.url.get(),
+            compose.headers.get(),
+            compose.body.get(),
+        );
+        let mp_draft = (compose.body_mode.get(), compose.multipart_parts.get());
+        untracked(|| {
+            compose.draft_saved.set(draft);
+            compose.multipart_draft_saved.set(mp_draft);
+        });
+    }
+}
+
+pub(crate) fn switch_compose_body_mode(compose: Compose, next: ComposeBodyMode) {
+    if compose.body_mode.get_untracked() == next {
+        return;
+    }
+    compose.multipart_error.set(String::new());
+    if next == ComposeBodyMode::Multipart && compose.multipart_parts.with_untracked(Vec::is_empty) {
+        compose
+            .multipart_parts
+            .set(vec![ComposeMultipartRow::new_text()]);
+    }
+    compose.body_mode.set(next);
+}
+
+pub(crate) fn add_multipart_part(compose: Compose) {
+    compose.multipart_error.set(String::new());
+    compose
+        .multipart_parts
+        .update(|rows| rows.push(ComposeMultipartRow::new_text()));
+}
+
+pub(crate) fn remove_multipart_part(compose: Compose, row_id: u64) {
+    compose.multipart_error.set(String::new());
+    compose
+        .multipart_parts
+        .update(|rows| rows.retain(|row| row.id != row_id));
+}
+
+pub(crate) fn update_multipart_part(
+    compose: Compose,
+    row_id: u64,
+    mutate: impl FnOnce(&mut ComposeMultipartRow),
+) {
+    compose.multipart_error.set(String::new());
+    compose.multipart_parts.update(|rows| {
+        if let Some(row) = rows.iter_mut().find(|r| r.id == row_id) {
+            mutate(row);
+        }
+    });
+}
+
+pub(crate) struct ComposeSubmission {
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: Vec<u8>,
+    pub(crate) headers_text: String,
+    pub(crate) history_body: String,
+}
+
+pub(crate) fn build_compose_payload(
+    compose: Compose,
+    lang: Lang,
+) -> Result<ComposeSubmission, String> {
+    let parsed_headers = parse_header_text(&compose.headers.get());
+    if !compose.response.get() && compose.body_mode.get() == ComposeBodyMode::Multipart {
+        let parts: Vec<multipart_build::MultipartPart> = compose
+            .multipart_parts
+            .with(|rows| rows.iter().map(ComposeMultipartRow::to_core_part).collect());
+        let built = multipart_build::build_multipart_body(&parts).map_err(|err| {
+            let msg = err.message(lang);
+            compose.multipart_error.set(msg.clone());
+            msg
+        })?;
+        let headers =
+            multipart_build::apply_multipart_content_type(parsed_headers, &built.content_type);
+        let headers_text = header_text(&headers);
+        compose.headers.set(headers_text.clone());
+        compose.multipart_error.set(String::new());
+        let history_body = if built.body.len() <= 64 * 1024 {
+            std::str::from_utf8(&built.body)
+                .map(str::to_string)
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        return Ok(ComposeSubmission {
+            headers,
+            body: built.body,
+            headers_text,
+            history_body,
+        });
+    }
+    let headers_text = compose.headers.get();
+    let body_str = compose.body.get();
+    compose.multipart_error.set(String::new());
+    Ok(ComposeSubmission {
+        headers: parsed_headers,
+        body: body_str.clone().into_bytes(),
+        headers_text,
+        history_body: body_str,
+    })
 }
 
 fn restore_or_reset_new_draft(compose: Compose) {
     let (m, u, h, b) = compose.draft_saved.get();
-    if !(m.trim().is_empty() && u.trim().is_empty() && h.trim().is_empty() && b.trim().is_empty()) {
+    let (mode, parts) = compose.multipart_draft_saved.get();
+    if !(m.trim().is_empty() && u.trim().is_empty() && h.trim().is_empty() && b.trim().is_empty())
+        || mode == ComposeBodyMode::Multipart
+        || !parts.is_empty()
+    {
         let method = if m.trim().is_empty() {
             "GET".to_string()
         } else {
             m
         };
         set_compose_draft(compose, method, u, h, b);
+        compose.body_mode.set(mode);
+        compose.multipart_parts.set(parts);
     } else {
         set_compose_draft(
             compose,

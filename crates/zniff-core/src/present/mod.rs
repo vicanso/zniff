@@ -31,7 +31,7 @@ pub use codegen::{
     curl_command, curl_socks5_command, fetch_snippet, go_http, python_requests, rust_reqwest,
     rust_serde_struct, rust_string, shell_quote, typescript_interface,
 };
-pub use curl_parse::{CurlRequest, parse_curl};
+pub use curl_parse::{CurlFormPart, CurlFormPartKind, CurlRequest, parse_curl};
 #[cfg(test)]
 pub use diff_fmt::flow_snapshot;
 pub use diff_fmt::{

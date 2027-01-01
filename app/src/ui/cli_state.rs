@@ -302,6 +302,67 @@ pub(crate) struct DiagramResumeRows(pub(crate) Signal<Vec<Arc<RowLine>>>);
 
 pub(crate) type ComposeDraft = (String, String, String, String);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum ComposeBodyMode {
+    #[default]
+    Raw,
+    Multipart,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ComposeMultipartRow {
+    pub(crate) id: u64,
+    pub(crate) name: String,
+    pub(crate) kind: multipart_build::MultipartPartKind,
+    pub(crate) value: String,
+    pub(crate) filename: String,
+    pub(crate) content_type: String,
+}
+
+pub(crate) fn next_multipart_part_id() -> u64 {
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+impl ComposeMultipartRow {
+    pub(crate) fn new_text() -> Self {
+        Self {
+            id: next_multipart_part_id(),
+            name: String::new(),
+            kind: multipart_build::MultipartPartKind::Text,
+            value: String::new(),
+            filename: String::new(),
+            content_type: String::new(),
+        }
+    }
+
+    pub(crate) fn from_curl(part: &present::CurlFormPart) -> Self {
+        Self {
+            id: next_multipart_part_id(),
+            name: part.name.clone(),
+            kind: multipart_build::MultipartPartKind::from(part.kind),
+            value: part.value.clone(),
+            filename: part.filename.clone().unwrap_or_default(),
+            content_type: part.content_type.clone().unwrap_or_default(),
+        }
+    }
+
+    pub(crate) fn to_core_part(&self) -> multipart_build::MultipartPart {
+        let filename = (!self.filename.trim().is_empty()).then(|| self.filename.clone());
+        let content_type =
+            (!self.content_type.trim().is_empty()).then(|| self.content_type.clone());
+        multipart_build::MultipartPart {
+            name: self.name.clone(),
+            kind: self.kind,
+            value: self.value.clone(),
+            filename,
+            content_type,
+        }
+    }
+}
+
+pub(crate) type MultipartDraftSaved = (ComposeBodyMode, Vec<ComposeMultipartRow>);
+
 #[derive(Clone, Copy)]
 pub(crate) struct Compose {
     pub(crate) composing: Signal<bool>,
@@ -313,8 +374,12 @@ pub(crate) struct Compose {
     pub(crate) url: Signal<String>,
     pub(crate) headers: Signal<String>,
     pub(crate) body: Signal<String>,
+    pub(crate) body_mode: Signal<ComposeBodyMode>,
+    pub(crate) multipart_parts: Signal<Vec<ComposeMultipartRow>>,
+    pub(crate) multipart_error: Signal<String>,
     pub(crate) status: Signal<String>,
     pub(crate) draft_saved: Signal<ComposeDraft>,
+    pub(crate) multipart_draft_saved: Signal<MultipartDraftSaved>,
     pub(crate) recent: Signal<Vec<ComposeDraft>>,
     pub(crate) inline_mock: InlineMockSignals,
 }
@@ -329,8 +394,12 @@ impl Compose {
             url: signal(String::new()),
             headers: signal(String::new()),
             body: signal(String::new()),
+            body_mode: signal(ComposeBodyMode::Raw),
+            multipart_parts: signal(Vec::new()),
+            multipart_error: signal(String::new()),
             status: signal(String::new()),
             draft_saved: signal(Default::default()),
+            multipart_draft_saved: signal(Default::default()),
             recent: signal(
                 saved
                     .compose_history

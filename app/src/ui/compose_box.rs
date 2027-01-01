@@ -26,25 +26,20 @@ pub(crate) fn submit_compose(
         continue_break(controls, compose, selected, paused);
         return;
     }
-    let (method_now, url_now, headers_now, body_now) = (
-        compose.method.get(),
-        compose.url.get(),
-        compose.headers.get(),
-        compose.body.get(),
-    );
+    let (method_now, url_now) = (compose.method.get(), compose.url.get());
     if selected.get().is_none() && url_now.trim().is_empty() {
         set_status(controls, StatusMsg::NeedUrl);
         return;
     }
+    let sub = match build_compose_payload(compose, current_ui_lang_or_en()) {
+        Ok(sub) => sub,
+        Err(err) => {
+            set_status(controls, StatusMsg::ReplayFailed(err));
+            return;
+        }
+    };
     if !url_now.trim().is_empty() {
-        record_compose_recent(
-            compose,
-            selected,
-            &method_now,
-            &url_now,
-            &headers_now,
-            &body_now,
-        );
+        record_compose_recent(compose, selected, &method_now, &url_now, &sub);
     }
     replay_flow(
         controls,
@@ -52,8 +47,8 @@ pub(crate) fn submit_compose(
         ReplayOverride {
             method: Some(method_now),
             url: Some(url_now),
-            headers: Some(parse_header_text(&headers_now)),
-            body: Some(body_now.into_bytes()),
+            headers: Some(sub.headers),
+            body: Some(sub.body),
         },
     );
 }
@@ -63,8 +58,7 @@ fn record_compose_recent(
     selected: Signal<Option<u64>>,
     method_now: &str,
     url_now: &str,
-    headers_now: &str,
-    body_now: &str,
+    sub: &ComposeSubmission,
 ) {
     let entry = (
         if method_now.trim().is_empty() {
@@ -73,8 +67,8 @@ fn record_compose_recent(
             method_now.to_string()
         },
         url_now.to_string(),
-        headers_now.to_string(),
-        body_now.to_string(),
+        sub.headers_text.clone(),
+        sub.history_body.clone(),
     );
     compose.recent.update(|list| {
         list.retain(|item| item != &entry);
@@ -101,6 +95,9 @@ fn record_compose_recent(
             String::new(),
             String::new(),
         ));
+        compose
+            .multipart_draft_saved
+            .set((ComposeBodyMode::Raw, Vec::new()));
     }
 }
 
@@ -118,6 +115,11 @@ pub(crate) fn compose_box(
     selected: Signal<Option<u64>>,
     paused: Signal<Option<(u64, BreakSide)>>,
 ) -> impl IntoElement {
+    bind_escape_while(
+        move || compose.composing.get(),
+        nsh_core::keymap::When::Auto,
+        move || reset_compose(compose),
+    );
     let ctx = ComposeCtx {
         compose,
         controls,
@@ -198,7 +200,9 @@ fn compose_header(
                             && !is_req_break()
                             && (!compose.url.get().is_empty()
                                 || !compose.headers.get().is_empty()
-                                || !compose.body.get().is_empty())
+                                || !compose.body.get().is_empty()
+                                || compose.body_mode.get() == ComposeBodyMode::Multipart
+                                || !compose.multipart_parts.with(Vec::is_empty))
                     },
                     move || compose_clear_button(compose),
                 ))
@@ -568,7 +572,13 @@ fn compose_labeled_field(
 
 fn compose_body_fields(ctx: ComposeCtx) -> impl IntoElement {
     let compose = ctx.compose;
-    let (hdr_c, body_c) = (ctx.controls.clone(), ctx.controls);
+    let langs = ui_langs();
+    let (hdr_c, mode_c, mp_c, body_c) = (
+        ctx.controls.clone(),
+        ctx.controls.clone(),
+        ctx.controls.clone(),
+        ctx.controls,
+    );
     ui_col()
         .w_full()
         .gap_2()
@@ -584,18 +594,50 @@ fn compose_body_fields(ctx: ComposeCtx) -> impl IntoElement {
                 hdr_c,
             ),
         ))
-        .child(compose_labeled_field(
-            compose,
-            ("响应正文", "Response body"),
-            ("请求正文", "Request body"),
-            compose_body_editor(
-                compose.body,
-                compose.headers,
-                tr("body", "body"),
-                160.0,
-                body_c,
-            ),
-        ))
+        .child(
+            ui_col()
+                .w_full()
+                .gap_1()
+                .child(
+                    ui_row_between()
+                        .flex_wrap()
+                        .gap_1p5()
+                        .child(
+                            ui_xs(move || -> SharedString {
+                                let (zh, en) = if compose.response.get() {
+                                    ("响应正文", "Response body")
+                                } else {
+                                    ("请求正文", "Request body")
+                                };
+                                t(ui_lang(langs), zh, en).into()
+                            })
+                            .font_weight(UI_WEIGHT_MEDIUM)
+                            .text_color(fg_secondary()),
+                        )
+                        .child(when(
+                            move || !compose.response.get(),
+                            move || compose_body_mode_switch(compose, mode_c.clone()),
+                        )),
+                )
+                .child(
+                    when(
+                        move || {
+                            !compose.response.get()
+                                && compose.body_mode.get() == ComposeBodyMode::Multipart
+                        },
+                        move || compose_multipart_builder(compose, mp_c.clone()),
+                    )
+                    .otherwise(move || {
+                        compose_body_editor(
+                            compose.body,
+                            compose.headers,
+                            tr("body", "body"),
+                            160.0,
+                            body_c.clone(),
+                        )
+                    }),
+                ),
+        )
 }
 
 fn guarded_compose_editor<L, Ml>(
@@ -758,23 +800,9 @@ fn compose_clear_button(compose: Compose) -> impl IntoElement {
         ControlSize::Sm,
         tr("清空", "Clear"),
         tr("确认清空？", "Confirm clear?"),
-        move || {
-            set_compose_draft(
-                compose,
-                "GET".to_string(),
-                String::new(),
-                String::new(),
-                String::new(),
-            );
-            compose.draft_saved.set((
-                "GET".to_string(),
-                String::new(),
-                String::new(),
-                String::new(),
-            ));
-        },
+        move || clear_compose_draft(compose),
     )
-    .h(px(26.0))
+    .h(move || scaled_px(26.0))
     .px_2p5()
 }
 

@@ -1,11 +1,27 @@
 //! cURL CLI command parser with POSIX/ANSI-C `$'...'` quoting support.
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CurlFormPartKind {
+    Text,
+    File,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurlFormPart {
+    pub name: String,
+    pub kind: CurlFormPartKind,
+    pub value: String,
+    pub filename: Option<String>,
+    pub content_type: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CurlRequest {
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: String,
+    pub form_parts: Vec<CurlFormPart>,
 }
 
 #[derive(Default)]
@@ -14,6 +30,7 @@ struct CurlParseState {
     url: String,
     headers: Vec<(String, String)>,
     data_parts: Vec<String>,
+    form_parts: Vec<CurlFormPart>,
     saw_json: bool,
     saw_head: bool,
     saw_get: bool,
@@ -44,6 +61,14 @@ impl CurlParseState {
             "--data-urlencode" => {
                 let raw = arg(index)?;
                 self.data_parts.push(encode_curl_data_urlencode(&raw));
+            }
+            "-F" | "--form" => {
+                let raw = arg(index)?;
+                self.form_parts.push(parse_curl_form_arg(&raw, false)?);
+            }
+            "--form-string" => {
+                let raw = arg(index)?;
+                self.form_parts.push(parse_curl_form_arg(&raw, true)?);
             }
             "--json" => {
                 self.data_parts.push(arg(index)?);
@@ -110,7 +135,7 @@ impl CurlParseState {
                     .push(("Accept".into(), "application/json".into()));
             }
         }
-        let saw_body = !self.data_parts.is_empty();
+        let saw_body = !self.data_parts.is_empty() || !self.form_parts.is_empty();
         let joined_data = self.data_parts.join("&");
         let body = if self.saw_get {
             if !joined_data.is_empty() {
@@ -136,12 +161,14 @@ impl CurlParseState {
             url: self.url,
             headers: self.headers,
             body,
+            form_parts: self.form_parts,
         })
     }
 }
 
 /// Parses a single curl command. Supports `-X`/`--request`, `-H`/`--header`,
-/// `--url`, `-I`/`--head`, `-G`/`--get`, `--json`, `--data-urlencode`, and
+/// `--url`, `-I`/`--head`, `-G`/`--get`, `--json`, `--data-urlencode`,
+/// `-F`/`--form`/`--form-string`, and
 /// `-d`/`--data`/`--data-raw`/`--data-binary`/`--data-ascii` (joining multiple
 /// data flags with `&`), with shell quotes and continuations. Unknown flags are ignored.
 pub fn parse_curl(text: &str) -> Option<CurlRequest> {
@@ -380,6 +407,7 @@ fn split_flag(token: &str) -> (&str, Option<&str>) {
         "--data-binary",
         "--data-raw",
         "--data-ascii",
+        "--form-string",
         "--user-agent",
         "--write-out",
         "--max-time",
@@ -390,12 +418,14 @@ fn split_flag(token: &str) -> (&str, Option<&str>) {
         "--output",
         "--proxy",
         "--data",
+        "--form",
         "--json",
         "--url",
         "--user",
         "-X",
         "-H",
         "-d",
+        "-F",
         "-A",
         "-e",
         "-b",
@@ -420,4 +450,153 @@ fn split_flag(token: &str) -> (&str, Option<&str>) {
         }
     }
     (token, None)
+}
+
+fn parse_curl_form_arg(raw: &str, literal_string: bool) -> Option<CurlFormPart> {
+    let (raw_name, rhs) = raw.split_once('=')?;
+    let name = raw_name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    if literal_string {
+        return Some(CurlFormPart {
+            name: name.to_string(),
+            kind: CurlFormPartKind::Text,
+            value: rhs.to_string(),
+            filename: None,
+            content_type: None,
+        });
+    }
+    let (head, filename, content_type) = split_curl_form_rhs(rhs);
+    if let Some(path_raw) = head.strip_prefix('@') {
+        Some(CurlFormPart {
+            name: name.to_string(),
+            kind: CurlFormPartKind::File,
+            value: strip_matching_quotes(path_raw.trim()),
+            filename,
+            content_type,
+        })
+    } else {
+        Some(CurlFormPart {
+            name: name.to_string(),
+            kind: CurlFormPartKind::Text,
+            value: head.to_string(),
+            filename,
+            content_type,
+        })
+    }
+}
+
+fn unquoted_semicolon_offsets(rhs: &str) -> Vec<usize> {
+    let mut offsets = Vec::new();
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in rhs.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quotes {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            continue;
+        }
+        if ch == ';' && !in_quotes {
+            offsets.push(idx);
+        }
+    }
+    offsets
+}
+
+fn parse_form_attr_kv(seg: &str) -> Option<(&str, String)> {
+    let (key, val) = seg.split_once('=')?;
+    let key = key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    Some((key, strip_matching_quotes(val.trim())))
+}
+
+fn parse_form_attr_suffix(
+    segments: &[&str],
+    start: usize,
+) -> Option<(Option<String>, Option<String>)> {
+    let mut filename = None;
+    let mut content_type = None;
+    let mut saw_primary = false;
+    let mut prev_was_type = false;
+    for seg in &segments[start..] {
+        let trimmed = seg.trim();
+        if trimmed.is_empty() {
+            prev_was_type = false;
+            continue;
+        }
+        let (key, val) = parse_form_attr_kv(trimmed)?;
+        if key.eq_ignore_ascii_case("type") {
+            if !val.is_empty() {
+                content_type = Some(val);
+            }
+            saw_primary = true;
+            prev_was_type = true;
+        } else if key.eq_ignore_ascii_case("filename") {
+            if !val.is_empty() {
+                filename = Some(val);
+            }
+            saw_primary = true;
+            prev_was_type = false;
+        } else if prev_was_type && key.eq_ignore_ascii_case("charset") {
+            if let Some(ct) = content_type.as_mut()
+                && !val.is_empty()
+            {
+                ct.push_str("; charset=");
+                ct.push_str(&val);
+            }
+        } else {
+            return None;
+        }
+    }
+    saw_primary.then_some((filename, content_type))
+}
+
+fn split_curl_form_rhs(rhs: &str) -> (&str, Option<String>, Option<String>) {
+    let offsets = unquoted_semicolon_offsets(rhs);
+    if offsets.is_empty() {
+        return (rhs, None, None);
+    }
+    let mut segments = Vec::with_capacity(offsets.len() + 1);
+    let mut prev = 0;
+    for &off in &offsets {
+        segments.push(&rhs[prev..off]);
+        prev = off + 1;
+    }
+    segments.push(&rhs[prev..]);
+    for idx in 1..segments.len() {
+        if let Some((filename, content_type)) = parse_form_attr_suffix(&segments, idx) {
+            return (&rhs[..offsets[idx - 1]], filename, content_type);
+        }
+    }
+    (rhs, None, None)
+}
+
+fn strip_matching_quotes(text: &str) -> String {
+    if text.len() >= 2 && text.starts_with('"') && text.ends_with('"') {
+        let inner = &text[1..text.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\'
+                && let Some(next) = chars.next()
+            {
+                out.push(next);
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    } else {
+        text.to_string()
+    }
 }

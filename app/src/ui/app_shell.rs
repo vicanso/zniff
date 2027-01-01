@@ -470,15 +470,7 @@ fn install_workspace_effects(rt: &AppRuntime, ws: Ws) {
     });
     effect(move || {
         crate::startup_metrics::mark_first_frame();
-        if ws.compose.composing.get() && !ws.compose.response.get() && selected.get().is_none() {
-            let draft = (
-                ws.compose.method.get(),
-                ws.compose.url.get(),
-                ws.compose.headers.get(),
-                ws.compose.body.get(),
-            );
-            untracked(|| ws.compose.draft_saved.set(draft));
-        }
+        sync_compose_new_draft(ws.compose, selected.get());
     });
     effect(move || {
         if selected.get().is_some() || ws.compose.composing.get() {

@@ -687,10 +687,17 @@ pub(crate) fn continue_break(
                 && compose.response.get() == matches!(side, BreakSide::Response)
         });
     let decision = if edited {
+        let sub = match build_compose_payload(compose, current_ui_lang_or_en()) {
+            Ok(sub) => sub,
+            Err(err) => {
+                set_status(controls, StatusMsg::ReplayFailed(err));
+                return;
+            }
+        };
         BreakDecision {
             drop: false,
-            headers: Some(parse_header_text(&compose.headers.get())),
-            body: Some(compose.body.get().into_bytes()),
+            headers: Some(sub.headers),
+            body: Some(sub.body),
             status: edited_status(compose),
         }
     } else {

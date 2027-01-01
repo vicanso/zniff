@@ -60,7 +60,8 @@ pub(crate) use crate::session::Direction;
 #[allow(unused_imports)]
 pub(crate) use crate::{
     ai_context, allow_hosts, ca, clock, collections, config, copy_formats, i18n, icon,
-    import_charles, import_whistle, llm_stream, openapi, present, proxy, redact, rules, session,
+    import_charles, import_whistle, llm_stream, multipart_build, openapi, present, proxy, redact,
+    rules, session,
 };
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unused_imports)]
@@ -99,6 +100,7 @@ mod code_highlight;
 mod column_picker;
 mod command_palette;
 mod compose_box;
+mod compose_multipart;
 mod compose_state;
 mod connect_hub;
 mod controls_actions;
@@ -210,6 +212,7 @@ pub(crate) use self::code_highlight::*;
 pub(crate) use self::column_picker::*;
 pub(crate) use self::command_palette::*;
 pub(crate) use self::compose_box::*;
+pub(crate) use self::compose_multipart::*;
 pub(crate) use self::compose_state::*;
 pub(crate) use self::connect_hub::*;
 pub(crate) use self::controls_actions::*;

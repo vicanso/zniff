@@ -9,6 +9,7 @@ fn bundled_ui_production_sources() -> String {
         include_str!("../cli_state.rs"),
         include_str!("../column_picker.rs"),
         include_str!("../compose_box.rs"),
+        include_str!("../compose_multipart.rs"),
         include_str!("../controls_actions.rs"),
         include_str!("../controls_runtime.rs"),
         include_str!("../detail_actions.rs"),

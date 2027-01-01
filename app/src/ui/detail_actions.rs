@@ -316,26 +316,7 @@ fn break_send_menu_item(
                     .into()
                 },
                 move || shown.relay.get().is_empty(),
-                move || {
-                    if is_req_break()
-                        || c.hub.paused().is_some_and(|(id, side)| {
-                            selected.get() == Some(id) && side == BreakSide::Request
-                        })
-                    {
-                        continue_break(&c, compose, selected, paused);
-                        return;
-                    }
-                    replay_flow(
-                        &c,
-                        selected.get(),
-                        ReplayOverride {
-                            method: Some(compose.method.get()),
-                            url: Some(compose.url.get()),
-                            headers: Some(parse_header_text(&compose.headers.get())),
-                            body: Some(compose.body.get().into_bytes()),
-                        },
-                    );
-                },
+                move || submit_compose(&c, compose, selected, paused),
             )
         },
     )

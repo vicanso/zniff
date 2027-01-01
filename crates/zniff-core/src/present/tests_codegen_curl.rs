@@ -483,4 +483,84 @@ fn parse_curl_supports_json_head_multi_data_urlencode_and_get() {
         "https://api.example.com/search?dry_run=1"
     );
     assert!(get_explicit_post.body.is_empty());
+    assert!(get_explicit_post.form_parts.is_empty());
+}
+
+#[test]
+fn parse_curl_supports_form_and_form_string_with_type_and_filename() {
+    let upload = parse_curl(concat!(
+        "curl https://api.vicanso.dev/v1/upload \\\n",
+        "  -H 'Authorization: Bearer tok' \\\n",
+        "  -F 'title=release;notes' \\\n",
+        "  --form 'meta={\"env\":\"prod\"};type=application/json; charset=utf-8' \\\n",
+        "  -F 'avatar=@\"/tmp/my docs/pic;1.png\";filename=\"hero;2.png\";type=image/png' \\\n",
+        "  --form-string 'mention=@literal_user;type=text/fake'"
+    ))
+    .expect("parse multipart curl");
+
+    assert_eq!(upload.method, "POST");
+    assert_eq!(upload.url, "https://api.vicanso.dev/v1/upload");
+    assert_eq!(
+        upload.headers,
+        vec![("Authorization".into(), "Bearer tok".into())]
+    );
+    assert!(upload.body.is_empty());
+    assert_eq!(
+        upload.form_parts,
+        vec![
+            CurlFormPart {
+                name: "title".into(),
+                kind: CurlFormPartKind::Text,
+                value: "release;notes".into(),
+                filename: None,
+                content_type: None,
+            },
+            CurlFormPart {
+                name: "meta".into(),
+                kind: CurlFormPartKind::Text,
+                value: r#"{"env":"prod"}"#.into(),
+                filename: None,
+                content_type: Some("application/json; charset=utf-8".into()),
+            },
+            CurlFormPart {
+                name: "avatar".into(),
+                kind: CurlFormPartKind::File,
+                value: "/tmp/my docs/pic;1.png".into(),
+                filename: Some("hero;2.png".into()),
+                content_type: Some("image/png".into()),
+            },
+            CurlFormPart {
+                name: "mention".into(),
+                kind: CurlFormPartKind::Text,
+                value: "@literal_user;type=text/fake".into(),
+                filename: None,
+                content_type: None,
+            },
+        ]
+    );
+
+    let put_form = parse_curl(
+        "curl -X PUT --form='file=@/tmp/a.bin' --form-string='raw=@keep' https://upload.vicanso.dev/put",
+    )
+    .expect("parse put form");
+    assert_eq!(put_form.method, "PUT");
+    assert_eq!(put_form.form_parts.len(), 2);
+    assert_eq!(put_form.form_parts[0].kind, CurlFormPartKind::File);
+    assert_eq!(put_form.form_parts[0].value, "/tmp/a.bin");
+    assert_eq!(put_form.form_parts[1].kind, CurlFormPartKind::Text);
+    assert_eq!(put_form.form_parts[1].value, "@keep");
+
+    let inline_short =
+        parse_curl("curl -Fkey=val https://api.vicanso.dev/inline").expect("inline -F");
+    assert_eq!(inline_short.method, "POST");
+    assert_eq!(
+        inline_short.form_parts,
+        vec![CurlFormPart {
+            name: "key".into(),
+            kind: CurlFormPartKind::Text,
+            value: "val".into(),
+            filename: None,
+            content_type: None,
+        }]
+    );
 }

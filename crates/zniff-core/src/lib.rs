@@ -25,6 +25,7 @@ pub mod har_replay;
 pub mod i18n;
 pub mod lan_addrs;
 pub mod llm_stream;
+pub mod multipart_build;
 pub mod present;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod proto_schema;
