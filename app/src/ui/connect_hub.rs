@@ -475,6 +475,7 @@ fn hub_desktop_section(props: &ConnectHubProps, open: Signal<bool>) -> impl Into
             ("复制 export 命令至剪贴板", "Copy shell export variables"),
             move || copy_proxy_env(&env_controls),
         ))
+        .child(hub_app_launcher_section(props.controls.clone(), open))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

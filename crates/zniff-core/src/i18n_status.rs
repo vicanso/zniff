@@ -29,7 +29,8 @@ impl StatusMsg {
             .or_else(|| self.relay_and_import_text(lang))
             .or_else(|| self.profile_and_rule_text(lang))
             .or_else(|| self.group_ca_web_text(lang))
-            .or_else(|| self.update_and_device_text(lang))
+            .or_else(|| self.update_text(lang))
+            .or_else(|| self.device_and_launch_text(lang))
             .unwrap_or_else(|| self.transparent_and_script_text(lang))
     }
 
@@ -653,7 +654,7 @@ impl StatusMsg {
         })
     }
 
-    fn update_and_device_text(&self, lang: Lang) -> Option<String> {
+    fn update_text(&self, lang: Lang) -> Option<String> {
         Some(match self {
             Self::UpdateChecking => t(lang, "正在检查更新…", "Checking for updates…").into(),
             Self::UpdateUpToDate(ver) => match lang {
@@ -690,6 +691,12 @@ impl StatusMsg {
                 Lang::Zh => format!("升级 {version} 失败: {err}"),
                 Lang::En => format!("Failed to update to {version}: {err}"),
             },
+            _ => return None,
+        })
+    }
+
+    fn device_and_launch_text(&self, lang: Lang) -> Option<String> {
+        Some(match self {
             Self::IosSimInstalled { count, port } => match (lang, *port) {
                 (Lang::Zh, 0) => format!("已向 {count} 台运行中的 iOS 模拟器安装并信任根证书"),
                 (Lang::En, 0) => {
@@ -731,6 +738,14 @@ impl StatusMsg {
             Self::TerminalLaunchFailed(err) => match lang {
                 Lang::Zh => format!("启动代理终端失败: {err}"),
                 Lang::En => format!("Failed to launch proxied terminal: {err}"),
+            },
+            Self::AppLaunched { name, port } => match lang {
+                Lang::Zh => format!("已通过代理 127.0.0.1:{port} 启动 {name}"),
+                Lang::En => format!("Launched {name} via proxy 127.0.0.1:{port}"),
+            },
+            Self::AppLaunchFailed(err) => match lang {
+                Lang::Zh => format!("启动应用抓包失败: {err}"),
+                Lang::En => format!("Failed to launch app with proxy: {err}"),
             },
             Self::AdbConfigured {
                 count,
@@ -794,6 +809,12 @@ impl StatusMsg {
                     lang,
                     "需要 Linux 5.12+ 且启用 cgroup v2 (/sys/fs/cgroup) 才能开启透明按进程抓包",
                     "Linux 5.12+ with cgroup v2 (/sys/fs/cgroup) is required for Transparent Proxy",
+                )
+            } else if cfg!(target_os = "windows") {
+                t(
+                    lang,
+                    "请以管理员身份运行 zniff 并随附 WinDivert.dll / WinDivert64.sys 后再开启透明按进程抓包",
+                    "Run zniff as Administrator with WinDivert.dll / WinDivert64.sys to enable Transparent Proxy",
                 )
             } else {
                 t(

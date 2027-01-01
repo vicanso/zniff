@@ -304,6 +304,11 @@ pub enum StatusMsg {
         port: u16,
     },
     TerminalLaunchFailed(String),
+    AppLaunched {
+        name: String,
+        port: u16,
+    },
+    AppLaunchFailed(String),
     AdbConfigured {
         count: usize,
         port: u16,

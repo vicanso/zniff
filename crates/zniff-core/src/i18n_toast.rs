@@ -85,6 +85,7 @@ impl StatusMsg {
                 | Self::IosSimInstalled { .. }
                 | Self::BrowserLaunched { .. }
                 | Self::TerminalLaunched { .. }
+                | Self::AppLaunched { .. }
                 | Self::AdbConfigured { .. }
                 | Self::AdbCleared(_)
                 | Self::ExternalCaEnabled { .. }
@@ -147,6 +148,7 @@ impl StatusMsg {
                 | Self::IosSimFailed(_)
                 | Self::BrowserLaunchFailed(_)
                 | Self::TerminalLaunchFailed(_)
+                | Self::AppLaunchFailed(_)
                 | Self::AdbNoneConnected
                 | Self::AdbFailed(_)
                 | Self::UpdateCheckFailed(_)
@@ -251,6 +253,7 @@ impl StatusMsg {
             | Self::IosSimFailed(_)
             | Self::BrowserLaunchFailed(_)
             | Self::TerminalLaunchFailed(_)
+            | Self::AppLaunchFailed(_)
             | Self::AdbFailed(_)
             | Self::UpdateCheckFailed(_)
             | Self::UpdateFailed { .. }

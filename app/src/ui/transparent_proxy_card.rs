@@ -224,7 +224,14 @@ fn tp_status_subtitle(
             "Requires Linux 5.12+ and cgroup v2",
         )
         .to_string();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "windows")]
+        return t(
+            lang,
+            "需要管理员权限与 WinDivert",
+            "Needs Admin + WinDivert",
+        )
+        .to_string();
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         return t(
             lang,
             "需移至 /Applications 才能激活",
@@ -253,7 +260,14 @@ fn tp_status_subtitle(
                 "Starting eBPF helper (auth prompt)…",
             )
             .into();
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "windows")]
+            return t(
+                lang,
+                "正在启动 WinDivert 助手…",
+                "Starting WinDivert helper…",
+            )
+            .into();
+            #[cfg(not(any(target_os = "linux", target_os = "windows")))]
             return t(lang, "正在启动系统扩展…", "Starting extension…").into();
         }
         TpState::Stopping => t(lang, "正在停止…", "Stopping…").into(),
@@ -289,7 +303,14 @@ fn tp_inline_notice_text(lang: Lang, state: TpCardState) -> SharedString {
                 "Requires Linux 5.12+ kernel and cgroup v2 (/sys/fs/cgroup/cgroup.controllers) for eBPF transparent proxy.",
             )
             .into();
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "windows")]
+            return t(
+                lang,
+                "请以管理员身份运行 zniff，并将 WinDivert.dll 与 WinDivert64.sys 放在 zniff-win-helper.exe 同目录后启用。",
+                "Run zniff as Administrator and place WinDivert.dll + WinDivert64.sys beside zniff-win-helper.exe.",
+            )
+            .into();
+            #[cfg(not(any(target_os = "linux", target_os = "windows")))]
             return t(
                 lang,
                 "请先将 zniff.app 移至 /Applications 目录再激活系统扩展。",
@@ -474,7 +495,12 @@ fn tp_expanded_body(controls: Arc<Controls>, state: TpCardState) -> impl IntoEle
         "基于 eBPF（cgroup v2）按进程拦截，自动排除 zniff 与系统 DNS 服务；请求流直接附带来源进程名。",
         "Per-process eBPF (cgroup v2) capture, excludes zniff and DNS services; attaches source app names.",
     );
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    let note = tr(
+        "基于 WinDivert 按进程拦截，自动排除 zniff 与系统核心进程；请求流直接附带来源进程名。",
+        "Per-process WinDivert capture, excludes zniff and system processes; attaches source app names.",
+    );
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     let note = tr(
         "自动排除 zniff 自身与系统核心守护进程；请求流会直接附带来源应用名。",
         "Automatically excludes zniff and core macOS daemons; attaches source app names.",
@@ -506,18 +532,25 @@ fn tp_expanded_body(controls: Arc<Controls>, state: TpCardState) -> impl IntoEle
 }
 
 fn tp_linux_auth_section(tp_status: Signal<TransparentProxyStatus>) -> impl IntoElement {
+    #[cfg(target_os = "windows")]
+    let ready_text = tr(
+        "管理员权限已就绪（WinDivert 驱动可用）",
+        "Administrator elevation ready (WinDivert enabled)",
+    );
+    #[cfg(not(target_os = "windows"))]
+    let ready_text = tr(
+        "免密授权已就绪（已授予 eBPF capability，无需每次输入密码）",
+        "Passwordless ready (eBPF capabilities granted)",
+    );
     ui_col()
         .w_full()
         .gap_1()
         .child(when(
             move || tp_status.with(|st| st.passwordless_ready),
             move || {
-                ui_xs(tr(
-                    "免密授权已就绪（已授予 eBPF capability，无需每次输入密码）",
-                    "Passwordless ready (eBPF capabilities granted)",
-                ))
-                .line_height(Points(14.0))
-                .text_color(status_ok_fg())
+                ui_xs(ready_text)
+                    .line_height(Points(14.0))
+                    .text_color(status_ok_fg())
             },
         ))
         .child(when(
@@ -594,7 +627,12 @@ fn tp_targets_section(controls: Arc<Controls>, state: TpCardState) -> impl IntoE
         "进程名、可执行名或 PID，逗号分隔（如 firefox, curl, node）",
         "Process names or PIDs, comma-separated (e.g. firefox, curl, node)",
     );
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    let placeholder = tr(
+        "进程名或 PID，逗号分隔（如 chrome.exe, curl.exe, node.exe）",
+        "Process names or PIDs, comma-separated (e.g. chrome.exe, curl.exe, node.exe)",
+    );
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     let placeholder = tr(
         "进程名或 Bundle ID，逗号分隔（如 Safari, curl, node）",
         "Process names or bundle IDs, comma-separated (e.g. Safari, curl)",

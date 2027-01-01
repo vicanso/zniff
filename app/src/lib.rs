@@ -163,6 +163,11 @@ mod transparent_proxy;
     any(test, all(target_os = "linux", feature = "desktop"))
 ))]
 mod transparent_proxy_linux;
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(test, all(target_os = "windows", feature = "desktop"))
+))]
+mod transparent_proxy_windows;
 #[cfg(any(feature = "desktop", target_arch = "wasm32"))]
 mod ui;
 #[cfg(not(target_arch = "wasm32"))]

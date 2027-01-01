@@ -7,6 +7,7 @@ pub(super) use harness::*;
 
 mod a11y_settings_and_tray;
 mod compose_multipart;
+mod connect_app_launcher;
 mod connect_docker;
 mod connect_runtime;
 mod detail_and_resize;

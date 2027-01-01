@@ -314,3 +314,75 @@ fn proxied_terminal_script_and_vars_inject_jvm_truststore_pip_and_node_proxy() {
     assert!(java_val.contains("-Djavax.net.ssl.trustStorePassword=changeit"));
     assert!(java_val.contains(ts_str.as_ref()));
 }
+
+#[test]
+fn launch_app_with_proxy_resolves_bundles_chromium_and_regular_binaries() {
+    let root = TempDirGuard::new("launch-app-spec");
+    let ca = Ca::open(root.path()).expect("open temp ca");
+    let ts_path = crate::jvm_trust::ensure_jvm_truststore_with(&ca, None).expect("build p12");
+
+    // 1. macOS `.app` bundle with Info.plist CFBundleExecutable pointing to Chromium-family binary
+    let chrome_bundle = root.path().join("MyChrome.app");
+    let chrome_bin = chrome_bundle.join("Contents/MacOS/Google Chrome");
+    fs::create_dir_all(chrome_bin.parent().unwrap()).unwrap();
+    fs::write(
+        chrome_bundle.join("Contents/Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key><string>Google Chrome</string>
+</dict></plist>"#,
+    )
+    .unwrap();
+    write_test_file(&chrome_bin, "#!/bin/sh\nexit 0\n", true);
+
+    let profile_dir = root.path().join("chrome-prof");
+    let spec = build_app_launch_spec(
+        &ca,
+        19111,
+        "alice:p@ss",
+        &chrome_bundle,
+        Some(&ts_path),
+        Some(&profile_dir),
+    )
+    .expect("chrome bundle spec");
+    assert_eq!(spec.display_name, "MyChrome");
+    assert_eq!(spec.exec_path, chrome_bin);
+    assert!(spec.is_chromium);
+    assert!(
+        spec.args
+            .contains(&"--proxy-server=http://127.0.0.1:19111".to_string())
+    );
+    assert!(
+        spec.args
+            .iter()
+            .any(|a| a.starts_with("--ignore-certificate-errors-spki-list="))
+    );
+    assert!(
+        spec.env
+            .iter()
+            .any(|(k, v)| *k == "HTTPS_PROXY" && v == "http://alice:p%40ss@127.0.0.1:19111")
+    );
+    assert!(
+        spec.env
+            .iter()
+            .any(|(k, v)| *k == "JAVA_TOOL_OPTIONS" && v.contains("zniff-jvm-truststore.p12"))
+    );
+
+    // 2. Non-Chromium standalone executable injects env without Chromium SPKI args
+    let tool_path = root.path().join("custom-cli");
+    write_test_file(&tool_path, "#!/bin/sh\nexit 0\n", true);
+    let cli_spec =
+        build_app_launch_spec(&ca, 19111, "", &tool_path, Some(&ts_path), None).expect("cli spec");
+    assert!(!cli_spec.is_chromium);
+    assert!(cli_spec.args.is_empty());
+    assert!(
+        cli_spec
+            .env
+            .iter()
+            .any(|(k, v)| *k == "PIP_CERT" && v == ca.cert_path().to_string_lossy().as_ref())
+    );
+
+    // 3. Real spawn of benign executable returns clean display name
+    let launched = launch_app_with_proxy(&ca, 19111, "", &tool_path).expect("launch dummy script");
+    assert_eq!(launched, "custom-cli");
+}

@@ -401,8 +401,19 @@ pub fn refresh_status() -> TransparentProxyStatus {
     st
 }
 
+#[cfg(all(
+    target_os = "windows",
+    feature = "desktop",
+    not(target_arch = "wasm32")
+))]
+pub fn refresh_status() -> TransparentProxyStatus {
+    let st = crate::transparent_proxy_windows::native::refresh_status();
+    store_status(st.clone());
+    st
+}
+
 #[cfg(not(all(
-    any(target_os = "macos", target_os = "linux"),
+    any(target_os = "macos", target_os = "linux", target_os = "windows"),
     feature = "desktop",
     not(target_arch = "wasm32")
 )))]
@@ -426,8 +437,19 @@ pub fn refresh_running_apps() -> Vec<RunningApp> {
     apps
 }
 
+#[cfg(all(
+    target_os = "windows",
+    feature = "desktop",
+    not(target_arch = "wasm32")
+))]
+pub fn refresh_running_apps() -> Vec<RunningApp> {
+    let apps = crate::transparent_proxy_windows::native::list_running_apps();
+    store_running_apps(apps.clone());
+    apps
+}
+
 #[cfg(not(all(
-    any(target_os = "macos", target_os = "linux"),
+    any(target_os = "macos", target_os = "linux", target_os = "windows"),
     feature = "desktop",
     not(target_arch = "wasm32")
 )))]
@@ -457,8 +479,23 @@ pub fn start(cfg: &TransparentProxyConfig) -> Result<StartOutcome, String> {
     res
 }
 
+#[cfg(all(
+    target_os = "windows",
+    feature = "desktop",
+    not(target_arch = "wasm32")
+))]
+pub fn start(cfg: &TransparentProxyConfig) -> Result<StartOutcome, String> {
+    if OP_IN_FLIGHT.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return Err("透明代理正在切换中".to_string());
+    }
+    let res = crate::transparent_proxy_windows::native::start(cfg);
+    OP_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
+    refresh_status();
+    res
+}
+
 #[cfg(not(all(
-    any(target_os = "macos", target_os = "linux"),
+    any(target_os = "macos", target_os = "linux", target_os = "windows"),
     feature = "desktop",
     not(target_arch = "wasm32")
 )))]
@@ -480,8 +517,19 @@ pub fn update_config(cfg: &TransparentProxyConfig) -> Result<(), String> {
     res
 }
 
+#[cfg(all(
+    target_os = "windows",
+    feature = "desktop",
+    not(target_arch = "wasm32")
+))]
+pub fn update_config(cfg: &TransparentProxyConfig) -> Result<(), String> {
+    let res = crate::transparent_proxy_windows::native::update_config(cfg);
+    refresh_status();
+    res
+}
+
 #[cfg(not(all(
-    any(target_os = "macos", target_os = "linux"),
+    any(target_os = "macos", target_os = "linux", target_os = "windows"),
     feature = "desktop",
     not(target_arch = "wasm32")
 )))]
@@ -511,8 +559,23 @@ pub fn stop() -> Result<(), String> {
     res
 }
 
+#[cfg(all(
+    target_os = "windows",
+    feature = "desktop",
+    not(target_arch = "wasm32")
+))]
+pub fn stop() -> Result<(), String> {
+    if OP_IN_FLIGHT.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return Err("透明代理正在切换中".to_string());
+    }
+    let res = crate::transparent_proxy_windows::native::stop();
+    OP_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
+    refresh_status();
+    res
+}
+
 #[cfg(not(all(
-    any(target_os = "macos", target_os = "linux"),
+    any(target_os = "macos", target_os = "linux", target_os = "windows"),
     feature = "desktop",
     not(target_arch = "wasm32")
 )))]

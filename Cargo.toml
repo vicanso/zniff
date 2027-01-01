@@ -9,6 +9,7 @@ members = [
 ]
 exclude = [
     "linux/ebpf",
+    "windows/transparent-proxy",
     "android",
     "ios",
     "app/.nsh",

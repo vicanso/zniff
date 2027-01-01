@@ -19,6 +19,15 @@ use anyhow::{Context, Result};
 use crate::ca::Ca;
 use crate::present;
 
+#[path = "app_launcher.rs"]
+mod app_launcher;
+#[cfg(test)]
+pub(crate) use app_launcher::build_app_launch_spec;
+#[cfg_attr(not(feature = "desktop"), allow(unused_imports))]
+pub use app_launcher::launch_app_with_proxy;
+#[cfg(feature = "desktop")]
+pub(crate) use app_launcher::resolve_app_launch_target_in;
+
 static LAUNCH_SEQ: AtomicU64 = AtomicU64::new(1);
 static BROWSER_PROFILES: Mutex<Vec<(Child, PathBuf)>> = Mutex::new(Vec::new());
 static ADB_PROXIED: Mutex<Vec<(String, u16)>> = Mutex::new(Vec::new());
@@ -168,13 +177,10 @@ fn detect_chromium_browser() -> Option<BrowserCandidate> {
     None
 }
 
-/// Builds Chromium CLI flags for zero-config isolated HTTPS interception,
-/// optionally opening a specific HTTP(S) initial URL.
-pub fn build_chromium_args(
+pub(crate) fn build_chromium_base_args(
     port: u16,
     spki_hashes: &[String],
     profile_dir: &Path,
-    initial_url: Option<&str>,
 ) -> Vec<String> {
     let mut args = vec![
         format!("--proxy-server=http://127.0.0.1:{port}"),
@@ -188,6 +194,18 @@ pub fn build_chromium_args(
             spki_hashes.join(",")
         ));
     }
+    args
+}
+
+/// Builds Chromium CLI flags for zero-config isolated HTTPS interception,
+/// optionally opening a specific HTTP(S) initial URL.
+pub fn build_chromium_args(
+    port: u16,
+    spki_hashes: &[String],
+    profile_dir: &Path,
+    initial_url: Option<&str>,
+) -> Vec<String> {
+    let mut args = build_chromium_base_args(port, spki_hashes, profile_dir);
     let start_url = initial_url
         .map(str::trim)
         .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
@@ -280,7 +298,6 @@ pub fn build_macos_terminal_script_with_truststore(
     )
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
 fn terminal_env_vars_for_launch(
     port: u16,
     cert_path: &Path,

@@ -102,10 +102,14 @@ mod command_palette;
 mod compose_box;
 mod compose_multipart;
 mod compose_state;
+#[cfg(not(target_arch = "wasm32"))]
+mod connect_app_launcher;
 mod connect_docker_card;
 mod connect_hub;
 mod connect_runtime_card;
 mod controls_actions;
+#[cfg(not(target_arch = "wasm32"))]
+mod controls_launchers;
 mod controls_runtime;
 mod detail_actions;
 mod detail_body;
@@ -218,10 +222,14 @@ pub(crate) use self::command_palette::*;
 pub(crate) use self::compose_box::*;
 pub(crate) use self::compose_multipart::*;
 pub(crate) use self::compose_state::*;
+#[cfg(not(target_arch = "wasm32"))]
+use self::connect_app_launcher::hub_app_launcher_section;
 use self::connect_docker_card::hub_docker_section;
 pub(crate) use self::connect_hub::*;
 use self::connect_runtime_card::hub_runtime_env_section;
 pub(crate) use self::controls_actions::*;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use self::controls_launchers::*;
 pub(crate) use self::controls_runtime::*;
 pub(crate) use self::detail_actions::*;
 pub(crate) use self::detail_body::*;
