@@ -181,10 +181,14 @@ mod hyper_helpers;
 mod legacy_tls;
 pub mod local_routes;
 mod plain_http;
+mod plain_http_req;
+mod plain_http_resp;
 mod replay;
 mod reverse;
 mod ring_flow_sink;
 mod socks5;
+mod tls_diagnostics;
+mod tls_lanes;
 mod tls_mitm;
 mod tunnel;
 mod upstream_io;
@@ -211,11 +215,15 @@ pub use self::local_routes::{
     write_untracked_encoded_for_method,
 };
 use self::plain_http::*;
+use self::plain_http_req::*;
+use self::plain_http_resp::*;
 pub use self::replay::replay_batch;
 pub use self::replay::replay_once;
 pub use self::reverse::ReverseCapture;
 #[allow(unused_imports)]
 pub use self::ring_flow_sink::RingLogFlowSink;
+use self::tls_diagnostics::*;
+use self::tls_lanes::*;
 use self::tls_mitm::*;
 use self::upstream_io::*;
 pub use self::upstream_io::{verify_basic_auth, write_static_for_method};
