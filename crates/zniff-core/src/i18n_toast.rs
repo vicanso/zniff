@@ -62,6 +62,7 @@ impl StatusMsg {
                 | Self::ShareStopped
                 | Self::RelayConnected(_)
                 | Self::MappedLocal(_)
+                | Self::ReplayHarEnabled { .. }
                 | Self::BreakRuleAdded(_)
                 | Self::PrimaryFilterPausedForWatch
                 | Self::NetworkPresetApplied { .. }
@@ -179,6 +180,7 @@ impl StatusMsg {
             | Self::Saved(_)
             | Self::MappedLocal(_)
             | Self::BreakRuleAdded(_) => t(lang, "保存成功", "Saved Successfully"),
+            Self::ReplayHarEnabled { .. } => t(lang, "已启用 HAR 回放", "HAR Replay Enabled"),
             Self::PrimaryFilterPausedForWatch => t(lang, "已暂停主过滤", "Primary Filter Paused"),
             Self::PresetSwitched(_) => t(lang, "已切换预设", "Preset Switched"),
             Self::CaInstalled => t(lang, "证书已安装", "CA Installed"),

@@ -32,6 +32,7 @@ pub enum QuickRule {
     Hook,
     Upstream,
     WsReplace,
+    ReplayHar,
 }
 
 impl QuickRule {
@@ -55,6 +56,7 @@ impl QuickRule {
             Self::Hook => ("钩子", "Hook"),
             Self::Upstream => ("上游", "Upstream"),
             Self::WsReplace => ("WS 替换", "WS Replace"),
+            Self::ReplayHar => ("HAR 回放", "HAR Replay"),
         }
     }
 
@@ -69,6 +71,33 @@ impl QuickRule {
 pub fn append_break_line(rules: &str, host: &str, path: &str) -> Option<String> {
     let pattern = request_pattern(host, path)?;
     push_line(rules, &format!("break {pattern}"))
+}
+
+pub fn append_replay_har_line(
+    rules: &str,
+    pattern: &str,
+    file: &str,
+    fallback: bool,
+) -> Option<String> {
+    let pattern = pattern.trim();
+    let file = file.trim();
+    if pattern.is_empty()
+        || file.is_empty()
+        || pattern.contains(char::is_whitespace)
+        || pattern.contains('\n')
+        || pattern.contains('\r')
+        || file.contains('\n')
+        || file.contains('\r')
+    {
+        return None;
+    }
+    let fb = if fallback { " fallback" } else { "" };
+    let line = format!("replay-har {pattern} {}{fb}", quote_rule_token(file));
+    let parsed = parse_single_rule(&line)?;
+    if super::parse_rules(rules).iter().any(|r| r == &parsed) {
+        return Some(rules.to_string());
+    }
+    push_line(rules, &line)
 }
 
 /// Appends (or updates an existing `map-local <pattern>` line) for a captured flow.
@@ -282,9 +311,27 @@ pub fn append_quick_rule_with_cond(
         QuickRule::Hook => format_quick_hook(pattern, response, from, to, &cond)?,
         QuickRule::Upstream => format_quick_upstream(pattern, from, &cond)?,
         QuickRule::WsReplace => format_quick_ws_replace(pattern, response, from, to)?,
+        QuickRule::ReplayHar => format_quick_replay_har(pattern, response, from, &cond)?,
     };
     parse_single_rule(&line)?;
     push_line(existing, &line)
+}
+
+fn format_quick_replay_har(
+    pattern: &str,
+    fallback: bool,
+    from: &str,
+    cond: &ReqCond,
+) -> Option<String> {
+    let file = from.trim();
+    if file.is_empty() || !to_single_line_safe(file) {
+        return None;
+    }
+    let quoted = quote_rule_token(file);
+    let fb = if fallback { " fallback" } else { "" };
+    let mut base = format!("replay-har {pattern} {quoted}{fb}");
+    cond.push_rule_tokens(&mut base, false);
+    Some(base)
 }
 
 fn format_quick_ws_replace(pattern: &str, response: bool, from: &str, to: &str) -> Option<String> {

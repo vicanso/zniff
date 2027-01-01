@@ -13,6 +13,8 @@ pub(crate) struct QuickRuleModeSignals {
     pub(crate) mitm_mtls: Signal<bool>,
     /// Kind `13` (Block): `false` = Status, `true` = Drop.
     pub(crate) status_drop: Signal<bool>,
+    /// Kind `18` (ReplayHar): `false` = Strict 404, `true` = Fallback.
+    pub(crate) replay_fallback: Signal<bool>,
 }
 
 impl QuickRuleModeSignals {
@@ -23,6 +25,7 @@ impl QuickRuleModeSignals {
             delay_res: signal(false),
             mitm_mtls: signal(false),
             status_drop: signal(false),
+            replay_fallback: signal(false),
         }
     }
 
@@ -32,14 +35,16 @@ impl QuickRuleModeSignals {
         self.delay_res.set(false);
         self.mitm_mtls.set(false);
         self.status_drop.set(false);
+        self.replay_fallback.set(false);
     }
 
     pub(crate) fn signal_for(self, kind: u8) -> Signal<bool> {
-        match kind % 18 {
+        match kind % 19 {
             2 => self.local_fallback,
             3 => self.delay_res,
             10 => self.mitm_mtls,
             13 => self.status_drop,
+            18 => self.replay_fallback,
             _ => self.req_res,
         }
     }
@@ -57,7 +62,7 @@ pub(crate) fn effective_quick_inputs<'a>(
     from: &'a str,
     to: &'a str,
 ) -> (&'a str, &'a str) {
-    let k = kind % 18;
+    let k = kind % 19;
     let from_used = !matches!(k, 8 | 12) && !(k == 13 && mode);
     let to_used = matches!(k, 0 | 2 | 4 | 5 | 6 | 7 | 9 | 10 | 11 | 14 | 15 | 17);
     (
@@ -67,7 +72,7 @@ pub(crate) fn effective_quick_inputs<'a>(
 }
 
 pub(crate) fn effective_quick_path(kind: u8, path: &str) -> &str {
-    if matches!(kind % 18, 10 | 14) {
+    if matches!(kind % 19, 10 | 14) {
         ""
     } else {
         path
@@ -83,7 +88,10 @@ pub(crate) fn effective_quick_op(kind: u8, op: &str) -> &str {
 }
 
 pub(crate) fn kind_shows_body_cond_chip(kind: u8) -> bool {
-    matches!(kind % 18, 0 | 1 | 2 | 3 | 6 | 7 | 11 | 12 | 13 | 15 | 16)
+    matches!(
+        kind % 19,
+        0 | 1 | 2 | 3 | 6 | 7 | 11 | 12 | 13 | 15 | 16 | 18
+    )
 }
 
 pub(crate) fn effective_quick_req_cond<'a>(
@@ -92,8 +100,8 @@ pub(crate) fn effective_quick_req_cond<'a>(
     req_header: &'a str,
 ) -> (&'a str, &'a str) {
     if matches!(
-        kind % 18,
-        0 | 1 | 2 | 3 | 5 | 6 | 7 | 11 | 12 | 13 | 15 | 16
+        kind % 19,
+        0 | 1 | 2 | 3 | 5 | 6 | 7 | 11 | 12 | 13 | 15 | 16 | 18
     ) {
         (req_body, req_header)
     } else {

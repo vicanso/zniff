@@ -234,6 +234,10 @@ pub enum StatusMsg {
     ProfileRestored(String),
     ProfileReverted(String),
     MappedLocal(String),
+    ReplayHarEnabled {
+        pattern: String,
+        path: String,
+    },
     BreakRuleAdded(String),
     PrimaryFilterPausedForWatch,
     ProtoEditInEditor,

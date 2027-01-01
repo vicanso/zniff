@@ -9,6 +9,7 @@ mod h2_and_mtls;
 mod http1;
 mod map_local_and_remote;
 mod replay;
+mod replay_har;
 mod resolve_and_allow_hosts;
 mod rules_hooks_and_delay;
 mod socks5_inbound;

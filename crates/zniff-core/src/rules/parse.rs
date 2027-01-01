@@ -50,6 +50,7 @@ pub(super) fn parse_line(line: &str) -> Option<Rule> {
     let (host, path_prefix) = split_pattern(&pattern);
     match kind.as_str() {
         "map-local" => parse_map_local_rule(host, path_prefix, rest),
+        "replay-har" => parse_replay_har_rule(host, path_prefix, rest),
         "map-remote" => parse_map_remote_rule(host, path_prefix, rest),
         "break" => {
             let tokens = rule_tokens(rest)?;
@@ -152,6 +153,40 @@ fn parse_map_local_rule(host: String, path_prefix: String, rest: &str) -> Option
         file,
         status,
         delay,
+        cond,
+        fallback,
+    })
+}
+
+fn parse_replay_har_rule(host: String, path_prefix: String, rest: &str) -> Option<Rule> {
+    let tokens = rule_tokens(rest)?;
+    let mut file: Option<PathBuf> = None;
+    let mut cond = ReqCond::default();
+    let mut fallback = false;
+    for token in tokens {
+        if token.eq_ignore_ascii_case("fallback")
+            || token.eq_ignore_ascii_case("fallback=true")
+            || token.eq_ignore_ascii_case("fallback=1")
+        {
+            fallback = true;
+        } else if token.eq_ignore_ascii_case("fallback=false")
+            || token.eq_ignore_ascii_case("fallback=0")
+        {
+            fallback = false;
+        } else {
+            match try_apply_req_cond_token(&mut cond, &token, true) {
+                Ok(true) => {}
+                Ok(false) if file.is_none() && !token.trim().is_empty() => {
+                    file = Some(PathBuf::from(token));
+                }
+                _ => return None,
+            }
+        }
+    }
+    Some(Rule::ReplayHar {
+        host,
+        path_prefix,
+        file: file?,
         cond,
         fallback,
     })

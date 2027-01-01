@@ -538,6 +538,10 @@ impl StatusMsg {
                 Lang::Zh => format!("已添加本地映射规则 · {target}"),
                 Lang::En => format!("Added map-local rule · {target}"),
             },
+            Self::ReplayHarEnabled { pattern, path } => match lang {
+                Lang::Zh => format!("已为 {pattern} 启用 HAR 回放 · {path}"),
+                Lang::En => format!("Enabled replay-har for {pattern} · {path}"),
+            },
             Self::BreakRuleAdded(target) => match lang {
                 Lang::Zh => format!("已添加断点规则: {target}"),
                 Lang::En => format!("Added break rule: {target}"),

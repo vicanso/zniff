@@ -272,6 +272,43 @@ async fn send_over_lane(
     }
 }
 
+struct HyperReplayTarget<'a> {
+    hub: &'a Arc<Hub>,
+    id: u64,
+    method: &'a Method,
+    file: &'a std::path::Path,
+    fallback: bool,
+    encoding: Option<&'a str>,
+    response_delay: std::time::Duration,
+    throttle_down_bps: Option<u64>,
+}
+
+async fn try_hyper_replay_har(
+    target: HyperReplayTarget<'_>,
+    mods: &SyntheticResponseMods<'_>,
+    incoming: &mut Option<Incoming>,
+) -> Result<Option<Response<RecordingBody<Incoming>>>> {
+    let Some(resp) =
+        resolve_har_replay_response(target.hub, target.id, target.file, target.fallback, mods)
+    else {
+        return Ok(None);
+    };
+    if let Some(left) = incoming.take() {
+        drain_and_record_request(target.hub, target.id, left, target.encoding).await?;
+    }
+    if !target.response_delay.is_zero() {
+        tokio::time::sleep(target.response_delay).await;
+    }
+    let code = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::OK);
+    let wire_body = if target.method == Method::HEAD {
+        Vec::new()
+    } else {
+        resp.body
+    };
+    synthetic_headers(target.hub, target.id, code, resp.headers, wire_body)
+        .map(|res| Some(res.map(|b| b.with_throttle(target.throttle_down_bps))))
+}
+
 pub(super) async fn forward_request(
     sender: &mut impl HttpSender,
     mut req: Request<Incoming>,
@@ -543,6 +580,31 @@ pub(super) async fn forward_request(
                     .map(|res| res.map(|b| b.with_throttle(throttle_down_bps)));
                 }
             },
+            Some(Action::ReplayHar { file, fallback, .. }) => {
+                let mods = SyntheticResponseMods {
+                    method: req_method.as_str(),
+                    host: &host,
+                    path: &path,
+                    flow_now_ms,
+                    cors,
+                    response_ops: &response_ops,
+                    response_replaces: &response_replaces,
+                    response_json_ops: &response_json_ops,
+                };
+                let target = HyperReplayTarget {
+                    hub: &hub,
+                    id,
+                    method: &req_method,
+                    file: &file,
+                    fallback,
+                    encoding: encoding.as_deref(),
+                    response_delay,
+                    throttle_down_bps,
+                };
+                if let Some(res) = try_hyper_replay_har(target, &mods, &mut incoming).await? {
+                    return Ok(res);
+                }
+            }
             Some(Action::BreakRequest(_)) => {
                 let decision = hub.wait_break(id, BreakSide::Request).await;
                 if decision.drop {

@@ -21,6 +21,7 @@ pub mod direct_tcp;
 pub mod external_ca;
 pub mod grpc;
 pub mod har;
+pub mod har_replay;
 pub mod i18n;
 pub mod lan_addrs;
 pub mod llm_stream;

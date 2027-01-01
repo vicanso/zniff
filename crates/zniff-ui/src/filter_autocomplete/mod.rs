@@ -244,6 +244,7 @@ const STANDARD_RULE_VERBS: &[&str] = &[
     "replace",
     "map-local",
     "map-remote",
+    "replay-har",
     "header",
     "break",
     "break-res",

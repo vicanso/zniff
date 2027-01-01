@@ -42,6 +42,7 @@ pub(in crate::ui) struct HeadlessTree {
     pub(in crate::ui) blur_commands: Vec<NodeId>,
     pub(in crate::ui) keymap: Option<Arc<nsh_core::keymap::Keymap>>,
     pub(in crate::ui) window_drag: HashMap<NodeId, Option<bool>>,
+    pub(in crate::ui) pointer_events: HashMap<NodeId, nsh_core::PointerEvents>,
     pub(in crate::ui) events: HashMap<NodeId, nsh_core::EventMask>,
 }
 
@@ -69,6 +70,7 @@ impl HeadlessTree {
         self.focusable.remove(&id);
         self.selectable_views.remove(&id);
         self.window_drag.remove(&id);
+        self.pointer_events.remove(&id);
         self.events.remove(&id);
     }
 
@@ -118,6 +120,7 @@ impl HeadlessTree {
                 self.focusable.insert(*id, props.focusable);
                 self.selectable_views.insert(*id, props.selectable_view);
                 self.window_drag.insert(*id, props.window_drag);
+                self.pointer_events.insert(*id, props.pointer_events);
             }
             MountItem::Events { id, events } => {
                 self.events.insert(*id, *events);
@@ -145,7 +148,7 @@ impl HeadlessTree {
         let mut any_commit = false;
         let mut evs = Vec::new();
         let mut scroll_echoes = Vec::new();
-        for _ in 0..16 {
+        for _ in 0..64 {
             scroll_echoes.clear();
             let batch = core.commit();
             if let Some(b) = &batch {
@@ -165,7 +168,7 @@ impl HeadlessTree {
                     any |= core.component_event(id, kind, &payload);
                 }
             }
-            if batch.is_none() && !any {
+            if batch.is_none() && !any && !core.has_paced_mounts() {
                 break;
             }
         }
@@ -264,15 +267,25 @@ impl HeadlessTree {
 
     /// Finds a live text node matching `predicate` and dispatches `Press` on its parent
     /// view (or up to 2 levels higher if the immediate parent doesn't trigger a state update).
+    pub(in crate::ui) fn is_pointer_hittable(&self, id: NodeId) -> bool {
+        let mut cur = Some(id);
+        while let Some(node) = cur {
+            if self.pointer_events.get(&node) == Some(&nsh_core::PointerEvents::None) {
+                return false;
+            }
+            cur = self.parent.get(&node).copied();
+        }
+        true
+    }
+
     pub(in crate::ui) fn press_matching(
         &mut self,
         core: &mut Core<ApproxTextEngine>,
         predicate: impl Fn(&str) -> bool,
     ) -> bool {
-        let target = self
-            .live_node_ids()
-            .into_iter()
-            .find(|id| self.texts.get(id).is_some_and(|s| predicate(s)));
+        let target = self.live_node_ids().into_iter().find(|id| {
+            self.is_pointer_hittable(*id) && self.texts.get(id).is_some_and(|s| predicate(s))
+        });
         let Some(text_id) = target else {
             return false;
         };

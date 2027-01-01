@@ -396,6 +396,40 @@ pub(super) async fn handle_plain_http_action(
             status,
             fallback,
         }) => handle_action_map_local(client, flow, path_prefix, file, status, fallback).await,
+        Some(Action::ReplayHar { file, fallback, .. }) => {
+            let mods = SyntheticResponseMods {
+                method: &flow.method,
+                host: &flow.host,
+                path: &flow.path,
+                flow_now_ms: flow.flow_now_ms,
+                cors: flow.plan.cors,
+                response_ops: &flow.plan.response_headers,
+                response_replaces: &flow.plan.response_replaces,
+                response_json_ops: &flow.plan.response_json_ops,
+            };
+            if let Some(resp) =
+                resolve_har_replay_response(&flow.hub, flow.id, &file, fallback, &mods)
+            {
+                drain_if_untaken(client, flow).await;
+                if !flow.plan.response_delay.is_zero() {
+                    tokio::time::sleep(flow.plan.response_delay).await;
+                }
+                write_static_for_method(
+                    client,
+                    &flow.hub,
+                    flow.id,
+                    resp.status,
+                    reason_phrase(resp.status),
+                    &resp.headers,
+                    &resp.body,
+                    flow.plan.throttle_down_bps,
+                    flow.method.eq_ignore_ascii_case("HEAD"),
+                )
+                .await?;
+                return Ok(StepOutcome::Done);
+            }
+            Ok(StepOutcome::Continue)
+        }
         Some(Action::BreakRequest(_)) => handle_action_break_request(client, flow).await,
         Some(Action::MapRemote { url, path_prefix }) => {
             handle_action_map_remote(client, flow, url, path_prefix).await

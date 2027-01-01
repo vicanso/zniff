@@ -458,18 +458,21 @@ pub(crate) fn import_whistle_file(controls: &Controls, path_text: &str, profiles
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn read_json_value(controls: &Controls, path: &std::path::Path) -> Option<serde_json::Value> {
+    let bytes = import_ok_or_status(controls, std::fs::read(path))?;
+    import_ok_or_status(
+        controls,
+        serde_json::from_slice::<serde_json::Value>(&bytes),
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn import_json_flows_file(
     controls: &Controls,
     path: std::path::PathBuf,
     extract: fn(&serde_json::Value) -> Vec<crate::har::Imported>,
 ) {
-    let Some(bytes) = import_ok_or_status(controls, std::fs::read(&path)) else {
-        return;
-    };
-    let Some(value) = import_ok_or_status(
-        controls,
-        serde_json::from_slice::<serde_json::Value>(&bytes),
-    ) else {
+    let Some(value) = read_json_value(controls, &path) else {
         return;
     };
     open_imported_flows_tab(controls, &path.display().to_string(), extract(&value));
@@ -588,5 +591,8 @@ pub(crate) fn import_har_file(controls: &Controls, path_text: &str) {
     } else {
         std::path::PathBuf::from(path_text.trim())
     };
-    import_json_flows_file(controls, path, crate::har::import_har);
+    let Some(value) = read_json_value(controls, &path) else {
+        return;
+    };
+    open_imported_har_tab(controls, &path, crate::har::import_har(&value));
 }

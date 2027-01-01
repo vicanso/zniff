@@ -13,6 +13,7 @@ pub(crate) struct TabSummary {
     pub(crate) name: String,
     pub(crate) count: usize,
     pub(crate) read_only: bool,
+    pub(crate) has_source_har: bool,
 }
 
 /// Cross-tab baseline reference storing the owning tab id, flow id, and hydrated snapshot.
@@ -30,6 +31,8 @@ struct ImportedSessionTab {
     id: u64,
     name: String,
     session: session::Session,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    source_path: Option<std::path::PathBuf>,
 }
 
 /// Manages the Live tab alongside up to `MAX_IMPORTED_TABS` read-only imported sessions.
@@ -75,10 +78,20 @@ impl SessionTabsStore {
         self.tabs.len()
     }
 
+    #[cfg(test)]
     pub(crate) fn open_session(
         &mut self,
         name: String,
         session: session::Session,
+    ) -> Result<u64, TabLimitError> {
+        self.open_session_with_source(name, session, None)
+    }
+
+    pub(crate) fn open_session_with_source(
+        &mut self,
+        name: String,
+        session: session::Session,
+        source_path: Option<std::path::PathBuf>,
     ) -> Result<u64, TabLimitError> {
         if self.tabs.len() >= MAX_IMPORTED_TABS {
             return Err(TabLimitError);
@@ -94,6 +107,7 @@ impl SessionTabsStore {
             id,
             name: clean_name,
             session,
+            source_path,
         });
         self.active_tab = id;
         self.version = self.version.wrapping_add(1);
@@ -140,6 +154,7 @@ impl SessionTabsStore {
             name: String::new(),
             count: live_count,
             read_only: false,
+            has_source_har: false,
         });
         for tab in &self.tabs {
             out.push(TabSummary {
@@ -147,6 +162,7 @@ impl SessionTabsStore {
                 name: tab.name.clone(),
                 count: tab.session.len(),
                 read_only: true,
+                has_source_har: tab.source_path.is_some(),
             });
         }
         out
@@ -321,18 +337,107 @@ pub(crate) fn open_imported_flows_tab(
     path: &str,
     items: Vec<crate::har::Imported>,
 ) {
+    open_imported_tab_inner(controls, path, None, items);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn open_imported_har_tab(
+    controls: &Controls,
+    path: &std::path::Path,
+    items: Vec<crate::har::Imported>,
+) {
+    let display = path.display().to_string();
+    open_imported_tab_inner(controls, &display, Some(path.to_path_buf()), items);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_imported_tab_inner(
+    controls: &Controls,
+    display_path: &str,
+    source_path: Option<std::path::PathBuf>,
+    items: Vec<crate::har::Imported>,
+) {
     let (session, count) = build_imported_session(items);
-    let result = lock_tabs(controls).open_session(tab_display_name(path), session);
+    let result = lock_tabs(controls).open_session_with_source(
+        tab_display_name(display_path),
+        session,
+        source_path,
+    );
     match result {
         Ok(_) => set_status(
             controls,
             StatusMsg::Imported {
                 count,
-                path: path.to_string(),
+                path: display_path.to_string(),
             },
         ),
         Err(TabLimitError) => set_status(controls, StatusMsg::TabLimitReached(MAX_IMPORTED_TABS)),
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn replay_har_pattern_for_session(session: &session::Session) -> String {
+    let mut hosts: Vec<String> = Vec::new();
+    for flow in session.iter() {
+        if flow.is_marker() {
+            continue;
+        }
+        let host = flow.host.trim();
+        if host.is_empty() || host.chars().any(char::is_whitespace) {
+            continue;
+        }
+        let lower = host.to_ascii_lowercase();
+        if !hosts.contains(&lower) {
+            hosts.push(lower);
+            if hosts.len() > 4 {
+                return "*".to_string();
+            }
+        }
+    }
+    if hosts.is_empty() {
+        "*".to_string()
+    } else {
+        hosts.join("|")
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn enable_replay_har_for_tab(
+    controls: &Controls,
+    tab_id: u64,
+    profiles: Option<ProfileSignals>,
+) -> Option<String> {
+    if tab_id == LIVE_TAB_ID {
+        return None;
+    }
+    let (source_path, pattern) = lock_with(&controls.session_tabs, |store| {
+        let tab = store.tabs.iter().find(|t| t.id == tab_id)?;
+        let path = tab.source_path.as_ref()?.clone();
+        Some((path, replay_har_pattern_for_session(&tab.session)))
+    })?;
+    let path_str = source_path.display().to_string();
+    let existing = profiles
+        .map(|p| p.rules.get_untracked())
+        .unwrap_or_else(|| controls.hub.rules_text());
+    let next = crate::rules::append_replay_har_line(&existing, &pattern, &path_str, true)?;
+    if let Some(p) = profiles {
+        p.rules.set(next.clone());
+        p.rules_on.set(true);
+    }
+    controls.hub.set_rules(&next);
+    controls.hub.set_rules_enabled(true);
+    ui_save_pref(controls, PrefName::Rules, |cfg| {
+        cfg.rules = next;
+        cfg.rules_enabled = true;
+    });
+    set_status(
+        controls,
+        StatusMsg::ReplayHarEnabled {
+            pattern,
+            path: path_str.clone(),
+        },
+    );
+    Some(path_str)
 }
 
 pub(crate) fn with_active_session<R>(
@@ -554,6 +659,50 @@ fn session_tab_restore_button(props: SessionTabBarProps) -> impl IntoElement {
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn session_tab_replay_mock_button(props: SessionTabBarProps) -> impl IntoElement {
+    let active_tab = props.active_tab;
+    let tabs_sig = props.tabs;
+    let profiles = use_context::<ProfileSignals>();
+    let controls = props.controls.clone();
+    when(
+        move || {
+            let cur = active_tab.get();
+            cur != LIVE_TAB_ID
+                && tabs_sig.with(|list| list.iter().any(|t| t.id == cur && t.has_source_har))
+        },
+        move || {
+            let c = controls.clone();
+            view()
+                .flex_shrink_0()
+                .tooltip(label_tip(
+                    "为该 HAR 文件中的域名一键添加并启用 replay-har 离线回放规则（未命中时回源）",
+                    "Append and enable a replay-har offline mock rule for this HAR file (fallback to origin on miss)",
+                ))
+                .child(
+                    ui_button(ButtonVariant::Outline, ControlSize::Xs)
+                        .border_color(accent_blue_border())
+                        .bg(bg_control())
+                        .hover(|s| s.bg(bg_control_hover()))
+                        .on_press(move || {
+                            let tab_id = active_tab.get_untracked();
+                            let _ = enable_replay_har_for_tab(&c, tab_id, profiles);
+                        })
+                        .child(glyph_px(
+                            11.0,
+                            || Glyph::RuleMap,
+                            || color(accent_blue_text()),
+                        ))
+                        .child(
+                            compact_control_text(tr("作为 Mock 回放", "Replay as Mock"), TEXT_XS)
+                                .font_weight(UI_WEIGHT_MEDIUM)
+                                .text_color(fg_primary()),
+                        ),
+                )
+        },
+    )
+}
+
 /// Compact session tab bar rendered above the flow list only when >= 1 imported tab is open.
 pub(crate) fn session_tab_bar() -> impl IntoElement {
     let Some(props) = use_context::<SessionTabBarProps>() else {
@@ -565,7 +714,9 @@ pub(crate) fn session_tab_bar() -> impl IntoElement {
         move || {
             let props = props.clone();
             let restore_props = props.clone();
-            ui_row()
+            #[cfg(not(target_arch = "wasm32"))]
+            let replay_props = props.clone();
+            let row = ui_row()
                 .w_full()
                 .h(px(32.0))
                 .flex_shrink_0()
@@ -597,8 +748,9 @@ pub(crate) fn session_tab_bar() -> impl IntoElement {
                                     )),
                             ),
                     ),
-                )
-                .child(session_tab_restore_button(restore_props))
+                );
+            let row = desktop_child!(row, session_tab_replay_mock_button(replay_props));
+            row.child(session_tab_restore_button(restore_props))
         },
     )
     .into_element()

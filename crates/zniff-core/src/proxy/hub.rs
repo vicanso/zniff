@@ -127,6 +127,7 @@ pub struct Hub {
     pub(super) refresh_h2: AtomicBool,
     pub(super) break_queue: Mutex<std::collections::VecDeque<BreakSlot>>,
     pub(super) ws_channels: Mutex<HashMap<u64, super::ws_relay::WsChannelEntry>>,
+    pub(super) har_replay: Mutex<crate::har_replay::HarReplayCache>,
     pub(super) hooks: arc_swap::ArcSwapOption<Arc<dyn ProxyHooks>>,
 }
 
@@ -290,6 +291,10 @@ impl Hub {
             snap.rules_text = next_text;
             Self::rebuild_rules_locked(snap)
         });
+        self.har_replay
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .reset_cursors();
         self.rules_rev.fetch_add(1, Ordering::Relaxed);
         self.preview_rev.fetch_add(1, Ordering::AcqRel);
         if origin_rules_changed {
@@ -304,11 +309,31 @@ impl Hub {
             snap.rule_groups = next_groups;
             Self::rebuild_rules_locked(snap)
         });
+        self.har_replay
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .reset_cursors();
         self.rules_rev.fetch_add(1, Ordering::Relaxed);
         self.preview_rev.fetch_add(1, Ordering::AcqRel);
         if origin_rules_changed {
             self.invalidate_origin_pools();
         }
+    }
+
+    pub(super) fn resolve_har_replay(
+        &self,
+        file: &std::path::Path,
+        method: &str,
+        host: &str,
+        path: &str,
+    ) -> std::result::Result<
+        Option<crate::har_replay::HarReplayResponse>,
+        crate::har_replay::HarReplayError,
+    > {
+        self.har_replay
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .resolve(file, method, host, path)
     }
 
     pub fn rule_groups(&self) -> Vec<crate::config::RuleGroup> {

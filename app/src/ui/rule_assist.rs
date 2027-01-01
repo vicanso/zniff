@@ -196,6 +196,21 @@ fn rewrite_rule_parts(rule: crate::rules::Rule) -> Option<RuleDraftParts> {
             fallback,
             ..
         } => dp(2, host, &p, Some(&cond), path_str(file), opt_u16(status)).mode(fallback),
+        Rule::ReplayHar {
+            host,
+            path_prefix: p,
+            file,
+            cond,
+            fallback,
+        } => dp(
+            18,
+            host,
+            &p,
+            Some(&cond),
+            file.display().to_string(),
+            String::new(),
+        )
+        .mode(fallback),
         Rule::Header {
             host,
             path_prefix: p,
@@ -421,6 +436,7 @@ fn parse_rule_draft_parts(raw_line: &str) -> Option<RuleDraftParts> {
         | Rule::WsReplace { .. }
         | Rule::MapRemote { .. }
         | Rule::MapLocal { .. }
+        | Rule::ReplayHar { .. }
         | Rule::Header { .. }
         | Rule::Query { .. }
         | Rule::Json { .. } => rewrite_rule_parts(rule),

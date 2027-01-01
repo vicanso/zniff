@@ -505,6 +505,7 @@ fn NonHttpToggleHarness() -> impl IntoElement {
             name: "Live".into(),
             count: 3,
             read_only: false,
+            has_source_har: false,
         }]),
         active_tab: signal(LIVE_TAB_ID),
         controls: st.controls.clone(),

@@ -468,6 +468,129 @@ pub(super) fn note_decoded(
     decoded
 }
 
+pub(super) struct SyntheticResponseMods<'a> {
+    pub(super) method: &'a str,
+    pub(super) host: &'a str,
+    pub(super) path: &'a str,
+    pub(super) flow_now_ms: u64,
+    pub(super) cors: bool,
+    pub(super) response_ops: &'a [rules::HeaderOp],
+    pub(super) response_replaces: &'a [(String, String)],
+    pub(super) response_json_ops: &'a [rules::JsonOp],
+}
+
+pub(super) fn prepare_synthetic_response(
+    hub: &Hub,
+    id: u64,
+    status: u16,
+    mut headers: Vec<(String, String)>,
+    mut body: Vec<u8>,
+    mods: &SyntheticResponseMods<'_>,
+) -> (Vec<(String, String)>, Vec<u8>) {
+    if !body.is_empty()
+        && (!mods.response_replaces.is_empty() || !mods.response_json_ops.is_empty())
+        && let Some(rewritten) = rewrite_body(
+            hub,
+            id,
+            &body,
+            None,
+            mods.response_replaces,
+            mods.response_json_ops,
+            Some((
+                mods.method,
+                mods.host,
+                mods.path,
+                &headers,
+                Some(status),
+                mods.flow_now_ms,
+            )),
+        )
+    {
+        body = rewritten;
+    }
+    headers.retain(|(name, _)| {
+        !name.eq_ignore_ascii_case("content-length")
+            && !name.eq_ignore_ascii_case("transfer-encoding")
+            && !name.eq_ignore_ascii_case("content-encoding")
+    });
+    headers.push(("Content-Length".into(), body.len().to_string()));
+    if mods.cors {
+        rules::ensure_cors(&mut headers);
+    }
+    let expanded = expand_header_ops_for_flow(
+        mods.response_ops,
+        &crate::rule_vars::VarContext {
+            method: mods.method,
+            host: mods.host,
+            target: mods.path,
+            headers: &headers,
+            body: &body,
+            status: Some(status),
+            now_ms: mods.flow_now_ms,
+        },
+        false,
+    );
+    rules::apply_header_ops(&mut headers, &expanded);
+    (headers, body)
+}
+
+pub(super) struct SyntheticHttpResponse {
+    pub(super) status: u16,
+    pub(super) headers: Vec<(String, String)>,
+    pub(super) body: Vec<u8>,
+}
+
+pub(super) fn resolve_har_replay_response(
+    hub: &Hub,
+    id: u64,
+    file: &std::path::Path,
+    fallback: bool,
+    mods: &SyntheticResponseMods<'_>,
+) -> Option<SyntheticHttpResponse> {
+    match hub.resolve_har_replay(file, mods.method, mods.host, mods.path) {
+        Ok(Some(resp)) => {
+            let (headers, body) =
+                prepare_synthetic_response(hub, id, resp.status, resp.headers, resp.body, mods);
+            Some(SyntheticHttpResponse {
+                status: resp.status,
+                headers,
+                body,
+            })
+        }
+        Ok(None) if fallback => {
+            hub.append_comment(id, "replay-har(fallback)");
+            None
+        }
+        Ok(None) => {
+            let msg = "replay-har 未命中匹配记录".to_string();
+            let headers = vec![("Content-Type".into(), "text/plain; charset=utf-8".into())];
+            let (headers, body) =
+                prepare_synthetic_response(hub, id, 404, headers, msg.into_bytes(), mods);
+            Some(SyntheticHttpResponse {
+                status: 404,
+                headers,
+                body,
+            })
+        }
+        Err(crate::har_replay::HarReplayError::NotFound(_)) if fallback => {
+            hub.append_comment(id, "replay-har(fallback)");
+            None
+        }
+        Err(err) => {
+            let text = err.message();
+            hub.set_error(id, text.clone());
+            let headers = vec![("Content-Type".into(), "text/plain; charset=utf-8".into())];
+            let (headers, body) =
+                prepare_synthetic_response(hub, id, 502, headers, text.into_bytes(), mods);
+            Some(SyntheticHttpResponse {
+                status: 502,
+                headers,
+                body,
+            })
+        }
+    }
+}
+
 pub(super) fn mapped_file_response(
     hub: &Arc<Hub>,
     id: u64,

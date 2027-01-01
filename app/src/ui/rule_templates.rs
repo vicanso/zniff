@@ -114,7 +114,7 @@ fn rule_templates_menu_body(
         .child(
             scroll()
                 .w_full()
-                .max_h(move || px((window().height.0 - 96.0).clamp(160.0, 360.0)))
+                .max_h(move || px((window().height.0 - 96.0).clamp(160.0, 520.0)))
                 .child(list),
         )
 }

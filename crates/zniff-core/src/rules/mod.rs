@@ -68,6 +68,7 @@ pub(crate) use parse_tokens::{
 pub use quick::{
     QuickRule, QuickRuleExtra, append_break_line, append_map_local_line, append_quick_rule,
     append_quick_rule_with_cond, append_quick_rule_with_op, append_replace_line,
+    append_replay_har_line,
 };
 
 pub const DELAY_CAP: Duration = Duration::from_secs(30);
@@ -107,6 +108,14 @@ pub enum Rule {
         path_prefix: String,
         url: String,
         cond: ReqCond,
+    },
+    /// Offline HAR server-replay terminal rule (`replay-har <host[/path]> "<file.har>" [fallback]`).
+    ReplayHar {
+        host: String,
+        path_prefix: String,
+        file: PathBuf,
+        cond: ReqCond,
+        fallback: bool,
     },
     Break {
         host: String,
@@ -360,6 +369,11 @@ pub enum Action {
         url: String,
         path_prefix: String,
     },
+    ReplayHar {
+        path_prefix: String,
+        file: PathBuf,
+        fallback: bool,
+    },
     BreakRequest(BreakCondition),
     BreakResponse(BreakCondition),
     Block {
@@ -439,6 +453,7 @@ impl Rule {
     pub fn req_cond(&self) -> Option<&ReqCond> {
         match self {
             Self::MapLocal { cond, .. }
+            | Self::ReplayHar { cond, .. }
             | Self::MapRemote { cond, .. }
             | Self::Break { cond, .. }
             | Self::BreakResponse { req_cond: cond, .. }
@@ -462,6 +477,9 @@ impl Rule {
     fn target(&self) -> (&str, &str) {
         match self {
             Self::MapLocal {
+                host, path_prefix, ..
+            }
+            | Self::ReplayHar {
                 host, path_prefix, ..
             }
             | Self::MapRemote {

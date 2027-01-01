@@ -8,7 +8,7 @@ const F_TO: u8 = 1 << 3;
 const F_VARS: u8 = 1 << 4;
 
 #[rustfmt::skip]
-const QUICK_FLAGS: [u8; 18] = [
+const QUICK_FLAGS: [u8; 19] = [
     F_PATH | F_MODE | F_FROM | F_TO | F_VARS, // 0 Replace
     F_PATH | F_FROM,                          // 1 MapRemote
     F_PATH | F_MODE | F_FROM | F_TO,          // 2 MapLocal
@@ -27,9 +27,10 @@ const QUICK_FLAGS: [u8; 18] = [
     F_PATH | F_MODE | F_FROM | F_TO,          // 15 Hook
     F_PATH | F_FROM,                          // 16 Upstream
     F_PATH | F_MODE | F_FROM | F_TO,          // 17 WsReplace
+    F_PATH | F_MODE | F_FROM,                 // 18 ReplayHar
 ];
 
-const QUICK_FROM_PH: [&str; 18] = [
+const QUICK_FROM_PH: [&str; 19] = [
     "",
     "目标地址: https://other.test/v1|Target URL: https://other.test/v1",
     "本地文件或目录路径（或留空仅填状态码）|Local file or directory (or empty for status)",
@@ -48,9 +49,10 @@ const QUICK_FROM_PH: [&str; 18] = [
     "本机回环 URL: http://127.0.0.1:9000/webhook|Loopback URL: http://127.0.0.1:9000/webhook",
     "目标代理或直连: http://127.0.0.1:8888 / socks5h://... / direct|Target proxy or direct: http://127.0.0.1:8888 / socks5h://... / direct",
     "",
+    "HAR 会话文件路径: /path/to/session.har|HAR session file path: /path/to/session.har",
 ];
 
-const QUICK_TO_PH: [&str; 18] = [
+const QUICK_TO_PH: [&str; 19] = [
     "",
     "",
     "状态码: 200（可选）|Status: 200 (optional)",
@@ -69,9 +71,10 @@ const QUICK_TO_PH: [&str; 18] = [
     "方向/超时（可选）: both / 3000ms|Phase/timeout (optional): both / 3000ms",
     "",
     "",
+    "",
 ];
 
-const QUICK_ERRS: [&str; 18] = [
+const QUICK_ERRS: [&str; 19] = [
     "",
     "请输入以 http:// 或 https:// 开头的目标 URL|Enter a target URL starting with http:// or https://",
     "请填写本地文件路径，或填写有效状态码（100-599）|Provide a local file path or valid status code (100-599)",
@@ -90,24 +93,25 @@ const QUICK_ERRS: [&str; 18] = [
     "请输入本机回环 Webhook URL（http://127.0.0.1 或 ::1）|Enter a local loopback Webhook URL (http://127.0.0.1 or ::1)",
     "请输入 direct 或以 http:// / https:// / ntlm:// / socks5:// / socks5h:// 开头的上游地址|Enter direct or a URL starting with http://, https://, ntlm://, socks5://, or socks5h://",
     "",
+    "请填写或选择 .har 会话文件路径|Select or enter a .har session file path",
 ];
 
 fn kind_has(kind: u8, flag: u8) -> bool {
-    QUICK_FLAGS[(kind % 18) as usize] & flag != 0
+    QUICK_FLAGS[(kind % 19) as usize] & flag != 0
 }
 
 fn show_from_input(kind: u8, status_drop: bool) -> bool {
-    kind_has(kind, F_FROM) && !(kind % 18 == 13 && status_drop)
+    kind_has(kind, F_FROM) && !(kind % 19 == 13 && status_drop)
 }
 
 fn kind_pair(
-    table: &[&'static str; 18],
+    table: &[&'static str; 19],
     kind: u8,
     def_zh: &'static str,
     def_en: &'static str,
     lang: Lang,
 ) -> &'static str {
-    let (zh, en) = table[(kind % 18) as usize]
+    let (zh, en) = table[(kind % 19) as usize]
         .split_once('|')
         .unwrap_or((def_zh, def_en));
     t(lang, zh, en)
@@ -277,7 +281,7 @@ pub(crate) fn clear_quick_draft(draft: QuickRuleDraftSignals) {
 
 /// Groups rule kinds that share identical `from`/`to` input semantics (`break`/`break-res`).
 pub(crate) fn quick_action_input_group(kind: u8) -> u8 {
-    match kind % 18 {
+    match kind % 19 {
         4 | 5 => 4,
         other => other,
     }
@@ -645,6 +649,13 @@ fn mode_chip_spec(
         3 => (modes.delay_res, "请求", "Req", "响应", "Res"),
         10 => (modes.mitm_mtls, "MITM", "MITM", "mTLS", "mTLS"),
         13 => (modes.status_drop, "状态码", "Status", "断开", "Drop"),
+        18 => (
+            modes.replay_fallback,
+            "仅回放",
+            "Strict 404",
+            "回源",
+            "Fallback",
+        ),
         _ => (modes.req_res, "请求", "Req", "响应", "Res"),
     }
 }
@@ -660,8 +671,12 @@ fn quick_add_mode_chip(draft: QuickRuleDraftSignals) -> impl IntoElement {
         .overflow_hidden()
         .child(each(
             move || {
-                let k = kind.get() % 18;
-                vec![if matches!(k, 2 | 3 | 10 | 13) { k } else { 0 }]
+                let k = kind.get() % 19;
+                vec![if matches!(k, 2 | 3 | 10 | 13 | 18) {
+                    k
+                } else {
+                    0
+                }]
             },
             |k| *k,
             move |k, _| {
@@ -715,12 +730,14 @@ fn quick_add_row_two(ctx: &QuickCtx) -> impl IntoElement {
     ));
     let row = desktop_child!(
         row,
-        when(move || matches!(kind.get(), 2 | 10), {
+        when(move || matches!(kind.get(), 2 | 10 | 18), {
             let from = ctx.draft.from;
             move || {
                 quick_file_picker_button(from, move || {
                     if kind.get() == 10 {
                         tr("选择证书", "Cert…")()
+                    } else if kind.get() == 18 {
+                        tr("选择 HAR", "HAR…")()
                     } else {
                         tr("选择文件", "Browse")()
                     }

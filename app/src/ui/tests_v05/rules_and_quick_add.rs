@@ -10,9 +10,9 @@ fn rules_panel_redesign_tabs_grouped_kind_menu_and_collapsible_quick_add() {
         .iter()
         .flat_map(|g| g.items.iter().map(|it| it.idx))
         .collect();
-    assert_eq!(seen.len(), 18);
+    assert_eq!(seen.len(), 19);
     assert_eq!(*seen.first().unwrap(), 0);
-    assert_eq!(*seen.last().unwrap(), 17);
+    assert_eq!(*seen.last().unwrap(), 18);
 
     #[component]
     fn RulesPanelHarness() -> impl IntoElement {

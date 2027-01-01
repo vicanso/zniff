@@ -67,6 +67,7 @@ pub fn desktop_only_reason(
 ) -> Option<(&'static str, &'static str)> {
     match rule {
         Rule::MapLocal { file: Some(_), .. } => Some(("map-local", "host_filesystem_path")),
+        Rule::ReplayHar { .. } => Some(("replay-har", "host_filesystem_path")),
         Rule::Hook { .. } => Some(("webhook", "loopback_webhook")),
         Rule::Cert { .. } => Some(("cert", "host_filesystem_path")),
         Rule::ClientCert { .. } => Some(("client-cert", "host_filesystem_path")),

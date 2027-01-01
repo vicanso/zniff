@@ -12,6 +12,7 @@ use super::{
 fn rule_verb_and_terminal(rule: &Rule) -> Option<(&'static str, bool)> {
     match rule {
         Rule::MapLocal { .. } => Some(("map-local", true)),
+        Rule::ReplayHar { .. } => Some(("replay-har", true)),
         Rule::MapRemote { .. } => Some(("map-remote", true)),
         Rule::Break { .. } => Some(("break", true)),
         Rule::BreakResponse { .. } => Some(("break-res", true)),
@@ -298,6 +299,18 @@ fn apply_terminal_rule_to_effect(effect: &mut Effect, rule: &Rule) {
                 path_prefix: path_prefix.clone(),
                 file: file.clone(),
                 status: status.unwrap_or(200),
+                fallback: *fallback,
+            });
+        }
+        Rule::ReplayHar {
+            path_prefix,
+            file,
+            fallback,
+            ..
+        } => {
+            effect.action = Some(Action::ReplayHar {
+                path_prefix: path_prefix.clone(),
+                file: file.clone(),
                 fallback: *fallback,
             });
         }

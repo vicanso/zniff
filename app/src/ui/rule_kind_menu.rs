@@ -46,7 +46,12 @@ pub(crate) const QUICK_KIND_GROUPS: &[QuickKindGroup] = &[
     qg(
         "映射与阻断",
         "Map & Block",
-        &[qi(1, "map-remote"), qi(2, "map-local"), qi(13, "block")],
+        &[
+            qi(1, "map-remote"),
+            qi(2, "map-local"),
+            qi(18, "replay-har"),
+            qi(13, "block"),
+        ],
     ),
     qg(
         "断点与弱网",
@@ -72,7 +77,7 @@ pub(crate) const QUICK_KIND_GROUPS: &[QuickKindGroup] = &[
 ];
 
 pub(crate) fn quick_kind_label(idx: u8) -> (&'static str, &'static str) {
-    if idx % 18 == 15 {
+    if idx % 19 == 15 {
         ("Webhook", "Webhook")
     } else {
         quick_kind(idx).label()
