@@ -189,6 +189,7 @@ mod replay;
 mod reverse;
 mod ring_flow_sink;
 mod socks5;
+mod socks5_inbound;
 mod tls_diagnostics;
 mod tls_lanes;
 mod tls_mitm;
@@ -464,10 +465,24 @@ where
 
 async fn handle_conn_inner(mut socket: TcpStream, hub: Arc<Hub>) -> Result<()> {
     socket.set_nodelay(true).ok();
+    let mut first = [0_u8; 1];
+    let n = timeout(hub.connect_timeout(), socket.read(&mut first))
+        .await
+        .context("读请求头超时")??;
+    if n == 0 {
+        anyhow::bail!("连接在请求头结束前关闭");
+    }
+    if first[0] == 0x05 {
+        return socks5_inbound::handle_socks5_inbound(socket, hub).await;
+    }
     let local_addr = socket.local_addr().ok();
     let peer_addr = socket.peer_addr().ok();
-    let (head_bytes, mut rest) =
-        read_header_block_with_timeout(&mut socket, Some(hub.connect_timeout())).await?;
+    let (head_bytes, mut rest) = read_header_block_prefixed_with_timeout(
+        &mut socket,
+        vec![first[0]],
+        Some(hub.connect_timeout()),
+    )
+    .await?;
     let head = parse_head(&head_bytes)?;
     let mut parts = head.start.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();

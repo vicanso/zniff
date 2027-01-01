@@ -24,7 +24,7 @@ pub fn cli_info_output(args: &[String]) -> Option<String> {
                 "\n",
                 "Options:\n",
                 "  --data-dir <dir>         Override CA & config directory (env: ZNIFF_DATA_DIR)\n",
-                "  --proxy-auth <user:pass> Require Basic auth on capture port (env: ZNIFF_PROXY_AUTH)\n",
+                "  --proxy-auth <user:pass> Require HTTP Basic / SOCKS5 auth on capture port (env: ZNIFF_PROXY_AUTH)\n",
                 "  --allow-hosts <hosts>    Restrict proxied domains, comma/line separated (env: ZNIFF_ALLOW_HOSTS)\n",
                 "  --strict-allow-hosts     Deny all proxied domains when allow_hosts is empty (env: ZNIFF_STRICT_ALLOW_HOSTS)\n",
                 "  --web-prefix <path>      URL path prefix for --web console (env: ZNIFF_WEB_PREFIX)\n",

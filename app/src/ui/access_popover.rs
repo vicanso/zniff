@@ -249,8 +249,8 @@ pub(crate) fn proxy_auth_section(
         ))
         .child(
             text(tr(
-                "格式为 user:pass，留空表示不校验（/zniff 安装页豁免）。",
-                "Format: user:pass. Empty disables auth (/zniff is exempt).",
+                "格式为 user:pass，留空表示不校验（同时用于 HTTP Basic 与 SOCKS5 认证，/zniff 安装页豁免）。",
+                "Format: user:pass for HTTP Basic & SOCKS5 auth. Empty disables (/zniff is exempt).",
             ))
             .text_size(px(TEXT_XS))
             .line_height(Points(17.0))

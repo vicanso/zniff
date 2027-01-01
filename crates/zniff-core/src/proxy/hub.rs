@@ -580,6 +580,19 @@ impl Hub {
         self.cfg_snap.load().proxy_auth.to_string()
     }
 
+    pub(super) fn requires_proxy_auth(&self) -> bool {
+        self.cfg_snap.load().proxy_auth_expected.is_some()
+    }
+
+    pub(super) fn verify_proxy_user_pass(&self, user: &[u8], pass: &[u8]) -> bool {
+        let snap = self.cfg_snap.load();
+        let Some(expected) = snap.proxy_auth_expected.as_deref() else {
+            return true;
+        };
+        let (exp_user, exp_pass) = expected.split_once(':').unwrap_or((expected, ""));
+        constant_time_eq(user, exp_user.as_bytes()) & constant_time_eq(pass, exp_pass.as_bytes())
+    }
+
     pub(super) fn proxy_auth_ok(&self, headers: &[(String, String)]) -> bool {
         let snap = self.cfg_snap.load();
         let Some(expected) = snap.proxy_auth_expected.as_deref() else {

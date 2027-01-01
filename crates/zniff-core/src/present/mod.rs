@@ -28,8 +28,8 @@ pub use body_fmt::{
     query_pairs,
 };
 pub use codegen::{
-    curl_command, fetch_snippet, go_http, python_requests, rust_reqwest, rust_serde_struct,
-    rust_string, shell_quote, typescript_interface,
+    curl_command, curl_socks5_command, fetch_snippet, go_http, python_requests, rust_reqwest,
+    rust_serde_struct, rust_string, shell_quote, typescript_interface,
 };
 pub use curl_parse::{CurlRequest, parse_curl};
 #[cfg(test)]
@@ -273,6 +273,26 @@ fn encode_userinfo_component(raw: &str) -> String {
     out
 }
 
+/// Formats a local proxy URL (`http` or `socks5h`) with optional URL-encoded `user:pass` auth.
+pub fn local_proxy_url(scheme: &str, port: u16, proxy_auth: &str) -> String {
+    let trimmed_auth = proxy_auth.trim();
+    if trimmed_auth.is_empty() {
+        format!("{scheme}://127.0.0.1:{port}")
+    } else {
+        let (user, pass) = trimmed_auth.split_once(':').unwrap_or((trimmed_auth, ""));
+        format!(
+            "{scheme}://{}:{}@127.0.0.1:{port}",
+            encode_userinfo_component(user),
+            encode_userinfo_component(pass)
+        )
+    }
+}
+
+/// Formats zniff's inbound `socks5h://` listener URL with optional auth.
+pub fn socks5_proxy_url(port: u16, proxy_auth: &str) -> String {
+    local_proxy_url("socks5h", port, proxy_auth)
+}
+
 /// Shell exports so curl, Node, Python, Git, Cargo, Deno, and JVM tools trust this proxy.
 #[cfg(test)]
 pub fn proxy_env(port: u16, cert_path: &str) -> String {
@@ -282,27 +302,38 @@ pub fn proxy_env(port: u16, cert_path: &str) -> String {
 /// Returns raw environment `(NAME, VALUE)` pairs for proxying CLI tools, Node,
 /// Python, Git, Cargo, Deno, and JVM processes through zniff.
 pub fn proxy_env_vars(port: u16, cert_path: &str, proxy_auth: &str) -> Vec<(&'static str, String)> {
-    let trimmed_auth = proxy_auth.trim();
-    let proxy = if trimmed_auth.is_empty() {
-        format!("http://127.0.0.1:{port}")
-    } else {
-        let (user, pass) = trimmed_auth.split_once(':').unwrap_or((trimmed_auth, ""));
-        format!(
-            "http://{}:{}@127.0.0.1:{port}",
-            encode_userinfo_component(user),
-            encode_userinfo_component(pass)
-        )
-    };
+    let http_proxy = local_proxy_url("http", port, proxy_auth);
+    proxy_env_vars_with_all(port, cert_path, &http_proxy, &http_proxy)
+}
+
+/// Returns environment `(NAME, VALUE)` pairs routing HTTP(S) through `http://` and
+/// `all_proxy` / `ALL_PROXY` through zniff's inbound `socks5h://` listener.
+pub fn proxy_env_vars_socks5(
+    port: u16,
+    cert_path: &str,
+    proxy_auth: &str,
+) -> Vec<(&'static str, String)> {
+    let http_proxy = local_proxy_url("http", port, proxy_auth);
+    let socks_proxy = socks5_proxy_url(port, proxy_auth);
+    proxy_env_vars_with_all(port, cert_path, &http_proxy, &socks_proxy)
+}
+
+fn proxy_env_vars_with_all(
+    port: u16,
+    cert_path: &str,
+    http_proxy: &str,
+    all_proxy: &str,
+) -> Vec<(&'static str, String)> {
     let java_opts = format!(
         "-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort={port} -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort={port}"
     );
     vec![
-        ("http_proxy", proxy.clone()),
-        ("https_proxy", proxy.clone()),
-        ("all_proxy", proxy.clone()),
-        ("HTTP_PROXY", proxy.clone()),
-        ("HTTPS_PROXY", proxy.clone()),
-        ("ALL_PROXY", proxy),
+        ("http_proxy", http_proxy.to_string()),
+        ("https_proxy", http_proxy.to_string()),
+        ("all_proxy", all_proxy.to_string()),
+        ("HTTP_PROXY", http_proxy.to_string()),
+        ("HTTPS_PROXY", http_proxy.to_string()),
+        ("ALL_PROXY", all_proxy.to_string()),
         ("SSL_CERT_FILE", cert_path.to_string()),
         ("NODE_EXTRA_CA_CERTS", cert_path.to_string()),
         ("REQUESTS_CA_BUNDLE", cert_path.to_string()),
@@ -314,9 +345,8 @@ pub fn proxy_env_vars(port: u16, cert_path: &str, proxy_auth: &str) -> Vec<(&'st
     ]
 }
 
-pub fn proxy_env_with_auth(port: u16, cert_path: &str, proxy_auth: &str) -> String {
-    proxy_env_vars(port, cert_path, proxy_auth)
-        .into_iter()
+fn format_proxy_env_exports(vars: Vec<(&'static str, String)>) -> String {
+    vars.into_iter()
         .map(|(name, value)| {
             let formatted = if matches!(
                 name,
@@ -337,6 +367,15 @@ pub fn proxy_env_with_auth(port: u16, cert_path: &str, proxy_auth: &str) -> Stri
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+pub fn proxy_env_with_auth(port: u16, cert_path: &str, proxy_auth: &str) -> String {
+    format_proxy_env_exports(proxy_env_vars(port, cert_path, proxy_auth))
+}
+
+/// Shell exports configuring `ALL_PROXY=socks5h://...` alongside HTTP proxy & CA vars.
+pub fn proxy_env_socks5_export_with_auth(port: u16, cert_path: &str, proxy_auth: &str) -> String {
+    format_proxy_env_exports(proxy_env_vars_socks5(port, cert_path, proxy_auth))
 }
 
 #[cfg(test)]

@@ -28,6 +28,12 @@ pub fn curl_command(flow: &Flow) -> String {
     command
 }
 
+/// Generates a `curl` command targeting `flow` via zniff's inbound `socks5h://` capture proxy.
+pub fn curl_socks5_command(flow: &Flow, port: u16, proxy_auth: &str) -> String {
+    let proxy = super::socks5_proxy_url(port, proxy_auth);
+    format!("{} -x {}", curl_command(flow), shell_quote(&proxy))
+}
+
 pub fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }

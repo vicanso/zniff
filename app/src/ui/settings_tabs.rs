@@ -224,6 +224,15 @@ fn capture_listener_card(props: &SettingsWindowProps) -> impl IntoElement {
             .gap_1p5()
             .flex_col()
             .child(listener_row)
+            .child(
+                text(tr(
+                    "同一端口同时支持 HTTP(S) 与 SOCKS5（socks5h://）接入。",
+                    "The same listener port accepts both HTTP(S) and SOCKS5 (socks5h://) clients.",
+                ))
+                .text_size(px(TEXT_XS))
+                .line_height(Points(17.0))
+                .text_color(fg_muted()),
+            )
             .child(when(port_invalid, || {
                 validation_err_line(
                     "端口无效：请输入 1–65535 之间的数字（当前沿用旧端口）",

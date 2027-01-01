@@ -11,6 +11,7 @@ mod map_local_and_remote;
 mod replay;
 mod resolve_and_allow_hosts;
 mod rules_hooks_and_delay;
+mod socks5_inbound;
 mod tcp_tunnel_passthrough;
 mod tls_mitm;
 mod upstream_auth_socks;

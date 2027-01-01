@@ -41,6 +41,17 @@ fn snippets_env_and_curl_round_trip() {
     let auth_env = proxy_env_export_with_auth(8877, "/tmp/zniff/ca.crt", "alice:p@ss:1");
     assert!(auth_env.contains("export https_proxy=http://alice:p%40ss%3A1@127.0.0.1:8877"));
     assert!(auth_env.contains("export ALL_PROXY=http://alice:p%40ss%3A1@127.0.0.1:8877"));
+    assert_eq!(socks5_proxy_url(8877, ""), "socks5h://127.0.0.1:8877");
+    assert_eq!(
+        socks5_proxy_url(8877, "alice:p@ss:1"),
+        "socks5h://alice:p%40ss%3A1@127.0.0.1:8877"
+    );
+    let socks_env = proxy_env_socks5_export_with_auth(8877, "/tmp/zniff/ca.crt", "alice:p@ss:1");
+    assert!(socks_env.contains("export https_proxy=http://alice:p%40ss%3A1@127.0.0.1:8877"));
+    assert!(socks_env.contains("export ALL_PROXY=socks5h://alice:p%40ss%3A1@127.0.0.1:8877"));
+    assert!(socks_env.contains("export all_proxy=socks5h://alice:p%40ss%3A1@127.0.0.1:8877"));
+    let curl_socks = curl_socks5_command(&flow, 8877, "alice:p@ss:1");
+    assert!(curl_socks.ends_with(" -x 'socks5h://alice:p%40ss%3A1@127.0.0.1:8877'"));
     assert_eq!(parse_repeat_count(""), 5);
     assert_eq!(parse_repeat_count("0"), 1);
     assert_eq!(parse_repeat_count("12"), 12);
