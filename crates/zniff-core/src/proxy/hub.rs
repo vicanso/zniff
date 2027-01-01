@@ -128,6 +128,7 @@ pub struct Hub {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpstreamKind {
     Http,
+    Https,
     Socks5 { remote_dns: bool },
 }
 
@@ -142,7 +143,7 @@ pub struct Upstream {
 
 impl Upstream {
     pub fn is_http_proxy(&self) -> bool {
-        matches!(self.kind, UpstreamKind::Http)
+        matches!(self.kind, UpstreamKind::Http | UpstreamKind::Https)
     }
 }
 
@@ -246,7 +247,9 @@ impl Hub {
         snap.has_origin_dial_rules = next_rules.iter().any(|r| {
             matches!(
                 r,
-                rules::Rule::ClientCert { .. } | rules::Rule::Resolve { .. }
+                rules::Rule::ClientCert { .. }
+                    | rules::Rule::Resolve { .. }
+                    | rules::Rule::Upstream { .. }
             )
         });
         snap.has_op_rules = next_rules.iter().any(|r| r.op().is_some());
@@ -393,10 +396,6 @@ impl Hub {
         self.cfg_snap.load().upstream_text.to_string()
     }
 
-    pub(super) fn upstream(&self) -> Option<Upstream> {
-        self.cfg_snap.load().upstream.clone()
-    }
-
     /// Parses and installs reverse-proxy host routes, invalidating if needed and notifying waiters.
     pub fn set_reverse_routes(&self, text: &str) {
         let parsed = crate::reverse_proxy::parse_reverse_routes(text);
@@ -436,12 +435,29 @@ impl Hub {
         rules::custom_resolve(&self.cfg_snap.load().rules, host)
     }
 
-    pub(super) fn upstream_for_host(&self, host: &str) -> Option<Upstream> {
-        if self.resolve_for_host(host).is_some() {
-            None
-        } else {
-            self.upstream()
+    pub(super) fn upstream_for(&self, host: &str, path: &str) -> Option<Upstream> {
+        let ctx = rules::ReqMatchCtx::from_ops(host, path, &[]);
+        self.upstream_for_req(&ctx)
+    }
+
+    pub(super) fn upstream_for_req(&self, ctx: &rules::ReqMatchCtx<'_>) -> Option<Upstream> {
+        if self.resolve_for_host(ctx.host).is_some() {
+            return None;
         }
+        let snap = self.cfg_snap.load();
+        if self.apply_rules.load(Ordering::Relaxed)
+            && let Some(target) = rules::custom_upstream_with_req(&snap.rules, ctx)
+        {
+            return match target {
+                rules::UpstreamTarget::Direct => None,
+                rules::UpstreamTarget::Proxy(url) => parse_upstream(&url),
+            };
+        }
+        snap.upstream.clone()
+    }
+
+    pub(super) fn upstream_for_host(&self, host: &str) -> Option<Upstream> {
+        self.upstream_for(host, "/")
     }
 
     pub fn set_proxy_auth(&self, auth: &str) {
@@ -798,6 +814,17 @@ impl Hub {
         }
         let snap = self.cfg_snap.load();
         if let Some(hit) = rules::matching_resolve_hit(&snap.attributed_rules, host) {
+            self.flow_sink.append_rule_hit(id, &hit);
+            self.touch();
+        }
+    }
+
+    pub(super) fn note_upstream_hit(&self, id: u64, host: &str, path: &str) {
+        if !self.apply_rules.load(Ordering::Relaxed) {
+            return;
+        }
+        let snap = self.cfg_snap.load();
+        if let Some(hit) = rules::matching_upstream_hit(&snap.attributed_rules, host, path) {
             self.flow_sink.append_rule_hit(id, &hit);
             self.touch();
         }

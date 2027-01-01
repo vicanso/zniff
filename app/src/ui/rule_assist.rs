@@ -362,6 +362,19 @@ fn endpoint_rule_parts(rule: crate::rules::Rule) -> Option<RuleDraftParts> {
             target_host,
             port,
         } => dp(14, host, "", None, target_host, opt_u16(port)),
+        Rule::Upstream {
+            host,
+            path_prefix: p,
+            target,
+            cond,
+        } => dp(
+            16,
+            host,
+            &p,
+            Some(&cond),
+            target.as_str().to_string(),
+            String::new(),
+        ),
         Rule::Hook {
             host,
             path_prefix: p,

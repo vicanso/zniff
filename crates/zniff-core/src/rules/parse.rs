@@ -13,7 +13,7 @@ use super::matcher::split_pattern;
 use super::parse_tokens::{
     next_rule_token, parse_delay, parse_hook_options, parse_hook_target, parse_json_path,
     parse_json_rule_value, parse_resolve_target, parse_status_opt, parse_throttle_tokens,
-    rule_tokens, strip_rule_comment, unquote_optional,
+    parse_upstream_target, rule_tokens, strip_rule_comment, unquote_optional,
 };
 
 pub fn parse_single_rule(line: &str) -> Option<Rule> {
@@ -88,6 +88,7 @@ pub(super) fn parse_line(line: &str) -> Option<Rule> {
         }
         "webhook" => parse_webhook_rule(host, path_prefix, rest),
         "proto" => parse_proto_rule(host, path_prefix, rest),
+        "upstream" => parse_upstream_rule(host, path_prefix, rest),
         "header" => parse_header_rule(host, path_prefix, rest),
         "query" => parse_query_rule(host, path_prefix, rest),
         "cors" => rest
@@ -175,6 +176,27 @@ fn parse_map_remote_rule(host: String, path_prefix: String, rest: &str) -> Optio
         host,
         path_prefix,
         url: url?,
+        cond,
+    })
+}
+
+fn parse_upstream_rule(host: String, path_prefix: String, rest: &str) -> Option<Rule> {
+    let tokens = rule_tokens(rest)?;
+    let mut target = None;
+    let mut cond = ReqCond::default();
+    for token in tokens {
+        match try_apply_req_cond_token(&mut cond, &token, true) {
+            Ok(true) => {}
+            Ok(false) if target.is_none() => {
+                target = Some(parse_upstream_target(&token)?);
+            }
+            _ => return None,
+        }
+    }
+    Some(Rule::Upstream {
+        host,
+        path_prefix,
+        target: target?,
         cond,
     })
 }

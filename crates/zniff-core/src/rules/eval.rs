@@ -27,6 +27,7 @@ fn rule_verb_and_terminal(rule: &Rule) -> Option<(&'static str, bool)> {
         Rule::NoCache { .. } => Some(("no-cache", false)),
         Rule::Block { .. } => Some(("block", true)),
         Rule::Resolve { .. } => Some(("resolve", false)),
+        Rule::Upstream { .. } => Some(("upstream", false)),
         Rule::Proto { .. } => None,
         Rule::Hook { .. } => Some(("webhook", false)),
     }

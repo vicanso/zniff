@@ -689,6 +689,7 @@ fn append_quick_rule_with_cond_roundtrips_all_request_kinds_and_rejects_non_cond
         (QuickRule::NoCache, false, "", ""),
         (QuickRule::Block, false, "403", ""),
         (QuickRule::Hook, false, "http://127.0.0.1:9001/hook", "req"),
+        (QuickRule::Upstream, false, "socks5h://127.0.0.1:1080", ""),
     ];
     let mut acc = String::new();
     for &(kind, mode, from, to) in cases {
@@ -746,4 +747,42 @@ fn append_quick_rule_with_cond_roundtrips_all_request_kinds_and_rejects_non_cond
             "{non_cond:?} must reject req_body"
         );
     }
+}
+
+#[test]
+fn dry_run_counts_upstream_rule_with_host_path_and_op() {
+    use crate::rules::dry_run_rules;
+    use crate::session::{FlowDraft, Protocol, Session};
+
+    let mut session = Session::default();
+    let f1 = session.open(FlowDraft {
+        protocol: Protocol::Http2,
+        method: "POST".into(),
+        host: "api.vicanso.dev".into(),
+        path: "/graphql".into(),
+        url: "https://api.vicanso.dev/graphql".into(),
+        request_headers: vec![("X-Env".into(), "gray".into())],
+    });
+    session.append_body(
+        f1,
+        crate::session::Direction::Request,
+        br#"{"operationName":"PayOp"}"#,
+    );
+    let _f2 = session.open(FlowDraft {
+        protocol: Protocol::Http2,
+        method: "GET".into(),
+        host: "other.vicanso.dev".into(),
+        path: "/health".into(),
+        url: "https://other.vicanso.dev/health".into(),
+        request_headers: vec![],
+    });
+
+    let summary = dry_run_rules(
+        "upstream api.vicanso.dev/graphql socks5h://127.0.0.1:1080 op=PayOp header=X-Env:gray",
+        session.iter(),
+    );
+    assert_eq!(summary.rule_count, 1);
+    assert_eq!(summary.total_flows, 2);
+    assert_eq!(summary.matched_flows, 1);
+    assert_eq!(summary.sample_targets, vec!["api.vicanso.dev/graphql"]);
 }

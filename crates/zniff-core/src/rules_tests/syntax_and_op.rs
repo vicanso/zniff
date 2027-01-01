@@ -784,3 +784,153 @@ resolve a.com *
         None
     );
 }
+
+#[test]
+fn upstream_rule_parsing_and_validation() {
+    use crate::rules::{Rule, UpstreamTarget};
+
+    let rules_text = "\
+upstream a.vicanso.dev http://127.0.0.1:8888
+upstream *.vicanso.dev/v1 https://user:p%40ss@proxy.vicanso.dev:8443
+upstream socks.vicanso.dev socks5://127.0.0.1:1080
+upstream gql.vicanso.dev/graphql socks5h://suser:spass@[::1]:1081 op=PayOp
+upstream b.vicanso.dev direct header=X-Env:gray \"body=\\\"ok\\\"\"
+";
+    assert!(invalid_rule_lines(rules_text).is_empty());
+    let parsed = parse_rules(rules_text);
+    assert_eq!(parsed.len(), 5);
+    assert!(matches!(
+        &parsed[0],
+        Rule::Upstream {
+            host,
+            path_prefix,
+            target: UpstreamTarget::Proxy(url),
+            ..
+        } if host == "a.vicanso.dev" && path_prefix == "/" && url == "http://127.0.0.1:8888"
+    ));
+    assert!(matches!(
+        &parsed[1],
+        Rule::Upstream {
+            host,
+            path_prefix,
+            target: UpstreamTarget::Proxy(url),
+            ..
+        } if host == "*.vicanso.dev"
+            && path_prefix == "/v1"
+            && url == "https://user:p%40ss@proxy.vicanso.dev:8443"
+    ));
+    assert!(matches!(
+        &parsed[4],
+        Rule::Upstream {
+            host,
+            target: UpstreamTarget::Direct,
+            cond,
+            ..
+        } if host == "b.vicanso.dev"
+            && cond.header == Some(("X-Env".into(), "gray".into()))
+            && cond.body.as_deref() == Some("\"ok\"")
+    ));
+
+    let invalid = "\
+upstream a.vicanso.dev
+upstream a.vicanso.dev 127.0.0.1:8080
+upstream a.vicanso.dev ftp://127.0.0.1:21
+upstream a.vicanso.dev http://127.0.0.1:0
+upstream a.vicanso.dev http://127.0.0.1:8080/badpath
+upstream a.vicanso.dev direct unknown=1
+upstream a.vicanso.dev http://127.0.0.1:8888 http://127.0.0.1:9999
+";
+    assert_eq!(invalid_rule_lines(invalid), vec![1, 2, 3, 4, 5, 6, 7]);
+}
+
+#[test]
+fn upstream_rule_matching_hits_and_quick_add() {
+    use crate::rules::{
+        UpstreamTarget, custom_upstream, custom_upstream_with_req, hit_details_with_req,
+    };
+
+    let rules_text = "\
+upstream a.vicanso.dev http://127.0.0.1:8888
+upstream *.vicanso.dev/v1 https://user:p%40ss@proxy.vicanso.dev:8443
+upstream socks.vicanso.dev socks5://127.0.0.1:1080
+upstream gql.vicanso.dev/graphql socks5h://suser:spass@[::1]:1081 op=PayOp
+upstream b.vicanso.dev direct header=X-Env:gray \"body=\\\"ok\\\"\"
+";
+    let parsed = parse_rules(rules_text);
+
+    assert_eq!(
+        custom_upstream(&parsed, "a.vicanso.dev", "/"),
+        Some(UpstreamTarget::Proxy("http://127.0.0.1:8888".into()))
+    );
+    let ops = vec!["PayOp".to_string()];
+    let pay_ctx = ReqMatchCtx::from_ops("gql.vicanso.dev", "/graphql", &ops);
+    assert_eq!(
+        custom_upstream_with_req(&parsed, &pay_ctx),
+        Some(UpstreamTarget::Proxy(
+            "socks5h://suser:spass@[::1]:1081".into()
+        ))
+    );
+    let other_ops = vec!["Other".to_string()];
+    let other_ctx = ReqMatchCtx::from_ops("gql.vicanso.dev", "/graphql", &other_ops);
+    assert_eq!(custom_upstream_with_req(&parsed, &other_ctx), None);
+
+    let b_headers = vec![("X-Env".into(), "gray".into())];
+    let b_ctx = ReqMatchCtx {
+        host: "b.vicanso.dev",
+        path: "/pay",
+        headers: &b_headers,
+        body: Some(br#"{"status":"ok"}"#),
+        ops: &[],
+    };
+    assert_eq!(
+        custom_upstream_with_req(&parsed, &b_ctx),
+        Some(UpstreamTarget::Direct)
+    );
+
+    let attributed = [crate::rules::AttributedRule {
+        group_name: None,
+        line_no: 5,
+        rule: parsed[4].clone(),
+    }];
+    let (summary, hits) = hit_details_with_req(&attributed, &b_ctx, true);
+    assert_eq!(summary, "upstream");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].verb, "upstream");
+    assert_eq!(hits[0].line_no, 5);
+
+    assert_eq!(
+        append_quick_rule(
+            "",
+            QuickRule::Upstream,
+            "b.vicanso.dev/v1",
+            false,
+            "DIRECT",
+            ""
+        )
+        .as_deref(),
+        Some("upstream b.vicanso.dev/v1 direct\n")
+    );
+    assert_eq!(
+        append_quick_rule(
+            "",
+            QuickRule::Upstream,
+            "api.vicanso.dev",
+            false,
+            "HTTPS://proxy.vicanso.dev:8443/",
+            ""
+        )
+        .as_deref(),
+        Some("upstream api.vicanso.dev https://proxy.vicanso.dev:8443\n")
+    );
+    assert_eq!(
+        append_quick_rule(
+            "",
+            QuickRule::Upstream,
+            "api.vicanso.dev",
+            false,
+            "127.0.0.1:8080",
+            ""
+        ),
+        None
+    );
+}

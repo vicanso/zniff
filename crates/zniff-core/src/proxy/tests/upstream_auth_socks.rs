@@ -194,6 +194,26 @@ fn parse_upstream_supports_optional_scheme_and_basic_auth() {
             socks5_auth: Some(("suser".into(), "s@pass".into())),
         })
     );
+    assert!(matches!(
+        parse_upstream("https://huser:h%40pass@proxy.vicanso.dev:8443"),
+        Some(Upstream {
+            kind: UpstreamKind::Https,
+            ref host,
+            port: 8443,
+            auth_header: Some(_),
+            socks5_auth: None,
+        }) if host == "proxy.vicanso.dev"
+    ));
+    assert!(matches!(
+        parse_upstream("https://proxy.vicanso.dev"),
+        Some(Upstream {
+            kind: UpstreamKind::Https,
+            ref host,
+            port: 443,
+            auth_header: None,
+            socks5_auth: None,
+        }) if host == "proxy.vicanso.dev"
+    ));
     assert_eq!(parse_upstream("ftp://127.0.0.1:21"), None);
     assert_eq!(parse_upstream(""), None);
 }

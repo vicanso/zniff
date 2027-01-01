@@ -10,9 +10,9 @@ fn rules_panel_redesign_tabs_grouped_kind_menu_and_collapsible_quick_add() {
         .iter()
         .flat_map(|g| g.items.iter().map(|it| it.idx))
         .collect();
-    assert_eq!(seen.len(), 16);
+    assert_eq!(seen.len(), 17);
     assert_eq!(*seen.first().unwrap(), 0);
-    assert_eq!(*seen.last().unwrap(), 15);
+    assert_eq!(*seen.last().unwrap(), 16);
 
     #[component]
     fn RulesPanelHarness() -> impl IntoElement {
@@ -892,5 +892,111 @@ async fn rules_quick_add_webhook_only_and_switch_clears_dirty_fields_zh_en() {
         assert!(tree.press_text(&mut core, "PREP_VALID_WEBHOOK"));
         assert!(tree.press_text(&mut core, "SWITCH_TO_REPLACE"));
         assert!(tree.has_text_containing("WEBHOOK_HUD|kind=0|host=api.vicanso.dev|from=|to=|"));
+    }
+}
+
+#[test]
+fn upstream_quick_rule_ui_roundtrip_and_grouped_menu() {
+    #[component]
+    fn UpstreamQuickAddHarness() -> impl IntoElement {
+        let lang = TEST_LANG.with(Cell::get);
+        provide_base_contexts(lang);
+        let controls = make_controls("upstream-quick-add");
+        let profiles = make_profiles();
+        let draft = make_rule_draft();
+        view()
+            .w(px(760.0))
+            .h(px(860.0))
+            .flex_col()
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(rules_panel(profiles, controls, draft)),
+            )
+            .child(
+                ui_button(ButtonVariant::Ghost, ControlSize::Xs)
+                    .on_press(move || {
+                        let ok = fill_draft_signals_from_rule_line(
+                            "upstream api.vicanso.dev/v1 direct op=PayOp header=X-Env:gray",
+                            draft,
+                        );
+                        assert!(ok);
+                    })
+                    .child(text("FILL_UPSTREAM_LINE")),
+            )
+            .child(text(move || {
+                format!(
+                    "UPSTREAM_HUD|kind={}|host={}|path={}|op={}|hdr={}|from={}|rules={}",
+                    draft.kind.get(),
+                    draft.host.get(),
+                    draft.path.get(),
+                    draft.op.get(),
+                    draft.req_header.get(),
+                    draft.from.get(),
+                    profiles.rules.get().replace('\n', ";"),
+                )
+            }))
+    }
+
+    for lang in [Lang::Zh, Lang::En] {
+        TEST_LANG.set(lang);
+        let (mut core, mut tree) =
+            mount::<UpstreamQuickAddHarness>(Size::new(px(760.0), px(860.0)));
+
+        let upstream_lbl = t(lang, "上游", "Upstream");
+        let host_ph = t(lang, "域名（*）", "Host (*)");
+        let from_ph = t(
+            lang,
+            "目标代理或直连: http://127.0.0.1:8888 / socks5h://... / direct",
+            "Target proxy or direct: http://127.0.0.1:8888 / socks5h://... / direct",
+        );
+
+        let replace_lbl = t(lang, "替换", "Replace");
+        assert!(tree.press_text(&mut core, t(lang, "+ 添加规则", "+ Add rule")));
+        assert!(tree.press_text(&mut core, replace_lbl));
+        assert!(tree.press_text(&mut core, replace_lbl));
+        assert!(
+            tree.has_text(upstream_lbl),
+            "missing {upstream_lbl:?} in {lang:?}, texts={:?}",
+            tree.all_live_texts()
+        );
+        assert!(tree.press_text(&mut core, upstream_lbl));
+        assert!(tree.has_text("upstream api.example.com socks5h://127.0.0.1:1080"));
+
+        let host_id = find_input_by_exact_placeholder(&tree, host_ph).unwrap();
+        let from_id = find_input_by_exact_placeholder(&tree, from_ph).unwrap();
+        tree.set_input_text(
+            &mut core,
+            host_id,
+            EventKind::ChangeText,
+            "a.vicanso.dev",
+            1,
+        );
+        tree.set_input_text(&mut core, from_id, EventKind::ChangeText, "bad-upstream", 1);
+        assert!(tree.has_text(t(
+            lang,
+            "请输入 direct 或以 http:// / https:// / socks5:// / socks5h:// 开头的上游地址",
+            "Enter direct or a URL starting with http://, https://, socks5://, or socks5h://",
+        )));
+
+        tree.set_input_text(
+            &mut core,
+            from_id,
+            EventKind::ChangeText,
+            "socks5h://127.0.0.1:1080",
+            1,
+        );
+        assert!(tree.press_text(&mut core, t(lang, "确认添加", "Add")));
+        assert!(
+            tree.has_text_containing("rules=upstream a.vicanso.dev socks5h://127.0.0.1:1080;"),
+            "after Add in {lang:?}, texts={:?}",
+            tree.all_live_texts()
+        );
+
+        assert!(tree.press_text(&mut core, "FILL_UPSTREAM_LINE"));
+        assert!(tree.has_text_containing(
+            "UPSTREAM_HUD|kind=16|host=api.vicanso.dev|path=/v1|op=PayOp|hdr=X-Env:gray|from=direct|"
+        ));
     }
 }

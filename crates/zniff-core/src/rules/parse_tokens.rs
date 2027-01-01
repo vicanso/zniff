@@ -193,6 +193,151 @@ pub(super) fn parse_status_opt(text: &str) -> Option<u16> {
     (100..600).contains(&code).then_some(code)
 }
 
+use super::UpstreamTarget;
+
+/// Parsed authority components for an explicit `http://`, `https://`, `socks5://`, or `socks5h://` URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpstreamUrlSpec {
+    pub scheme: &'static str,
+    pub host: String,
+    pub port: u16,
+    pub user: Option<String>,
+    pub pass: Option<String>,
+    pub authority: String,
+}
+
+fn percent_decode_auth(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%'
+            && idx + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
+                (bytes[idx + 1] as char).to_digit(16),
+                (bytes[idx + 2] as char).to_digit(16),
+            )
+        {
+            out.push(((hi << 4) | lo) as u8);
+            idx += 3;
+            continue;
+        }
+        out.push(bytes[idx]);
+        idx += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_upstream_host_port(host_port: &str, default_port: u16) -> Option<(String, u16)> {
+    if host_port.is_empty()
+        || host_port.contains(|c: char| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '@' | '/' | '?' | '#' | '*' | '|' | ',')
+        })
+    {
+        return None;
+    }
+    if let Some(after_open) = host_port.strip_prefix('[') {
+        let (inside, rem) = after_open.split_once(']')?;
+        let ip = inside.parse::<std::net::Ipv6Addr>().ok()?;
+        let port = if rem.is_empty() {
+            default_port
+        } else {
+            rem.strip_prefix(':')?
+                .parse::<u16>()
+                .ok()
+                .filter(|&p| p > 0)?
+        };
+        return Some((ip.to_string(), port));
+    }
+    if let Some((host_part, port_str)) = host_port.split_once(':') {
+        if port_str.contains(':') {
+            return None;
+        }
+        let port = port_str.parse::<u16>().ok().filter(|&p| p > 0)?;
+        let host = if let Ok(ip4) = host_part.parse::<std::net::Ipv4Addr>() {
+            ip4.to_string()
+        } else if is_valid_resolve_hostname(host_part) {
+            host_part.trim_end_matches('.').to_ascii_lowercase()
+        } else {
+            return None;
+        };
+        return Some((host, port));
+    }
+    if let Ok(ip4) = host_port.parse::<std::net::Ipv4Addr>() {
+        return Some((ip4.to_string(), default_port));
+    }
+    if is_valid_resolve_hostname(host_port) {
+        return Some((
+            host_port.trim_end_matches('.').to_ascii_lowercase(),
+            default_port,
+        ));
+    }
+    None
+}
+
+/// Parses an explicit upstream URL (`http://`, `https://`, `socks5://`, `socks5h://`).
+pub fn parse_upstream_url_spec(raw: &str) -> Option<UpstreamUrlSpec> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#'))
+    {
+        return None;
+    }
+    let sep = trimmed.find("://")?;
+    let (scheme_raw, rest) = (&trimmed[..sep], &trimmed[sep + 3..]);
+    let (scheme, default_port) = if scheme_raw.eq_ignore_ascii_case("http") {
+        ("http", 80)
+    } else if scheme_raw.eq_ignore_ascii_case("https") {
+        ("https", 443)
+    } else if scheme_raw.eq_ignore_ascii_case("socks5") {
+        ("socks5", 1080)
+    } else if scheme_raw.eq_ignore_ascii_case("socks5h") {
+        ("socks5h", 1080)
+    } else {
+        return None;
+    };
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    if authority.is_empty() || authority.contains('/') {
+        return None;
+    }
+    let (user, pass, host_port) = if let Some((auth, host_port)) = authority.rsplit_once('@') {
+        if auth.is_empty() {
+            return None;
+        }
+        let (u, p) = match auth.split_once(':') {
+            Some((u, p)) => (percent_decode_auth(u), Some(percent_decode_auth(p))),
+            None => (percent_decode_auth(auth), None),
+        };
+        (Some(u), p, host_port)
+    } else {
+        (None, None, authority)
+    };
+    let (host, port) = parse_upstream_host_port(host_port, default_port)?;
+    Some(UpstreamUrlSpec {
+        scheme,
+        host,
+        port,
+        user,
+        pass,
+        authority: authority.to_string(),
+    })
+}
+
+/// Validates and parses an `upstream` rule destination (`direct` or proxy URL).
+pub fn parse_upstream_target(raw: &str) -> Option<UpstreamTarget> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("direct") {
+        return Some(UpstreamTarget::Direct);
+    }
+    let spec = parse_upstream_url_spec(trimmed)?;
+    Some(UpstreamTarget::Proxy(format!(
+        "{}://{}",
+        spec.scheme, spec.authority
+    )))
+}
+
 fn is_valid_resolve_hostname(host: &str) -> bool {
     let host = host.strip_suffix('.').unwrap_or(host);
     if host.is_empty() || host.len() > 253 {

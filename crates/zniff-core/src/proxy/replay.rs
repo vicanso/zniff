@@ -199,15 +199,16 @@ pub(super) async fn replay_http(
     headers: &[(String, String)],
     body: &[u8],
 ) -> Result<()> {
-    let (mut origin, conn_info) =
-        timeout(hub.connect_timeout(), dial_timed(host, port, hub, false))
-            .await
-            .context("连接源站超时")??;
+    let upstream = hub.upstream_for(host, path);
+    let (mut origin, conn_info) = timeout(
+        hub.connect_timeout(),
+        dial_timed_with_upstream(host, port, hub, upstream.as_ref(), false),
+    )
+    .await
+    .context("连接源站超时")??;
     hub.set_conn_info(id, conn_info);
-    let target = if hub
-        .upstream_for_host(host)
-        .as_ref()
-        .is_some_and(Upstream::is_http_proxy)
+    let target = if upstream.as_ref().is_some_and(Upstream::is_http_proxy)
+        && hub.resolve_for_host(host).is_none()
     {
         format!("http://{}{path}", display_authority(host, port, "http"))
     } else {
@@ -224,6 +225,7 @@ pub(super) async fn replay_http(
         &target,
         headers,
         body,
+        upstream.as_ref(),
     )
     .await
 }
@@ -245,13 +247,25 @@ pub(super) async fn replay_tls(
     } else {
         &[b"http/1.1".to_vec()]
     };
-    let (origin, selected, conn_info) = connect_origin(host, port, alpn, hub).await?;
+    let upstream = hub.upstream_for(host, path);
+    let (origin, selected, conn_info) =
+        connect_origin_with_upstream(host, port, alpn, hub, upstream.as_ref()).await?;
     hub.set_conn_info(id, conn_info);
     if selected == b"h2" {
         return replay_h2(hub, id, origin, method, host, port, path, headers, body).await;
     }
     write_replay(
-        hub, id, origin, method, host, port, "https", path, headers, body,
+        hub,
+        id,
+        origin,
+        method,
+        host,
+        port,
+        "https",
+        path,
+        headers,
+        body,
+        upstream.as_ref(),
     )
     .await
 }
@@ -405,6 +419,7 @@ pub(super) async fn write_replay<S>(
     target: &str,
     headers: &[(String, String)],
     body: &[u8],
+    upstream: Option<&Upstream>,
 ) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -436,10 +451,9 @@ where
         ));
     }
     if scheme == "http"
-        && let Some(auth) = hub
-            .upstream_for_host(host)
-            .filter(Upstream::is_http_proxy)
-            .and_then(|u| u.auth_header)
+        && let Some(auth) = upstream
+            .filter(|u| u.is_http_proxy())
+            .and_then(|u| u.auth_header.as_deref())
     {
         outbound.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
     }

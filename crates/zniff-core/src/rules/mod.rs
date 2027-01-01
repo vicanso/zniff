@@ -58,8 +58,9 @@ pub use matcher::{
 };
 pub use parse::{invalid_rule_lines, parse_rules, parse_single_rule};
 pub use parse_tokens::{
-    THROTTLE_MAX_BPS, THROTTLE_MIN_BPS, parse_bandwidth_bps, parse_hook_target,
-    parse_loopback_hook_url, parse_throttle_tokens, quote_rule_token,
+    THROTTLE_MAX_BPS, THROTTLE_MIN_BPS, UpstreamUrlSpec, parse_bandwidth_bps, parse_hook_target,
+    parse_loopback_hook_url, parse_throttle_tokens, parse_upstream_target, parse_upstream_url_spec,
+    quote_rule_token,
 };
 pub(crate) use parse_tokens::{
     has_subsequent_closing_quote, is_windows_path_start, next_rule_token,
@@ -70,6 +71,25 @@ pub use quick::{
 };
 
 pub const DELAY_CAP: Duration = Duration::from_secs(30);
+
+/// Destination override for a per-host/path `upstream` routing rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpstreamTarget {
+    /// Bypass any configured global `upstream_proxy` and connect directly to origin.
+    Direct,
+    /// Route matching traffic through an explicit `http://`, `https://`, `socks5://`, or `socks5h://` proxy URL.
+    Proxy(String),
+}
+
+impl UpstreamTarget {
+    /// Returns the canonical rule-line token for this target (`"direct"` or the proxy URL).
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Direct => "direct",
+            Self::Proxy(url) => url.as_str(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rule {
@@ -208,6 +228,13 @@ pub enum Rule {
         schema_path: PathBuf,
         req_type: Option<String>,
         res_type: Option<String>,
+    },
+    /// Route matching traffic through a specific upstream proxy URL or bypass global upstream via `direct`.
+    Upstream {
+        host: String,
+        path_prefix: String,
+        target: UpstreamTarget,
+        cond: ReqCond,
     },
 }
 
@@ -388,7 +415,8 @@ impl Rule {
             | Self::Json { cond, .. }
             | Self::NoCache { cond, .. }
             | Self::Block { cond, .. }
-            | Self::Hook { cond, .. } => Some(cond),
+            | Self::Hook { cond, .. }
+            | Self::Upstream { cond, .. } => Some(cond),
             _ => None,
         }
     }
@@ -442,6 +470,9 @@ impl Rule {
                 host, path_prefix, ..
             }
             | Self::Proto {
+                host, path_prefix, ..
+            }
+            | Self::Upstream {
                 host, path_prefix, ..
             } => (host, path_prefix),
             Self::Cert { host, .. }
@@ -664,6 +695,42 @@ pub fn dry_run_rules<'a>(
         }
     }
     summary
+}
+
+/// First matching `upstream` rule for `(host, path)`.
+pub fn custom_upstream(rules: &[Rule], host: &str, path: &str) -> Option<UpstreamTarget> {
+    let ctx = ReqMatchCtx::from_ops(host, path, &[]);
+    custom_upstream_with_req(rules, &ctx)
+}
+
+/// First matching `upstream` rule for request context `ctx`.
+pub fn custom_upstream_with_req(rules: &[Rule], ctx: &ReqMatchCtx<'_>) -> Option<UpstreamTarget> {
+    rules.iter().find_map(|rule| match rule {
+        Rule::Upstream { target, .. } if rule.matches_request(ctx) => Some(target.clone()),
+        _ => None,
+    })
+}
+
+/// Finds the first matching `upstream` rule for `(host, path)` with its source attribution.
+pub fn matching_upstream_hit(
+    rules: &[AttributedRule],
+    host: &str,
+    path: &str,
+) -> Option<crate::session::RuleHit> {
+    let ctx = ReqMatchCtx::from_ops(host, path, &[]);
+    rules.iter().find_map(|entry| {
+        if let Rule::Upstream { .. } = &entry.rule
+            && entry.rule.matches_request(&ctx)
+        {
+            Some(crate::session::RuleHit {
+                group_name: entry.group_name.clone(),
+                line_no: entry.line_no,
+                verb: "upstream".to_string(),
+            })
+        } else {
+            None
+        }
+    })
 }
 
 /// Finds the first matching `resolve` rule for `host` with its source attribution.

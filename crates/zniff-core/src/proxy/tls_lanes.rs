@@ -169,10 +169,9 @@ where
         .handshake::<_, RecordingBody<Incoming>>(TokioIo::new(origin))
         .await
         .context("上游 HTTP/2")?;
-    let (generation, first_used) =
-        hub.store_h2((host.to_string(), port), sender.clone(), conn_info.clone());
+    let key = pool_key(host, port, hub);
+    let (generation, first_used) = hub.store_h2(key.clone(), sender.clone(), conn_info.clone());
     let hub = hub.clone();
-    let key = (host.to_string(), port);
     tokio::spawn(async move {
         if let Err(err) = connection.await {
             log::debug!("上游 HTTP/2 连接结束: {err}");

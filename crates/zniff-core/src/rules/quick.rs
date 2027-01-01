@@ -9,7 +9,7 @@ use super::matcher::{request_pattern, split_pattern};
 use super::parse::{parse_line, parse_single_rule};
 use super::parse_tokens::{
     parse_delay, parse_hook_target, parse_json_path, parse_resolve_target, parse_status_opt,
-    parse_throttle_tokens, quote_rule_token, rule_tokens,
+    parse_throttle_tokens, parse_upstream_target, quote_rule_token, rule_tokens,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -30,6 +30,7 @@ pub enum QuickRule {
     Block,
     Resolve,
     Hook,
+    Upstream,
 }
 
 impl QuickRule {
@@ -51,6 +52,7 @@ impl QuickRule {
             Self::Block => ("阻断", "Block"),
             Self::Resolve => ("解析", "Resolve"),
             Self::Hook => ("钩子", "Hook"),
+            Self::Upstream => ("上游", "Upstream"),
         }
     }
 
@@ -276,6 +278,7 @@ pub fn append_quick_rule_with_cond(
         QuickRule::Cert => format_quick_cert(pattern, response, from, to)?,
         QuickRule::Resolve => format_quick_resolve(pattern, from, to, &cond)?,
         QuickRule::Hook => format_quick_hook(pattern, response, from, to, &cond)?,
+        QuickRule::Upstream => format_quick_upstream(pattern, from, &cond)?,
     };
     parse_single_rule(&line)?;
     push_line(existing, &line)
@@ -458,6 +461,20 @@ fn format_quick_cert(pattern: &str, response: bool, from: &str, to: &str) -> Opt
         let quoted_key = quote_rule_token(to);
         Some(format!("{cmd} {host_only} {quoted_cert} {quoted_key}"))
     }
+}
+
+fn format_quick_upstream(pattern: &str, from: &str, cond: &ReqCond) -> Option<String> {
+    if !to_single_line_safe(from) || from.trim().is_empty() {
+        return None;
+    }
+    let target = parse_upstream_target(from.trim())?;
+    let mut line = format!("upstream {pattern} {}", target.as_str());
+    cond.push_rule_tokens(&mut line, false);
+    Some(line)
+}
+
+fn to_single_line_safe(text: &str) -> bool {
+    !text.contains('\n') && !text.contains('\r')
 }
 
 fn format_quick_resolve(pattern: &str, from: &str, to: &str, cond: &ReqCond) -> Option<String> {

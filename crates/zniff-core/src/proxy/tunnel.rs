@@ -242,6 +242,9 @@ where
         spec.notice,
         None,
     );
+    if hub.resolve_for_host(spec.dial_host).is_none() {
+        hub.note_upstream_hit(id, spec.dial_host, "/");
+    }
     let (origin, conn_info) = match timeout(
         hub.connect_timeout(),
         dial_timed(spec.dial_host, spec.port, &hub, true),

@@ -347,6 +347,9 @@ pub(super) fn record_tunnel(hub: &Hub, host: &str, port: u16, reason: String) {
         request_headers: Vec::new(),
     });
     hub.set_error(id, reason);
+    if hub.resolve_for_host(host).is_none() {
+        hub.note_upstream_hit(id, host, "/");
+    }
 }
 
 pub(super) fn record_note(hub: &Hub, host: &str, port: u16, protocol: Protocol, reason: String) {

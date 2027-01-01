@@ -75,10 +75,11 @@ async fn dial_origin_plain(
     dial_host: &str,
     dial_port: u16,
     hub: &Hub,
-) -> Result<(TcpStream, crate::session::ConnInfo)> {
+    upstream: Option<&Upstream>,
+) -> Result<(OriginStream, crate::session::ConnInfo)> {
     match timeout(
         hub.connect_timeout(),
-        dial_timed(dial_host, dial_port, hub, false),
+        dial_timed_with_upstream(dial_host, dial_port, hub, upstream, false),
     )
     .await
     {
@@ -93,7 +94,8 @@ async fn open_or_reuse_plain_origin(
     dial_host: &str,
     dial_port: u16,
     hub: &Hub,
-) -> Result<(TcpStream, crate::session::ConnInfo)> {
+    upstream: Option<&Upstream>,
+) -> Result<(OriginStream, crate::session::ConnInfo)> {
     match hub.take_idle(pool_key.clone()).await {
         Some(stream) => {
             let server_addr = stream
@@ -101,7 +103,7 @@ async fn open_or_reuse_plain_origin(
                 .map(|a| a.to_string())
                 .unwrap_or_default();
             Ok((
-                stream,
+                OriginStream::Tcp(stream),
                 crate::session::ConnInfo {
                     reused: true,
                     server_addr,
@@ -109,7 +111,7 @@ async fn open_or_reuse_plain_origin(
                 },
             ))
         }
-        None => dial_origin_plain(dial_host, dial_port, hub).await,
+        None => dial_origin_plain(dial_host, dial_port, hub, upstream).await,
     }
 }
 
@@ -117,6 +119,7 @@ fn build_plain_outbound_head(
     flow: &mut PlainHttpFlow<'_>,
     dial_host: &str,
     dial_port: u16,
+    upstream: Option<&Upstream>,
 ) -> (String, bool) {
     let strip = flow.strip_request_encoding;
     if let Some(body) = &flow.body_override {
@@ -131,8 +134,7 @@ fn build_plain_outbound_head(
         });
         headers.push(("Content-Length".into(), len_str));
     }
-    let upstream = flow.hub.upstream_for_host(dial_host);
-    let via_http_upstream = upstream.as_ref().is_some_and(Upstream::is_http_proxy);
+    let via_http_upstream = upstream.is_some_and(Upstream::is_http_proxy);
     let target = if via_http_upstream {
         format!(
             "http://{}{}",
@@ -176,9 +178,7 @@ fn build_plain_outbound_head(
             display_authority(&flow.host, flow.port, "http")
         ));
     }
-    if via_http_upstream
-        && let Some(auth) = upstream.as_ref().and_then(|u| u.auth_header.as_deref())
-    {
+    if via_http_upstream && let Some(auth) = upstream.and_then(|u| u.auth_header.as_deref()) {
         outbound.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
     }
     if !has_connection {
@@ -193,7 +193,7 @@ fn build_plain_outbound_head(
 
 async fn send_plain_request_body(
     client: &mut Prefixed<&mut dyn AsyncStream>,
-    origin: &mut TcpStream,
+    origin: &mut OriginStream,
     flow: &PlainHttpFlow<'_>,
     encoding: &Option<String>,
 ) -> Result<bool> {
@@ -232,7 +232,7 @@ async fn send_plain_request_body(
 
 async fn read_plain_http1_response_head(
     client: &mut Prefixed<&mut dyn AsyncStream>,
-    origin: &mut TcpStream,
+    origin: &mut OriginStream,
     flow: &PlainHttpFlow<'_>,
     encoding: &Option<String>,
     request_body_copied: &mut bool,
@@ -327,7 +327,7 @@ async fn read_plain_http1_response_head(
 }
 
 async fn read_buffered_plain_response(
-    origin: &mut Prefixed<TcpStream>,
+    origin: &mut Prefixed<OriginStream>,
     flow: &PlainHttpFlow<'_>,
     resp_head: &PlainRespHead,
     resp_cap: usize,
@@ -450,7 +450,7 @@ async fn write_buffered_plain_response(
 
 async fn try_buffered_plain_response(
     client: &mut Prefixed<&mut dyn AsyncStream>,
-    origin: &mut Prefixed<TcpStream>,
+    origin: &mut Prefixed<OriginStream>,
     flow: &PlainHttpFlow<'_>,
     resp_head: &mut PlainRespHead,
     resp_cap: usize,
@@ -527,7 +527,7 @@ async fn try_buffered_plain_response(
 
 async fn try_break_plain_response(
     client: &mut Prefixed<&mut dyn AsyncStream>,
-    origin: &mut Prefixed<TcpStream>,
+    origin: &mut Prefixed<OriginStream>,
     flow: &PlainHttpFlow<'_>,
     resp_head: &mut PlainRespHead,
     resp_cap: usize,
@@ -659,27 +659,58 @@ async fn finish_plain_response_break(
     Ok(StepOutcome::Done)
 }
 
-pub(super) async fn forward_plain_http1(
-    client: &mut Prefixed<&mut dyn AsyncStream>,
+async fn connect_and_send_plain_head(
     flow: &mut PlainHttpFlow<'_>,
-) -> Result<()> {
+) -> Result<(OriginStream, (String, u16), bool)> {
     let (dial_host, dial_port) = flow
         .dial_override
         .clone()
         .unwrap_or_else(|| (flow.host.clone(), flow.port));
-    let pool_key = pool_key(&dial_host, dial_port, &flow.hub);
-    let (mut origin, mut conn_info) =
-        open_or_reuse_plain_origin(&pool_key, &dial_host, dial_port, &flow.hub).await?;
+    let effective_upstream = if flow.dial_override.is_some() {
+        flow.hub.upstream_for_host(&dial_host)
+    } else {
+        flow.resolved_upstream.clone()
+    };
+    let resolve = flow.hub.resolve_for_host(&dial_host);
+    let pool_key = pool_key_for_upstream(
+        &dial_host,
+        dial_port,
+        resolve.as_ref(),
+        effective_upstream.as_ref(),
+    );
+    let (mut origin, mut conn_info) = open_or_reuse_plain_origin(
+        &pool_key,
+        &dial_host,
+        dial_port,
+        &flow.hub,
+        effective_upstream.as_ref(),
+    )
+    .await?;
     origin.set_nodelay(true).ok();
-    let (outbound, connection_close) = build_plain_outbound_head(flow, &dial_host, dial_port);
+    let (outbound, connection_close) =
+        build_plain_outbound_head(flow, &dial_host, dial_port, effective_upstream.as_ref());
     if origin.write_all(outbound.as_bytes()).await.is_err() {
-        let (next_origin, next_info) = dial_origin_plain(&dial_host, dial_port, &flow.hub).await?;
+        let (next_origin, next_info) = dial_origin_plain(
+            &dial_host,
+            dial_port,
+            &flow.hub,
+            effective_upstream.as_ref(),
+        )
+        .await?;
         origin = next_origin;
         conn_info = next_info;
         origin.set_nodelay(true).ok();
         origin.write_all(outbound.as_bytes()).await?;
     }
     flow.hub.set_conn_info(flow.id, conn_info);
+    Ok((origin, pool_key, connection_close))
+}
+
+pub(super) async fn forward_plain_http1(
+    client: &mut Prefixed<&mut dyn AsyncStream>,
+    flow: &mut PlainHttpFlow<'_>,
+) -> Result<()> {
+    let (mut origin, pool_key, connection_close) = connect_and_send_plain_head(flow).await?;
     let encoding = header_value(
         flow.headers_owned.as_deref().unwrap_or(&flow.head.headers),
         "content-encoding",
@@ -760,8 +791,9 @@ pub(super) async fn forward_plain_http1(
         && !resp_head.raw_conn_close
         && resp_head.status != 101
         && let Some(stream) = origin.into_idle()
+        && let Some(tcp) = stream.into_tcp()
     {
-        flow.hub.park_idle(pool_key, stream).await;
+        flow.hub.park_idle(pool_key, tcp).await;
     }
     Ok(())
 }

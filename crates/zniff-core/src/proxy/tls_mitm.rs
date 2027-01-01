@@ -252,7 +252,7 @@ where
     let offers_h2 = hello.alpn.iter().any(|proto| proto == b"h2");
     if offers_h2
         && let Some((mut sender, generation, conn_info, first_used)) =
-            hub.cached_h2(&(sni_host.clone(), port))
+            hub.cached_h2(&pool_key(&sni_host, port, &hub))
     {
         let ready = timeout(Duration::from_secs(2), sender.ready()).await;
         if matches!(ready, Ok(Ok(()))) {
@@ -271,7 +271,7 @@ where
             )
             .await;
         }
-        hub.drop_h2_generation(&(sni_host.clone(), port), generation);
+        hub.drop_h2_generation(&pool_key(&sni_host, port, &hub), generation);
     }
     let alpn = if hello.alpn.is_empty() {
         vec![b"http/1.1".to_vec()]
@@ -317,41 +317,69 @@ pub(super) async fn connect_origin(
     alpn: &[Vec<u8>],
     hub: &Hub,
 ) -> Result<(
-    tokio_rustls::client::TlsStream<TcpStream>,
+    tokio_rustls::client::TlsStream<OriginStream>,
     Vec<u8>,
     crate::session::ConnInfo,
 )> {
     connect_origin_with_dial(host, host, port, alpn, hub).await
 }
 
-async fn connect_origin_with_fallback(
-    sni_host: &str,
-    dial_host: &str,
+struct OriginDialSpec<'a> {
+    sni_host: &'a str,
+    dial_host: &'a str,
     dial_port: u16,
+    upstream: Option<&'a Upstream>,
+}
+
+pub(super) async fn connect_origin_with_upstream(
+    host: &str,
+    port: u16,
+    alpn: &[Vec<u8>],
+    hub: &Hub,
+    upstream: Option<&Upstream>,
+) -> Result<(
+    tokio_rustls::client::TlsStream<OriginStream>,
+    Vec<u8>,
+    crate::session::ConnInfo,
+)> {
+    let allow_legacy = legacy_tls::allows_legacy_cbc_alpn(alpn);
+    let initial_legacy = allow_legacy && hub.is_legacy_tls_host(host, port);
+    let dial = OriginDialSpec {
+        sni_host: host,
+        dial_host: host,
+        dial_port: port,
+        upstream,
+    };
+    connect_origin_with_fallback(dial, alpn, hub, initial_legacy, None).await
+}
+
+async fn connect_origin_with_fallback(
+    dial: OriginDialSpec<'_>,
     alpn: &[Vec<u8>],
     hub: &Hub,
     initial_legacy: bool,
     prefetched: Option<(Arc<rustls::ClientConfig>, Option<String>)>,
 ) -> Result<(
-    tokio_rustls::client::TlsStream<TcpStream>,
+    tokio_rustls::client::TlsStream<OriginStream>,
     Vec<u8>,
     crate::session::ConnInfo,
 )> {
     if initial_legacy {
-        return connect_origin_once(sni_host, dial_host, dial_port, alpn, hub, true, prefetched)
-            .await;
+        return connect_origin_once(&dial, alpn, hub, true, prefetched).await;
     }
     let allow_legacy = legacy_tls::allows_legacy_cbc_alpn(alpn);
-    match connect_origin_once(sni_host, dial_host, dial_port, alpn, hub, false, prefetched).await {
+    match connect_origin_once(&dial, alpn, hub, false, prefetched).await {
         Ok(ok) => Ok(ok),
         Err(err) if allow_legacy && legacy_tls::should_retry_with_legacy_cbc(&err) => {
             log::debug!(
-                "源站拒绝 AEAD TLS 握手，尝试 TLS 1.2 CBC 回退 {sni_host}:{dial_port} ({err:#})"
+                "源站拒绝 AEAD TLS 握手，尝试 TLS 1.2 CBC 回退 {}:{} ({err:#})",
+                dial.sni_host,
+                dial.dial_port
             );
-            match connect_origin_once(sni_host, dial_host, dial_port, alpn, hub, true, None).await {
+            match connect_origin_once(&dial, alpn, hub, true, None).await {
                 Ok((tls, selected, info)) => {
                     if legacy_tls::is_legacy_cbc_suite(tls.get_ref().1.negotiated_cipher_suite()) {
-                        hub.remember_legacy_tls_host(sni_host, dial_port);
+                        hub.remember_legacy_tls_host(dial.sni_host, dial.dial_port);
                     }
                     Ok((tls, selected, info))
                 }
@@ -373,20 +401,18 @@ async fn connect_origin_with_config(
     initial_legacy: bool,
     prefetched: (Arc<rustls::ClientConfig>, Option<String>),
 ) -> Result<(
-    tokio_rustls::client::TlsStream<TcpStream>,
+    tokio_rustls::client::TlsStream<OriginStream>,
     Vec<u8>,
     crate::session::ConnInfo,
 )> {
-    connect_origin_with_fallback(
-        host,
-        host,
-        port,
-        alpn,
-        hub,
-        initial_legacy,
-        Some(prefetched),
-    )
-    .await
+    let upstream = hub.upstream_for(host, "/");
+    let dial = OriginDialSpec {
+        sni_host: host,
+        dial_host: host,
+        dial_port: port,
+        upstream: upstream.as_ref(),
+    };
+    connect_origin_with_fallback(dial, alpn, hub, initial_legacy, Some(prefetched)).await
 }
 
 pub(super) async fn connect_origin_with_dial(
@@ -396,47 +422,44 @@ pub(super) async fn connect_origin_with_dial(
     alpn: &[Vec<u8>],
     hub: &Hub,
 ) -> Result<(
-    tokio_rustls::client::TlsStream<TcpStream>,
+    tokio_rustls::client::TlsStream<OriginStream>,
     Vec<u8>,
     crate::session::ConnInfo,
 )> {
     let allow_legacy = legacy_tls::allows_legacy_cbc_alpn(alpn);
     let initial_legacy = allow_legacy && hub.is_legacy_tls_host(sni_host, dial_port);
-    connect_origin_with_fallback(
+    let upstream = hub.upstream_for(dial_host, "/");
+    let dial = OriginDialSpec {
         sni_host,
         dial_host,
         dial_port,
-        alpn,
-        hub,
-        initial_legacy,
-        None,
-    )
-    .await
+        upstream: upstream.as_ref(),
+    };
+    connect_origin_with_fallback(dial, alpn, hub, initial_legacy, None).await
 }
 
 async fn connect_origin_once(
-    sni_host: &str,
-    dial_host: &str,
-    dial_port: u16,
+    dial: &OriginDialSpec<'_>,
     alpn: &[Vec<u8>],
     hub: &Hub,
     legacy_cbc: bool,
     prefetched: Option<(Arc<rustls::ClientConfig>, Option<String>)>,
 ) -> Result<(
-    tokio_rustls::client::TlsStream<TcpStream>,
+    tokio_rustls::client::TlsStream<OriginStream>,
     Vec<u8>,
     crate::session::ConnInfo,
 )> {
     let (config, presented_cert) = match prefetched {
         Some(pair) => pair,
         None => {
-            let (cfg, cert) = hub.client_config_for_host_with_legacy(sni_host, alpn, legacy_cbc)?;
+            let (cfg, cert) =
+                hub.client_config_for_host_with_legacy(dial.sni_host, alpn, legacy_cbc)?;
             (Arc::new(cfg), cert)
         }
     };
     let (tcp, mut info) = timeout(
         hub.connect_timeout(),
-        dial_timed(dial_host, dial_port, hub, true),
+        dial_timed_with_upstream(dial.dial_host, dial.dial_port, hub, dial.upstream, true),
     )
     .await
     .context("连接源站超时")??;
@@ -445,7 +468,7 @@ async fn connect_origin_once(
         info.client_cert = cert_path;
     }
     let connector = TlsConnector::from(config);
-    let name = server_name(sni_host)?;
+    let name = server_name(dial.sni_host)?;
     let tls_start = Instant::now();
     let tls = connector.connect(name, tcp).await.context("源站 TLS")?;
     info.tls_ms = Some(tls_start.elapsed().as_millis() as u64);
@@ -607,7 +630,7 @@ where
 pub(super) async fn intercept<S>(
     client: S,
     client_hello: Vec<u8>,
-    origin: tokio_rustls::client::TlsStream<TcpStream>,
+    origin: tokio_rustls::client::TlsStream<OriginStream>,
     target: TlsAcceptTarget<'_>,
     hub: Arc<Hub>,
 ) -> Result<()>

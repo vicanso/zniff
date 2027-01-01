@@ -548,6 +548,16 @@ pub(super) fn replace_header_map(headers: &mut HeaderMap, pairs: &[(String, Stri
     }
 }
 
+pub(super) struct RemoteFetchReq<'a> {
+    pub(super) scheme: &'a str,
+    pub(super) host: &'a str,
+    pub(super) port: u16,
+    pub(super) path: &'a str,
+    pub(super) headers: &'a HeaderMap,
+    pub(super) websocket: bool,
+    pub(super) upstream: Option<&'a Upstream>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn fetch_remote(
     hub: &Arc<Hub>,
@@ -560,47 +570,66 @@ pub(super) async fn fetch_remote(
     body: RecordingBody<Incoming>,
     websocket: bool,
 ) -> Result<(Response<Incoming>, crate::session::ConnInfo)> {
-    if scheme == "https" {
-        let (tls, _, conn_info) = connect_origin(host, port, &[b"http/1.1".to_vec()], hub).await?;
-        let resp = fetch_on(
-            tls, hub, method, scheme, host, port, path, headers, body, websocket,
-        )
-        .await?;
+    let upstream = hub.upstream_for(host, path);
+    fetch_remote_with_upstream(
+        hub,
+        method,
+        RemoteFetchReq {
+            scheme,
+            host,
+            port,
+            path,
+            headers,
+            websocket,
+            upstream: upstream.as_ref(),
+        },
+        body,
+    )
+    .await
+}
+
+pub(super) async fn fetch_remote_with_upstream(
+    hub: &Arc<Hub>,
+    method: Method,
+    req: RemoteFetchReq<'_>,
+    body: RecordingBody<Incoming>,
+) -> Result<(Response<Incoming>, crate::session::ConnInfo)> {
+    if req.scheme == "https" {
+        let alpn = if req.websocket {
+            vec![b"http/1.1".to_vec()]
+        } else {
+            vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+        };
+        let (tls, selected, conn_info) =
+            connect_origin_with_upstream(req.host, req.port, &alpn, hub, req.upstream).await?;
+        let is_h2 = selected == b"h2";
+        let resp = fetch_on_stream(tls, method, &req, body, is_h2).await?;
         Ok((resp, conn_info))
     } else {
-        let (tcp, conn_info) = dial_timed(host, port, hub, false).await?;
-        let resp = fetch_on(
-            tcp, hub, method, scheme, host, port, path, headers, body, websocket,
-        )
-        .await?;
+        let (tcp, conn_info) =
+            dial_timed_with_upstream(req.host, req.port, hub, req.upstream, false).await?;
+        let resp = fetch_on_stream(tcp, method, &req, body, false).await?;
         Ok((resp, conn_info))
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn fetch_on<IO>(
+async fn fetch_on_stream<IO>(
     io: IO,
-    hub: &Arc<Hub>,
     method: Method,
-    scheme: &str,
-    host: &str,
-    port: u16,
-    path: &str,
-    headers: &HeaderMap,
+    req: &RemoteFetchReq<'_>,
     body: RecordingBody<Incoming>,
-    websocket: bool,
+    is_h2: bool,
 ) -> Result<Response<Incoming>>
 where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let authority = display_authority(host, port, scheme);
-    let upstream = hub.upstream_for_host(host);
+    let authority = display_authority(req.host, req.port, req.scheme);
     let via_http_upstream =
-        upstream.as_ref().is_some_and(Upstream::is_http_proxy) && scheme == "http";
+        req.upstream.is_some_and(Upstream::is_http_proxy) && req.scheme == "http";
     let target_uri = if via_http_upstream {
-        absolute_uri(scheme, &authority, path)?
+        absolute_uri(req.scheme, &authority, req.path)?
     } else {
-        let p = if path.is_empty() { "/" } else { path };
+        let p = if req.path.is_empty() { "/" } else { req.path };
         p.parse::<Uri>().context("组装上游 URI")?
     };
     let mut outbound = Request::builder()
@@ -608,21 +637,21 @@ where
         .uri(target_uri)
         .body(body)
         .context("组装映射请求")?;
-    *outbound.headers_mut() = headers.clone();
-    strip_hop_by_hop(outbound.headers_mut(), websocket);
+    *outbound.headers_mut() = req.headers.clone();
+    strip_hop_by_hop(outbound.headers_mut(), req.websocket);
     if via_http_upstream
-        && let Some(auth) = upstream.and_then(|u| u.auth_header)
-        && let Ok(val) = http::HeaderValue::from_str(&auth)
+        && let Some(auth) = req.upstream.and_then(|u| u.auth_header.as_deref())
+        && let Ok(val) = http::HeaderValue::from_str(auth)
     {
         outbound
             .headers_mut()
             .insert(http::header::PROXY_AUTHORIZATION, val);
     }
-    if websocket {
+    if req.websocket {
         outbound
             .headers_mut()
             .remove(HeaderName::from_static("sec-websocket-extensions"));
-    } else {
+    } else if !is_h2 {
         outbound.headers_mut().insert(
             http::header::CONNECTION,
             http::HeaderValue::from_static("close"),
@@ -630,6 +659,18 @@ where
     }
     if let Ok(value) = http::HeaderValue::from_str(&authority) {
         outbound.headers_mut().insert(http::header::HOST, value);
+    }
+    if is_h2 {
+        let (mut sender, connection) =
+            hyper::client::conn::http2::Builder::new(TokioExecutor::new())
+                .handshake::<_, RecordingBody<Incoming>>(TokioIo::new(io))
+                .await
+                .context("映射 HTTP/2 连接")?;
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        sender.ready().await.context("映射连接未就绪")?;
+        return sender.send_request(outbound).await.context("映射请求");
     }
     let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
         .preserve_header_case(true)

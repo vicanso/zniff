@@ -1,22 +1,213 @@
 #[allow(unused_imports)]
 use super::*;
 
-pub(super) fn pool_key(host: &str, port: u16, hub: &Hub) -> (String, u16) {
-    if let Some((target_host, port_override)) = hub.resolve_for_host(host) {
+pub(super) enum OriginStream {
+    Tcp(TcpStream),
+    Tls(Box<tokio_rustls::client::TlsStream<TcpStream>>),
+}
+
+impl OriginStream {
+    pub(super) fn into_tcp(self) -> Option<TcpStream> {
+        match self {
+            Self::Tcp(stream) => Some(stream),
+            Self::Tls(_) => None,
+        }
+    }
+
+    pub(super) fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
+        match self {
+            Self::Tcp(stream) => stream.set_nodelay(nodelay),
+            Self::Tls(_) => Ok(()),
+        }
+    }
+}
+
+impl AsyncRead for OriginStream {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Tcp(stream) => std::pin::Pin::new(stream).poll_read(cx, buf),
+            Self::Tls(stream) => std::pin::Pin::new(&mut **stream).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for OriginStream {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Self::Tcp(stream) => std::pin::Pin::new(stream).poll_write(cx, buf),
+            Self::Tls(stream) => std::pin::Pin::new(&mut **stream).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Tcp(stream) => std::pin::Pin::new(stream).poll_flush(cx),
+            Self::Tls(stream) => std::pin::Pin::new(&mut **stream).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Tcp(stream) => std::pin::Pin::new(stream).poll_shutdown(cx),
+            Self::Tls(stream) => std::pin::Pin::new(&mut **stream).poll_shutdown(cx),
+        }
+    }
+}
+
+pub(super) fn pool_key_for_upstream(
+    host: &str,
+    port: u16,
+    resolve: Option<&(String, Option<u16>)>,
+    upstream: Option<&Upstream>,
+) -> (String, u16) {
+    if let Some((target_host, port_override)) = resolve {
         return (
             format!("{}@{target_host}", host.to_ascii_lowercase()),
             port_override.unwrap_or(port),
         );
     }
-    match hub.upstream() {
-        Some(upstream) if upstream.is_http_proxy() => (upstream.host, upstream.port),
-        Some(_) => (format!("socks5@{host}"), port),
-        None => (host.to_string(), port),
+    match upstream {
+        Some(up) => {
+            let kind = match up.kind {
+                UpstreamKind::Http => "http",
+                UpstreamKind::Https => "https",
+                UpstreamKind::Socks5 { remote_dns: false } => "socks5",
+                UpstreamKind::Socks5 { remote_dns: true } => "socks5h",
+            };
+            let auth = up.auth_header.as_deref().unwrap_or("");
+            let p = match up.kind {
+                UpstreamKind::Http | UpstreamKind::Https => up.port,
+                UpstreamKind::Socks5 { .. } => port,
+            };
+            (
+                format!("up@{kind}@{auth}@{}:{}@{host}:{port}", up.host, up.port),
+                p,
+            )
+        }
+        None => (format!("direct@{host}"), port),
     }
 }
 
-pub(super) async fn dial(host: &str, port: u16, hub: &Hub, tunnel: bool) -> Result<TcpStream> {
+pub(super) fn pool_key(host: &str, port: u16, hub: &Hub) -> (String, u16) {
+    let resolve = hub.resolve_for_host(host);
+    let upstream = if resolve.is_some() {
+        None
+    } else {
+        hub.upstream_for(host, "/")
+    };
+    pool_key_for_upstream(host, port, resolve.as_ref(), upstream.as_ref())
+}
+
+pub(super) async fn dial(host: &str, port: u16, hub: &Hub, tunnel: bool) -> Result<OriginStream> {
     Ok(dial_timed(host, port, hub, tunnel).await?.0)
+}
+
+async fn dial_https_proxy_tls(
+    tcp: TcpStream,
+    proxy_host: &str,
+    hub: &Hub,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
+    let mut cfg = hub.default_client_config.clone();
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let name = super::tls_mitm::server_name(proxy_host)?;
+    tokio_rustls::TlsConnector::from(Arc::new(cfg))
+        .connect(name, tcp)
+        .await
+        .context("HTTPS 上游代理 TLS 握手失败")
+}
+
+async fn connect_http_upstream<S>(
+    stream: &mut S,
+    host: &str,
+    port: u16,
+    upstream: &Upstream,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let connect_authority = format!("{}:{port}", display_host(host));
+    let auth_line = upstream
+        .auth_header
+        .as_deref()
+        .map(|auth| format!("Proxy-Authorization: {auth}\r\n"))
+        .unwrap_or_default();
+    let req = format!(
+        "CONNECT {connect_authority} HTTP/1.1\r\nHost: {connect_authority}\r\n{auth_line}\r\n"
+    );
+    stream.write_all(req.as_bytes()).await?;
+    let (head, rest) = read_header_block(stream).await?;
+    let text = String::from_utf8_lossy(&head);
+    let ok = text.starts_with("HTTP/1.1 200") || text.starts_with("HTTP/1.0 200");
+    if !ok {
+        anyhow::bail!(
+            "上游代理拒绝 CONNECT: {}",
+            text.lines().next().unwrap_or("").trim()
+        );
+    }
+    if !rest.is_empty() {
+        anyhow::bail!("上游 CONNECT 响应带了多余字节");
+    }
+    Ok(())
+}
+
+async fn dial_via_upstream(
+    host: &str,
+    port: u16,
+    hub: &Hub,
+    upstream: &Upstream,
+    tunnel: bool,
+) -> Result<(OriginStream, crate::session::ConnInfo)> {
+    let mut info = crate::session::ConnInfo::default();
+    let tcp_start = Instant::now();
+    let mut stream = TcpStream::connect((upstream.host.as_str(), upstream.port))
+        .await
+        .context("连接上游代理")?;
+    stream.set_nodelay(true).ok();
+    if let Ok(peer) = stream.peer_addr() {
+        info.server_addr = peer.to_string();
+    }
+    let origin = match upstream.kind {
+        UpstreamKind::Http => {
+            if tunnel {
+                connect_http_upstream(&mut stream, host, port, upstream).await?;
+            }
+            OriginStream::Tcp(stream)
+        }
+        UpstreamKind::Https => {
+            let mut tls_stream = dial_https_proxy_tls(stream, &upstream.host, hub).await?;
+            if tunnel {
+                connect_http_upstream(&mut tls_stream, host, port, upstream).await?;
+            }
+            OriginStream::Tls(Box::new(tls_stream))
+        }
+        UpstreamKind::Socks5 { remote_dns } => {
+            super::socks5::socks5_handshake(
+                &mut stream,
+                host,
+                port,
+                remote_dns,
+                upstream.socks5_auth.as_ref(),
+            )
+            .await?;
+            OriginStream::Tcp(stream)
+        }
+    };
+    info.tcp_ms = Some(tcp_start.elapsed().as_millis() as u64);
+    Ok((origin, info))
 }
 
 pub(super) async fn dial_timed(
@@ -24,60 +215,25 @@ pub(super) async fn dial_timed(
     port: u16,
     hub: &Hub,
     tunnel: bool,
-) -> Result<(TcpStream, crate::session::ConnInfo)> {
-    let mut info = crate::session::ConnInfo::default();
+) -> Result<(OriginStream, crate::session::ConnInfo)> {
+    let upstream = hub.upstream_for(host, "/");
+    dial_timed_with_upstream(host, port, hub, upstream.as_ref(), tunnel).await
+}
+
+pub(super) async fn dial_timed_with_upstream(
+    host: &str,
+    port: u16,
+    hub: &Hub,
+    upstream: Option<&Upstream>,
+    tunnel: bool,
+) -> Result<(OriginStream, crate::session::ConnInfo)> {
     let resolved = hub.resolve_for_host(host);
     if resolved.is_none()
-        && let Some(upstream) = hub.upstream()
+        && let Some(upstream) = upstream
     {
-        let tcp_start = Instant::now();
-        let mut stream = TcpStream::connect((upstream.host.as_str(), upstream.port))
-            .await
-            .context("连接上游代理")?;
-        stream.set_nodelay(true).ok();
-        if let Ok(peer) = stream.peer_addr() {
-            info.server_addr = peer.to_string();
-        }
-        match upstream.kind {
-            UpstreamKind::Http if tunnel => {
-                let connect_authority = format!("{}:{port}", display_host(host));
-                let auth_line = upstream
-                    .auth_header
-                    .as_deref()
-                    .map(|auth| format!("Proxy-Authorization: {auth}\r\n"))
-                    .unwrap_or_default();
-                let req = format!(
-                    "CONNECT {connect_authority} HTTP/1.1\r\nHost: {connect_authority}\r\n{auth_line}\r\n"
-                );
-                stream.write_all(req.as_bytes()).await?;
-                let (head, rest) = read_header_block(&mut stream).await?;
-                let text = String::from_utf8_lossy(&head);
-                let ok = text.starts_with("HTTP/1.1 200") || text.starts_with("HTTP/1.0 200");
-                if !ok {
-                    anyhow::bail!(
-                        "上游代理拒绝 CONNECT: {}",
-                        text.lines().next().unwrap_or("").trim()
-                    );
-                }
-                if !rest.is_empty() {
-                    anyhow::bail!("上游 CONNECT 响应带了多余字节");
-                }
-            }
-            UpstreamKind::Http => {}
-            UpstreamKind::Socks5 { remote_dns } => {
-                super::socks5::socks5_handshake(
-                    &mut stream,
-                    host,
-                    port,
-                    remote_dns,
-                    upstream.socks5_auth.as_ref(),
-                )
-                .await?;
-            }
-        }
-        info.tcp_ms = Some(tcp_start.elapsed().as_millis() as u64);
-        return Ok((stream, info));
+        return dial_via_upstream(host, port, hub, upstream, tunnel).await;
     }
+    let mut info = crate::session::ConnInfo::default();
     let (dial_host, dial_port) = match resolved {
         Some((target_host, port_override)) => (target_host, port_override.unwrap_or(port)),
         None => (host.to_string(), port),
@@ -106,7 +262,7 @@ pub(super) async fn dial_timed(
         info.server_addr = peer.to_string();
     }
     stream.set_nodelay(true).ok();
-    Ok((stream, info))
+    Ok((OriginStream::Tcp(stream), info))
 }
 
 pub(super) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
@@ -169,6 +325,7 @@ pub(super) fn parse_upstream(text: &str) -> Option<Upstream> {
     let (kind, rest, default_port) = if let Some((scheme, after)) = text.split_once("://") {
         match scheme.to_ascii_lowercase().as_str() {
             "http" => (UpstreamKind::Http, after, 8080),
+            "https" => (UpstreamKind::Https, after, 443),
             "socks5" => (UpstreamKind::Socks5 { remote_dns: false }, after, 1080),
             "socks5h" => (UpstreamKind::Socks5 { remote_dns: true }, after, 1080),
             _ => return None,
@@ -186,7 +343,7 @@ pub(super) fn parse_upstream(text: &str) -> Option<Upstream> {
             let user = decode_percent_userinfo(u);
             let pass = decode_percent_userinfo(p);
             match kind {
-                UpstreamKind::Http => {
+                UpstreamKind::Http | UpstreamKind::Https => {
                     let creds = format!("{user}:{pass}");
                     let encoded = crate::session::base64_encode(creds.as_bytes());
                     (Some(format!("Basic {encoded}")), None, hp)
@@ -219,7 +376,9 @@ pub(super) fn origin_dial_rules(rules: &[rules::Rule]) -> Vec<&rules::Rule> {
         .filter(|r| {
             matches!(
                 r,
-                rules::Rule::ClientCert { .. } | rules::Rule::Resolve { .. }
+                rules::Rule::ClientCert { .. }
+                    | rules::Rule::Resolve { .. }
+                    | rules::Rule::Upstream { .. }
             )
         })
         .collect()

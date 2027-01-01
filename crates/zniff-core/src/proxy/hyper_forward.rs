@@ -70,7 +70,7 @@ impl HttpSender for H2Lane {
                 let Some(req) = pending.take() else {
                     break;
                 };
-                let key = (host.clone(), port);
+                let key = pool_key(&host, port, &hub);
                 let (mut sender, generation, conn_info, first_used) = {
                     let mut guard = lane.lock().await;
                     let epoch_now = hub.origin_epoch.load(Ordering::Acquire);
@@ -181,6 +181,97 @@ fn host_not_allowed_response(
     response_from_headers(403, &headers, &body)
 }
 
+fn upstream_override_for_req(
+    hub: &Hub,
+    host: &str,
+    req_ctx: &rules::ReqMatchCtx<'_>,
+) -> Option<Option<Upstream>> {
+    let lane_upstream = hub.upstream_for(host, "/");
+    let req_upstream = hub.upstream_for_req(req_ctx);
+    (req_upstream != lane_upstream).then_some(req_upstream)
+}
+
+struct ForwardRemoteCtx<'a> {
+    scheme: &'a str,
+    host: &'a str,
+    port: u16,
+    path: &'a str,
+    websocket: bool,
+    mapped_remote: bool,
+    upstream_override: Option<Option<Upstream>>,
+}
+
+async fn dispatch_forward_remote(
+    hub: &Arc<Hub>,
+    ctx: ForwardRemoteCtx<'_>,
+    method: Method,
+    headers: &HeaderMap,
+    outbound_body: RecordingBody<Incoming>,
+) -> Result<(Response<Incoming>, crate::session::ConnInfo)> {
+    if ctx.mapped_remote {
+        fetch_remote(
+            hub,
+            method,
+            ctx.scheme,
+            ctx.host,
+            ctx.port,
+            ctx.path,
+            headers,
+            outbound_body,
+            ctx.websocket,
+        )
+        .await
+    } else {
+        let req_upstream = ctx.upstream_override.flatten();
+        fetch_remote_with_upstream(
+            hub,
+            method,
+            RemoteFetchReq {
+                scheme: ctx.scheme,
+                host: ctx.host,
+                port: ctx.port,
+                path: ctx.path,
+                headers,
+                websocket: ctx.websocket,
+                upstream: req_upstream.as_ref(),
+            },
+            outbound_body,
+        )
+        .await
+    }
+}
+
+async fn send_over_lane(
+    sender: &mut impl HttpSender,
+    hub: &Hub,
+    protocol: Protocol,
+    ctx: &ForwardRemoteCtx<'_>,
+    mut parts: http::request::Parts,
+    outbound_body: RecordingBody<Incoming>,
+) -> Result<(Response<Incoming>, crate::session::ConnInfo)> {
+    parts.version = match protocol {
+        Protocol::Http2 => Version::HTTP_2,
+        _ => Version::HTTP_11,
+    };
+    let authority = display_authority(ctx.host, ctx.port, ctx.scheme);
+    parts.uri = absolute_uri(ctx.scheme, &authority, ctx.path)?;
+    strip_hop_by_hop(&mut parts.headers, ctx.websocket);
+    if ctx.websocket {
+        parts
+            .headers
+            .remove(HeaderName::from_static("sec-websocket-extensions"));
+    }
+    let outbound = Request::from_parts(parts, outbound_body);
+    if let Some(limit) = hub.response_header_timeout() {
+        match timeout(limit, sender.send(outbound)).await {
+            Ok(res) => res,
+            Err(_) => Err(anyhow!("等待源站响应超时")),
+        }
+    } else {
+        sender.send(outbound).await
+    }
+}
+
 pub(super) async fn forward_request(
     sender: &mut impl HttpSender,
     mut req: Request<Incoming>,
@@ -247,6 +338,7 @@ pub(super) async fn forward_request(
     let mut strip_request_encoding = false;
     let mut headers_replaced = false;
     let mut mapped_remote = false;
+    let mut upstream_override: Option<Option<Upstream>> = None;
     let mut break_response: Option<rules::BreakCondition> = None;
     let flow_now_ms = crate::rule_vars::VarContext::current_ms();
     let mut response_delay = Duration::ZERO;
@@ -320,6 +412,7 @@ pub(super) async fn forward_request(
                 body: match_body,
                 ops: &ops,
             };
+            upstream_override = upstream_override_for_req(&hub, &host, &req_ctx);
             hub.note_rules_with_req(id, &req_ctx);
             hub.plan_with_req(&req_ctx)
         } else {
@@ -682,6 +775,8 @@ pub(super) async fn forward_request(
         }
     } else if hub.resolve_for_host(&host).is_some() {
         hub.note_resolve_hit(id, &host);
+    } else {
+        hub.note_upstream_hit(id, &host, &path);
     }
     if mapped_remote
         && body_override.is_none()
@@ -908,41 +1003,19 @@ pub(super) async fn forward_request(
         )
         .with_throttle(throttle_up_bps)
     };
-    let send_result = if mapped_remote {
-        fetch_remote(
-            &hub,
-            req_method.clone(),
-            &scheme,
-            &host,
-            port,
-            &path,
-            &parts.headers,
-            outbound_body,
-            websocket,
-        )
-        .await
+    let ctx = ForwardRemoteCtx {
+        scheme: &scheme,
+        host: &host,
+        port,
+        path: &path,
+        websocket,
+        mapped_remote,
+        upstream_override,
+    };
+    let send_result = if mapped_remote || ctx.upstream_override.is_some() {
+        dispatch_forward_remote(&hub, ctx, req_method.clone(), &parts.headers, outbound_body).await
     } else {
-        parts.version = match protocol {
-            Protocol::Http2 => Version::HTTP_2,
-            _ => Version::HTTP_11,
-        };
-        let authority = display_authority(&host, port, &scheme);
-        parts.uri = absolute_uri(&scheme, &authority, &path)?;
-        strip_hop_by_hop(&mut parts.headers, websocket);
-        if websocket {
-            parts
-                .headers
-                .remove(HeaderName::from_static("sec-websocket-extensions"));
-        }
-        let outbound = Request::from_parts(parts, outbound_body);
-        if let Some(limit) = hub.response_header_timeout() {
-            match timeout(limit, sender.send(outbound)).await {
-                Ok(res) => res,
-                Err(_) => Err(anyhow!("等待源站响应超时")),
-            }
-        } else {
-            sender.send(outbound).await
-        }
+        send_over_lane(sender, &hub, protocol, &ctx, parts, outbound_body).await
     };
     let mut response = match send_result {
         Ok((response, conn_info)) => {

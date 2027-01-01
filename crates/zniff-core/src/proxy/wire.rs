@@ -723,10 +723,7 @@ impl<S> Prefixed<S> {
         self.prefix = wire_prefix;
         self.pos = 0;
     }
-}
-
-impl Prefixed<TcpStream> {
-    pub(super) fn into_idle(self) -> Option<TcpStream> {
+    pub(super) fn into_idle(self) -> Option<S> {
         if self.pos >= self.prefix.len() {
             Some(self.inner)
         } else {

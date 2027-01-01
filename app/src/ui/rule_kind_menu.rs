@@ -61,12 +61,17 @@ pub(crate) const QUICK_KIND_GROUPS: &[QuickKindGroup] = &[
     qg(
         "高级代理",
         "Advanced",
-        &[qi(14, "resolve"), qi(10, "cert"), qi(15, "webhook")],
+        &[
+            qi(14, "resolve"),
+            qi(16, "upstream"),
+            qi(10, "cert"),
+            qi(15, "webhook"),
+        ],
     ),
 ];
 
 pub(crate) fn quick_kind_label(idx: u8) -> (&'static str, &'static str) {
-    if idx % 16 == 15 {
+    if idx % 17 == 15 {
         ("Webhook", "Webhook")
     } else {
         quick_kind(idx).label()

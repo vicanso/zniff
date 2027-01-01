@@ -73,7 +73,11 @@ pub(super) async fn prepare_plain_http_plan(
     flow: &mut PlainHttpFlow<'_>,
 ) -> Result<()> {
     flow.plan = if flow.websocket {
-        flow.hub.note_resolve_hit(flow.id, &flow.host);
+        if flow.hub.resolve_for_host(&flow.host).is_some() {
+            flow.hub.note_resolve_hit(flow.id, &flow.host);
+        } else {
+            flow.hub.note_upstream_hit(flow.id, &flow.host, &flow.path);
+        }
         rules::Effect::default()
     } else {
         let has_op_rules = flow.hub.has_op_rules();
@@ -111,9 +115,11 @@ pub(super) async fn prepare_plain_http_plan(
                 body: match_body,
                 ops: &ops,
             };
+            flow.resolved_upstream = flow.hub.upstream_for_req(&req_ctx);
             flow.hub.note_rules_with_req(flow.id, &req_ctx);
             flow.hub.plan_with_req(&req_ctx)
         } else {
+            flow.resolved_upstream = flow.hub.upstream_for(&flow.host, &flow.path);
             rules::Effect::default()
         }
     };

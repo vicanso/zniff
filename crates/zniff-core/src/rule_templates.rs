@@ -286,9 +286,9 @@ pub fn mobile_template_by_id(id: &str) -> Option<RuleTemplate> {
         .find(|tpl| tpl.id == id)
 }
 
-/// Returns a valid single-line example rule for the selected form kind (`0..=15`).
+/// Returns a valid single-line example rule for the selected form kind (`0..=16`).
 pub fn quick_rule_example(kind: u8) -> &'static str {
-    const EXAMPLES: [&str; 16] = [
+    const EXAMPLES: [&str; 17] = [
         r#"replace api.example.com/v1 res "old" -> "new""#,
         "map-remote api.example.com/v1 http://127.0.0.1:3000/v1",
         "map-local api.example.com/v1 status=500",
@@ -305,6 +305,7 @@ pub fn quick_rule_example(kind: u8) -> &'static str {
         "block ads.example.com 403",
         "resolve api.example.com 127.0.0.1 8080",
         "webhook api.vicanso.dev/v1 http://127.0.0.1:9000/webhook",
+        "upstream api.example.com socks5h://127.0.0.1:1080",
     ];
     EXAMPLES.get(kind as usize).copied().unwrap_or(EXAMPLES[0])
 }
@@ -377,8 +378,8 @@ mod tests {
     }
 
     #[test]
-    fn all_quick_rule_examples_parse_cleanly_for_all_sixteen_kinds() {
-        for kind in 0_u8..16 {
+    fn all_quick_rule_examples_parse_cleanly_for_all_kinds() {
+        for kind in 0_u8..17 {
             let line = quick_rule_example(kind);
             assert_eq!(
                 parse_rules(line).len(),
