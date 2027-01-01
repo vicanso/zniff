@@ -52,6 +52,7 @@ mod hook_e2e_tests;
 mod hook_params;
 mod hook_view_spec;
 pub use zniff_core::i18n;
+pub use zniff_core::json_diff;
 #[cfg(any(feature = "desktop", target_arch = "wasm32"))]
 mod icon;
 #[cfg(any(feature = "desktop", target_arch = "wasm32"))]

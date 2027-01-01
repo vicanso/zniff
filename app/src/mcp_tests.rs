@@ -1,3 +1,5 @@
+#[path = "mcp_tests_diff.rs"]
+mod diff_tests;
 #[path = "mcp_tests_ws.rs"]
 mod ws_tests;
 

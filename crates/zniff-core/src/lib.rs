@@ -23,6 +23,7 @@ pub mod grpc;
 pub mod har;
 pub mod har_replay;
 pub mod i18n;
+pub mod json_diff;
 pub mod lan_addrs;
 pub mod llm_stream;
 pub mod multipart_build;

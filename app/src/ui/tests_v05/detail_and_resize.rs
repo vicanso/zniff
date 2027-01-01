@@ -725,7 +725,7 @@ fn diff_card_ignore_whitespace_toggle_and_radio_group_controls_work() {
             .iter()
             .filter(|id| tree.roles.get(id) == Some(&AccessibilityRole::Radio))
             .count();
-        assert_eq!(radio_children, 3);
+        assert_eq!(radio_children, 4);
 
         let ws_label = t(lang, "忽略空白", "Ignore whitespace");
         let ws_toggle_id = tree

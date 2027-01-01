@@ -227,7 +227,7 @@ fn publish_loading_and_diff(
     });
     let (diff_old, diff_new) = match base_state {
         Some(base) if !diff_loading => {
-            let scope = shown.diff_scope.get();
+            let scope = shown.diff_scope.get_untracked();
             (
                 present::flow_snapshot_scoped(&base, lang, scope),
                 present::flow_snapshot_scoped(flow, lang, scope),

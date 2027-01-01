@@ -79,22 +79,26 @@ fn diff_card_controls(
     diff: DiffCardSignals,
     ignore_ws: Signal<bool>,
     on_clear_baseline: impl Fn() + Clone + 'static,
+    on_scope_change: impl Fn(u8) + Clone + 'static,
 ) -> impl IntoElement {
     when(
         move || !card_folded(diff.folded, FOLD_DIFF),
         move || {
             let clear_cb = on_clear_baseline.clone();
+            let scope_cb = on_scope_change.clone();
             ui_row()
                 .flex_wrap()
                 .gap_1p5()
                 .child(
-                    detail_filter_group(
+                    detail_filter_group_on(
                         diff.scope,
                         &[
                             (0, "全部", "All"),
                             (1, "仅正文", "Bodies"),
                             (2, "仅头部", "Headers"),
+                            (3, "JSON 路径", "JSON Paths"),
                         ],
+                        scope_cb,
                     )
                     .accessibility_label(tr_opt("对比范围", "Diff scope")),
                 )
@@ -115,6 +119,14 @@ fn diff_card_controls(
 pub fn diff_card_view(
     diff: DiffCardSignals,
     on_clear_baseline: impl Fn() + Clone + 'static,
+) -> impl IntoElement {
+    diff_card_view_with_scope(diff, on_clear_baseline, |_| {})
+}
+
+pub fn diff_card_view_with_scope(
+    diff: DiffCardSignals,
+    on_clear_baseline: impl Fn() + Clone + 'static,
+    on_scope_change: impl Fn(u8) + Clone + 'static,
 ) -> impl IntoElement {
     let ignore_ws = signal(false);
     let stats = computed(move || {
@@ -141,7 +153,12 @@ pub fn diff_card_view(
             .child(section_title(tr("对比", "Diff")))
             .child(diff_baseline_label(diff.baseline_label, diff.current_id)),
         )
-        .child(diff_card_controls(diff, ignore_ws, on_clear_baseline));
+        .child(diff_card_controls(
+            diff,
+            ignore_ws,
+            on_clear_baseline,
+            on_scope_change,
+        ));
     detail_card_box().child(header).child(when(
         move || !card_folded(diff.folded, FOLD_DIFF),
         move || {

@@ -77,24 +77,7 @@ pub(crate) fn extra_tool_schemas() -> Vec<Value> {
                 }
             }
         }),
-        json!({
-            "name": "diff_flows",
-            "description": "Compute a structured line-level diff between two captured flows across URL/method/status, request headers/body, and response headers/body.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["base_id", "target_id"],
-                "properties": {
-                    "base_id": {
-                        "type": "integer",
-                        "description": "Baseline flow ID."
-                    },
-                    "target_id": {
-                        "type": "integer",
-                        "description": "Target flow ID to compare against the baseline."
-                    }
-                }
-            }
-        }),
+        diff_flows_schema(),
         json!({
             "name": "list_scripts",
             "description": "List configured [[scripts]] entries and <data_dir>/scripts/*.tsx|*.ts scripts (syncing zniff-script.d.ts without altering legacy <data_dir>/hooks/) along with inferred roles (interceptor, inspector, action), declarative meta (name, match, timeout_ms), and circuit-breaker states.",
@@ -137,6 +120,32 @@ pub(crate) fn extra_tool_schemas() -> Vec<Value> {
         }),
         send_ws_frame_schema(),
     ]
+}
+
+fn diff_flows_schema() -> Value {
+    json!({
+        "name": "diff_flows",
+        "description": "Compute a structured diff between two captured flows across URL/method/status, headers, and bodies, or use `scope: \"json_paths\"` for order-independent structural JSON path comparison (`$.path.to.field`).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["base_id", "target_id"],
+            "properties": {
+                "base_id": {
+                    "type": "integer",
+                    "description": "Baseline flow ID."
+                },
+                "target_id": {
+                    "type": "integer",
+                    "description": "Target flow ID to compare against the baseline."
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["all", "bodies", "headers", "json_paths"],
+                    "description": "Diff scope: `all` (default), `bodies`, `headers`, or `json_paths` for order-independent structural JSON path diff (`$.path.to.field`, bypasses 200-line cutoff up to 5000 leaves)."
+                }
+            }
+        }
+    })
 }
 
 fn send_ws_frame_schema() -> Value {
@@ -590,12 +599,126 @@ fn diff_section_json(before: &str, after: &str) -> (bool, Value) {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum McpDiffScope {
+    All,
+    Bodies,
+    Headers,
+    JsonPaths,
+}
+
+impl McpDiffScope {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Bodies => "bodies",
+            Self::Headers => "headers",
+            Self::JsonPaths => "json_paths",
+        }
+    }
+
+    fn parse(args: &Value) -> Result<Self, Value> {
+        match args.get("scope").and_then(Value::as_str) {
+            None | Some("all") => Ok(Self::All),
+            Some("bodies") => Ok(Self::Bodies),
+            Some("headers") => Ok(Self::Headers),
+            Some("json_paths") => Ok(Self::JsonPaths),
+            Some(other) => Err(tool_error(format!(
+                "Invalid diff scope `{other}`. Expected one of: all, bodies, headers, json_paths."
+            ))),
+        }
+    }
+}
+
+fn skipped_diff_section() -> Value {
+    json!({
+        "changed": false,
+        "skipped": true,
+        "added": 0,
+        "removed": 0,
+        "unchanged": 0,
+        "lines": [],
+    })
+}
+
+struct DiffBodySide<'a> {
+    bytes: &'a [u8],
+    ct: Option<&'a str>,
+    total_bytes: usize,
+}
+
+fn diff_json_body_section(base: DiffBodySide<'_>, target: DiffBodySide<'_>) -> (bool, Value) {
+    let diff = crate::json_diff::diff_json_bodies(base.ct, base.bytes, target.ct, target.bytes);
+    let changes: Vec<Value> = diff
+        .changes
+        .iter()
+        .map(|change| {
+            let mut item = json!({
+                "kind": change.kind.as_str(),
+                "path": change.path,
+            });
+            if let Some(before) = &change.before {
+                item["before"] = json!(before);
+            }
+            if let Some(after) = &change.after {
+                item["after"] = json!(after);
+            }
+            item
+        })
+        .collect();
+    (
+        diff.changed,
+        json!({
+            "mode": diff.mode.as_str(),
+            "changed": diff.changed,
+            "base_is_json": diff.base_is_json,
+            "target_is_json": diff.target_is_json,
+            "truncated": diff.truncated,
+            "notice": diff.notice,
+            "added": diff.added,
+            "removed": diff.removed,
+            "mutated": diff.mutated,
+            "unchanged": diff.unchanged,
+            "changes": changes,
+            "base_bytes": base.total_bytes,
+            "target_bytes": target.total_bytes,
+        }),
+    )
+}
+
+fn diff_mcp_body(
+    scope: McpDiffScope,
+    include_bodies: bool,
+    base: DiffBodySide<'_>,
+    target: DiffBodySide<'_>,
+) -> (bool, Value) {
+    if !include_bodies {
+        let mut s = skipped_diff_section();
+        s["base_bytes"] = json!(base.total_bytes);
+        s["target_bytes"] = json!(target.total_bytes);
+        return (false, s);
+    }
+    if scope == McpDiffScope::JsonPaths {
+        return diff_json_body_section(base, target);
+    }
+    let before = format_body_for_diff(base.bytes, base.ct);
+    let after = format_body_for_diff(target.bytes, target.ct);
+    let (changed, mut diff) = diff_section_json(&before, &after);
+    diff["base_bytes"] = json!(base.total_bytes);
+    diff["target_bytes"] = json!(target.total_bytes);
+    (changed, diff)
+}
+
 pub(crate) fn tool_diff_flows(hub: &Hub, args: &Value) -> Value {
     let Some(base_id) = args.get("base_id").and_then(Value::as_u64) else {
         return tool_error("Missing required integer parameter `base_id`.");
     };
     let Some(target_id) = args.get("target_id").and_then(Value::as_u64) else {
         return tool_error("Missing required integer parameter `target_id`.");
+    };
+    let scope = match McpDiffScope::parse(args) {
+        Ok(s) => s,
+        Err(err) => return err,
     };
     let (base, target) =
         hub.with_session(|session| (session.hydrated(base_id), session.hydrated(target_id)));
@@ -606,43 +729,64 @@ pub(crate) fn tool_diff_flows(hub: &Hub, args: &Value) -> Value {
         return tool_error(format!("Target flow #{target_id} not found in session."));
     };
 
-    let base_url_line = format!("{} {}", base.method, base.url);
-    let target_url_line = format!("{} {}", target.method, target.url);
-    let (url_changed, url_diff) = diff_section_json(&base_url_line, &target_url_line);
+    let include_headers = matches!(scope, McpDiffScope::All | McpDiffScope::Headers);
+    let include_bodies = matches!(
+        scope,
+        McpDiffScope::All | McpDiffScope::Bodies | McpDiffScope::JsonPaths
+    );
 
-    let (req_hdr_changed, req_hdr_diff) = diff_section_json(
-        &format_headers_for_diff(&base.request_headers),
-        &format_headers_for_diff(&target.request_headers),
-    );
-    let base_req_body = format_body_for_diff(
-        &base.request_body,
-        present::content_type(&base.request_headers),
-    );
-    let target_req_body = format_body_for_diff(
-        &target.request_body,
-        present::content_type(&target.request_headers),
-    );
-    let (req_body_changed, mut req_body_diff) = diff_section_json(&base_req_body, &target_req_body);
-    req_body_diff["base_bytes"] = json!(base.req_bytes());
-    req_body_diff["target_bytes"] = json!(target.req_bytes());
+    let (url_changed, url_diff, status_changed) = if include_headers {
+        let base_url_line = format!("{} {}", base.method, base.url);
+        let target_url_line = format!("{} {}", target.method, target.url);
+        let (changed, diff) = diff_section_json(&base_url_line, &target_url_line);
+        (changed, diff, base.status != target.status)
+    } else {
+        (false, skipped_diff_section(), false)
+    };
 
-    let (res_hdr_changed, res_hdr_diff) = diff_section_json(
-        &format_headers_for_diff(&base.response_headers),
-        &format_headers_for_diff(&target.response_headers),
-    );
-    let base_res_body = format_body_for_diff(
-        &base.response_body,
-        present::content_type(&base.response_headers),
-    );
-    let target_res_body = format_body_for_diff(
-        &target.response_body,
-        present::content_type(&target.response_headers),
-    );
-    let (res_body_changed, mut res_body_diff) = diff_section_json(&base_res_body, &target_res_body);
-    res_body_diff["base_bytes"] = json!(base.res_bytes());
-    res_body_diff["target_bytes"] = json!(target.res_bytes());
+    let (req_hdr_changed, req_hdr_diff, res_hdr_changed, res_hdr_diff) = if include_headers {
+        let (rh_c, rh_d) = diff_section_json(
+            &format_headers_for_diff(&base.request_headers),
+            &format_headers_for_diff(&target.request_headers),
+        );
+        let (sh_c, sh_d) = diff_section_json(
+            &format_headers_for_diff(&base.response_headers),
+            &format_headers_for_diff(&target.response_headers),
+        );
+        (rh_c, rh_d, sh_c, sh_d)
+    } else {
+        (false, skipped_diff_section(), false, skipped_diff_section())
+    };
 
-    let status_changed = base.status != target.status;
+    let (req_body_changed, req_body_diff) = diff_mcp_body(
+        scope,
+        include_bodies,
+        DiffBodySide {
+            bytes: &base.request_body,
+            ct: present::content_type(&base.request_headers),
+            total_bytes: base.req_bytes(),
+        },
+        DiffBodySide {
+            bytes: &target.request_body,
+            ct: present::content_type(&target.request_headers),
+            total_bytes: target.req_bytes(),
+        },
+    );
+    let (res_body_changed, res_body_diff) = diff_mcp_body(
+        scope,
+        include_bodies,
+        DiffBodySide {
+            bytes: &base.response_body,
+            ct: present::content_type(&base.response_headers),
+            total_bytes: base.res_bytes(),
+        },
+        DiffBodySide {
+            bytes: &target.response_body,
+            ct: present::content_type(&target.response_headers),
+            total_bytes: target.res_bytes(),
+        },
+    );
+
     let identical = !url_changed
         && !status_changed
         && !req_hdr_changed
@@ -651,14 +795,16 @@ pub(crate) fn tool_diff_flows(hub: &Hub, args: &Value) -> Value {
         && !res_body_changed;
 
     tool_json(&json!({
+        "scope": scope.as_str(),
         "base_id": base_id,
         "target_id": target_id,
         "identical": identical,
         "url": {
             "changed": url_changed,
+            "skipped": !include_headers,
             "base": base.url,
             "target": target.url,
-            "method_changed": base.method != target.method,
+            "method_changed": include_headers && base.method != target.method,
             "base_method": base.method,
             "target_method": target.method,
             "status_changed": status_changed,

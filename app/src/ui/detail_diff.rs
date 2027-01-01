@@ -21,20 +21,34 @@ pub(crate) fn diff_card(
         current_id: selected,
         folded,
     };
-    zniff_ui::detail_diff::diff_card_view(diff, move || {
-        controls
-            .session_tabs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear_baseline();
-        baseline.set(None);
-        set_status(&controls, StatusMsg::BaselineCleared);
-        publish_detail_for_controls(
-            &shown,
-            &controls,
-            selected.get_untracked(),
-            ui_lang(langs),
-            None,
-        );
-    })
+    let clear_controls = controls.clone();
+    let scope_controls = controls;
+    zniff_ui::detail_diff::diff_card_view_with_scope(
+        diff,
+        move || {
+            clear_controls
+                .session_tabs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear_baseline();
+            baseline.set(None);
+            set_status(&clear_controls, StatusMsg::BaselineCleared);
+            publish_detail_for_controls(
+                &shown,
+                &clear_controls,
+                selected.get_untracked(),
+                ui_lang(langs),
+                None,
+            );
+        },
+        move |_| {
+            publish_detail_for_controls(
+                &shown,
+                &scope_controls,
+                selected.get_untracked(),
+                ui_lang(langs),
+                baseline.get_untracked(),
+            );
+        },
+    )
 }

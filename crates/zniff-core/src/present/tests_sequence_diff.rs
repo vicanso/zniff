@@ -490,4 +490,10 @@ fn flow_snapshot_scoped_filters_headers_and_bodies() {
     assert!(headers_only.contains("X-Resp: pong"));
     assert!(!headers_only.contains(r#"{"a":1}"#));
     assert!(!headers_only.contains(r#"{"ok":true}"#));
+
+    let json_paths = flow_snapshot_scoped(&f, Lang::En, 3);
+    assert!(!json_paths.contains("https://example.com/v1"));
+    assert!(!json_paths.contains("X-Resp: pong"));
+    assert!(json_paths.contains("$.a = 1"));
+    assert!(json_paths.contains("$.ok = true"));
 }

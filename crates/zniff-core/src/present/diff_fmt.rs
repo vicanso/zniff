@@ -199,8 +199,11 @@ pub fn flow_snapshot(flow: &Flow, lang: Lang) -> String {
     flow_snapshot_scoped(flow, lang, 0)
 }
 
-/// Scoped snapshot for the diff view (`0`: All, `1`: Bodies only, `2`: Headers & URL).
+/// Scoped snapshot for the diff view (`0`: All, `1`: Bodies only, `2`: Headers & URL, `3`: JSON Paths).
 pub fn flow_snapshot_scoped(flow: &Flow, lang: Lang, scope: u8) -> String {
+    if scope == 3 {
+        return crate::json_diff::flow_json_paths_snapshot(flow, lang);
+    }
     let mut out = String::new();
     let include_headers = scope != 1;
     let include_bodies = scope != 2;

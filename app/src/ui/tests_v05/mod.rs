@@ -11,6 +11,7 @@ mod detail_and_resize;
 mod feature_waves_a_to_c;
 mod feature_waves_d_to_i;
 mod inspect_cards_and_stamps;
+mod json_diff_ui;
 mod layout_host_and_tsx;
 mod nsh_controls_and_escape;
 mod replay_har_ui;
