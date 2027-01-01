@@ -47,6 +47,10 @@ const OID_SAFE_CONTENTS_BAG: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01,
 const OID_X509_CERT: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x16, 0x01];
 const OID_FRIENDLY_NAME: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x14];
 const OID_LOCAL_KEY_ID: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x15];
+const OID_TRUSTED_KEY_USAGE: &[u8] = &[
+    0x60, 0x86, 0x48, 0x01, 0x86, 0xf9, 0x66, 0xad, 0xca, 0x7b, 0x01, 0x01,
+];
+const OID_ANY_EXTENDED_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25, 0x00];
 const OID_EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 
 static ATOMIC_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -144,9 +148,11 @@ pub fn validate_p12_export_password_in(password: &str, lang: Lang) -> Result<()>
     check_p12_export_password(password).map_err(|err| anyhow::anyhow!(err.message_in(lang)))
 }
 
-/// Exports the active CA certificate and private key as a password-protected `.p12` bundle in `lang`.
-#[allow(dead_code)]
-pub fn export_p12_in(ca: &Ca, password: &str, lang: Lang) -> Result<Vec<u8>> {
+fn validate_exportable_ca(
+    ca: &Ca,
+    password: &str,
+    lang: Lang,
+) -> Result<(String, Vec<u8>, Vec<u8>)> {
     validate_p12_export_password_in(password, lang)?;
     let (ca_name, ca_der, key_pkcs8_der) = ca.export_materials();
     let (_, _, is_ca) = parse_x509_ca_validity_and_is_ca(ca_der.as_ref()).with_context(|| {
@@ -166,9 +172,16 @@ pub fn export_p12_in(ca: &Ca, password: &str, lang: Lang) -> Result<Vec<u8>> {
             )
         );
     }
+    Ok((ca_name, ca_der.as_ref().to_vec(), key_pkcs8_der.to_vec()))
+}
+
+/// Exports the active CA certificate and private key as a password-protected `.p12` bundle in `lang`.
+#[allow(dead_code)]
+pub fn export_p12_in(ca: &Ca, password: &str, lang: Lang) -> Result<Vec<u8>> {
+    let (ca_name, ca_der, key_pkcs8_der) = validate_exportable_ca(ca, password, lang)?;
     let rng = SystemRandom::new();
-    let attrs = encode_bag_attributes(&ca_name, &cert_sha256_bytes(ca_der.as_ref())[..20]);
-    let cert_safe = der_seq(&[&encode_cert_bag(ca_der.as_ref(), &attrs)]);
+    let attrs = encode_bag_attributes(&ca_name, &cert_sha256_bytes(&ca_der)[..20], false);
+    let cert_safe = der_seq(&[&encode_cert_bag(&ca_der, &attrs)]);
     let cert_ci = encode_encrypted_data_ci(&rng, password, &cert_safe)?;
     let (key_alg, key_ct) = encrypt_pbes2_parts(&rng, password, &key_pkcs8_der)?;
     let enc_key = der_seq(&[&key_alg, &der_tlv(0x04, &key_ct)]);
@@ -177,6 +190,43 @@ pub fn export_p12_in(ca: &Ca, password: &str, lang: Lang) -> Result<Vec<u8>> {
     let auth_safe_ci = encode_pkcs7_data_ci(&auth_safe_bytes);
     let mac = encode_mac_data(&rng, password, &auth_safe_bytes)?;
     Ok(der_seq(&[&der_integer_u64(3), &auth_safe_ci, &mac]))
+}
+
+/// Builds a pure-Rust certificate-only PKCS#12 truststore (no private key) containing the
+/// active `zniff CA` with Java `trustedKeyUsage` (`anyExtendedKeyUsage`) attributes.
+#[allow(dead_code)]
+pub fn build_ca_truststore_p12(ca: &Ca, password: &str) -> Result<Vec<u8>> {
+    let (ca_name, ca_der, _) = validate_exportable_ca(ca, password, Lang::En)?;
+    let rng = SystemRandom::new();
+    let attrs = encode_bag_attributes(&ca_name, &cert_sha256_bytes(&ca_der)[..20], true);
+    let cert_safe = der_seq(&[&encode_cert_bag(&ca_der, &attrs)]);
+    let cert_ci = encode_encrypted_data_ci(&rng, password, &cert_safe)?;
+    let auth_safe_bytes = der_seq(&[&cert_ci]);
+    let auth_safe_ci = encode_pkcs7_data_ci(&auth_safe_bytes);
+    let mac = encode_mac_data(&rng, password, &auth_safe_bytes)?;
+    Ok(der_seq(&[&der_integer_u64(3), &auth_safe_ci, &mac]))
+}
+
+/// Verifies a certificate-only PKCS#12 truststore bundle (`password`, MAC, non-empty cert bags,
+/// zero private keys) and returns its extracted DER-encoded X.509 certificates.
+#[allow(dead_code)]
+pub fn verify_truststore_p12(p12_bytes: &[u8], password: &str) -> Result<Vec<Vec<u8>>> {
+    if p12_bytes.is_empty() || p12_bytes.len() > MAX_P12_BYTES {
+        bail!("invalid PKCS#12 truststore byte length");
+    }
+    let (auth_safe_bytes, mac_bytes) =
+        parse_pfx_envelope(p12_bytes).map_err(|e| localize_p12_err(e, Lang::En))?;
+    verify_mac_data(mac_bytes, password, auth_safe_bytes)
+        .map_err(|e| localize_p12_err(e, Lang::En))?;
+    let bags =
+        collect_p12_bags(auth_safe_bytes, password).map_err(|e| localize_p12_err(e, Lang::En))?;
+    if !bags.keys.is_empty() {
+        bail!("truststore PKCS#12 must not contain private keys");
+    }
+    if bags.certs.is_empty() {
+        bail!("truststore PKCS#12 contains no certificates");
+    }
+    Ok(bags.certs.into_iter().map(|c| c.der).collect())
 }
 
 /// Exports the active CA certificate and private key as a password-protected PKCS#12 (`.p12`) bundle.
@@ -755,7 +805,7 @@ fn encode_encrypted_data_ci(
     ]))
 }
 
-fn encode_bag_attributes(ca_name: &str, local_key_id: &[u8]) -> Vec<u8> {
+fn encode_bag_attributes(ca_name: &str, local_key_id: &[u8], trusted_cert: bool) -> Vec<u8> {
     let name_attr = der_seq(&[
         &der_tlv(0x06, OID_FRIENDLY_NAME),
         &der_tlv(0x31, &der_bmp_string(ca_name)),
@@ -764,7 +814,15 @@ fn encode_bag_attributes(ca_name: &str, local_key_id: &[u8]) -> Vec<u8> {
         &der_tlv(0x06, OID_LOCAL_KEY_ID),
         &der_tlv(0x31, &der_tlv(0x04, local_key_id)),
     ]);
-    der_cat(0x31, &[&name_attr, &id_attr])
+    if trusted_cert {
+        let trust_attr = der_seq(&[
+            &der_tlv(0x06, OID_TRUSTED_KEY_USAGE),
+            &der_tlv(0x31, &der_tlv(0x06, OID_ANY_EXTENDED_KEY_USAGE)),
+        ]);
+        der_cat(0x31, &[&name_attr, &id_attr, &trust_attr])
+    } else {
+        der_cat(0x31, &[&name_attr, &id_attr])
+    }
 }
 
 fn encode_cert_bag(cert_der: &[u8], attrs_set: &[u8]) -> Vec<u8> {

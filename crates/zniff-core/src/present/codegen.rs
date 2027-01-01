@@ -486,3 +486,140 @@ fn rust_field_ident(key: &str) -> (String, bool) {
     }
     (ident, rename_needed)
 }
+
+/// Target runtime selector for expanded CA trust + proxy environment snippets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeSnippetTarget {
+    Jvm,
+    Python,
+    Node,
+    Go,
+    Curl,
+}
+
+impl RuntimeSnippetTarget {
+    /// Canonical display order for runtime selector pills in Connect Hub.
+    pub const ALL: [Self; 5] = [Self::Jvm, Self::Python, Self::Node, Self::Go, Self::Curl];
+
+    /// Short tab label rendered in both languages.
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Jvm => "JVM",
+            Self::Python => "Python",
+            Self::Node => "Node",
+            Self::Go => "Go",
+            Self::Curl => "cURL",
+        }
+    }
+}
+
+/// Inputs for generating runtime CA + proxy environment exports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeEnvSpec<'a> {
+    pub port: u16,
+    pub cert_path: &'a str,
+    pub proxy_auth: &'a str,
+    pub truststore_path: Option<&'a str>,
+}
+
+/// Derives the default sibling `zniff-jvm-truststore.p12` display path alongside `cert_path`.
+pub fn jvm_truststore_display_path(cert_path: &str) -> String {
+    let trimmed = cert_path.trim();
+    if let Some(prefix) = trimmed.strip_suffix("ca.crt") {
+        format!("{prefix}zniff-jvm-truststore.p12")
+    } else if let Some(prefix) = trimmed.strip_suffix("zniff-ca.crt") {
+        format!("{prefix}zniff-jvm-truststore.p12")
+    } else if let Some((dir, _)) = trimmed.rsplit_once(['/', '\\']) {
+        let sep = if trimmed.contains('\\') && !trimmed.contains('/') {
+            '\\'
+        } else {
+            '/'
+        };
+        format!("{dir}{sep}zniff-jvm-truststore.p12")
+    } else {
+        "./zniff-jvm-truststore.p12".to_string()
+    }
+}
+
+fn format_jvm_truststore_flag_path(path: &str) -> String {
+    if path.chars().any(char::is_whitespace) {
+        format!("\"{}\"", path.replace('"', "\\\""))
+    } else {
+        path.to_string()
+    }
+}
+
+/// Formats JVM proxy + PKCS12 truststore system properties for `JAVA_TOOL_OPTIONS`,
+/// `GRADLE_OPTS`, and `MAVEN_OPTS`.
+pub fn jvm_truststore_java_tool_options(port: u16, truststore_path: &str) -> String {
+    let ts_flag = format_jvm_truststore_flag_path(truststore_path.trim());
+    format!(
+        "-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort={port} \
+         -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort={port} \
+         -Djavax.net.ssl.trustStore={ts_flag} \
+         -Djavax.net.ssl.trustStorePassword=changeit \
+         -Djavax.net.ssl.trustStoreType=PKCS12"
+    )
+}
+
+/// Builds targeted proxy and CA environment `(NAME, VALUE)` pairs for `target`.
+pub fn runtime_ca_env_vars(
+    target: RuntimeSnippetTarget,
+    spec: &RuntimeEnvSpec<'_>,
+) -> Vec<(&'static str, String)> {
+    let http_proxy = super::local_proxy_url("http", spec.port, spec.proxy_auth);
+    let cert = spec.cert_path.trim();
+    let mut vars = vec![
+        ("HTTP_PROXY", http_proxy.clone()),
+        ("HTTPS_PROXY", http_proxy.clone()),
+        ("ALL_PROXY", http_proxy.clone()),
+    ];
+    match target {
+        RuntimeSnippetTarget::Jvm => {
+            let ts = spec
+                .truststore_path
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| jvm_truststore_display_path(cert));
+            let opts = jvm_truststore_java_tool_options(spec.port, &ts);
+            vars.push(("JAVA_TOOL_OPTIONS", opts.clone()));
+            vars.push(("GRADLE_OPTS", opts.clone()));
+            vars.push(("MAVEN_OPTS", opts));
+        }
+        RuntimeSnippetTarget::Python => {
+            vars.push(("PIP_CERT", cert.to_string()));
+            vars.push(("REQUESTS_CA_BUNDLE", cert.to_string()));
+            vars.push(("SSL_CERT_FILE", cert.to_string()));
+        }
+        RuntimeSnippetTarget::Node => {
+            vars.push(("NODE_EXTRA_CA_CERTS", cert.to_string()));
+            vars.push(("NODE_USE_ENV_PROXY", "1".to_string()));
+            vars.push(("DENO_CERT", cert.to_string()));
+        }
+        RuntimeSnippetTarget::Go => {
+            vars.push(("SSL_CERT_FILE", cert.to_string()));
+            vars.push(("GIT_SSL_CAINFO", cert.to_string()));
+            vars.push(("CURL_CA_BUNDLE", cert.to_string()));
+        }
+        RuntimeSnippetTarget::Curl => {
+            vars.splice(
+                0..0,
+                [
+                    ("http_proxy", http_proxy.clone()),
+                    ("https_proxy", http_proxy.clone()),
+                    ("all_proxy", http_proxy),
+                ],
+            );
+            vars.push(("CURL_CA_BUNDLE", cert.to_string()));
+            vars.push(("GIT_SSL_CAINFO", cert.to_string()));
+            vars.push(("SSL_CERT_FILE", cert.to_string()));
+        }
+    }
+    vars
+}
+
+/// Renders shell `export NAME=...` lines for `target` with safe quoting.
+pub fn runtime_ca_env_exports(target: RuntimeSnippetTarget, spec: &RuntimeEnvSpec<'_>) -> String {
+    super::format_proxy_env_exports(runtime_ca_env_vars(target, spec))
+}

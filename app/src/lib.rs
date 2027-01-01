@@ -68,6 +68,9 @@ mod import_whistle;
 mod inline_mock_io;
 #[cfg(not(target_arch = "wasm32"))]
 mod ios_guide;
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+mod jvm_trust;
 mod lan_addrs;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]

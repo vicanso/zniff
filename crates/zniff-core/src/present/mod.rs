@@ -28,8 +28,10 @@ pub use body_fmt::{
     query_pairs,
 };
 pub use codegen::{
-    curl_command, curl_socks5_command, fetch_snippet, go_http, python_requests, rust_reqwest,
-    rust_serde_struct, rust_string, shell_quote, typescript_interface,
+    RuntimeEnvSpec, RuntimeSnippetTarget, curl_command, curl_socks5_command, fetch_snippet,
+    go_http, jvm_truststore_display_path, jvm_truststore_java_tool_options, python_requests,
+    runtime_ca_env_exports, runtime_ca_env_vars, rust_reqwest, rust_serde_struct, rust_string,
+    shell_quote, typescript_interface,
 };
 pub use curl_parse::{CurlFormPart, CurlFormPartKind, CurlRequest, parse_curl};
 #[cfg(test)]
@@ -358,11 +360,14 @@ fn format_proxy_env_exports(vars: Vec<(&'static str, String)>) -> String {
                 "SSL_CERT_FILE"
                     | "NODE_EXTRA_CA_CERTS"
                     | "REQUESTS_CA_BUNDLE"
+                    | "PIP_CERT"
                     | "CURL_CA_BUNDLE"
                     | "GIT_SSL_CAINFO"
                     | "CARGO_HTTP_CAINFO"
                     | "DENO_CERT"
                     | "JAVA_TOOL_OPTIONS"
+                    | "GRADLE_OPTS"
+                    | "MAVEN_OPTS"
             ) {
                 shell_quote(&value)
             } else {
@@ -372,6 +377,47 @@ fn format_proxy_env_exports(vars: Vec<(&'static str, String)>) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Returns shell environment `(NAME, VALUE)` pairs for zniff's proxied terminal,
+/// enriching [`proxy_env_vars`] with `PIP_CERT`, `NODE_USE_ENV_PROXY=1`, and
+/// JVM PKCS#12 truststore options (`JAVA_TOOL_OPTIONS`, `GRADLE_OPTS`, `MAVEN_OPTS`)
+/// when `truststore_path` is provided.
+pub fn proxied_terminal_env_vars(
+    port: u16,
+    cert_path: &str,
+    truststore_path: Option<&str>,
+    proxy_auth: &str,
+) -> Vec<(&'static str, String)> {
+    let mut vars = proxy_env_vars(port, cert_path, proxy_auth);
+    vars.push(("PIP_CERT", cert_path.to_string()));
+    vars.push(("NODE_USE_ENV_PROXY", "1".to_string()));
+    if let Some(ts) = truststore_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let jvm_opts = jvm_truststore_java_tool_options(port, ts);
+        if let Some((_, val)) = vars.iter_mut().find(|(k, _)| *k == "JAVA_TOOL_OPTIONS") {
+            *val = jvm_opts.clone();
+        } else {
+            vars.push(("JAVA_TOOL_OPTIONS", jvm_opts.clone()));
+        }
+        vars.push(("GRADLE_OPTS", jvm_opts.clone()));
+        vars.push(("MAVEN_OPTS", jvm_opts));
+    }
+    vars
+}
+
+/// Formats [`proxied_terminal_env_vars`] as `export NAME=VALUE` shell lines.
+pub fn proxied_terminal_exports(
+    port: u16,
+    cert_path: &str,
+    truststore_path: Option<&str>,
+    proxy_auth: &str,
+) -> String {
+    format_proxy_env_exports(proxied_terminal_env_vars(
+        port,
+        cert_path,
+        truststore_path,
+        proxy_auth,
+    ))
 }
 
 pub fn proxy_env_with_auth(port: u16, cert_path: &str, proxy_auth: &str) -> String {

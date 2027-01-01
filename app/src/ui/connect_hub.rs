@@ -208,12 +208,14 @@ fn connect_hub_panel(
     let body = body
         .child(hub_desktop_section(&props, open))
         .child(hub_docker_section(&props))
+        .child(hub_runtime_env_section(&props))
         .child(ui_divider())
         .child(hub_mobile_section(&props, open, qr_mode, paired_devices));
     #[cfg(target_arch = "wasm32")]
     let body = body
         .child(hub_web_section(&props, open))
-        .child(hub_docker_section(&props));
+        .child(hub_docker_section(&props))
+        .child(hub_runtime_env_section(&props));
 
     view()
         .w(move || px((window().width.0 - 20.0).clamp(290.0, 372.0)))

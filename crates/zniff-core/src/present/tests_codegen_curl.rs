@@ -564,3 +564,51 @@ fn parse_curl_supports_form_and_form_string_with_type_and_filename() {
         }]
     );
 }
+
+#[test]
+fn expanded_runtime_ca_env_exports_cover_jvm_python_node_go_and_curl() {
+    let spec = RuntimeEnvSpec {
+        port: 8877,
+        cert_path: "/Users/dev/.zniff/ca.crt",
+        proxy_auth: "alice:p@ss:1",
+        truststore_path: None,
+    };
+    let jvm = runtime_ca_env_exports(RuntimeSnippetTarget::Jvm, &spec);
+    assert!(jvm.contains("export HTTP_PROXY=http://alice:p%40ss%3A1@127.0.0.1:8877"));
+    assert!(jvm.contains("-Djavax.net.ssl.trustStore=/Users/dev/.zniff/zniff-jvm-truststore.p12"));
+    assert!(jvm.contains("-Djavax.net.ssl.trustStorePassword=changeit"));
+    assert!(jvm.contains("-Djavax.net.ssl.trustStoreType=PKCS12"));
+    assert!(jvm.contains("export GRADLE_OPTS="));
+    assert!(jvm.contains("export MAVEN_OPTS="));
+
+    let py = runtime_ca_env_exports(RuntimeSnippetTarget::Python, &spec);
+    assert!(py.contains("export PIP_CERT='/Users/dev/.zniff/ca.crt'"));
+    assert!(py.contains("export REQUESTS_CA_BUNDLE='/Users/dev/.zniff/ca.crt'"));
+    assert!(py.contains("export SSL_CERT_FILE='/Users/dev/.zniff/ca.crt'"));
+
+    let node = runtime_ca_env_exports(RuntimeSnippetTarget::Node, &spec);
+    assert!(node.contains("export NODE_EXTRA_CA_CERTS='/Users/dev/.zniff/ca.crt'"));
+    assert!(node.contains("export NODE_USE_ENV_PROXY=1"));
+    assert!(node.contains("export DENO_CERT='/Users/dev/.zniff/ca.crt'"));
+
+    let go = runtime_ca_env_exports(RuntimeSnippetTarget::Go, &spec);
+    assert!(go.contains("export SSL_CERT_FILE='/Users/dev/.zniff/ca.crt'"));
+    assert!(go.contains("export GIT_SSL_CAINFO='/Users/dev/.zniff/ca.crt'"));
+    assert!(go.contains("export CURL_CA_BUNDLE='/Users/dev/.zniff/ca.crt'"));
+
+    let curl = runtime_ca_env_exports(RuntimeSnippetTarget::Curl, &spec);
+    assert!(curl.contains("export http_proxy=http://alice:p%40ss%3A1@127.0.0.1:8877"));
+    assert!(curl.contains("export CURL_CA_BUNDLE='/Users/dev/.zniff/ca.crt'"));
+
+    let term = proxied_terminal_exports(
+        8877,
+        "/Users/dev/.zniff/ca.crt",
+        Some("/Users/dev/my data/zniff-jvm-truststore.p12"),
+        "",
+    );
+    assert!(
+        term.contains("-Djavax.net.ssl.trustStore=\"/Users/dev/my data/zniff-jvm-truststore.p12\"")
+    );
+    assert!(term.contains("export PIP_CERT='/Users/dev/.zniff/ca.crt'"));
+    assert!(term.contains("export NODE_USE_ENV_PROXY=1"));
+}

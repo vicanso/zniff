@@ -65,7 +65,7 @@ fn make_signed_test_p12(
         cert_key
     };
     let rng = SystemRandom::new();
-    let attrs = encode_bag_attributes(cn, &cert_sha256_bytes(&cert_der)[..20]);
+    let attrs = encode_bag_attributes(cn, &cert_sha256_bytes(&cert_der)[..20], false);
     let cert_ci = encode_encrypted_data_ci(
         &rng,
         password,
@@ -229,7 +229,11 @@ fn p12_import_rejects_non_ca_leaf_mismatched_key_unencrypted_key_and_expired_cer
     let mut params = CertificateParams::default();
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let cert = params.self_signed(&key).expect("cert");
-    let attrs = encode_bag_attributes("plain", &cert_sha256_bytes(cert.der().as_ref())[..20]);
+    let attrs = encode_bag_attributes(
+        "plain",
+        &cert_sha256_bytes(cert.der().as_ref())[..20],
+        false,
+    );
     let cert_bag = encode_cert_bag(cert.der().as_ref(), &attrs);
     let mut key_bag_body = der_tlv(0x06, OID_KEY_BAG);
     key_bag_body.extend_from_slice(&der_tlv(0xa0, &key.serialize_der()));
@@ -640,4 +644,39 @@ fn p12_validation_and_import_localize_errors_in_english() {
         wrong_pw_err.contains("Invalid PKCS#12 password"),
         "expected English wrong password error, got: {wrong_pw_err}"
     );
+}
+
+#[test]
+fn ca_truststore_p12_contains_only_ca_cert_and_passes_mac_and_openssl_check() {
+    crate::tls_provider::install_default_crypto_provider();
+    let dir = TempDirGuard::new("truststore-p12");
+    let ca = Ca::open_in_dir(dir.path()).expect("open ca");
+    let (_, ca_der, _) = ca.export_materials();
+
+    let p12 = build_ca_truststore_p12(&ca, "changeit").expect("build truststore p12");
+    let certs = verify_truststore_p12(&p12, "changeit").expect("verify truststore p12");
+    assert_eq!(certs, vec![ca_der.as_ref().to_vec()]);
+    assert!(verify_truststore_p12(&p12, "wrongpass").is_err());
+
+    let p12_path = dir.path().join("zniff-jvm-truststore.p12");
+    fs::write(&p12_path, &p12).expect("write truststore p12");
+    for bin in find_openssl_bins() {
+        let info = Command::new(&bin)
+            .args([
+                "pkcs12",
+                "-info",
+                "-nokeys",
+                "-in",
+                p12_path.to_str().unwrap(),
+                "-passin",
+                "pass:changeit",
+            ])
+            .output()
+            .expect("run openssl pkcs12");
+        let stdout = String::from_utf8_lossy(&info.stdout);
+        let stderr = String::from_utf8_lossy(&info.stderr);
+        assert!(info.status.success(), "{bin:?} failed: {stderr}");
+        assert!(stdout.contains("-----BEGIN CERTIFICATE-----"), "{stdout}");
+        assert!(!stdout.contains("-----BEGIN PRIVATE KEY-----"), "{stdout}");
+    }
 }
