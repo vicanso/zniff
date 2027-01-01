@@ -110,7 +110,7 @@ pub use zniff_core::proto_schema;
 #[cfg(not(target_arch = "wasm32"))]
 mod proxy;
 #[cfg(target_arch = "wasm32")]
-#[path = "hub_web.rs"]
+#[path = "hub_web/mod.rs"]
 mod proxy;
 pub use zniff_core::redact;
 #[cfg(not(target_arch = "wasm32"))]

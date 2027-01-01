@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>zniff</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0d1017; color: #f1f5f9; font: 15px/1.45 -apple-system, BlinkMacSystemFont, sans-serif; }
+  header, main { padding: 0.8rem 1rem; }
+  header { display: flex; gap: 0.6rem; align-items: center; background: #131822; border-bottom: 1px solid #222938; }
+  h1 { font-size: 1.05rem; margin: 0 0.4rem 0 0; }
+  button { border: 0; border-radius: 8px; padding: 0.45rem 0.8rem; font-weight: 650; color: #fff; background: #2563eb; cursor: pointer; }
+  button.stop { background: #dc2626; }
+  button.quiet { background: #1c2331; color: #cbd5e1; }
+  #state { color: #cbd5e1; }
+  input { flex: 1; min-width: 8rem; background: #0f131b; color: #f1f5f9; border: 1px solid #2b3448; border-radius: 8px; padding: 0.4rem 0.55rem; }
+  main { display: grid; grid-template-columns: minmax(16rem, 1.1fr) minmax(16rem, 1fr); gap: 0.8rem; }
+  section { background: #131822; border: 1px solid #222938; border-radius: 10px; overflow: auto; max-height: calc(100vh - 6.5rem); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid #19202e; font-size: 13px; }
+  td.mono, th { font-family: "JetBrains Mono", "JetBrains Mono NL", ui-monospace, Menlo, monospace; }
+  tr { cursor: pointer; }
+  tr:hover, tr.on { background: #172554; }
+  pre { margin: 0; padding: 0.8rem; white-space: pre-wrap; word-break: break-word; font: 12.5px/1.45 "JetBrains Mono", "JetBrains Mono NL", ui-monospace, Menlo, monospace; }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>zniff</h1>
+  <button id="toggle" type="button"></button>
+  <button id="clear" class="quiet" type="button"></button>
+  <input id="filter" type="text" autocomplete="off">
+  <span id="state"></span>
+</header>
+<main>
+  <section><table><tbody id="rows"></tbody></table></section>
+  <section><pre id="detail"></pre></section>
+</main>
+<script>
+const I = /*DICT*/;
+const stateEl = document.querySelector("#state");
+const rowsEl = document.querySelector("#rows");
+const detailEl = document.querySelector("#detail");
+const filterEl = document.querySelector("#filter");
+const toggle = document.querySelector("#toggle");
+const clearBtn = document.querySelector("#clear");
+filterEl.placeholder = I.filter;
+clearBtn.textContent = I.clear;
+detailEl.textContent = I.detail;
+let selected = null;
+function cell(row, text, mono) {
+  const td = document.createElement("td");
+  if (mono) td.className = "mono";
+  td.textContent = text;
+  row.appendChild(td);
+}
+function paint(flows) {
+  rowsEl.replaceChildren();
+  if (!flows.length) {
+    const tr = document.createElement("tr");
+    cell(tr, I.empty, false);
+    rowsEl.appendChild(tr);
+    return;
+  }
+  for (const flow of flows) {
+    const tr = document.createElement("tr");
+    if (flow.id === selected) tr.className = "on";
+    cell(tr, flow.method || "", true);
+    cell(tr, flow.status == null ? (flow.error ? "ERR" : "—") : String(flow.status), true);
+    cell(tr, flow.host || "", true);
+    cell(tr, flow.path || "", true);
+    cell(tr, flow.relay ? ("relay " + flow.relay) : "", true);
+    tr.onclick = () => { selected = flow.id; load(flow.id); };
+    rowsEl.appendChild(tr);
+  }
+}
+async function load(id) {
+  const res = await fetch("api/flows/" + id);
+  if (!res.ok) { detailEl.textContent = I.detail; return; }
+  const flow = await res.json();
+  const lines = [
+    flow.method + " " + (flow.url || flow.path || ""),
+    "status " + (flow.status == null ? "—" : flow.status),
+    flow.relay ? ("relay " + flow.relay) : "",
+    "",
+    flow.request_body || "",
+    "",
+    flow.response_body || ""
+  ];
+  detailEl.textContent = lines.filter((line, index) => line !== "" || index > 2).join("\n");
+}
+let pollTimer = 0;
+let lastFlowStamp = "";
+let lastCapturing = false;
+let polling = false;
+let queued = false;
+function schedulePoll(capturing) {
+  clearTimeout(pollTimer);
+  if (document.hidden) return;
+  pollTimer = setTimeout(tick, capturing ? 1000 : 3000);
+}
+async function tick() {
+  if (polling) { queued = true; return; }
+  polling = true;
+  clearTimeout(pollTimer);
+  try {
+    const state = await fetch("api/state?lite=1").then((res) => res.json());
+    lastCapturing = !!state.capturing;
+    toggle.textContent = state.capturing ? I.stop : I.start;
+    toggle.className = state.capturing ? "stop" : "";
+    toggle.dataset.on = state.capturing ? "0" : "1";
+    stateEl.textContent = (state.capturing ? (I.listening + " " + state.listen) : (I.closed + " " + state.listen_port)) + (state.error ? (" — " + state.error) : "");
+    const filter = filterEl.value || "";
+    const stamp = String(state.generation || 0) + ":" + String(state.session_rev || 0) + ":" + filter;
+    if (stamp !== lastFlowStamp) {
+      const list = await fetch("api/flows?filter=" + encodeURIComponent(filter)).then((res) => res.json());
+      paint(list.flows || []);
+      lastFlowStamp = stamp;
+    }
+  } finally {
+    polling = false;
+    if (queued) {
+      queued = false;
+      tick();
+    } else {
+      schedulePoll(lastCapturing);
+    }
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearTimeout(pollTimer);
+  } else {
+    tick();
+  }
+});
+toggle.onclick = async () => {
+  await fetch("api/capture", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ on: toggle.dataset.on === "1" })
+  });
+  await tick();
+};
+clearBtn.onclick = async () => {
+  await fetch("api/clear", { method: "POST" });
+  selected = null;
+  detailEl.textContent = I.detail;
+  await tick();
+};
+filterEl.oninput = () => { tick(); };
+tick();
+</script>
+</body>
+</html>

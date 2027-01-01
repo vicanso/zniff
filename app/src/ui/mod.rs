@@ -189,6 +189,7 @@ mod transparent_proxy_card;
 mod tray;
 mod watch_popover;
 mod web_poll;
+mod web_poll_sync;
 mod workspace_tick;
 
 pub(crate) use self::a11y::*;

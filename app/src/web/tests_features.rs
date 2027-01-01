@@ -1,0 +1,662 @@
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use super::super::cli::cli_settings;
+use super::super::http::page;
+use super::super::routes::set_capture;
+use super::super::state_export::{
+    cached_lan_info, export_collection_reply, export_html_reply, export_openapi_reply, unix_millis,
+};
+use super::super::{Slot, WebPrefs, WebServer};
+use super::{args, body_of, exchange, post, reserve_port};
+use crate::ca::Ca;
+use crate::proxy::new_desktop_hub;
+use crate::session::{self, Direction};
+
+const LAYOUT_TEST_SCRIPT: &str = r#"
+import { Layout, Row, Col, Pane } from "zniff/layout";
+export default (ctx: LayoutContext) => (
+  <Layout name="Web QA" footer="top">
+    {ctx.width < 900 ? (
+      <Col>
+        <Pane name="flow_list" size="50%" />
+        <Pane name="detail" size="1fr" />
+      </Col>
+    ) : (
+      <Row>
+        <Pane name="flow_list" size="45%" />
+        <Pane name="detail" size="1fr" />
+      </Row>
+    )}
+  </Layout>
+);
+"#;
+
+async fn spawn_mock_echo_upstream(tag: &'static str) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 1024];
+            let _ = s.read(&mut buf).await.unwrap();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{tag}",
+                tag.len()
+            );
+            let _ = s.write_all(resp.as_bytes()).await;
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn web_state_long_poll_waits_when_idle_and_wakes_immediately_on_change() {
+    let dir = std::env::temp_dir().join(format!("zniff-web-longpoll-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(new_desktop_hub(ca).unwrap());
+    let server = WebServer::start(
+        "127.0.0.1:0".parse().unwrap(),
+        Arc::clone(&hub),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        reserve_port(),
+    )
+    .unwrap();
+    let addr = server.addr();
+
+    let (status, seed_resp) = exchange(
+        addr,
+        "GET /api/state?lite=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let seed_json: Value = serde_json::from_str(body_of(&seed_resp)).unwrap();
+    let gen0 = seed_json["generation"].as_u64().unwrap();
+    let rev0 = seed_json["session_rev"].as_u64().unwrap();
+
+    let idle_start = std::time::Instant::now();
+    let (status, idle_resp) = exchange(
+        addr,
+        &format!(
+            "GET /api/state?lite=1&since_gen={gen0}&since_rev={rev0}&wait_ms=150 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    let idle_elapsed = idle_start.elapsed();
+    assert_eq!(status, 200);
+    assert!(
+        idle_elapsed >= Duration::from_millis(80),
+        "expected long-poll idle wait >= 80ms, got {idle_elapsed:?}"
+    );
+    let idle_json: Value = serde_json::from_str(body_of(&idle_resp)).unwrap();
+    assert_eq!(idle_json["generation"].as_u64(), Some(gen0));
+    assert_eq!(idle_json["session_rev"].as_u64(), Some(rev0));
+
+    let base_receivers = hub.state_receiver_count();
+    let req = format!(
+        "GET /api/state?lite=1&since_gen={gen0}&since_rev={rev0}&wait_ms=5000 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    );
+    let req_task = tokio::spawn(async move { exchange(addr, &req).await });
+    let wait_enter_deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while hub.state_receiver_count() <= base_receivers
+        && std::time::Instant::now() < wait_enter_deadline
+    {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert!(
+        hub.state_receiver_count() > base_receivers,
+        "long-poll request did not register state watcher in time"
+    );
+    let wake_start = std::time::Instant::now();
+    hub.with_session(|session| {
+        session.open(crate::session::FlowDraft {
+            method: "GET".into(),
+            url: "http://example.com/wake".into(),
+            host: "example.com".into(),
+            path: "/wake".into(),
+            protocol: crate::session::Protocol::Http11,
+            request_headers: Vec::new(),
+        });
+    });
+    let (status, wake_resp) = tokio::time::timeout(Duration::from_secs(4), req_task)
+        .await
+        .expect("long-poll wakeup timed out")
+        .unwrap();
+    let wake_elapsed = wake_start.elapsed();
+    assert_eq!(status, 200);
+    assert!(
+        wake_elapsed < Duration::from_secs(3),
+        "expected long-poll wakeup well below 3000ms, got {wake_elapsed:?}"
+    );
+    let wake_json: Value = serde_json::from_str(body_of(&wake_resp)).unwrap();
+    assert!(wake_json["session_rev"].as_u64().unwrap() > rev0);
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn web_save_inline_mock_writes_body_file_and_exposes_lan_addrs() {
+    let dir = std::env::temp_dir().join(format!("zniff-web-mock-lan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(new_desktop_hub(ca).unwrap());
+    let capture_port = reserve_port();
+    let prefs = WebPrefs {
+        config_dir: Some(dir.clone()),
+        ..WebPrefs::default()
+    };
+    let server = WebServer::start_with_prefs(
+        "127.0.0.1:0".parse().unwrap(),
+        hub.clone(),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        capture_port,
+        None,
+        prefs,
+    )
+    .unwrap();
+    let web = server.addr();
+
+    let (status, raw_state) = exchange(
+        web,
+        "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let state: Value = serde_json::from_str(body_of(&raw_state)).unwrap();
+    assert!(state["lan_addrs"].is_array());
+
+    let body_bytes = br#"{"mocked":true,"service":"api.vicanso.dev"}"#;
+    let payload = json!({
+        "op": "save_inline_mock",
+        "host": "api.vicanso.dev",
+        "path": "/v1/hello",
+        "flow_id": 42,
+        "status": 201,
+        "headers": [["Content-Type", "application/json"], ["X-Test", "ok"]],
+        "original_headers": [["Content-Type", "application/json"]],
+        "body_b64": session::base64_encode(body_bytes),
+    });
+    let (status, raw_mock) = post(web, "/api/hub", &payload.to_string()).await;
+    assert_eq!(status, 200, "{raw_mock}");
+    let mock_resp: Value = serde_json::from_str(body_of(&raw_mock)).unwrap();
+    let mock_path = mock_resp["mock_path"].as_str().unwrap();
+    assert_eq!(std::fs::read(mock_path).unwrap(), body_bytes);
+    let rules = mock_resp["rules"].as_str().unwrap();
+    assert!(rules.contains("map-local api.vicanso.dev/v1/hello"));
+    let expected_token = crate::rules::quote_rule_token(mock_path);
+    assert!(
+        rules.contains(&expected_token),
+        "rules={rules:?} expected={expected_token:?}"
+    );
+    assert!(
+        hub.rules_text().contains(&expected_token),
+        "hub_rules={:?} expected={expected_token:?}",
+        hub.rules_text()
+    );
+    assert!(hub.rules_enabled());
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn web_layouts_api_saves_evaluates_and_deletes_tsx_layouts() {
+    let dir = std::env::temp_dir().join(format!(
+        "zniff-web-layouts-api-{}-{}",
+        std::process::id(),
+        unix_millis(SystemTime::now())
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(new_desktop_hub(ca).unwrap());
+    let capture_port = reserve_port();
+    let prefs = WebPrefs {
+        config_dir: Some(dir.clone()),
+        dev_mode: false,
+        ..WebPrefs::default()
+    };
+    let server = WebServer::start_with_prefs(
+        "127.0.0.1:0".parse().unwrap(),
+        hub,
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        capture_port,
+        None,
+        prefs,
+    )
+    .unwrap();
+    let web = server.addr();
+
+    let (status, raw_get) = exchange(
+        web,
+        "GET /api/layouts HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 200, "{raw_get}");
+    let listed: Value = serde_json::from_str(body_of(&raw_get)).unwrap();
+    assert_eq!(listed["layouts"].as_array().unwrap().len(), 0);
+    assert!(
+        listed["default_template"]
+            .as_str()
+            .unwrap()
+            .contains("<Layout")
+    );
+    assert!(dir.join("layouts").join("zniff-layout.d.ts").exists());
+
+    let eval_req = json!({
+        "op": "eval",
+        "source": LAYOUT_TEST_SCRIPT,
+        "width": 1200,
+        "height": 800,
+        "target": "web",
+    });
+    let (status, raw_eval) = post(web, "/api/layouts", &eval_req.to_string()).await;
+    assert_eq!(status, 200, "{raw_eval}");
+    let eval_val: Value = serde_json::from_str(body_of(&raw_eval)).unwrap();
+    assert_eq!(eval_val["ok"], Value::Bool(true), "{eval_val}");
+    assert_eq!(eval_val["spec"]["name"], "Web QA");
+    assert_eq!(eval_val["spec"]["footer"], "top");
+
+    let bad_eval = json!({
+        "op": "eval",
+        "source": "export default () => (<Layout><Row></Layout>);",
+    });
+    let (status, raw_bad) = post(web, "/api/layouts", &bad_eval.to_string()).await;
+    assert_eq!(status, 200, "{raw_bad}");
+    let bad_val: Value = serde_json::from_str(body_of(&raw_bad)).unwrap();
+    assert_eq!(bad_val["ok"], Value::Bool(false), "{bad_val}");
+    assert!(!bad_val["error"].as_str().unwrap().is_empty());
+
+    let save_bad_id = json!({
+        "op": "save",
+        "id": "../escape",
+        "source": LAYOUT_TEST_SCRIPT,
+    });
+    assert_eq!(
+        post(web, "/api/layouts", &save_bad_id.to_string()).await.0,
+        400
+    );
+
+    let save_req = json!({
+        "op": "save",
+        "id": "web_qa",
+        "source": LAYOUT_TEST_SCRIPT,
+        "width": 1200,
+        "height": 800,
+        "target": "web",
+    });
+    let (status, raw_save) = post(web, "/api/layouts", &save_req.to_string()).await;
+    assert_eq!(status, 200, "{raw_save}");
+    let save_val: Value = serde_json::from_str(body_of(&raw_save)).unwrap();
+    assert_eq!(save_val["layout"]["id"], "web_qa");
+
+    let (status, raw_get2) = exchange(
+        web,
+        "GET /api/layouts HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 200, "{raw_get2}");
+    let listed2: Value = serde_json::from_str(body_of(&raw_get2)).unwrap();
+    assert_eq!(listed2["layouts"].as_array().unwrap().len(), 1);
+    assert_eq!(listed2["layouts"][0]["label"], "Web QA");
+
+    let del_req = json!({ "op": "delete", "id": "web_qa" });
+    assert_eq!(post(web, "/api/layouts", &del_req.to_string()).await.0, 200);
+    let (status, raw_get3) = exchange(
+        web,
+        "GET /api/layouts HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 200, "{raw_get3}");
+    let listed3: Value = serde_json::from_str(body_of(&raw_get3)).unwrap();
+    assert_eq!(listed3["layouts"].as_array().unwrap().len(), 0);
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn emergency_web_console_script_uses_valid_javascript_function_syntax() {
+    let html_zh = page(true);
+    let html_en = page(false);
+    assert!(html_zh.contains("async function load(id)"));
+    assert!(html_en.contains("async function load(id)"));
+    assert!(!html_zh.contains("async fn "));
+    assert!(!html_en.contains("async fn "));
+}
+
+#[test]
+fn web_reverse_cli_flags_and_port_clashes() {
+    let ok = cli_settings(
+        &args(&[
+            "--web",
+            "--no-capture",
+            "--reverse",
+            "vicanso.dev -> https://origin.vicanso.dev",
+            "--reverse=api.vicanso.dev=http://127.0.0.1:9000 preserve-host",
+            "--reverse-port",
+            "8891",
+            "--reverse-bind=0.0.0.0",
+        ]),
+        8877,
+    )
+    .unwrap();
+    assert!(ok.no_capture);
+    assert_eq!(ok.reverse_routes.len(), 2);
+    assert_eq!(ok.reverse_port, Some(8891));
+    assert_eq!(ok.reverse_bind, Some(IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
+
+    let refused_flags = [
+        &["--web", "--reverse", "vicanso.dev -> ftp://bad.vicanso.dev"][..],
+        &[
+            "--web",
+            "--reverse",
+            "https://origin.vicanso.dev",
+            "--reverse-port",
+            "8080",
+        ][..],
+        &[
+            "--web",
+            "--reverse",
+            "https://origin.vicanso.dev",
+            "--reverse-port",
+            "8877",
+        ][..],
+        &[
+            "--web",
+            "--relay",
+            "--reverse",
+            "https://origin.vicanso.dev",
+            "--reverse-port",
+            "8879",
+        ][..],
+    ];
+    for flags in refused_flags {
+        assert!(cli_settings(&args(flags), 8877).is_err(), "{flags:?}");
+    }
+}
+
+#[tokio::test]
+async fn web_reverse_api_crud_hot_reload_and_live_capture() {
+    let dir = std::env::temp_dir().join(format!("zniff-web-reverse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(new_desktop_hub(ca).unwrap());
+    let rev_port = reserve_port();
+
+    let server = WebServer::start_with_prefs(
+        "127.0.0.1:0".parse().unwrap(),
+        hub,
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        reserve_port(),
+        None,
+        WebPrefs {
+            config_dir: Some(dir.clone()),
+            ..WebPrefs::default()
+        },
+    )
+    .unwrap();
+    let web = server.addr();
+
+    let (status, raw_get) = exchange(
+        web,
+        "GET /api/reverse HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 200, "{raw_get}");
+    let v_get: Value = serde_json::from_str(body_of(&raw_get)).unwrap();
+    assert_eq!(v_get["running"], false);
+    assert_eq!(v_get["route_count"], 0);
+
+    assert_eq!(
+        post(
+            web,
+            "/api/reverse",
+            &json!({"op":"save","port":0}).to_string()
+        )
+        .await
+        .0,
+        400
+    );
+    assert_eq!(
+        post(
+            web,
+            "/api/reverse",
+            &json!({"op":"save","routes":"vicanso.dev -> ftp://bad"}).to_string()
+        )
+        .await
+        .0,
+        400
+    );
+    assert_eq!(
+        post(web, "/api/reverse", &json!({"op":"start"}).to_string())
+            .await
+            .0,
+        400
+    );
+
+    let up_a = spawn_mock_echo_upstream("from-a").await;
+    let up_b = spawn_mock_echo_upstream("from-b").await;
+
+    let (status, raw_start) = post(
+        web,
+        "/api/reverse",
+        &json!({
+            "op": "start",
+            "port": rev_port,
+            "listen_all": false,
+            "routes": format!("vicanso.dev -> http://{up_a}"),
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(status, 200, "{raw_start}");
+    let v_start: Value = serde_json::from_str(body_of(&raw_start)).unwrap();
+    assert_eq!(v_start["running"], true);
+    let rev_addr: SocketAddr = v_start["listen"].as_str().unwrap().parse().unwrap();
+
+    let (s1, rep1) = exchange(rev_addr, "GET /one HTTP/1.1\r\nHost: vicanso.dev\r\n\r\n").await;
+    assert_eq!(s1, 200);
+    assert_eq!(body_of(&rep1), "from-a");
+
+    let (status, raw_save) = post(
+        web,
+        "/api/reverse",
+        &json!({
+            "op": "save",
+            "port": rev_port,
+            "listen_all": false,
+            "routes": format!("vicanso.dev -> http://{up_b}"),
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(status, 200, "{raw_save}");
+    let (s2, rep2) = exchange(rev_addr, "GET /two HTTP/1.1\r\nHost: vicanso.dev\r\n\r\n").await;
+    assert_eq!(s2, 200);
+    assert_eq!(body_of(&rep2), "from-b");
+
+    let (status, raw_flows) = exchange(
+        web,
+        "GET /api/flows HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(
+        raw_flows.contains("/one") && raw_flows.contains("/two"),
+        "{raw_flows}"
+    );
+
+    let (status, raw_stop) = post(web, "/api/reverse", &json!({"op":"stop"}).to_string()).await;
+    assert_eq!(status, 200, "{raw_stop}");
+    let v_stop: Value = serde_json::from_str(body_of(&raw_stop)).unwrap();
+    assert_eq!(v_stop["running"], false);
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn web_hub_sets_and_persists_proxy_timeouts() {
+    let dir = std::env::temp_dir().join(format!("zniff-web-timeouts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(new_desktop_hub(ca).unwrap());
+    let server = WebServer::start_with_prefs(
+        "127.0.0.1:0".parse().unwrap(),
+        Arc::clone(&hub),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        reserve_port(),
+        None,
+        WebPrefs {
+            config_dir: Some(dir.clone()),
+            ..WebPrefs::default()
+        },
+    )
+    .unwrap();
+    let web = server.addr();
+
+    let (status, raw) = post(
+        web,
+        "/api/hub",
+        &json!({
+            "op": "set_timeouts",
+            "timeouts": {
+                "connect_secs": 35,
+                "response_header_secs": 12,
+                "idle_secs": 90,
+                "relay_secs": 15
+            }
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(status, 200, "{raw}");
+    let expected = crate::config::ProxyTimeouts {
+        connect_secs: 35,
+        response_header_secs: 12,
+        idle_secs: 90,
+        relay_secs: 15,
+    };
+    assert_eq!(hub.timeouts(), expected);
+    assert_eq!(crate::config::load(&dir).timeouts, expected);
+
+    let (s_state, raw_state) = exchange(
+        web,
+        "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(s_state, 200);
+    let body: Value = serde_json::from_str(body_of(&raw_state)).unwrap();
+    assert_eq!(body["prefs"]["timeouts"]["connect_secs"], 35);
+    assert_eq!(body["prefs"]["timeouts"]["response_header_secs"], 12);
+    assert_eq!(body["prefs"]["timeouts"]["idle_secs"], 90);
+    assert_eq!(body["prefs"]["timeouts"]["relay_secs"], 15);
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn web_spilled_exports_detail_and_lan_cache_work_outside_session_lock() {
+    let dir = std::env::temp_dir().join(format!("zniff-web-spill-exp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(new_desktop_hub(ca).unwrap());
+    let big_req = format!(r#"{{"payload":"{}"}}"#, "r".repeat(20 * 1024));
+    let big_res = format!(r#"{{"result":"{}"}}"#, "s".repeat(20 * 1024));
+    let id = hub.with_session(|s| {
+        let id = s.open(crate::session::FlowDraft {
+            protocol: crate::session::Protocol::Http2,
+            method: "POST".into(),
+            host: "api.vicanso.dev".into(),
+            path: "/items".into(),
+            url: "https://api.vicanso.dev/items".into(),
+            request_headers: vec![("Content-Type".into(), "application/json".into())],
+        });
+        s.append_body(id, Direction::Request, big_req.as_bytes());
+        s.set_response(
+            id,
+            200,
+            vec![("Content-Type".into(), "application/json".into())],
+            None,
+        );
+        s.append_body(id, Direction::Response, big_res.as_bytes());
+        s.mark_finished(id);
+        id
+    });
+
+    let server = WebServer::start(
+        "127.0.0.1:0".parse().unwrap(),
+        Arc::clone(&hub),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        reserve_port(),
+    )
+    .unwrap();
+    let addr = server.addr();
+
+    let (s_det, raw_det) = exchange(
+        addr,
+        &format!("GET /api/flows/{id} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
+    )
+    .await;
+    assert_eq!(s_det, 200);
+    let det: Value = serde_json::from_str(body_of(&raw_det)).unwrap();
+    assert!(det["request_body"].as_str().unwrap().contains("rrrrrr"));
+    assert!(det["response_body"].as_str().unwrap().contains("ssssss"));
+
+    let redact = crate::share::RedactOptions::default();
+    let col = export_collection_reply(
+        &hub,
+        "host:api.vicanso.dev",
+        &redact,
+        crate::collections::CollectionFormat::Postman,
+    );
+    assert_eq!(col.status, 200);
+    let col_str = String::from_utf8(col.body).unwrap();
+    assert!(col_str.contains("rrrrrr"), "{col_str}");
+
+    let oa = export_openapi_reply(&hub, "host:api.vicanso.dev", &redact, false);
+    assert_eq!(oa.status, 200);
+    let oa_str = String::from_utf8(oa.body).unwrap();
+    assert!(oa_str.contains("/items"), "{oa_str}");
+    assert!(oa_str.contains("\"result\""), "{oa_str}");
+
+    let html = export_html_reply(&hub, "host:api.vicanso.dev", &redact, false);
+    assert_eq!(html.status, 200);
+    let html_str = String::from_utf8(html.body).unwrap();
+    assert!(html_str.contains("api.vicanso.dev"));
+
+    let mut slot = Slot {
+        hub,
+        capture: None,
+        capture_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        capture_port: reserve_port(),
+        web_port: addr.port(),
+        error: String::new(),
+        relay_push: None,
+        reverse: Default::default(),
+        web_root: None,
+        prefs: WebPrefs::default(),
+        prefs_rev: 0,
+        lan_cache: None,
+    };
+    let _ = cached_lan_info(&mut slot);
+    let t0 = slot.lan_cache.as_ref().unwrap().fetched_at;
+    let _ = cached_lan_info(&mut slot);
+    assert_eq!(slot.lan_cache.as_ref().unwrap().fetched_at, t0);
+    let _ = set_capture(&mut slot, true, None, None);
+    assert!(slot.lan_cache.is_some());
+    let _ = set_capture(&mut slot, false, None, None);
+    assert!(slot.lan_cache.is_some());
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}

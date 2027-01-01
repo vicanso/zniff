@@ -1,0 +1,69 @@
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">Z</span>
+      <span class="brand-name">zniff</span>
+      <span class="status-dot" id="status-dot"></span>
+      <span class="meta-text" id="meta"></span>
+    </div>
+    <div class="toolbar-right">
+      <button class="pill mono" id="count-pill" type="button">0</button>
+      <button class="pill" id="summary-btn" type="button"></button>
+      <button class="pill" id="seq-top-btn" type="button"></button>
+      <button class="pill active" id="pretty-btn" type="button"></button>
+      <div class="seg-group" id="theme-seg"></div>
+      <div class="seg-group" id="lang-seg"></div>
+    </div>
+  </header>
+
+  <div class="workspace" id="workspace">
+    <section class="left-pane" id="left-pane">
+      <div class="filter-bar">
+        <div class="filter-input-wrap">
+          <input class="filter-input" id="filter-input" type="text" autocomplete="off" spellcheck="false">
+          <button class="filter-clear" id="filter-clear" type="button">×</button>
+        </div>
+        <div class="chips-row" id="chips-row"></div>
+      </div>
+      <div class="sub-bar">
+        <div class="filter-input-wrap">
+          <input class="sub-input" id="sub-filter-input" type="text" autocomplete="off" spellcheck="false">
+          <div class="sub-actions">
+            <button class="merge-btn" id="merge-sub-btn" type="button"></button>
+            <button class="filter-clear" id="sub-filter-clear" type="button" style="position:static">×</button>
+          </div>
+        </div>
+        <button class="icon-btn" id="facet-btn" type="button"></button>
+        <button class="icon-btn" id="col-btn" type="button"></button>
+      </div>
+      <div class="facet-drawer" id="facet-drawer"></div>
+      <div class="table-scroll" id="table-scroll">
+        <table class="flow-table" id="flow-table">
+          <colgroup id="table-colgroup"></colgroup>
+          <thead id="table-head"></thead>
+          <tbody id="table-body"></tbody>
+        </table>
+      </div>
+    </section>
+    <div class="splitter" id="splitter"></div>
+    <section class="right-pane" id="right-pane"></section>
+  </div>
+
+  <footer class="bottombar">
+    <span id="footer-left"></span>
+    <span id="footer-right"></span>
+  </footer>
+</div>
+
+<div class="pop-menu" id="col-menu"></div>
+<div class="pop-menu" id="ctx-menu"></div>
+<div class="pop-menu" id="more-menu"></div>
+<div class="modal-backdrop" id="seq-modal">
+  <div class="modal-box" id="seq-modal-box"></div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
