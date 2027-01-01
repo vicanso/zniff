@@ -113,8 +113,13 @@ async fn connect_hub_app_launcher_validates_switches_a_to_b_and_launches_zh_en()
             lang
         ));
         std::fs::create_dir_all(&script_dir).unwrap();
-        let dummy_bin = script_dir.join("my-dummy-app");
-        std::fs::write(&dummy_bin, "#!/bin/sh\nexit 0\n").unwrap();
+        let (dummy_name, dummy_body) = if cfg!(windows) {
+            ("my-dummy-app.cmd", "@echo off\r\nexit /b 0\r\n")
+        } else {
+            ("my-dummy-app", "#!/bin/sh\nexit 0\n")
+        };
+        let dummy_bin = script_dir.join(dummy_name);
+        std::fs::write(&dummy_bin, dummy_body).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

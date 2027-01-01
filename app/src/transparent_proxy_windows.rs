@@ -139,6 +139,7 @@ fn friendly_windows_app_name(exec_name: &str, window_title: &str) -> String {
         .to_string()
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn parse_windows_csv_line(line: &str) -> Vec<String> {
     let mut fields = Vec::new();
     let mut cur = String::new();
@@ -167,6 +168,7 @@ pub(crate) fn parse_windows_csv_line(line: &str) -> Vec<String> {
 
 /// Parses `tasklist /FO CSV /NH` (including `/V`) or pipe/tab-delimited
 /// `(exec_name, pid, [window_title])` process rows into deduplicated `RunningApp` entries.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn parse_windows_running_apps(raw: &str, self_pid: u32) -> Vec<RunningApp> {
     let mut entries = Vec::new();
     for line in raw.lines() {

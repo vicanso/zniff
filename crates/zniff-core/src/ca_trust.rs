@@ -1,10 +1,5 @@
 //! OS trust-store integration, iOS Simulator `simctl`, and Linux distro CA instructions.
 
-#[cfg(all(
-    unix,
-    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-))]
-use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
 

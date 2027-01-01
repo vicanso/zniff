@@ -369,8 +369,13 @@ fn launch_app_with_proxy_resolves_bundles_chromium_and_regular_binaries() {
     );
 
     // 2. Non-Chromium standalone executable injects env without Chromium SPKI args
-    let tool_path = root.path().join("custom-cli");
-    write_test_file(&tool_path, "#!/bin/sh\nexit 0\n", true);
+    let (tool_name, tool_body) = if cfg!(windows) {
+        ("custom-cli.cmd", "@echo off\r\nexit /b 0\r\n")
+    } else {
+        ("custom-cli", "#!/bin/sh\nexit 0\n")
+    };
+    let tool_path = root.path().join(tool_name);
+    write_test_file(&tool_path, tool_body, true);
     let cli_spec =
         build_app_launch_spec(&ca, 19111, "", &tool_path, Some(&ts_path), None).expect("cli spec");
     assert!(!cli_spec.is_chromium);
