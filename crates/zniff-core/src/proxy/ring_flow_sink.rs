@@ -101,6 +101,16 @@ impl FlowSink for RingLogFlowSink {
         );
     }
 
+    fn set_response_trailers(&self, id: u64, trailers: Vec<(String, String)>) {
+        self.emit_update(
+            id,
+            RingFlowUpdate {
+                response_trailers: Some(trailers),
+                ..Default::default()
+            },
+        );
+    }
+
     fn set_error(&self, id: u64, error: &str) {
         self.emit_update(
             id,

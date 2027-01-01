@@ -678,17 +678,20 @@ where
                 && (!plan.response_replaces.is_empty() || !plan.response_json_ops.is_empty())))
     {
         let buffered_resp = if no_resp_body {
-            Some(Vec::new())
+            Some((Vec::new(), Vec::new()))
         } else if let Some(len) = content_length(&resp_headers) {
             if len > resp_cap {
                 hub.append_comment(id, "[rule skipped: body > 1MB]");
                 None
             } else {
-                Some(read_exact(&mut origin, len).await?)
+                Some((read_exact(&mut origin, len).await?, Vec::new()))
             }
         } else if is_chunked(&resp_headers) {
             match read_chunked_limited(&mut origin, resp_cap).await? {
-                LimitedRead::Whole(raw) => Some(raw),
+                LimitedRead::Whole {
+                    bytes: raw,
+                    trailers,
+                } => Some((raw, trailers)),
                 LimitedRead::Overflow { wire_prefix } => {
                     origin.rewind(wire_prefix);
                     hub.append_comment(id, "[rule skipped: body > 1MB]");
@@ -697,7 +700,10 @@ where
             }
         } else {
             match read_eof_limited(&mut origin, resp_cap).await? {
-                LimitedRead::Whole(raw) => Some(raw),
+                LimitedRead::Whole {
+                    bytes: raw,
+                    trailers,
+                } => Some((raw, trailers)),
                 LimitedRead::Overflow { wire_prefix } => {
                     origin.rewind(wire_prefix);
                     hub.append_comment(id, "[rule skipped: body > 1MB]");
@@ -705,7 +711,7 @@ where
                 }
             }
         };
-        if let Some(raw) = buffered_resp {
+        if let Some((raw, trailers)) = buffered_resp {
             let encoding = header_value(&resp_headers, "content-encoding");
             let mut next_body = if !raw.is_empty() {
                 rewrite_body(
@@ -748,15 +754,19 @@ where
                 });
                 resp_headers.push(("Content-Length".into(), next.len().to_string()));
                 hub.replace_response(id, status, resp_headers.clone(), next.clone());
+                if !trailers.is_empty() {
+                    hub.record_trailers(id, trailers.clone());
+                }
                 if !next.is_empty() {
                     hub.add_transfer(id, Direction::Response, next.len() as u64);
                 }
-                write_bytes(
+                write_bytes_with_trailers(
                     client,
                     status,
                     &reason,
                     &wire_response_headers(&resp_headers, status, opts.force_close_client),
                     &next,
+                    &trailers,
                     throttle_down_bps,
                 )
                 .await?;
@@ -767,14 +777,20 @@ where
                 !name.eq_ignore_ascii_case("transfer-encoding")
                     && !name.eq_ignore_ascii_case("content-length")
             });
-            resp_headers.push(("Content-Length".into(), raw.len().to_string()));
+            if trailers.is_empty() {
+                resp_headers.push(("Content-Length".into(), raw.len().to_string()));
+            }
             hub.replace_response_head(id, status, resp_headers.clone());
-            write_bytes(
+            if !trailers.is_empty() {
+                hub.record_trailers(id, trailers.clone());
+            }
+            write_bytes_with_trailers(
                 client,
                 status,
                 &reason,
                 &wire_response_headers(&resp_headers, status, opts.force_close_client),
                 &raw,
+                &trailers,
                 throttle_down_bps,
             )
             .await?;
@@ -786,8 +802,10 @@ where
     if let Some(cond) = break_response
         && cond.matches_headers(&resp_headers)
     {
-        match read_capped_body(&mut origin, &resp_headers, resp_cap, no_resp_body).await {
-            Ok(Some(resp_body)) => {
+        match read_capped_body_with_trailers(&mut origin, &resp_headers, resp_cap, no_resp_body)
+            .await
+        {
+            Ok(Some((resp_body, trailers))) => {
                 let encoding = header_value(&resp_headers, "content-encoding");
                 let decoded = if !resp_body.is_empty() {
                     note_decoded(
@@ -806,12 +824,16 @@ where
                     true
                 };
                 if !body_matched {
-                    write_bytes(
+                    if !trailers.is_empty() {
+                        hub.record_trailers(id, trailers.clone());
+                    }
+                    write_bytes_with_trailers(
                         client,
                         status,
                         reason_phrase(status),
                         &wire_response_headers(&resp_headers, status, opts.force_close_client),
                         &resp_body,
+                        &trailers,
                         throttle_down_bps,
                     )
                     .await?;
@@ -837,6 +859,7 @@ where
                     status = code;
                 }
                 let reason = reason_phrase(status);
+                let active_trailers = if replaced_body { Vec::new() } else { trailers };
                 if replaced_body {
                     hub.replace_response(id, status, next_headers.clone(), next_body.clone());
                     if !had_original_body && !next_body.is_empty() {
@@ -844,13 +867,17 @@ where
                     }
                 } else {
                     hub.replace_response_head(id, status, next_headers.clone());
+                    if !active_trailers.is_empty() {
+                        hub.record_trailers(id, active_trailers.clone());
+                    }
                 }
-                write_bytes(
+                write_bytes_with_trailers(
                     client,
                     status,
                     reason,
                     &wire_response_headers(&next_headers, status, opts.force_close_client),
                     &next_body,
+                    &active_trailers,
                     throttle_down_bps,
                 )
                 .await?;

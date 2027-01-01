@@ -240,6 +240,9 @@ pub(crate) fn build_imported_session(
         if let Some(status) = item.status {
             session.set_response(id, status, item.response_headers, Some(item.protocol));
         }
+        if !item.response_trailers.is_empty() {
+            session.set_response_trailers(id, item.response_trailers);
+        }
         session.append_body(id, Direction::Request, &item.request_body);
         session.append_body(id, Direction::Response, &item.response_body);
         if let Some(error) = item.error {

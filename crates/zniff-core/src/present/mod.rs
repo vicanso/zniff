@@ -227,9 +227,11 @@ pub fn message_matches_filter(name: &str, value: &str, query: &str, dir: u8, kin
     let is_client = is_ws_client_message(name);
     let is_origin = is_ws_origin_message(name);
     let is_ws = is_client || is_origin;
+    let is_grpc_req = name.starts_with('→');
+    let is_grpc_res = name.starts_with('←');
     match dir {
-        1 if is_ws && !is_client => return false,
-        2 if is_ws && !is_origin => return false,
+        1 if (is_ws && !is_client) || is_grpc_res => return false,
+        2 if (is_ws && !is_origin) || is_grpc_req => return false,
         _ => {}
     }
     if is_ws && kind != 0 {

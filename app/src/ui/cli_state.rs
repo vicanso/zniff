@@ -425,5 +425,5 @@ pub(crate) use zniff_ui::context::{tr, tr_opt, ui_lang, ui_langs};
 #[allow(unused_imports)]
 pub(crate) use zniff_ui::primitives::{
     CONTROL_H, CONTROL_TEXT, FOLD_DIFF, FOLD_MESSAGES, FOLD_QUERY, FOLD_REQ_BODY, FOLD_REQ_HEADERS,
-    FOLD_RES_BODY, FOLD_RES_HEADERS, LIST_INSET,
+    FOLD_RES_BODY, FOLD_RES_HEADERS, FOLD_RES_TRAILERS, LIST_INSET,
 };

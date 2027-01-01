@@ -544,3 +544,148 @@ async fn https_h2_streaming_without_content_length_applies_replace_and_json_rule
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+struct GrpcFrameWithTrailersBody {
+    data: Option<Bytes>,
+    trailers: Option<http::HeaderMap>,
+}
+
+impl Body for GrpcFrameWithTrailersBody {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        if let Some(chunk) = self.data.take() {
+            return Poll::Ready(Some(Ok(Frame::data(chunk))));
+        }
+        if let Some(t) = self.trailers.take() {
+            return Poll::Ready(Some(Ok(Frame::trailers(t))));
+        }
+        Poll::Ready(None)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.data.is_none() && self.trailers.is_none()
+    }
+}
+
+async fn spawn_h2_grpc_trailers_origin(
+    origin_ca: &rcgen::Certificate,
+    origin_leaf: &rcgen::Certificate,
+    leaf_key: &rcgen::KeyPair,
+) -> std::net::SocketAddr {
+    let server = origin_tls_config(origin_ca, origin_leaf, leaf_key, vec![b"h2".to_vec()]);
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server));
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((sock, _)) = origin.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let tls = acceptor.accept(sock).await.unwrap();
+                let service =
+                    hyper::service::service_fn(move |req: Request<Incoming>| async move {
+                        assert_eq!(
+                            req.headers()
+                                .get(http::header::TE)
+                                .and_then(|v| v.to_str().ok()),
+                            Some("trailers")
+                        );
+                        let req_bytes = req.into_body().collect().await.unwrap().to_bytes();
+                        assert!(!req_bytes.is_empty());
+                        let mut trailers = http::HeaderMap::new();
+                        trailers.insert("grpc-status", "7".parse().unwrap());
+                        trailers.insert("grpc-message", "permission%20denied%21".parse().unwrap());
+                        let mut payload = Vec::new();
+                        payload.push(0);
+                        let msg = b"\x0a\x05hello";
+                        payload.extend_from_slice(&(msg.len() as u32).to_be_bytes());
+                        payload.extend_from_slice(msg);
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header("content-type", "application/grpc")
+                                .body(GrpcFrameWithTrailersBody {
+                                    data: Some(Bytes::from(payload)),
+                                    trailers: Some(trailers),
+                                })
+                                .unwrap(),
+                        )
+                    });
+                let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(tls), service)
+                    .await;
+            });
+        }
+    });
+    origin_addr
+}
+
+#[tokio::test]
+async fn h2_grpc_response_trailers_roundtrip_and_te_trailers_forwarding() {
+    crate::tls_provider::install_default_crypto_provider();
+    let dir = std::env::temp_dir().join(format!("zniff-h2-grpc-trailers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let (origin_ca, origin_leaf, leaf_key) = test_origin_cert();
+    let mut hub = Hub::new(ca.clone()).unwrap();
+    hub.add_trust_anchor(origin_ca.der().clone());
+    // Also exercise rule-buffered response path on second request (`/buffered`).
+    hub.set_rules("header-res 127.0.0.1/buffered set x-buffered yes\nreplace 127.0.0.1/buffered res foo -> bar");
+    let hub = Arc::new(hub);
+
+    let origin_addr = spawn_h2_grpc_trailers_origin(&origin_ca, &origin_leaf, &leaf_key).await;
+    let proxy = listen().await.unwrap();
+    let proxy_addr = proxy.local_addr().unwrap();
+    serve_proxy(proxy, hub.clone());
+
+    let mut sender = h2_client(&ca, proxy_addr, origin_addr).await;
+    for path in ["/vicanso.Greeter/SayHello", "/buffered"] {
+        let mut req_frame = vec![0_u8, 0, 0, 0, 5];
+        req_frame.extend_from_slice(b"world");
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header("content-type", "application/grpc")
+            .header(http::header::TE, "trailers")
+            .body(http_body_util::Full::new(Bytes::from(req_frame)))
+            .unwrap();
+        let res = timeout(Duration::from_secs(5), sender.send_request(req))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let collected = res.into_body().collect().await.unwrap();
+        let client_trailers = collected
+            .trailers()
+            .expect("client must receive H2 trailers");
+        assert_eq!(
+            client_trailers
+                .get("grpc-status")
+                .and_then(|v| v.to_str().ok()),
+            Some("7")
+        );
+        assert_eq!(
+            client_trailers
+                .get("grpc-message")
+                .and_then(|v| v.to_str().ok()),
+            Some("permission%20denied%21")
+        );
+    }
+
+    let flows = hub.with_session(|session| session.flows());
+    assert_eq!(flows.len(), 2);
+    for flow in flows {
+        assert_eq!(crate::grpc::grpc_status(&flow), Some(7));
+        assert_eq!(
+            crate::grpc::grpc_message(&flow).as_deref(),
+            Some("permission denied!")
+        );
+        assert!(!flow.response_trailers().is_empty());
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

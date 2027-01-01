@@ -210,11 +210,14 @@ pub(in crate::session) struct FlowCold {
     pub(in crate::session) response_expired: Option<usize>,
     pub(in crate::session) request_encoding_error: Option<String>,
     pub(in crate::session) response_encoding_error: Option<String>,
+    pub(in crate::session) response_trailers: Vec<(String, String)>,
     pub(in crate::session) relay_source: Option<String>,
     pub(in crate::session) relay_remote_id: Option<u64>,
     pub(in crate::session) cached_server_rev: u64,
     pub(in crate::session) cached_detail_rev: Option<u64>,
     pub(in crate::session) cached_view: bool,
+    pub(in crate::session) cached_grpc_status: Option<i32>,
+    pub(in crate::session) cached_is_grpc: bool,
 }
 
 impl FlowCold {
@@ -223,11 +226,14 @@ impl FlowCold {
             && self.response_expired.is_none()
             && self.request_encoding_error.is_none()
             && self.response_encoding_error.is_none()
+            && self.response_trailers.is_empty()
             && self.relay_source.is_none()
             && self.relay_remote_id.is_none()
             && self.cached_server_rev == 0
             && self.cached_detail_rev.is_none()
             && !self.cached_view
+            && self.cached_grpc_status.is_none()
+            && !self.cached_is_grpc
     }
 }
 
@@ -443,6 +449,42 @@ impl Flow {
 
     pub fn set_response_encoding_error(&mut self, value: Option<String>) {
         self.set_cold_option(value, |c| &mut c.response_encoding_error);
+    }
+
+    pub fn response_trailers(&self) -> &[(String, String)] {
+        self.cold
+            .as_deref()
+            .map_or(&[], |c| c.response_trailers.as_slice())
+    }
+
+    pub fn set_response_trailers(&mut self, trailers: Vec<(String, String)>) {
+        if trailers.is_empty() && self.cold.is_none() {
+            return;
+        }
+        let cold = self.cold.get_or_insert_with(Box::default);
+        cold.response_trailers = trailers;
+        self.collapse_cold_if_default();
+    }
+
+    pub fn cached_grpc_status(&self) -> Option<i32> {
+        self.cold.as_deref().and_then(|c| c.cached_grpc_status)
+    }
+
+    pub(in crate::session) fn set_cached_grpc_status(&mut self, status: Option<i32>) {
+        self.set_cold_option(status, |c| &mut c.cached_grpc_status);
+    }
+
+    pub fn cached_is_grpc(&self) -> bool {
+        self.cold.as_deref().is_some_and(|c| c.cached_is_grpc)
+    }
+
+    pub(in crate::session) fn set_cached_is_grpc(&mut self, is_grpc: bool) {
+        if !is_grpc && self.cold.is_none() {
+            return;
+        }
+        let cold = self.cold.get_or_insert_with(Box::default);
+        cold.cached_is_grpc = is_grpc;
+        self.collapse_cold_if_default();
     }
 
     pub fn relay_source(&self) -> Option<&str> {

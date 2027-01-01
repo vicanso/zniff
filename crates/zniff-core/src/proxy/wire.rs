@@ -161,8 +161,20 @@ where
         let size_text = text.trim().split(';').next().unwrap_or("0");
         let size = usize::from_str_radix(size_text.trim(), 16).unwrap_or(0);
         if size == 0 {
-            let trailer = read_line(from).await?;
-            to.write_all(&trailer).await?;
+            let mut trailers = Vec::new();
+            loop {
+                let trailer = read_line(from).await?;
+                to.write_all(&trailer).await?;
+                if trailer == b"\r\n" || trailer == b"\n" || trailer.is_empty() {
+                    break;
+                }
+                if let Some(pair) = parse_trailer_line(&trailer) {
+                    trailers.push(pair);
+                }
+            }
+            if direction == Direction::Response && !trailers.is_empty() {
+                hub.record_trailers(id, trailers);
+            }
             break;
         }
         if buf.is_empty() {
@@ -268,6 +280,78 @@ where
     Ok(())
 }
 
+pub(super) async fn write_bytes_with_trailers<S>(
+    client: &mut S,
+    status: u16,
+    reason: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    trailers: &[(String, String)],
+    throttle_bps: Option<u64>,
+) -> Result<()>
+where
+    S: AsyncWrite + Unpin,
+{
+    if trailers.is_empty() {
+        return write_bytes(client, status, reason, headers, body, throttle_bps).await;
+    }
+    let mut out_headers: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(name, _)| {
+            !name.eq_ignore_ascii_case("content-length")
+                && !name.eq_ignore_ascii_case("transfer-encoding")
+        })
+        .cloned()
+        .collect();
+    out_headers.push(("Transfer-Encoding".into(), "chunked".into()));
+    let head = render_response_head(status, reason, &out_headers);
+    client.write_all(head.as_bytes()).await?;
+    if !body.is_empty() {
+        let prefix = format!("{:x}\r\n", body.len());
+        client.write_all(prefix.as_bytes()).await?;
+        write_all_throttled(client, body, throttle_bps).await?;
+        client.write_all(b"\r\n").await?;
+    }
+    client.write_all(b"0\r\n").await?;
+    for (name, value) in trailers {
+        let line = format!("{name}: {value}\r\n");
+        client.write_all(line.as_bytes()).await?;
+    }
+    client.write_all(b"\r\n").await?;
+    Ok(())
+}
+
+fn parse_trailer_line(line: &[u8]) -> Option<(String, String)> {
+    let text = String::from_utf8_lossy(line);
+    let trimmed = text.trim_end_matches(['\r', '\n']);
+    let (name, value) = trimmed.split_once(':')?;
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some((name.to_string(), value.trim().to_string()))
+}
+
+async fn read_chunked_trailers<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    mut wire: Option<&mut Vec<u8>>,
+) -> Result<Vec<(String, String)>> {
+    let mut trailers = Vec::new();
+    loop {
+        let line = read_line(reader).await?;
+        if let Some(buf) = wire.as_deref_mut() {
+            buf.extend_from_slice(&line);
+        }
+        if line == b"\r\n" || line == b"\n" || line.is_empty() {
+            break;
+        }
+        if let Some(pair) = parse_trailer_line(&line) {
+            trailers.push(pair);
+        }
+    }
+    Ok(trailers)
+}
+
 /// `Ok(None)` means the body is larger than `cap` and was not consumed.
 pub async fn read_capped_body<R>(
     reader: &mut R,
@@ -278,17 +362,35 @@ pub async fn read_capped_body<R>(
 where
     R: AsyncRead + Unpin,
 {
+    Ok(
+        read_capped_body_with_trailers(reader, headers, cap, no_body)
+            .await?
+            .map(|(body, _)| body),
+    )
+}
+
+/// Reads a bounded HTTP/1.1 body plus any trailing headers on chunked streams.
+pub(super) async fn read_capped_body_with_trailers<R>(
+    reader: &mut R,
+    headers: &[(String, String)],
+    cap: usize,
+    no_body: bool,
+) -> Result<Option<(Vec<u8>, Vec<(String, String)>)>>
+where
+    R: AsyncRead + Unpin,
+{
     if no_body {
-        return Ok(Some(Vec::new()));
+        return Ok(Some((Vec::new(), Vec::new())));
     }
     if let Some(length) = content_length(headers) {
         if length > cap {
             return Ok(None);
         }
-        return Ok(Some(read_exact(reader, length).await?));
+        return Ok(Some((read_exact(reader, length).await?, Vec::new())));
     }
     if is_chunked(headers) {
         let mut out = Vec::new();
+        let trailers;
         loop {
             let size_line = read_line(reader).await?;
             let text = String::from_utf8_lossy(&size_line);
@@ -296,7 +398,7 @@ where
                 usize::from_str_radix(text.trim().split(';').next().unwrap_or("0").trim(), 16)
                     .unwrap_or(0);
             if size == 0 {
-                let _ = read_line(reader).await?;
+                trailers = read_chunked_trailers(reader, None).await?;
                 break;
             }
             if out.len().saturating_add(size) > cap {
@@ -305,7 +407,7 @@ where
             out.extend(read_exact(reader, size).await?);
             let _ = read_exact(reader, 2).await?;
         }
-        return Ok(Some(out));
+        return Ok(Some((out, trailers)));
     }
     let mut out = Vec::new();
     let mut buf = vec![0u8; 8 * 1024];
@@ -319,7 +421,7 @@ where
         }
         out.extend_from_slice(&buf[..n]);
     }
-    Ok(Some(out))
+    Ok(Some((out, Vec::new())))
 }
 
 pub(super) fn content_length(headers: &[(String, String)]) -> Option<usize> {
@@ -546,8 +648,13 @@ pub(super) async fn read_exact<R: AsyncRead + Unpin>(
 }
 
 pub(super) enum LimitedRead {
-    Whole(Vec<u8>),
-    Overflow { wire_prefix: Vec<u8> },
+    Whole {
+        bytes: Vec<u8>,
+        trailers: Vec<(String, String)>,
+    },
+    Overflow {
+        wire_prefix: Vec<u8>,
+    },
 }
 
 pub(super) async fn read_chunked_limited<R: AsyncRead + Unpin>(
@@ -563,14 +670,11 @@ pub(super) async fn read_chunked_limited<R: AsyncRead + Unpin>(
         let size_text = text.trim().split(';').next().unwrap_or("0").trim();
         let size = usize::from_str_radix(size_text, 16).map_err(|_| anyhow!("非法分块长度"))?;
         if size == 0 {
-            loop {
-                let trailer = read_line(reader).await?;
-                wire.extend_from_slice(&trailer);
-                if trailer == b"\r\n" || trailer == b"\n" || trailer.is_empty() {
-                    break;
-                }
-            }
-            return Ok(LimitedRead::Whole(payload));
+            let trailers = read_chunked_trailers(reader, Some(&mut wire)).await?;
+            return Ok(LimitedRead::Whole {
+                bytes: payload,
+                trailers,
+            });
         }
         if payload.len().saturating_add(size) > cap {
             return Ok(LimitedRead::Overflow { wire_prefix: wire });
@@ -592,7 +696,10 @@ pub(super) async fn read_eof_limited<R: AsyncRead + Unpin>(
     loop {
         let n = reader.read(&mut scratch).await?;
         if n == 0 {
-            return Ok(LimitedRead::Whole(buf));
+            return Ok(LimitedRead::Whole {
+                bytes: buf,
+                trailers: Vec::new(),
+            });
         }
         if buf.len().saturating_add(n) > cap {
             buf.extend_from_slice(&scratch[..n]);
@@ -750,6 +857,7 @@ pub(super) fn note_frames(
 pub(super) struct RecordingBody<B> {
     pub(super) inner: Option<B>,
     pub(super) once: Option<Bytes>,
+    pub(super) trailers: Option<HeaderMap>,
     pub(super) record: Option<Record>,
     pub(super) throttle_bps: Option<u64>,
     pub(super) sleep: Option<Pin<Box<tokio::time::Sleep>>>,
@@ -779,6 +887,7 @@ impl<B> RecordingBody<B> {
         Self {
             inner: Some(inner),
             once: None,
+            trailers: None,
             record: Some(Record {
                 hub,
                 id,
@@ -796,6 +905,7 @@ impl<B> RecordingBody<B> {
         Self {
             inner: Some(inner),
             once: None,
+            trailers: None,
             record: None,
             throttle_bps: None,
             sleep: None,
@@ -804,10 +914,18 @@ impl<B> RecordingBody<B> {
     }
 
     pub(super) fn from_bytes(bytes: impl Into<Bytes>) -> Self {
+        Self::from_bytes_with_trailers(bytes, None)
+    }
+
+    pub(super) fn from_bytes_with_trailers(
+        bytes: impl Into<Bytes>,
+        trailers: Option<HeaderMap>,
+    ) -> Self {
         let bytes = bytes.into();
         Self {
             inner: None,
             once: if bytes.is_empty() { None } else { Some(bytes) },
+            trailers: trailers.filter(|t| !t.is_empty()),
             record: None,
             throttle_bps: None,
             sleep: None,
@@ -921,6 +1039,7 @@ where
             }
             if let Some(frame) = this.pending_frame.take() {
                 if this.once.is_none()
+                    && this.trailers.is_none()
                     && this
                         .inner
                         .as_ref()
@@ -947,6 +1066,10 @@ where
                 return Poll::Ready(Some(Ok(Frame::data(chunk))));
             }
             let Some(inner) = this.inner.as_mut() else {
+                if let Some(trailers) = this.trailers.take() {
+                    this.finish_record();
+                    return Poll::Ready(Some(Ok(Frame::trailers(trailers))));
+                }
                 this.finish_record();
                 return Poll::Ready(None);
             };
@@ -957,6 +1080,14 @@ where
                         let bytes = data.clone();
                         this.record_bytes(&bytes);
                         pause = throttle_sleep_duration(bytes.len(), this.throttle_bps);
+                    } else if let Some(trailers) = frame.trailers_ref()
+                        && let Some(rec) = &this.record
+                        && rec.direction == Direction::Response
+                    {
+                        let pairs = header_pairs(trailers);
+                        if !pairs.is_empty() {
+                            rec.hub.record_trailers(rec.id, pairs);
+                        }
                     }
                     if !pause.is_zero() {
                         this.pending_frame = Some(frame);
@@ -965,16 +1096,22 @@ where
                     }
                     // hyper stops polling once `is_end_stream` is true, so the
                     // trailing `None` never arrives for the last DATA frame.
-                    if this
-                        .inner
-                        .as_ref()
-                        .is_some_and(|inner| inner.is_end_stream())
+                    if this.trailers.is_none()
+                        && this
+                            .inner
+                            .as_ref()
+                            .is_some_and(|inner| inner.is_end_stream())
                     {
                         this.finish_record();
                     }
                     return Poll::Ready(Some(Ok(frame)));
                 }
                 Poll::Ready(None) => {
+                    this.inner = None;
+                    if let Some(trailers) = this.trailers.take() {
+                        this.finish_record();
+                        return Poll::Ready(Some(Ok(Frame::trailers(trailers))));
+                    }
                     this.finish_record();
                     return Poll::Ready(None);
                 }
@@ -984,7 +1121,11 @@ where
     }
 
     fn is_end_stream(&self) -> bool {
-        if self.once.is_some() || self.pending_frame.is_some() || self.sleep.is_some() {
+        if self.once.is_some()
+            || self.trailers.is_some()
+            || self.pending_frame.is_some()
+            || self.sleep.is_some()
+        {
             return false;
         }
         self.inner
@@ -995,6 +1136,7 @@ where
 
     fn size_hint(&self) -> http_body::SizeHint {
         if let Some(bytes) = &self.once
+            && self.trailers.is_none()
             && self.pending_frame.is_none()
             && self.inner.is_none()
         {

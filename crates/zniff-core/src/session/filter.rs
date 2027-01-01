@@ -7,7 +7,7 @@ use super::Session;
 #[cfg(test)]
 use super::facets::FilteredStats;
 use super::filter_terms::{
-    ClientIpTerm, HeaderTerm, METHODS, RuleTerm, StatusMatch, body_group_matches,
+    ClientIpTerm, GrpcTerm, HeaderTerm, METHODS, RuleTerm, StatusMatch, body_group_matches,
     body_groups_match, comment_has_repeat_id, content_type_matches, host_matches,
     normalize_filter_pipes, path_prefix_matches, split_filter_words, split_or_terms, u64_eq_digits,
 };
@@ -240,6 +240,7 @@ struct FilterClauseSet {
     path_prefixes: Vec<String>,
     methods: Vec<String>,
     statuses: Vec<StatusMatch>,
+    grpcs: Vec<Vec<GrpcTerm>>,
     content_types: Vec<String>,
     bodies: Vec<Vec<String>>,
     headers: Vec<Vec<HeaderTerm>>,
@@ -297,6 +298,14 @@ impl FilterClauseSet {
                     self.statuses.push(status);
                 }
             }
+            return true;
+        }
+        if let Some(rest) = token.strip_prefix("grpc:") {
+            let group = split_or_terms(rest)
+                .into_iter()
+                .map(|term| GrpcTerm::parse(&term))
+                .collect();
+            self.grpcs.push(group);
             return true;
         }
         false
@@ -431,6 +440,14 @@ fn flow_matches_rule_group(flow: &Flow, group: &[RuleTerm]) -> bool {
     }
 }
 
+fn flow_matches_grpc_group(flow: &Flow, group: &[GrpcTerm]) -> bool {
+    if group.is_empty() {
+        crate::grpc::is_grpc_flow(flow)
+    } else {
+        group.iter().any(|term| term.matches(flow))
+    }
+}
+
 fn flow_matches_ops_group(ops: &[String], group: &[String]) -> bool {
     !ops.is_empty()
         && (group.is_empty() || group.iter().any(|pat| crate::rules::op_matches(pat, ops)))
@@ -533,6 +550,19 @@ impl FlowStage {
             return false;
         }
         if self.neg.statuses.iter().any(|status| status.matches(flow)) {
+            return false;
+        }
+        if !self
+            .pos
+            .grpcs
+            .iter()
+            .all(|group| flow_matches_grpc_group(flow, group))
+            || self
+                .neg
+                .grpcs
+                .iter()
+                .any(|group| flow_matches_grpc_group(flow, group))
+        {
             return false;
         }
         if !self.pos.methods.is_empty()

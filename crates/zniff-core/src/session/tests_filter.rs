@@ -913,3 +913,61 @@ fn plan_filter_after_handles_unsorted_ids_and_preserves_marker_context() {
         .collect();
     assert_eq!(ids_deferred, vec![10, 20]);
 }
+
+#[test]
+fn filter_matches_grpc_status_aliases_negation_and_trailers() {
+    let mut session = Session::default();
+    let ok_id = session.open(FlowDraft {
+        protocol: Protocol::Http2,
+        method: "POST".into(),
+        host: "grpc.vicanso.dev".into(),
+        path: "/vicanso.Greeter/Hello".into(),
+        url: "https://grpc.vicanso.dev/vicanso.Greeter/Hello".into(),
+        request_headers: vec![("content-type".into(), "application/grpc".into())],
+    });
+    session.replace_response(
+        ok_id,
+        200,
+        vec![("content-type".into(), "application/grpc+proto".into())],
+        Vec::new(),
+    );
+    session.set_response_trailers(ok_id, vec![("grpc-status".into(), "0".into())]);
+
+    let err_id = session.open(FlowDraft {
+        protocol: Protocol::Http2,
+        method: "POST".into(),
+        host: "grpc.vicanso.dev".into(),
+        path: "/vicanso.Greeter/Fail".into(),
+        url: "https://grpc.vicanso.dev/vicanso.Greeter/Fail".into(),
+        request_headers: vec![("content-type".into(), "application/grpc".into())],
+    });
+    session.replace_response(
+        err_id,
+        200,
+        vec![
+            ("content-type".into(), "application/grpc".into()),
+            ("grpc-status".into(), "7".into()),
+        ],
+        Vec::new(),
+    );
+
+    let http_id = session.open(FlowDraft {
+        protocol: Protocol::Http2,
+        method: "GET".into(),
+        host: "api.vicanso.dev".into(),
+        path: "/v1/health".into(),
+        url: "https://api.vicanso.dev/v1/health".into(),
+        request_headers: vec![],
+    });
+    session.replace_response(http_id, 200, vec![], Vec::new());
+
+    assert_eq!(session.ids_matching("grpc:"), vec![ok_id, err_id]);
+    assert_eq!(session.ids_matching("-grpc:"), vec![http_id]);
+    assert_eq!(session.ids_matching("grpc:0"), vec![ok_id]);
+    assert_eq!(session.ids_matching("grpc:ok"), vec![ok_id]);
+    assert_eq!(session.ids_matching("grpc:err"), vec![err_id]);
+    assert_eq!(session.ids_matching("grpc:7"), vec![err_id]);
+    assert_eq!(session.ids_matching("grpc:permission_denied"), vec![err_id]);
+    assert_eq!(session.ids_matching("grpc:5|7"), vec![err_id]);
+    assert_eq!(session.ids_matching("grpc: -grpc:0"), vec![err_id]);
+}

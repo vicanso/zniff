@@ -11,6 +11,7 @@ const SUGGESTION_CAP: usize = 8;
 pub struct FilterSuggestionsCatalog {
     pub hosts: Vec<String>,
     pub statuses: Vec<String>,
+    pub grpc_statuses: Vec<String>,
     pub apps: Vec<String>,
     pub graphql_ops: Vec<String>,
     pub methods: Vec<String>,
@@ -48,6 +49,8 @@ impl FilterSuggestionsCatalog {
             .map(|e| e.token.clone())
             .collect();
         let mut status_counts: HashMap<u16, usize> = HashMap::new();
+        let mut grpc_counts: HashMap<i32, usize> = HashMap::new();
+        let mut grpc_err_count: usize = 0;
         let mut err_count: usize = 0;
         let (mut method_counts, mut op_counts, mut rule_token_counts) = (
             HashMap::<String, usize>::new(),
@@ -69,6 +72,16 @@ impl FilterSuggestionsCatalog {
                 *status_counts.entry(code).or_default() += 1;
             } else if flow.error.is_some() {
                 err_count += 1;
+            }
+            if zniff_core::grpc::is_grpc_flow(flow) {
+                if let Some(code) = zniff_core::grpc::grpc_status(flow) {
+                    *grpc_counts.entry(code).or_default() += 1;
+                    if code != 0 {
+                        grpc_err_count += 1;
+                    }
+                } else if flow.is_failed() || flow.status.is_some_and(|s| s >= 400) {
+                    grpc_err_count += 1;
+                }
             }
             let method = flow.method.trim();
             if !method.is_empty() {
@@ -99,10 +112,18 @@ impl FilterSuggestionsCatalog {
         if err_count > 0 {
             status_items.push(("err".to_string(), err_count));
         }
+        let mut grpc_items: Vec<(String, usize)> = grpc_counts
+            .into_iter()
+            .map(|(code, count)| (code.to_string(), count))
+            .collect();
+        if grpc_err_count > 0 {
+            grpc_items.push(("err".to_string(), grpc_err_count));
+        }
 
         Self {
             hosts,
             statuses: sort_count_items(status_items),
+            grpc_statuses: sort_count_items(grpc_items),
             apps,
             graphql_ops: sort_counts(op_counts),
             methods: sort_counts(method_counts),
@@ -185,6 +206,7 @@ const PREFIX_SPECS: &[&str] = &[
     "host:|精确或通配域名|Exact or wildcard host",
     "path:|路径前缀|Path prefix",
     "status:|状态码 / 2xx-5xx / err|Status code / 2xx-5xx / err",
+    "grpc:|gRPC 状态（ok, err, 0–16, NOT_FOUND…）|gRPC status (ok, err, 0–16, NOT_FOUND…)",
     "method:|HTTP 方法|HTTP method",
     "type:|内容类型（json, html…）|Content-Type (json, html…)",
     "app:|来源应用或客户端 IP|Source app or client IP",
@@ -209,6 +231,9 @@ const PREFIX_SPECS: &[&str] = &[
 ];
 
 const STANDARD_STATUSES: &[&str] = &["2xx", "3xx", "4xx", "5xx", "err", "200", "404", "500"];
+const STANDARD_GRPC_STATUSES: &[&str] = &[
+    "ok", "err", "0", "1", "3", "4", "5", "7", "12", "13", "14", "16",
+];
 const STANDARD_METHODS: &[&str] = &[
     "GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD", "TCP", "TLS",
 ];
@@ -231,6 +256,7 @@ const STANDARD_RULE_VERBS: &[&str] = &[
 pub enum FilterSyntaxErrorKind {
     UnknownPrefix(String),
     InvalidStatus(String),
+    InvalidGrpc(String),
     MissingValue(String),
     UnexpectedValue(String),
     EmptyOrSegment(String),
@@ -257,6 +283,12 @@ fn is_valid_status_term(term: &str) -> bool {
     ) || lower
         .parse::<u16>()
         .is_ok_and(|code| (100..=599).contains(&code))
+}
+
+fn is_valid_grpc_term(term: &str) -> bool {
+    let lower = term.trim().to_ascii_lowercase();
+    matches!(lower.as_str(), "err" | "error" | "fail" | "failed" | "失败")
+        || zniff_core::grpc::parse_grpc_status_code(&lower).is_some()
 }
 
 fn looks_like_url_or_host_port(token: &str, prefix: &str, rest: &str) -> bool {
@@ -326,7 +358,8 @@ fn validate_single_token(token: &str, in_progress: bool) -> Option<FilterSyntaxE
         });
     }
     if rest.is_empty() {
-        let optional = matches!(spec.prefix, "repeat:" | "rule:" | "mark:") || in_progress;
+        let optional =
+            matches!(spec.prefix, "repeat:" | "rule:" | "mark:" | "grpc:") || in_progress;
         return (!optional).then(|| {
             syntax_err(
                 token,
@@ -354,6 +387,16 @@ fn validate_single_token(token: &str, in_progress: bool) -> Option<FilterSyntaxE
             FilterSyntaxErrorKind::InvalidStatus(bad.to_string()),
         ));
     }
+    if spec.prefix == "grpc:"
+        && let Some(bad) = rest
+            .split(['|', ','])
+            .find(|p| !p.is_empty() && !is_valid_grpc_term(p))
+    {
+        return Some(syntax_err(
+            token,
+            FilterSyntaxErrorKind::InvalidGrpc(bad.to_string()),
+        ));
+    }
     None
 }
 
@@ -366,6 +409,12 @@ pub fn format_filter_syntax_error(lang: Lang, err: &FilterSyntaxError) -> String
         FilterSyntaxErrorKind::InvalidStatus(v) => match lang {
             Lang::Zh => format!("无效状态码「{v}」（支持 100–599、1xx–5xx、err）"),
             Lang::En => format!("Invalid status \"{v}\" (use 100–599, 1xx–5xx, or err)"),
+        },
+        FilterSyntaxErrorKind::InvalidGrpc(v) => match lang {
+            Lang::Zh => format!("无效 gRPC 状态「{v}」（支持 0–16、ok、err 或标准名如 NOT_FOUND）"),
+            Lang::En => format!(
+                "Invalid gRPC status \"{v}\" (use 0–16, ok, err, or a standard code like NOT_FOUND)"
+            ),
         },
         FilterSyntaxErrorKind::MissingValue(p) => match lang {
             Lang::Zh => format!("「{p}」缺少取值"),
@@ -466,6 +515,10 @@ fn value_candidates(
         "status" => (
             merge_candidates(&catalog.statuses, STANDARD_STATUSES),
             t(lang, "状态码", "Status"),
+        ),
+        "grpc" => (
+            merge_candidates(&catalog.grpc_statuses, STANDARD_GRPC_STATUSES),
+            t(lang, "gRPC 状态", "gRPC status"),
         ),
         "app" | "proc" | "client" | "ip" => {
             (catalog.apps.clone(), t(lang, "当前会话应用", "Session app"))

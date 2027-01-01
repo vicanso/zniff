@@ -7,6 +7,8 @@ pub(crate) struct RowLine {
     pub(crate) id_str: SharedString,
     pub(crate) method: SharedString,
     pub(crate) status: Option<u16>,
+    pub(crate) grpc_status: Option<i32>,
+    pub(crate) grpc_message: Option<String>,
     pub(crate) time: SharedString,
     pub(crate) gap_nanos: u128,
     /// Local `HH:MM:SS.mmm`, populated lazily on hover unless explicitly provided.

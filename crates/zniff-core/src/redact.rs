@@ -235,6 +235,20 @@ pub fn redact_flow(flow: &Flow, opts: &RedactOptions) -> (Flow, RedactReport) {
             report.redacted_headers += 1;
         }
     }
+    let mut trailers = out.response_trailers().to_vec();
+    let mut trailers_changed = false;
+    for (name, value) in &mut trailers {
+        if let Some(new_val) = redact_header_value(name, value, opts)
+            && *value != new_val
+        {
+            *value = new_val;
+            report.redacted_headers += 1;
+            trailers_changed = true;
+        }
+    }
+    if trailers_changed {
+        out.set_response_trailers(trailers);
+    }
 
     let (new_url, url_q_count) = redact_url_query(&out.url, opts);
     out.url = new_url;

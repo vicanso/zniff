@@ -640,6 +640,7 @@ impl RingLogReader {
             error: None,
             request_headers: created.request_headers,
             response_headers: Vec::new(),
+            response_trailers: Vec::new(),
             request_body: Vec::new(),
             response_body: Vec::new(),
             request_slices: Vec::new(),
@@ -759,6 +760,7 @@ fn apply_flow_body_and_notes_update(flow: &mut RingFlow, update: RingFlowUpdate)
         flow.status = None;
         flow.response_at = None;
         flow.response_headers.clear();
+        flow.response_trailers.clear();
         clear_response_body_state(flow);
         flow.response_encoding_error = None;
         flow.response_bytes = 0;
@@ -831,6 +833,9 @@ fn apply_flow_body_and_notes_update(flow: &mut RingFlow, update: RingFlowUpdate)
             Direction::Request => flow.request_truncated = trunc,
             Direction::Response => flow.response_truncated = trunc,
         }
+    }
+    if let Some(trailers) = update.response_trailers {
+        flow.response_trailers = trailers;
     }
 }
 

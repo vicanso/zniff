@@ -152,9 +152,12 @@ pub(crate) fn clear_shown(shown: Shown) {
     shown.rule_hits.set(Vec::new());
     shown.gql_badge.set(String::new());
     shown.status.set(None);
+    shown.grpc_status.set(None);
+    shown.grpc_message.set(String::new());
     shown.error.set(String::new());
     shown.request_headers.set(Vec::new());
     shown.response_headers.set(Vec::new());
+    shown.response_trailers.set(Vec::new());
     shown.request_body.set(String::new());
     shown.response_body.set(String::new());
     shown.request_body_bytes.set(0);

@@ -59,6 +59,8 @@ pub struct CachedFlowView {
     pub rule_hits: Vec<RuleHit>,
     pub comment: String,
     pub relay_source: Option<String>,
+    pub grpc_status: Option<i32>,
+    pub is_grpc: bool,
 }
 
 /// Headers and bodies for one cached row. A later summary keeps them.
@@ -69,6 +71,7 @@ pub struct CachedFlowDetail {
     pub rev: u64,
     pub request_headers: Vec<(String, String)>,
     pub response_headers: Vec<(String, String)>,
+    pub response_trailers: Vec<(String, String)>,
     pub request_body: Vec<u8>,
     pub response_body: Vec<u8>,
     pub request_truncated: bool,
@@ -144,6 +147,8 @@ fn same_cached_view(flow: &Flow, row: &CachedFlowView) -> bool {
         && flow.rule_hits == row.rule_hits
         && flow.comment == row.comment
         && flow.relay_source() == row.relay_source.as_deref()
+        && flow.cached_grpc_status() == row.grpc_status
+        && flow.cached_is_grpc() == row.is_grpc
 }
 
 impl Session {
@@ -369,6 +374,8 @@ impl Session {
             flow.rule_hits = row.rule_hits;
             flow.comment = row.comment;
             flow.set_relay_source(row.relay_source);
+            flow.set_cached_grpc_status(row.grpc_status);
+            flow.set_cached_is_grpc(row.is_grpc);
             next.push_back(flow);
         }
         if !order_same {
@@ -429,6 +436,7 @@ impl Session {
             }
             let same = flow.request_headers == detail.request_headers
                 && flow.response_headers == detail.response_headers
+                && flow.response_trailers() == detail.response_trailers.as_slice()
                 && flow.request_body == detail.request_body
                 && flow.response_body == detail.response_body
                 && flow.request_truncated == detail.request_truncated
@@ -454,6 +462,7 @@ impl Session {
             if !same {
                 flow.request_headers = detail.request_headers;
                 flow.response_headers = detail.response_headers;
+                flow.set_response_trailers(detail.response_trailers);
                 flow.request_body = detail.request_body;
                 flow.response_body = detail.response_body;
                 flow.request_truncated = detail.request_truncated;

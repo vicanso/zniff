@@ -643,6 +643,10 @@ impl MobileSessionProjection {
             };
             self.session
                 .replace_response(sid, status, rf.response_headers.clone(), res_inline);
+            if !rf.response_trailers.is_empty() {
+                self.session
+                    .set_response_trailers(sid, rf.response_trailers.clone());
+            }
         } else {
             self.session.clear_response(sid);
         }
@@ -709,6 +713,9 @@ fn imported_har_to_flow(item: har::Imported) -> Flow {
     session.replace_request(sid, item.request_headers, item.request_body);
     if let Some(status) = item.status {
         session.replace_response(sid, status, item.response_headers, item.response_body);
+        if !item.response_trailers.is_empty() {
+            session.set_response_trailers(sid, item.response_trailers);
+        }
     }
     if let Some(err) = item.error {
         session.set_error(sid, err);

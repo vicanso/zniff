@@ -749,3 +749,140 @@ fn diff_card_ignore_whitespace_toggle_and_radio_group_controls_work() {
         );
     }
 }
+
+#[derive(Clone)]
+struct GrpcDetailSwitchState {
+    controls: Arc<Controls>,
+    id_grpc: u64,
+    id_http: u64,
+}
+
+thread_local! {
+    static GRPC_DETAIL_ST: std::cell::RefCell<Option<GrpcDetailSwitchState>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[component]
+fn GrpcDetailHarness() -> impl IntoElement {
+    let lang = TEST_LANG.with(Cell::get);
+    provide_base_contexts(lang);
+    let st = GRPC_DETAIL_ST.with(|slot| slot.borrow().as_ref().unwrap().clone());
+    let profiles = make_profiles();
+    let selected = signal(None::<u64>);
+    let paused = signal(None::<(u64, crate::proxy::BreakSide)>);
+    let compose = make_compose();
+    let baseline = signal(None::<u64>);
+    let folded = signal(0_u8);
+    let shown = make_shown("", None, "");
+    let (c_grpc, c_http) = (st.controls.clone(), st.controls.clone());
+    let (id_grpc, id_http) = (st.id_grpc, st.id_http);
+    view()
+        .w(px(960.0))
+        .h(px(900.0))
+        .flex_col()
+        .gap_2()
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .child(
+                    button()
+                        .on_press(move |_: &()| {
+                            selected.set(Some(id_grpc));
+                            publish_detail_for_controls(&shown, &c_grpc, Some(id_grpc), lang, None);
+                        })
+                        .child(text("LOAD_GRPC")),
+                )
+                .child(
+                    button()
+                        .on_press(move |_: &()| {
+                            selected.set(Some(id_http));
+                            publish_detail_for_controls(&shown, &c_http, Some(id_http), lang, None);
+                        })
+                        .child(text("LOAD_HTTP")),
+                ),
+        )
+        .child(scroll().w_full().flex_1().child(ready_detail(
+            shown,
+            st.controls,
+            selected,
+            paused,
+            compose,
+            profiles.filter,
+            baseline,
+            folded,
+            profiles,
+        )))
+}
+
+fn seed_grpc_switch_flows(controls: &Controls) -> (u64, u64) {
+    controls.hub.with_session(|s| {
+        let g = s.open(session::FlowDraft {
+            protocol: session::Protocol::Http2,
+            method: "POST".into(),
+            host: "grpc.vicanso.dev".into(),
+            path: "/vicanso.Auth/Check".into(),
+            url: "https://grpc.vicanso.dev/vicanso.Auth/Check".into(),
+            request_headers: vec![("content-type".into(), "application/grpc".into())],
+        });
+        let mut req = vec![0_u8, 0, 0, 0, 5];
+        req.extend_from_slice(b"\x0a\x03abc");
+        s.append_body(g, session::Direction::Request, &req);
+        s.replace_response(
+            g,
+            200,
+            vec![("content-type".into(), "application/grpc".into())],
+            Vec::new(),
+        );
+        s.set_response_trailers(
+            g,
+            vec![
+                ("grpc-status".into(), "7".into()),
+                ("grpc-message".into(), "denied%20here".into()),
+            ],
+        );
+        s.mark_finished(g);
+
+        let h = s.open(session::FlowDraft {
+            protocol: session::Protocol::Http11,
+            method: "GET".into(),
+            host: "api.vicanso.dev".into(),
+            path: "/ok".into(),
+            url: "https://api.vicanso.dev/ok".into(),
+            request_headers: vec![],
+        });
+        s.replace_response(h, 200, vec![], b"{}".to_vec());
+        s.mark_finished(h);
+        (g, h)
+    })
+}
+
+#[tokio::test]
+async fn ready_detail_renders_grpc_status_trailers_messages_and_clears_on_flow_switch() {
+    for lang in [Lang::Zh, Lang::En] {
+        TEST_LANG.set(lang);
+        let controls = make_controls("grpc-detail-switch");
+        let (id_grpc, id_http) = seed_grpc_switch_flows(&controls);
+        GRPC_DETAIL_ST.with(|slot| {
+            *slot.borrow_mut() = Some(GrpcDetailSwitchState {
+                controls,
+                id_grpc,
+                id_http,
+            });
+        });
+
+        let (mut core, mut tree) = mount::<GrpcDetailHarness>(Size::new(px(960.0), px(900.0)));
+        tree.pump(&mut core);
+        assert!(tree.press_text(&mut core, "LOAD_GRPC"));
+        assert!(tree.has_text("gRPC 7"));
+        assert!(tree.has_text("gRPC 7 (PERMISSION_DENIED): denied here"));
+        assert!(tree.has_text(t(lang, "响应 Trailers", "Response Trailers")));
+        assert!(tree.has_text("→ gRPC #1"));
+
+        // Switching A -> B (gRPC -> plain HTTP) must clear gRPC pill, note, and Trailers card.
+        assert!(tree.press_text(&mut core, "LOAD_HTTP"));
+        assert!(!tree.has_text("gRPC 7"));
+        assert!(!tree.has_text(t(lang, "响应 Trailers", "Response Trailers")));
+        assert!(!tree.has_text("→ gRPC #1"));
+    }
+}

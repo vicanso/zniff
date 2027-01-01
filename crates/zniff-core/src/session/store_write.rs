@@ -213,6 +213,21 @@ impl Session {
         self.evict(id);
     }
 
+    pub fn set_response_trailers(&mut self, id: u64, trailers: Vec<(String, String)>) {
+        self.next_rev += 1;
+        let rev = self.next_rev;
+        let Some(flow) = self.get_mut_touch(id) else {
+            return;
+        };
+        let old = headers_size(flow.response_trailers());
+        let new_size = headers_size(&trailers);
+        flow.set_response_trailers(trailers);
+        flow.rev = rev;
+        flow.accounted = flow.accounted.saturating_sub(old) + new_size;
+        self.bytes = self.bytes.saturating_sub(old) + new_size;
+        self.evict(id);
+    }
+
     pub fn set_error(&mut self, id: u64, error: impl Into<String>) {
         self.next_rev += 1;
         let rev = self.next_rev;
@@ -361,10 +376,13 @@ impl Session {
         let Some(flow) = self.get_mut_touch(id) else {
             return;
         };
-        let old = headers_size(&flow.response_headers) + flow.response_body.len();
+        let old = headers_size(&flow.response_headers)
+            + headers_size(flow.response_trailers())
+            + flow.response_body.len();
         flow.status = None;
         flow.response_at = None;
         flow.response_headers.clear();
+        flow.set_response_trailers(Vec::new());
         flow.response_body.clear();
         flow.response_spill = None;
         flow.set_response_expired(None);

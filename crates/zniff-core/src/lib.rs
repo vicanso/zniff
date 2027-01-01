@@ -19,6 +19,7 @@ pub mod decompress;
 pub mod direct_tcp;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod external_ca;
+pub mod grpc;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod har;
 pub mod i18n;

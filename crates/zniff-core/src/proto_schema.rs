@@ -132,6 +132,17 @@ impl ProtoRegistry {
         explicit_type: Option<&str>,
         is_response: bool,
     ) -> Option<ProtoDecodeOutput> {
+        self.decode_body_with_encoding(flow_path, body, explicit_type, None, is_response)
+    }
+
+    pub fn decode_body_with_encoding(
+        &self,
+        flow_path: &str,
+        body: &[u8],
+        explicit_type: Option<&str>,
+        grpc_encoding: Option<&str>,
+        is_response: bool,
+    ) -> Option<ProtoDecodeOutput> {
         if body.is_empty() {
             return None;
         }
@@ -139,19 +150,42 @@ impl ProtoRegistry {
             Some(ty) if !ty.trim().is_empty() => self.resolve_message("", ty)?,
             _ => self.resolve_rpc_message(flow_path, is_response)?,
         };
-        let value = if let Some(frames) = split_grpc_frames(body) {
-            if frames.len() == 1 {
-                decode_message(self, msg_def, frames[0], 0)?
+        let value = if let Some(split) = crate::grpc::split_grpc_frames(body, grpc_encoding)
+            && !split.truncated
+        {
+            if split.frames.len() == 1 {
+                let bytes = split.frames[0].payload.as_ref().ok()?;
+                decode_message(self, msg_def, bytes, 0)?
             } else {
-                let mut arr = Vec::with_capacity(frames.len());
-                for frame in frames {
-                    arr.push(decode_message(self, msg_def, frame, 0)?);
+                let mut arr = Vec::with_capacity(split.frames.len());
+                for frame in split.frames {
+                    let bytes = frame.payload.as_ref().ok()?;
+                    arr.push(decode_message(self, msg_def, bytes, 0)?);
                 }
                 Value::Array(arr)
             }
         } else {
             decode_message(self, msg_def, body, 0)?
         };
+        let json_bytes = serde_json::to_vec_pretty(&value).ok()?;
+        Some(ProtoDecodeOutput {
+            message_name: msg_name.to_string(),
+            json_bytes,
+        })
+    }
+
+    pub fn decode_single_payload(
+        &self,
+        flow_path: &str,
+        payload: &[u8],
+        explicit_type: Option<&str>,
+        is_response: bool,
+    ) -> Option<ProtoDecodeOutput> {
+        let (msg_name, msg_def) = match explicit_type {
+            Some(ty) if !ty.trim().is_empty() => self.resolve_message("", ty)?,
+            _ => self.resolve_rpc_message(flow_path, is_response)?,
+        };
+        let value = decode_message(self, msg_def, payload, 0)?;
         let json_bytes = serde_json::to_vec_pretty(&value).ok()?;
         Some(ProtoDecodeOutput {
             message_name: msg_name.to_string(),
@@ -167,6 +201,17 @@ pub fn decode_with_specs(
     body: &[u8],
     is_response: bool,
 ) -> Option<ProtoDecodeOutput> {
+    decode_with_specs_and_encoding(specs, flow_path, body, None, is_response)
+}
+
+/// Decodes `body` with an optional `grpc-encoding` header for compressed gRPC frames.
+pub fn decode_with_specs_and_encoding(
+    specs: &[ProtoSpec],
+    flow_path: &str,
+    body: &[u8],
+    grpc_encoding: Option<&str>,
+    is_response: bool,
+) -> Option<ProtoDecodeOutput> {
     if specs.is_empty() || body.is_empty() {
         return None;
     }
@@ -179,7 +224,36 @@ pub fn decode_with_specs(
         } else {
             spec.req_type.as_deref()
         };
-        if let Some(decoded) = reg.decode_body(flow_path, body, explicit, is_response) {
+        if let Some(decoded) =
+            reg.decode_body_with_encoding(flow_path, body, explicit, grpc_encoding, is_response)
+        {
+            return Some(decoded);
+        }
+    }
+    None
+}
+
+/// Decodes a single unframed protobuf message payload using matching `ProtoSpec` entries.
+pub fn decode_payload_with_specs(
+    specs: &[ProtoSpec],
+    flow_path: &str,
+    payload: &[u8],
+    is_response: bool,
+) -> Option<ProtoDecodeOutput> {
+    if specs.is_empty() {
+        return None;
+    }
+    for spec in specs {
+        let Some(reg) = load_registry_cached(&spec.schema_path) else {
+            continue;
+        };
+        let explicit = if is_response {
+            spec.res_type.as_deref()
+        } else {
+            spec.req_type.as_deref()
+        };
+        if let Some(decoded) = reg.decode_single_payload(flow_path, payload, explicit, is_response)
+        {
             return Some(decoded);
         }
     }
@@ -314,39 +388,6 @@ fn load_registry_cached_with_ttl(path: &Path, ttl: Duration) -> Option<Arc<Proto
 // ---------------------------------------------------------------------------
 // Wire Format Decoding
 // ---------------------------------------------------------------------------
-
-fn split_grpc_frames(body: &[u8]) -> Option<Vec<&[u8]>> {
-    if body.len() < 5 {
-        return None;
-    }
-    let mut frames = Vec::new();
-    let mut pos = 0usize;
-    while pos < body.len() {
-        if pos + 5 > body.len() {
-            return None;
-        }
-        let compressed = body[pos];
-        if compressed > 1 {
-            return None;
-        }
-        let len = u32::from_be_bytes([body[pos + 1], body[pos + 2], body[pos + 3], body[pos + 4]])
-            as usize;
-        pos += 5;
-        if pos + len > body.len() {
-            return None;
-        }
-        if compressed != 0 {
-            return None;
-        }
-        frames.push(&body[pos..pos + len]);
-        pos += len;
-    }
-    if frames.is_empty() {
-        None
-    } else {
-        Some(frames)
-    }
-}
 
 fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
     let mut result = 0u64;

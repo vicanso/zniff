@@ -322,12 +322,18 @@ fn rule_hits_json(hits: &[crate::session::RuleHit]) -> Value {
 }
 
 fn flow_summary(flow: &Flow) -> Value {
+    let grpc_status = zniff_core::grpc::grpc_status(flow);
+    let grpc_message = zniff_core::grpc::grpc_message(flow);
+    let is_grpc = zniff_core::grpc::is_grpc_flow(flow);
     json!({
         "id": flow.id,
         "method": flow.method,
         "host": flow.host,
         "path": flow.path,
         "status": flow.status,
+        "grpc_status": grpc_status,
+        "grpc_message": grpc_message,
+        "is_grpc": is_grpc,
         "error": flow.error,
         "protocol": flow.protocol.label(),
         "client_ip": flow.client_ip,
@@ -361,6 +367,8 @@ pub(super) async fn flow_detail(hub: &Hub, id: u64) -> Option<Value> {
         preview(&flow.request_body);
     let (response_body, response_body_b64, response_truncated, response_binary) =
         preview(&flow.response_body);
+    let grpc_status = zniff_core::grpc::grpc_status(&flow);
+    let grpc_message = zniff_core::grpc::grpc_message(&flow);
     let mut detail = json!({
         "id": flow.id,
         "rev": flow.rev,
@@ -369,6 +377,8 @@ pub(super) async fn flow_detail(hub: &Hub, id: u64) -> Option<Value> {
         "host": flow.host,
         "path": flow.path,
         "status": flow.status,
+        "grpc_status": grpc_status,
+        "grpc_message": grpc_message,
         "error": flow.error,
         "protocol": flow.protocol.label(),
         "client_ip": flow.client_ip,
@@ -378,6 +388,7 @@ pub(super) async fn flow_detail(hub: &Hub, id: u64) -> Option<Value> {
         "relay": flow.relay_source().map(session::relay_short).unwrap_or_default(),
         "request_headers": pairs(&flow.request_headers),
         "response_headers": pairs(&flow.response_headers),
+        "response_trailers": pairs(flow.response_trailers()),
         "request_body": request_body,
         "request_body_b64": request_body_b64,
         "request_truncated": request_truncated || flow.request_truncated,

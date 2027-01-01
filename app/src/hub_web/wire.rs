@@ -51,6 +51,8 @@ pub struct ApiFlowView {
     client_ip: Option<String>,
     conn_info: Option<ApiConnInfo>,
     status: Option<u16>,
+    grpc_status: Option<i32>,
+    is_grpc: Option<bool>,
     error: Option<String>,
     started_ms: Option<u64>,
     response_ms: Option<u64>,
@@ -116,6 +118,8 @@ pub(super) fn view_from_api(item: ApiFlowView) -> Option<CachedFlowView> {
         rule_hits,
         comment: item.comment.unwrap_or_default(),
         relay_source: item.relay_source.filter(|text| !text.is_empty()),
+        grpc_status: item.grpc_status,
+        is_grpc: item.is_grpc.unwrap_or(false),
     })
 }
 
@@ -134,6 +138,7 @@ pub(super) fn parse_detail(value: &Value) -> Option<CachedFlowDetail> {
         rev: value.get("rev").and_then(Value::as_u64).unwrap_or(0),
         request_headers: pairs(value.get("request_headers")),
         response_headers: pairs(value.get("response_headers")),
+        response_trailers: pairs(value.get("response_trailers")),
         request_body: body_field(value, "request_body", "request_body_b64"),
         response_body: body_field(value, "response_body", "response_body_b64"),
         request_truncated: value

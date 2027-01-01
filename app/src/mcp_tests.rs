@@ -1018,3 +1018,74 @@ async fn mcp_list_flows_reads_only_request_spill_and_wait_for_flow_handles_pendi
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn mcp_list_and_detail_expose_grpc_status_trailers_and_frames() {
+    let hub = test_hub();
+    let id = hub.with_session(|s| {
+        let id = s.open(FlowDraft {
+            protocol: Protocol::Http2,
+            method: "POST".into(),
+            host: "grpc.vicanso.dev".into(),
+            path: "/vicanso.Ping/Check".into(),
+            url: "https://grpc.vicanso.dev/vicanso.Ping/Check".into(),
+            request_headers: vec![("content-type".into(), "application/grpc".into())],
+        });
+        let mut frame = vec![0_u8, 0, 0, 0, 5];
+        frame.extend_from_slice(b"\x0a\x03abc");
+        s.append_body(id, Direction::Request, &frame);
+        s.replace_response(
+            id,
+            200,
+            vec![("content-type".into(), "application/grpc".into())],
+            Vec::new(),
+        );
+        s.set_response_trailers(
+            id,
+            vec![
+                ("grpc-status".into(), "13".into()),
+                ("grpc-message".into(), "boom%21".into()),
+            ],
+        );
+        s.mark_finished(id);
+        id
+    });
+
+    let list_res = call_jsonrpc(
+        Arc::clone(&hub),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 910,
+            "method": "tools/call",
+            "params": {
+                "name": "list_flows",
+                "arguments": { "filter": "grpc:internal" }
+            }
+        }),
+    )
+    .await;
+    let list_payload = parse_tool_payload(&list_res["result"]);
+    assert_eq!(list_payload["flows"].as_array().unwrap().len(), 1);
+    assert_eq!(list_payload["flows"][0]["grpc_status"], 13);
+    assert_eq!(list_payload["flows"][0]["grpc_status_name"], "INTERNAL");
+    assert_eq!(list_payload["flows"][0]["grpc_message"], "boom!");
+
+    let detail_res = call_jsonrpc(
+        Arc::clone(&hub),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 911,
+            "method": "tools/call",
+            "params": {
+                "name": "get_flow_detail",
+                "arguments": { "id": id }
+            }
+        }),
+    )
+    .await;
+    let detail_payload = parse_tool_payload(&detail_res["result"]);
+    assert_eq!(detail_payload["grpc_status"], 13);
+    assert_eq!(detail_payload["grpc_message"], "boom!");
+    assert_eq!(detail_payload["response_trailers"][0][0], "grpc-status");
+    assert_eq!(detail_payload["messages"][0]["kind"], "→ gRPC #1");
+}

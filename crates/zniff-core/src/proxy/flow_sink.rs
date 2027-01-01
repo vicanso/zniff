@@ -38,6 +38,9 @@ pub trait FlowSink: Send + Sync {
     /// Clears response status, headers, and body (e.g. response breakpoint drop).
     fn clear_response(&self, id: u64);
 
+    /// Records HTTP response trailers (e.g. HTTP/2 `grpc-status` or HTTP/1.1 chunked trailers).
+    fn set_response_trailers(&self, id: u64, trailers: Vec<(String, String)>);
+
     /// Marks `id` failed with `error`.
     fn set_error(&self, id: u64, error: &str);
 
@@ -167,6 +170,13 @@ impl FlowSink for SessionFlowSink {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear_response(id);
+    }
+
+    fn set_response_trailers(&self, id: u64, trailers: Vec<(String, String)>) {
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_response_trailers(id, trailers);
     }
 
     fn set_error(&self, id: u64, error: &str) {
@@ -352,6 +362,12 @@ impl FlowSink for Mutex<Session> {
         self.lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear_response(id);
+    }
+
+    fn set_response_trailers(&self, id: u64, trailers: Vec<(String, String)>) {
+        self.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_response_trailers(id, trailers);
     }
 
     fn set_error(&self, id: u64, error: &str) {

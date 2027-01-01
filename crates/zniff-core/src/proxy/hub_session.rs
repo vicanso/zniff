@@ -445,6 +445,16 @@ impl Hub {
         self.set_response(id, status, headers, None);
     }
 
+    pub fn proto_specs_for_flow(
+        &self,
+        flow: &crate::session::Flow,
+    ) -> Vec<crate::rules::ProtoSpec> {
+        if !self.rules_enabled() {
+            return Vec::new();
+        }
+        rules::proto_specs(&self.cfg_snap.load().rules, &flow.host, &flow.path)
+    }
+
     pub fn decode_proto_body(
         &self,
         flow: &crate::session::Flow,
@@ -461,8 +471,23 @@ impl Hub {
         if body.is_empty() {
             return None;
         }
-        let specs = rules::proto_specs(&self.cfg_snap.load().rules, &flow.host, &flow.path);
-        crate::proto_schema::decode_with_specs(&specs, &flow.path, body, is_response)
+        let specs = self.proto_specs_for_flow(flow);
+        let headers = if is_response {
+            &flow.response_headers
+        } else {
+            &flow.request_headers
+        };
+        let grpc_encoding = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("grpc-encoding"))
+            .map(|(_, v)| v.as_str());
+        crate::proto_schema::decode_with_specs_and_encoding(
+            &specs,
+            &flow.path,
+            body,
+            grpc_encoding,
+            is_response,
+        )
     }
 
     /// At most one list refresh per [`BODY_UI_TOUCH`] while a body is streaming.
@@ -562,6 +587,14 @@ impl Hub {
         protocol: Option<Protocol>,
     ) {
         self.flow_sink.set_response(id, status, headers, protocol);
+        self.touch();
+    }
+
+    pub(super) fn record_trailers(&self, id: u64, trailers: Vec<(String, String)>) {
+        if trailers.is_empty() {
+            return;
+        }
+        self.flow_sink.set_response_trailers(id, trailers);
         self.touch();
     }
 

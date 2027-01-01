@@ -43,7 +43,7 @@ async fn buffer_request_for_match(
     }
     if is_chunked(&flow.head.headers) {
         match read_chunked_limited(client, req_cap).await? {
-            LimitedRead::Whole(raw) => {
+            LimitedRead::Whole { bytes: raw, .. } => {
                 flow.request_taken = true;
                 let decoded = note_decoded(
                     &flow.hub,
@@ -483,7 +483,7 @@ async fn rewrite_plain_request_body(
     }
     if is_chunked(&flow.head.headers) {
         match read_chunked_limited(client, req_cap).await? {
-            LimitedRead::Whole(raw) => {
+            LimitedRead::Whole { bytes: raw, .. } => {
                 flow.request_taken = true;
                 if let Some(next) = try_rewrite_plain_req_bytes(flow, &raw, encoding.as_deref()) {
                     flow.strip_request_encoding = true;

@@ -40,6 +40,9 @@ pub(crate) fn list_status_for_row(row: &RowLine, lang: Lang) -> SharedString {
     if row.tunnel_passthrough {
         return SharedString::new_static(t(lang, "隧道", "TUNNEL"));
     }
+    if let Some(code) = row.grpc_status {
+        return SharedString::from(format!("gRPC {code}"));
+    }
     list_status(row.status, row.failed)
 }
 
@@ -524,6 +527,16 @@ fn build_row_line(
         },
         method: static_method_str(&flow.method),
         status: flow.status,
+        grpc_status: if is_marker {
+            None
+        } else {
+            zniff_core::grpc::grpc_status(flow)
+        },
+        grpc_message: if is_marker {
+            None
+        } else {
+            zniff_core::grpc::grpc_message(flow)
+        },
         time,
         gap_nanos,
         clock: SharedString::new_static(""),

@@ -24,6 +24,7 @@ pub struct Imported {
     pub error: Option<String>,
     pub request_headers: Vec<(String, String)>,
     pub response_headers: Vec<(String, String)>,
+    pub response_trailers: Vec<(String, String)>,
     pub request_body: Vec<u8>,
     pub response_body: Vec<u8>,
     pub started: SystemTime,
@@ -155,6 +156,7 @@ fn entry(flow: &Flow) -> Value {
             "statusText": flow.error.clone().unwrap_or_default(),
             "httpVersion": http_version(flow.protocol),
             "headers": header_json(&flow.response_headers),
+            "_trailers": header_json(flow.response_trailers()),
             "content": content(&flow.response_headers, &flow.response_body),
             "headersSize": -1,
             "bodySize": flow.response_body.len() as i64,
@@ -216,6 +218,15 @@ fn append_flow_extensions(obj: &mut Value, flow: &Flow) {
                 })
                 .collect(),
         );
+    }
+    if let Some(code) = crate::grpc::grpc_status(flow) {
+        obj["_grpcStatus"] = json!(code);
+        if let Some(name) = crate::grpc::grpc_status_name(code) {
+            obj["_grpcStatusName"] = json!(name);
+        }
+        if let Some(msg) = crate::grpc::grpc_message(flow) {
+            obj["_grpcMessage"] = json!(msg);
+        }
     }
     if should_export_ws_messages(flow) {
         let base_time = epoch_secs_ms(flow.response_at.unwrap_or(flow.started));
@@ -312,6 +323,7 @@ fn import_marker_entry(entry: &Value) -> Imported {
         error: None,
         request_headers: Vec::new(),
         response_headers: Vec::new(),
+        response_trailers: Vec::new(),
         request_body: Vec::new(),
         response_body: Vec::new(),
         started,
@@ -446,6 +458,10 @@ fn import_entry(entry: &Value) -> Option<Imported> {
         error,
         request_headers: headers_from(request),
         response_headers: response.map(headers_from).unwrap_or_default(),
+        response_trailers: response
+            .and_then(|r| r.get("_trailers"))
+            .map(pairs_from_headers_value)
+            .unwrap_or_default(),
         request_body: request
             .get("postData")
             .map(body_from_post)
@@ -639,7 +655,13 @@ fn non_negative_ms(value: Option<&Value>) -> Option<u64> {
 fn headers_from(value: &Value) -> Vec<(String, String)> {
     value
         .get("headers")
-        .and_then(|headers| headers.as_array())
+        .map(pairs_from_headers_value)
+        .unwrap_or_default()
+}
+
+fn pairs_from_headers_value(value: &Value) -> Vec<(String, String)> {
+    value
+        .as_array()
         .map(|headers| {
             headers
                 .iter()

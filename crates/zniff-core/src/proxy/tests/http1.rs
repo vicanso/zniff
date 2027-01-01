@@ -706,3 +706,66 @@ async fn response_header_timeout_enforces_configured_limit_and_allows_unlimited(
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn http1_chunked_response_captures_and_forwards_multiple_trailers() {
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = origin.accept().await {
+            tokio::spawn(async move {
+                let _ = read_header_block(&mut sock).await;
+                let reply = b"HTTP/1.1 200 OK\r\n\
+Content-Type: text/plain\r\n\
+Transfer-Encoding: chunked\r\n\
+Trailer: X-Checksum, X-Next-Token\r\n\
+Connection: close\r\n\r\n\
+5\r\nhello\r\n\
+0\r\n\
+X-Checksum: sha256-vicanso\r\n\
+X-Next-Token: page-2\r\n\r\n";
+                let _ = sock.write_all(reply).await;
+            });
+        }
+    });
+
+    let dir = std::env::temp_dir().join(format!("zniff-h1-trailers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(Hub::new(ca).unwrap());
+    let proxy = listen().await.unwrap();
+    let proxy_addr = proxy.local_addr().unwrap();
+    serve_proxy(proxy, Arc::clone(&hub));
+
+    // 1. Streaming chunked response without buffering rules.
+    let req1 = format!(
+        "GET http://{origin_addr}/stream HTTP/1.1\r\nHost: {origin_addr}\r\nConnection: close\r\n\r\n"
+    );
+    let raw1 = send_proxy_http_raw(proxy_addr, req1.as_bytes()).await;
+    assert!(raw1.contains("X-Checksum: sha256-vicanso"), "{raw1}");
+    assert!(raw1.contains("X-Next-Token: page-2"), "{raw1}");
+
+    // 2. Buffered chunked response via rewrite rule still preserves both trailers.
+    hub.set_rules("replace 127.0.0.1/buffered res hello -> world");
+    let req2 = format!(
+        "GET http://{origin_addr}/buffered HTTP/1.1\r\nHost: {origin_addr}\r\nConnection: close\r\n\r\n"
+    );
+    let raw2 = send_proxy_http_raw(proxy_addr, req2.as_bytes()).await;
+    assert!(raw2.contains("world"), "{raw2}");
+    assert!(raw2.contains("X-Checksum: sha256-vicanso"), "{raw2}");
+    assert!(raw2.contains("X-Next-Token: page-2"), "{raw2}");
+
+    let flows = hub.with_session(|s| s.flows());
+    assert_eq!(flows.len(), 2);
+    for flow in flows {
+        assert_eq!(
+            flow.response_trailers(),
+            &[
+                ("X-Checksum".to_string(), "sha256-vicanso".to_string()),
+                ("X-Next-Token".to_string(), "page-2".to_string()),
+            ]
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

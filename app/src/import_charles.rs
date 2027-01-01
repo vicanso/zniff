@@ -738,6 +738,7 @@ fn import_chlsj_item(entry: &Value) -> Option<crate::har::Imported> {
         error: None,
         request_headers,
         response_headers,
+        response_trailers: Vec::new(),
         request_body,
         response_body,
         started,

@@ -510,7 +510,12 @@ fn publish_bodies_and_images(shown: &Shown, hub: &Hub, id: u64, flow: &session::
     sync_if_changed(shown.image_caption, response.caption);
 }
 
-fn publish_summary_and_messages(shown: &Shown, flow: session::Flow, lang: Lang) {
+fn publish_summary_and_messages(
+    shown: &Shown,
+    proto_specs: &[crate::rules::ProtoSpec],
+    flow: session::Flow,
+    lang: Lang,
+) {
     let pretty = shown.pretty.get();
     let ttfb = flow
         .response_at
@@ -518,7 +523,10 @@ fn publish_summary_and_messages(shown: &Shown, flow: session::Flow, lang: Lang) 
     let total = flow
         .finished_at
         .and_then(|at| at.duration_since(flow.started).ok());
-    sync_if_changed(shown.messages, message_lines(&flow, lang));
+    sync_if_changed(
+        shown.messages,
+        message_lines_with_proto(&flow, proto_specs, lang),
+    );
     sync_if_changed(
         shown.llm_stream,
         crate::llm_stream::parse_llm_sse_body(
@@ -544,6 +552,9 @@ fn publish_summary_and_messages(shown: &Shown, flow: session::Flow, lang: Lang) 
         shown.query,
         indexed_annotated_lines(present::query_pairs(&flow.url)),
     );
+    let grpc_status = zniff_core::grpc::grpc_status(&flow);
+    let grpc_message = zniff_core::grpc::grpc_message(&flow).unwrap_or_default();
+    let res_trailers = header_lines(flow.response_trailers(), pretty);
     let relay = flow
         .relay_source()
         .map(session::relay_short)
@@ -567,6 +578,8 @@ fn publish_summary_and_messages(shown: &Shown, flow: session::Flow, lang: Lang) 
     sync_if_changed(shown.rule_hits, flow.rule_hits);
     sync_if_changed(shown.gql_badge, gql_badge);
     sync_if_changed(shown.status, flow.status);
+    sync_if_changed(shown.grpc_status, grpc_status);
+    sync_if_changed(shown.grpc_message, grpc_message);
     sync_if_changed(shown.error, flow.error.unwrap_or_default());
     sync_if_changed(
         shown.request_headers,
@@ -576,6 +589,7 @@ fn publish_summary_and_messages(shown: &Shown, flow: session::Flow, lang: Lang) 
         shown.response_headers,
         header_lines(&flow.response_headers, pretty),
     );
+    sync_if_changed(shown.response_trailers, res_trailers);
     sync_if_changed(shown.pinned, flow.pinned);
     sync_if_changed(shown.relay, relay);
     if !shown.editing_comment.get() {
@@ -607,7 +621,11 @@ fn publish_detail_with_flows(
     sync_if_changed(shown.inspect_res_cards, inspect_slots.response);
     publish_loading_and_diff(shown, &flow, base_state, lang);
     publish_bodies_and_images(shown, hub, id, &flow, lang);
-    publish_summary_and_messages(shown, flow, lang);
+    #[cfg(not(target_arch = "wasm32"))]
+    let proto_specs = hub.proto_specs_for_flow(&flow);
+    #[cfg(target_arch = "wasm32")]
+    let proto_specs: Vec<crate::rules::ProtoSpec> = Vec::new();
+    publish_summary_and_messages(shown, &proto_specs, flow, lang);
     sync_if_changed(shown.phase, Phase::Ready);
 }
 
@@ -627,7 +645,16 @@ fn finish_message_lines(
     lines
 }
 
+#[cfg(test)]
 pub(crate) fn message_lines(flow: &crate::session::Flow, lang: Lang) -> Vec<HeaderLine> {
+    message_lines_with_proto(flow, &[], lang)
+}
+
+fn message_lines_with_proto(
+    flow: &crate::session::Flow,
+    proto_specs: &[crate::rules::ProtoSpec],
+    lang: Lang,
+) -> Vec<HeaderLine> {
     if !flow.messages.is_empty() {
         let lines = flow
             .messages
@@ -645,6 +672,32 @@ pub(crate) fn message_lines(flow: &crate::session::Flow, lang: Lang) -> Vec<Head
             })
             .collect();
         return finish_message_lines(lines, flow.messages_truncated, lang);
+    }
+    if zniff_core::grpc::is_grpc_flow(flow) {
+        const GRPC_MSG_CAP: usize = 200;
+        #[cfg(not(target_arch = "wasm32"))]
+        let stream = zniff_core::grpc::decode_grpc_messages_with_proto(flow, proto_specs);
+        #[cfg(target_arch = "wasm32")]
+        let stream = {
+            let _ = proto_specs;
+            zniff_core::grpc::decode_grpc_messages(flow)
+        };
+        if !stream.messages.is_empty() {
+            let truncated = stream.truncated || stream.messages.len() > GRPC_MSG_CAP;
+            let lines = stream
+                .messages
+                .into_iter()
+                .take(GRPC_MSG_CAP)
+                .enumerate()
+                .map(|(i, m)| HeaderLine {
+                    key: i as u32,
+                    name: m.label,
+                    value: m.text,
+                    hint: m.hint,
+                })
+                .collect();
+            return finish_message_lines(lines, truncated, lang);
+        }
     }
     let kind = present::content_type(&flow.response_headers).unwrap_or("");
     if !kind.to_ascii_lowercase().contains("event-stream") {

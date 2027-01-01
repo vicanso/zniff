@@ -276,7 +276,7 @@ pub(super) async fn forward_request(
             let req_cap = hub.request_buffer_cap();
             if has_body && known.is_none_or(|len| len <= req_cap) {
                 match take_limited(incoming.take().expect("request body"), req_cap).await? {
-                    Take::Whole(bytes) => {
+                    Take::Whole { bytes, .. } => {
                         let decoded =
                             note_decoded(&hub, id, Direction::Request, &bytes, encoding.as_deref());
                         request_recorded = true;
@@ -643,7 +643,7 @@ pub(super) async fn forward_request(
                 hub.append_comment(id, "[rule skipped: body > 1MB]");
             } else if incoming.as_ref().is_some_and(|b| !b.is_end_stream()) && known != Some(0) {
                 match take_limited(incoming.take().expect("request body"), req_cap).await? {
-                    Take::Whole(raw) => {
+                    Take::Whole { bytes: raw, .. } => {
                         let req_hdrs = header_pairs(&parts.headers);
                         if !raw.is_empty()
                             && let Some(next) = rewrite_body(
@@ -705,7 +705,7 @@ pub(super) async fn forward_request(
             body_override = Some(raw.to_vec());
         } else {
             match take_limited(left, limits.max_buffered_request_body).await? {
-                Take::Whole(raw) => {
+                Take::Whole { bytes: raw, .. } => {
                     note_decoded(&hub, id, Direction::Request, &raw, encoding.as_deref());
                     request_recorded = true;
                     body_override = Some(raw.to_vec());
@@ -969,228 +969,21 @@ pub(super) async fn forward_request(
     } else if !response_delay.is_zero() {
         tokio::time::sleep(response_delay).await;
     }
-    let resp_encoding = response
-        .headers()
-        .get(http::header::CONTENT_ENCODING)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
-    let (mut parts, body) = response.into_parts();
-    if websocket {
-        parts
-            .headers
-            .remove(HeaderName::from_static("sec-websocket-extensions"));
-    } else if !response_ops.is_empty() || cors {
-        let mut pairs = header_pairs(&parts.headers);
-        let expanded_res = expand_header_ops_for_flow(
-            &response_ops,
-            &crate::rule_vars::VarContext {
-                method: req_method.as_str(),
-                host: &host,
-                target: &path,
-                headers: &pairs,
-                body: &[],
-                status: Some(parts.status.as_u16()),
-                now_ms: flow_now_ms,
-            },
-            false,
-        );
-        rules::apply_header_ops(&mut pairs, &expanded_res);
-        if cors {
-            rules::ensure_cors(&mut pairs);
-        }
-        replace_header_map(&mut parts.headers, &pairs);
-    }
-    let has_resp_hooks = !websocket
-        && (req_hooks.iter().any(|h| h.phase.runs_response())
-            || hub.has_response_interceptors(&host, &path));
-    let no_resp_body = response_has_no_body(req_method.as_str(), parts.status.as_u16());
-    let resp_cap = hub.limits().body_cap;
-    if !websocket
-        && break_response.is_none()
-        && !hub.is_memory_pressure_active()
-        && (has_resp_hooks
-            || (!no_resp_body && (!response_replaces.is_empty() || !response_json_ops.is_empty())))
-    {
-        let known = parts
-            .headers
-            .get(http::header::CONTENT_LENGTH)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|text| text.parse::<usize>().ok());
-        if known.is_some_and(|len| len > resp_cap) {
-            hub.append_comment(id, "[rule skipped: body > 1MB]");
-        } else if no_resp_body || body.is_end_stream() || known == Some(0) {
-            if has_resp_hooks {
-                let mut status_code = parts.status.as_u16();
-                let mut resp_pairs = header_pairs(&parts.headers);
-                let flow_url = format!(
-                    "{scheme}://{}{path}",
-                    display_authority(&host, port, &scheme)
-                );
-                let (mutated_body, head_changed) = apply_response_hooks(
-                    &hub,
-                    id,
-                    &req_hooks,
-                    req_method.as_str(),
-                    &flow_url,
-                    &[],
-                    resp_encoding.as_deref(),
-                    None,
-                    &mut status_code,
-                    &mut resp_pairs,
-                )
-                .await;
-                if mutated_body.is_some() || head_changed {
-                    let next_bytes = mutated_body.unwrap_or_default();
-                    let next_status = StatusCode::from_u16(status_code).unwrap_or(parts.status);
-                    resp_pairs.retain(|(name, _)| {
-                        !name.eq_ignore_ascii_case("content-encoding")
-                            && !name.eq_ignore_ascii_case("transfer-encoding")
-                            && !name.eq_ignore_ascii_case("content-length")
-                    });
-                    if !no_resp_body || !next_bytes.is_empty() {
-                        resp_pairs.push(("Content-Length".into(), next_bytes.len().to_string()));
-                    }
-                    return synthetic_headers(&hub, id, next_status, resp_pairs, next_bytes)
-                        .map(|res| res.map(|b| b.with_throttle(throttle_down_bps)));
-                }
-            }
-        } else {
-            match take_limited(body, resp_cap).await? {
-                Take::Whole(raw) => {
-                    let mut status_code = parts.status.as_u16();
-                    let mut resp_pairs = header_pairs(&parts.headers);
-                    let mut next_body = if !raw.is_empty() {
-                        rewrite_body(
-                            &hub,
-                            id,
-                            &raw,
-                            resp_encoding.as_deref(),
-                            &response_replaces,
-                            &response_json_ops,
-                            Some((
-                                req_method.as_str(),
-                                &host,
-                                &path,
-                                &resp_pairs,
-                                Some(status_code),
-                                flow_now_ms,
-                            )),
-                        )
-                    } else {
-                        None
-                    };
-                    let mut head_changed = false;
-                    if has_resp_hooks {
-                        let flow_url = format!(
-                            "{scheme}://{}{path}",
-                            display_authority(&host, port, &scheme)
-                        );
-                        let (mutated_body, changed) = apply_response_hooks(
-                            &hub,
-                            id,
-                            &req_hooks,
-                            req_method.as_str(),
-                            &flow_url,
-                            &raw,
-                            resp_encoding.as_deref(),
-                            next_body,
-                            &mut status_code,
-                            &mut resp_pairs,
-                        )
-                        .await;
-                        next_body = mutated_body;
-                        head_changed = changed;
-                    }
-                    if let Some(next) = next_body {
-                        if head_changed {
-                            parts.status =
-                                StatusCode::from_u16(status_code).unwrap_or(parts.status);
-                            replace_header_map(&mut parts.headers, &resp_pairs);
-                        }
-                        parts.headers.remove(http::header::CONTENT_ENCODING);
-                        parts.headers.remove(http::header::TRANSFER_ENCODING);
-                        parts.headers.remove(http::header::CONTENT_LENGTH);
-                        if let Ok(value) = http::HeaderValue::from_str(&next.len().to_string()) {
-                            parts.headers.insert(http::header::CONTENT_LENGTH, value);
-                        }
-                        return synthetic_headers(
-                            &hub,
-                            id,
-                            parts.status,
-                            header_pairs(&parts.headers),
-                            next,
-                        )
-                        .map(|res| res.map(|b| b.with_throttle(throttle_down_bps)));
-                    }
-                    if head_changed {
-                        parts.status = StatusCode::from_u16(status_code).unwrap_or(parts.status);
-                        replace_header_map(&mut parts.headers, &resp_pairs);
-                    }
-                    parts.headers.remove(http::header::TRANSFER_ENCODING);
-                    parts.headers.remove(http::header::CONTENT_LENGTH);
-                    if let Ok(value) = http::HeaderValue::from_str(&raw.len().to_string()) {
-                        parts.headers.insert(http::header::CONTENT_LENGTH, value);
-                    }
-                    hub.set_response(
-                        id,
-                        parts.status.as_u16(),
-                        header_pairs(&parts.headers),
-                        None,
-                    );
-                    note_decoded(
-                        &hub,
-                        id,
-                        Direction::Response,
-                        &raw,
-                        resp_encoding.as_deref(),
-                    );
-                    hub.mark_finished(id);
-                    return Ok(Response::from_parts(
-                        parts,
-                        RecordingBody::from_bytes(raw).with_throttle(throttle_down_bps),
-                    ));
-                }
-                Take::Overflow { prefix, rest } => {
-                    hub.append_comment(id, "[rule skipped: body > 1MB]");
-                    hub.set_response(
-                        id,
-                        parts.status.as_u16(),
-                        header_pairs(&parts.headers),
-                        None,
-                    );
-                    let body = RecordingBody::stream_with_prefix(
-                        prefix,
-                        rest,
-                        hub,
-                        id,
-                        Direction::Response,
-                        resp_encoding.as_deref(),
-                    )
-                    .with_throttle(throttle_down_bps);
-                    return Ok(Response::from_parts(parts, body));
-                }
-            }
-        }
-    }
-    if let Some(cond) = break_response
-        && !websocket
-        && cond.matches_headers(&header_pairs(&parts.headers))
-    {
-        return hold_hyper_response(hub, id, parts, body, resp_encoding, cond)
-            .await
-            .map(|res| res.map(|b| b.with_throttle(throttle_down_bps)));
-    }
-    hub.set_response(
-        id,
-        parts.status.as_u16(),
-        header_pairs(&parts.headers),
-        None,
-    );
-    let body = if websocket {
-        RecordingBody::passthrough(body)
-    } else {
-        RecordingBody::new(body, hub, id, Direction::Response, resp_encoding.as_deref())
-            .with_throttle(throttle_down_bps)
+    let resp_ctx = HyperResponseCtx {
+        websocket,
+        req_method,
+        host,
+        port,
+        scheme,
+        path,
+        flow_now_ms,
+        throttle_down_bps,
+        break_response,
+        response_ops,
+        response_replaces,
+        response_json_ops,
+        req_hooks,
+        cors,
     };
-    Ok(Response::from_parts(parts, body))
+    handle_hyper_response(hub, id, response, resp_ctx).await
 }

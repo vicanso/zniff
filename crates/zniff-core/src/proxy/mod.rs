@@ -178,6 +178,7 @@ mod hub;
 mod hub_session;
 mod hyper_forward;
 mod hyper_helpers;
+mod hyper_resp;
 mod legacy_tls;
 pub mod local_routes;
 mod plain_http;
@@ -208,6 +209,7 @@ pub use self::hub::{BreakDecision, BreakSide, Hub, ReplayOverride, Upstream, Ups
 use self::hub::{BreakSlot, PooledH2};
 use self::hyper_forward::*;
 use self::hyper_helpers::*;
+use self::hyper_resp::*;
 use self::local_routes::*;
 pub use self::local_routes::{
     INSTALL_PAGE_STYLE, accepts_gzip, gzip_bytes, head_method, install_page_for, is_loopback_host,

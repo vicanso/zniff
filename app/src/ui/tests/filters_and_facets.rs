@@ -740,3 +740,59 @@ fn filter_assist_input_shows_inline_error_and_applies_autocomplete_click() {
         "expected inline syntax error message, got: {err_texts:?}"
     );
 }
+
+#[test]
+fn grpc_filter_autocomplete_catalog_and_syntax_validation() {
+    use crate::i18n::Lang;
+
+    let mut session = session::Session::default();
+    let g_ok = session.open(session::FlowDraft {
+        protocol: session::Protocol::Http2,
+        method: "POST".into(),
+        host: "grpc.vicanso.dev".into(),
+        path: "/vicanso.Echo/Say".into(),
+        url: "https://grpc.vicanso.dev/vicanso.Echo/Say".into(),
+        request_headers: vec![("content-type".into(), "application/grpc".into())],
+    });
+    session.replace_response(
+        g_ok,
+        200,
+        vec![("content-type".into(), "application/grpc".into())],
+        Vec::new(),
+    );
+    session.set_response_trailers(g_ok, vec![("grpc-status".into(), "0".into())]);
+
+    let g_err = session.open(session::FlowDraft {
+        protocol: session::Protocol::Http2,
+        method: "POST".into(),
+        host: "grpc.vicanso.dev".into(),
+        path: "/vicanso.Echo/Fail".into(),
+        url: "https://grpc.vicanso.dev/vicanso.Echo/Fail".into(),
+        request_headers: vec![("content-type".into(), "application/grpc".into())],
+    });
+    session.replace_response(
+        g_err,
+        200,
+        vec![
+            ("content-type".into(), "application/grpc".into()),
+            ("grpc-status".into(), "14".into()),
+        ],
+        Vec::new(),
+    );
+
+    let flows: Vec<session::Flow> = session.iter().cloned().collect();
+    let facets = session::SessionFacets::from_flows(&flows);
+    let catalog = super::FilterSuggestionsCatalog::from_flows(&flows, &facets);
+    assert!(catalog.grpc_statuses.contains(&"0".to_string()));
+    assert!(catalog.grpc_statuses.contains(&"14".to_string()));
+    assert!(catalog.grpc_statuses.contains(&"err".to_string()));
+
+    let suggestions = super::suggest_filter_completions("grpc:", &catalog, Lang::En);
+    assert!(suggestions.iter().any(|s| s.insert_token == "grpc:14"));
+    assert!(suggestions.iter().any(|s| s.insert_token == "grpc:ok"));
+
+    assert!(super::validate_filter_syntax("grpc: -grpc:0 grpc:not_found").is_empty());
+    let errs = super::validate_filter_syntax("grpc:bogus");
+    assert_eq!(errs.len(), 1);
+    assert!(super::format_filter_syntax_error(Lang::En, &errs[0]).contains("NOT_FOUND"));
+}

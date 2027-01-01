@@ -940,3 +940,71 @@ async fn web_state_lite_omits_static_prefs_and_keeps_runtime_fields() {
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn web_flows_and_detail_expose_grpc_status_message_and_response_trailers() {
+    let dir = std::env::temp_dir().join(format!("zniff-web-grpc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(crate::ca::Ca::open(&dir).unwrap());
+    let hub = Arc::new(crate::proxy::Hub::new(ca).unwrap());
+    let id = hub.with_session(|s| {
+        let id = s.open(crate::session::FlowDraft {
+            protocol: crate::session::Protocol::Http2,
+            method: "POST".into(),
+            host: "grpc.vicanso.dev".into(),
+            path: "/vicanso.Order/Get".into(),
+            url: "https://grpc.vicanso.dev/vicanso.Order/Get".into(),
+            request_headers: vec![("content-type".into(), "application/grpc".into())],
+        });
+        s.replace_response(
+            id,
+            200,
+            vec![("content-type".into(), "application/grpc".into())],
+            Vec::new(),
+        );
+        s.set_response_trailers(
+            id,
+            vec![
+                ("grpc-status".into(), "5".into()),
+                ("grpc-message".into(), "order%20missing".into()),
+            ],
+        );
+        s.mark_finished(id);
+        id
+    });
+
+    let capture_port = reserve_port();
+    let server = WebServer::start(
+        "127.0.0.1:0".parse().unwrap(),
+        hub,
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        capture_port,
+    )
+    .unwrap();
+    let web = server.addr();
+
+    let (status, raw_list) = exchange(
+        web,
+        "GET /api/flows?filter=grpc%3Anot_found HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let list_json: Value = serde_json::from_str(body_of(&raw_list)).unwrap();
+    assert_eq!(list_json["flows"][0]["id"], id);
+    assert_eq!(list_json["flows"][0]["grpc_status"], 5);
+    assert_eq!(list_json["flows"][0]["grpc_message"], "order missing");
+    assert_eq!(list_json["flows"][0]["is_grpc"], true);
+
+    let req_detail =
+        format!("GET /api/flows/{id} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    let (status, raw_detail) = exchange(web, &req_detail).await;
+    assert_eq!(status, 200);
+    let detail_json: Value = serde_json::from_str(body_of(&raw_detail)).unwrap();
+    assert_eq!(detail_json["grpc_status"], 5);
+    assert_eq!(detail_json["grpc_message"], "order missing");
+    assert_eq!(detail_json["response_trailers"][0][0], "grpc-status");
+    assert_eq!(detail_json["response_trailers"][0][1], "5");
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}

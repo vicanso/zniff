@@ -34,6 +34,7 @@ pub(super) const BIT_RESPONSE_BODY_RESET: u32 = 1 << 15;
 pub(super) const BIT_ENCODING_ERROR: u32 = 1 << 16;
 pub(super) const BIT_MESSAGE: u32 = 1 << 17;
 pub(super) const BIT_TRUNCATED: u32 = 1 << 18;
+pub(super) const BIT_RESPONSE_TRAILERS: u32 = 1 << 19;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ParsedFrameHeader {
@@ -450,6 +451,7 @@ fn update_mask(u: &RingFlowUpdate) -> u32 {
         (u.encoding_error.is_some(), BIT_ENCODING_ERROR),
         (u.message.is_some(), BIT_MESSAGE),
         (u.truncated.is_some(), BIT_TRUNCATED),
+        (u.response_trailers.is_some(), BIT_RESPONSE_TRAILERS),
     ];
     flags
         .into_iter()
@@ -532,6 +534,9 @@ pub(super) fn encode_flow_updated(u: &RingFlowUpdate) -> Vec<u8> {
     if let Some((dir, trunc)) = u.truncated {
         w.write_u8(dir_to_u8(dir));
         w.write_bool(trunc);
+    }
+    if let Some(trailers) = &u.response_trailers {
+        w.write_headers(trailers);
     }
     w.0
 }
@@ -617,6 +622,9 @@ pub(super) fn decode_flow_updated(payload: &[u8]) -> Option<RingFlowUpdate> {
     }
     if (mask & BIT_TRUNCATED) != 0 {
         out.truncated = Some((u8_to_dir(r.read_u8()?)?, r.read_bool()?));
+    }
+    if (mask & BIT_RESPONSE_TRAILERS) != 0 {
+        out.response_trailers = Some(r.read_headers()?);
     }
     r.0.is_empty().then_some(out)
 }

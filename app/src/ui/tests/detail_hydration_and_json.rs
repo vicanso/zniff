@@ -262,6 +262,8 @@ fn cached_view_fixture(
         rule_hits: Vec::new(),
         comment: String::new(),
         relay_source: None,
+        grpc_status: None,
+        is_grpc: false,
     }
 }
 
@@ -278,6 +280,7 @@ fn cached_detail_fixture(
         rev,
         request_headers: req_headers,
         response_headers: res_headers,
+        response_trailers: Vec::new(),
         request_body: req_body.to_vec(),
         response_body: res_body.to_vec(),
         request_truncated: false,

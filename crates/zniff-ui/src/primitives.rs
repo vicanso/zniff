@@ -24,6 +24,7 @@ pub const FOLD_RES_BODY: u8 = 1 << 3;
 pub const FOLD_RES_HEADERS: u8 = 1 << 4;
 pub const FOLD_REQ_HEADERS: u8 = 1 << 5;
 pub const FOLD_REQ_BODY: u8 = 1 << 6;
+pub const FOLD_RES_TRAILERS: u8 = 1 << 7;
 
 pub const BODY_LINE_H: f32 = 18.0;
 pub const BODY_LINES: usize = 15;

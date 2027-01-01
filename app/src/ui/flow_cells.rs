@@ -69,7 +69,7 @@ pub(crate) fn flow_cell(
         "id" => id_cell_ctx(ctx).into_element(),
         "method" => method_cell_ctx(ctx).into_element(),
         "path" => path_cell_ctx(ctx, effective_filter, hover).into_element(),
-        "status" => status_cell_ctx(ctx).into_element(),
+        "status" => status_cell_ctx(ctx, hover).into_element(),
         "protocol" => protocol_cell_ctx(ctx).into_element(),
         "gap" => time_cell_ctx(ctx, hover).into_element(),
         "elapsed" => elapsed_cell_ctx(ctx).into_element(),
@@ -341,7 +341,7 @@ fn id_cell_ctx(ctx: CellCtx) -> View {
     })
 }
 
-fn status_cell_ctx(ctx: CellCtx) -> View {
+fn status_cell_ctx(ctx: CellCtx, hover: CellHover) -> View {
     let langs = ui_langs();
     let txt = cell_mono(move || {
         let lang = ui_lang(langs);
@@ -361,6 +361,8 @@ fn status_cell_ctx(ctx: CellCtx) -> View {
                         accent_blue_text()
                     } else if row.0.tunnel_passthrough {
                         fg_secondary()
+                    } else if let Some(code) = row.0.grpc_status {
+                        grpc_status_fg(code)
                     } else {
                         http_status_fg(row.0.status, row.0.failed)
                     }
@@ -368,7 +370,25 @@ fn status_cell_ctx(ctx: CellCtx) -> View {
                 .unwrap_or_else(fg_muted)
         })
     });
-    cell_frame(ctx, ListColumn::Status, false).child(txt)
+    with_cell_hover(
+        cell_frame(ctx, ListColumn::Status, false).child(txt),
+        hover,
+        move || {
+            ctx.hover_text(|row| {
+                let Some(code) = row.grpc_status else {
+                    return String::new();
+                };
+                let label = zniff_core::grpc::format_grpc_status_detail(code);
+                let http_prefix = row
+                    .status
+                    .map_or_else(String::new, |s| format!("HTTP {s} · "));
+                match row.grpc_message.as_deref().filter(|m| !m.is_empty()) {
+                    Some(msg) => format!("{http_prefix}{label}: {msg}"),
+                    None => format!("{http_prefix}{label}"),
+                }
+            })
+        },
+    )
 }
 
 fn time_cell_ctx(ctx: CellCtx, hover: CellHover) -> View {

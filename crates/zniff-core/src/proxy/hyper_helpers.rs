@@ -47,7 +47,7 @@ pub(super) async fn hold_hyper_response(
             );
             Ok(Response::from_parts(parts, body))
         }
-        Take::Whole(bytes) => {
+        Take::Whole { bytes, trailers } => {
             let decoded = note_decoded(&hub, id, Direction::Response, &bytes, encoding.as_deref());
             hub.set_response(
                 id,
@@ -55,11 +55,14 @@ pub(super) async fn hold_hyper_response(
                 header_pairs(&parts.headers),
                 None,
             );
+            if let Some(ref t) = trailers {
+                hub.record_trailers(id, header_pairs(t));
+            }
             if cond.needs_body() && !cond.matches_body(&decoded) {
                 hub.mark_finished(id);
                 return Ok(Response::from_parts(
                     parts,
-                    RecordingBody::from_bytes(bytes),
+                    RecordingBody::from_bytes_with_trailers(bytes, trailers),
                 ));
             }
             let decision = hub.wait_break(id, BreakSide::Response).await;
@@ -83,7 +86,10 @@ pub(super) async fn hold_hyper_response(
                 !name.eq_ignore_ascii_case("content-length")
                     && !name.eq_ignore_ascii_case("transfer-encoding")
             });
-            headers.push(("Content-Length".into(), body.len().to_string()));
+            let active_trailers = if replaced_body { None } else { trailers };
+            if active_trailers.is_none() {
+                headers.push(("Content-Length".into(), body.len().to_string()));
+            }
             if replaced_body {
                 hub.replace_response(id, status, headers.clone(), body.clone());
                 if !had_original_body && !body.is_empty() {
@@ -91,37 +97,61 @@ pub(super) async fn hold_hyper_response(
                 }
             } else {
                 hub.replace_response_head(id, status, headers.clone());
+                if let Some(ref t) = active_trailers {
+                    hub.record_trailers(id, header_pairs(t));
+                }
             }
             hub.mark_finished(id);
-            response_from_headers(status, &headers, &body)
+            response_from_headers_with_trailers(status, &headers, &body, active_trailers)
         }
     }
 }
 
 pub(super) enum Take {
-    Whole(Bytes),
-    Overflow { prefix: Bytes, rest: Incoming },
+    Whole {
+        bytes: Bytes,
+        trailers: Option<HeaderMap>,
+    },
+    Overflow {
+        prefix: Bytes,
+        rest: Incoming,
+    },
 }
 
 pub(super) async fn take_limited(mut body: Incoming, cap: usize) -> Result<Take> {
     let mut buf = Vec::new();
+    let mut trailers: Option<HeaderMap> = None;
     loop {
         match body.frame().await {
-            Some(Ok(frame)) => {
-                let Ok(data) = frame.into_data() else {
-                    continue;
-                };
-                if buf.len().saturating_add(data.len()) > cap {
+            Some(Ok(frame)) => match frame.into_data() {
+                Ok(data) => {
+                    if buf.len().saturating_add(data.len()) > cap {
+                        buf.extend_from_slice(&data);
+                        return Ok(Take::Overflow {
+                            prefix: Bytes::from(buf),
+                            rest: body,
+                        });
+                    }
                     buf.extend_from_slice(&data);
-                    return Ok(Take::Overflow {
-                        prefix: Bytes::from(buf),
-                        rest: body,
-                    });
                 }
-                buf.extend_from_slice(&data);
-            }
+                Err(frame) => {
+                    if let Ok(t) = frame.into_trailers()
+                        && !t.is_empty()
+                    {
+                        let slot = trailers.get_or_insert_with(HeaderMap::new);
+                        for (name, val) in &t {
+                            slot.append(name.clone(), val.clone());
+                        }
+                    }
+                }
+            },
             Some(Err(err)) => return Err(anyhow!("读取响应体: {err}")),
-            None => return Ok(Take::Whole(Bytes::from(buf))),
+            None => {
+                return Ok(Take::Whole {
+                    bytes: Bytes::from(buf),
+                    trailers,
+                });
+            }
         }
     }
 }
@@ -130,6 +160,15 @@ pub(super) fn response_from_headers(
     status: u16,
     headers: &[(String, String)],
     body: &[u8],
+) -> Result<Response<RecordingBody<Incoming>>> {
+    response_from_headers_with_trailers(status, headers, body, None)
+}
+
+fn response_from_headers_with_trailers(
+    status: u16,
+    headers: &[(String, String)],
+    body: &[u8],
+    trailers: Option<HeaderMap>,
 ) -> Result<Response<RecordingBody<Incoming>>> {
     let code = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
     let mut builder = Response::builder().status(code);
@@ -140,11 +179,14 @@ pub(super) fn response_from_headers(
         }
         builder = builder.header(name, value);
     }
-    if !saw_length {
+    if !saw_length && trailers.is_none() {
         builder = builder.header(http::header::CONTENT_LENGTH, body.len().to_string());
     }
     builder
-        .body(RecordingBody::from_bytes(Bytes::copy_from_slice(body)))
+        .body(RecordingBody::from_bytes_with_trailers(
+            Bytes::copy_from_slice(body),
+            trailers,
+        ))
         .context("组装断点响应")
 }
 
@@ -622,11 +664,10 @@ pub(super) fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
-const STATIC_HOP_ALWAYS: [HeaderName; 7] = [
+const STATIC_HOP_ALWAYS: [HeaderName; 6] = [
     HeaderName::from_static("proxy-connection"),
     HeaderName::from_static("keep-alive"),
     http::header::TRANSFER_ENCODING,
-    http::header::TE,
     http::header::TRAILER,
     http::header::PROXY_AUTHENTICATE,
     http::header::PROXY_AUTHORIZATION,
@@ -634,7 +675,21 @@ const STATIC_HOP_ALWAYS: [HeaderName; 7] = [
 
 fn is_static_hop(name: &HeaderName, websocket: bool) -> bool {
     STATIC_HOP_ALWAYS.contains(name)
+        || name == http::header::TE
         || (!websocket && (name == http::header::CONNECTION || name == http::header::UPGRADE))
+}
+
+fn strip_non_trailer_te(headers: &mut HeaderMap) {
+    let has_trailers = headers.get_all(http::header::TE).iter().any(|val| {
+        val.to_str().is_ok_and(|text| {
+            text.split(',')
+                .any(|item| item.trim().eq_ignore_ascii_case("trailers"))
+        })
+    });
+    headers.remove(http::header::TE);
+    if has_trailers {
+        headers.insert(http::header::TE, http::HeaderValue::from_static("trailers"));
+    }
 }
 
 pub(super) fn strip_hop_by_hop(headers: &mut HeaderMap, websocket: bool) {
@@ -673,6 +728,7 @@ pub(super) fn strip_hop_by_hop(headers: &mut HeaderMap, websocket: bool) {
     for name in &STATIC_HOP_ALWAYS {
         headers.remove(name);
     }
+    strip_non_trailer_te(headers);
     if !websocket {
         headers.remove(http::header::CONNECTION);
         headers.remove(http::header::UPGRADE);
@@ -756,5 +812,25 @@ mod tests {
         assert!(ws.contains_key(http::header::UPGRADE));
         assert!(ws.contains_key("sec-websocket-key"));
         assert!(!ws.contains_key("x-ws-hop"));
+    }
+
+    #[test]
+    fn strip_hop_by_hop_preserves_te_trailers_and_strips_other_te_values() {
+        let mut grpc_h = HeaderMap::new();
+        grpc_h.insert(http::header::TE, "trailers".parse().unwrap());
+        grpc_h.insert(http::header::CONNECTION, "te, keep-alive".parse().unwrap());
+        strip_hop_by_hop(&mut grpc_h, false);
+        assert_eq!(grpc_h.get(http::header::TE).unwrap(), "trailers");
+        assert!(!grpc_h.contains_key(http::header::CONNECTION));
+
+        let mut mixed = HeaderMap::new();
+        mixed.insert(http::header::TE, "gzip, Trailers".parse().unwrap());
+        strip_hop_by_hop(&mut mixed, false);
+        assert_eq!(mixed.get(http::header::TE).unwrap(), "trailers");
+
+        let mut disallowed = HeaderMap::new();
+        disallowed.insert(http::header::TE, "deflate".parse().unwrap());
+        strip_hop_by_hop(&mut disallowed, false);
+        assert!(!disallowed.contains_key(http::header::TE));
     }
 }

@@ -11,9 +11,12 @@ fn blank_shown() -> Shown {
         rule_hits: signal(Vec::new()),
         gql_badge: signal(String::new()),
         status: signal(None),
+        grpc_status: signal(None),
+        grpc_message: signal(String::new()),
         error: signal(String::new()),
         request_headers: signal(Vec::new()),
         response_headers: signal(Vec::new()),
+        response_trailers: signal(Vec::new()),
         request_body: signal(String::new()),
         response_body: signal(String::new()),
         request_body_bytes: signal(0),
@@ -283,6 +286,93 @@ fn detail_publish_caches_paged_text_and_defers_doc_until_preview() {
         shown.res_doc_preview.set(true);
         publish_detail(&shown, &hub_run, Some(id_html), Lang::En, None);
         assert!(shown.response_doc.with(Option::is_some));
+    });
+    owner.dispose();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn detail_publish_splits_grpc_frames_decodes_trailers_and_formats_list_status() {
+    let dir =
+        std::env::temp_dir().join(format!("zniff-detail-publish-grpc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(crate::ca::Ca::open(&dir).expect("ca"));
+    let hub = Arc::new(new_desktop_hub(ca).expect("hub"));
+
+    let proto_path = dir.join("greeter.proto");
+    std::fs::write(
+        &proto_path,
+        r#"
+syntax = "proto3";
+package vicanso;
+message HelloRequest { string name = 1; }
+message HelloReply { string message = 1; }
+service Greeter {
+  rpc SayHello (HelloRequest) returns (HelloReply);
+}
+"#,
+    )
+    .unwrap();
+    hub.set_rules(&format!("proto grpc.vicanso.dev {}", proto_path.display()));
+
+    let mk_frame = |payload: &[u8]| {
+        let mut out = vec![0_u8];
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        out.extend_from_slice(payload);
+        out
+    };
+    let mut req_body = mk_frame(b"\x0a\x07vicanso");
+    req_body.extend_from_slice(&mk_frame(b"\x0a\x03api"));
+    let res_body = mk_frame(b"\x0a\x0dhello-vicanso");
+
+    let id_grpc = hub.open(session::FlowDraft {
+        protocol: session::Protocol::Http2,
+        method: "POST".into(),
+        host: "grpc.vicanso.dev".into(),
+        path: "/vicanso.Greeter/SayHello".into(),
+        url: "https://grpc.vicanso.dev/vicanso.Greeter/SayHello".into(),
+        request_headers: vec![("content-type".into(), "application/grpc".into())],
+    });
+    hub.append_body_bytes_for_test(id_grpc, session::Direction::Request, &req_body);
+    hub.set_response_for_test(
+        id_grpc,
+        200,
+        vec![("content-type".into(), "application/grpc".into())],
+    );
+    hub.append_body_bytes_for_test(id_grpc, session::Direction::Response, &res_body);
+    hub.with_session(|s| {
+        s.set_response_trailers(
+            id_grpc,
+            vec![
+                ("grpc-status".into(), "14".into()),
+                ("grpc-message".into(), "service%20unavailable".into()),
+            ],
+        );
+    });
+    hub.mark_finished(id_grpc);
+
+    let flow_snap = hub.with_session(|s| s.get(id_grpc).cloned()).unwrap();
+    let mut row = tests_v05::make_row(id_grpc, "grpc.vicanso.dev", "/vicanso.Greeter/SayHello");
+    row.grpc_status = zniff_core::grpc::grpc_status(&flow_snap);
+    assert_eq!(list_status_for_row(&row, Lang::En), "gRPC 14");
+    assert!(!message_lines(&flow_snap, Lang::En).is_empty());
+
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let hub_run = Arc::clone(&hub);
+    let (owner, ()) = create_root(move || {
+        let shown = blank_shown();
+        publish_detail(&shown, &hub_run, Some(id_grpc), Lang::En, None);
+        assert_eq!(shown.grpc_status.get(), Some(14));
+        assert_eq!(shown.grpc_message.get(), "service unavailable");
+        assert_eq!(shown.response_trailers.with(Vec::len), 2);
+        let msgs = shown.messages.get();
+        assert_eq!(msgs.len(), 3, "count={}", msgs.len());
+        assert_eq!(msgs[0].name, "→ gRPC #1");
+        assert!(msgs[0].value.contains("vicanso"), "{}", msgs[0].value);
+        assert_eq!(msgs[1].name, "→ gRPC #2");
+        assert_eq!(msgs[2].name, "← gRPC #1");
+        assert!(msgs[2].value.contains("hello-vicanso"), "{}", msgs[2].value);
     });
     owner.dispose();
     let _ = std::fs::remove_dir_all(&dir);

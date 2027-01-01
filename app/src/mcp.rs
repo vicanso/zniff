@@ -57,7 +57,7 @@ fn core_read_tool_schemas() -> Vec<Value> {
     vec![
         json!({
             "name": "list_flows",
-            "description": "List captured HTTP(S)/WebSocket flows in zniff (newest first). Filter tokens are AND-combined (`|` or `,` for OR within a token): `host:`/`domain:` (`*.` wildcard), `path:`, method (`GET`, `POST`, ...), status (`200`, `4xx`, `5xx`, `失败`/`err`), `type:`/`ct:`, `body:` (req/res/WS), `header:` (keyword, `name=val`, or `name:val`), `note:`/`comment:`, `repeat:`/`repeat:<id>`, `op:`/`gql:`/`operation:` (`*` wildcard), `ip:`/`client:`/`app:`/`proc:`, `pin:`, `slow:` (>=1s), `mute:`/`-term` (exclude), or bare words matching host/path/comment.",
+            "description": "List captured HTTP(S)/WebSocket/gRPC flows in zniff (newest first). Filter tokens are AND-combined (`|` or `,` for OR within a token): `host:`/`domain:` (`*.` wildcard), `path:`, method (`GET`, `POST`, ...), status (`200`, `4xx`, `5xx`, `失败`/`err`), `grpc:` (`0`, `ok`, `err`, `NOT_FOUND`, ...), `type:`/`ct:`, `body:` (req/res/WS), `header:` (keyword, `name=val`, or `name:val`), `note:`/`comment:`, `repeat:`/`repeat:<id>`, `op:`/`gql:`/`operation:` (`*` wildcard), `ip:`/`client:`/`app:`/`proc:`, `pin:`, `slow:` (>=1s), `mute:`/`-term` (exclude), or bare words matching host/path/comment.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -436,6 +436,9 @@ pub(crate) fn may_have_graphql_request_body(f: &crate::session::Flow) -> bool {
 pub(crate) fn flow_summary_json(f: &crate::session::Flow) -> Value {
     let tb = present::flow_timing_breakdown(f);
     let graphql_op = present::graphql_operation_label(&f.path, &f.request_body);
+    let grpc_status = zniff_core::grpc::grpc_status(f);
+    let grpc_status_name = grpc_status.and_then(zniff_core::grpc::grpc_status_name);
+    let grpc_message = zniff_core::grpc::grpc_message(f);
     json!({
         "id": f.id,
         "method": f.method,
@@ -444,6 +447,9 @@ pub(crate) fn flow_summary_json(f: &crate::session::Flow) -> Value {
         "path": f.path,
         "protocol": f.protocol.label(),
         "status": f.status,
+        "grpc_status": grpc_status,
+        "grpc_status_name": grpc_status_name,
+        "grpc_message": grpc_message,
         "error": f.error.as_deref().map(mcp_localize_error),
         "client_ip": f.client_ip,
         "elapsed_ms": f.elapsed_ms(),

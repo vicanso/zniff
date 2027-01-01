@@ -44,20 +44,44 @@ pub(super) fn tool_get_flow_detail(hub: &Hub, args: &Value) -> Value {
         flow.response_expired(),
         res_ct,
     );
-    let messages: Vec<Value> = flow
-        .messages
-        .iter()
-        .map(|m| {
-            json!({
-                "direction": match m.direction {
-                    crate::session::Direction::Request => "send",
-                    crate::session::Direction::Response => "receive",
-                },
-                "kind": m.kind,
-                "text": m.text,
+    let messages: Vec<Value> = if !flow.messages.is_empty() {
+        flow.messages
+            .iter()
+            .map(|m| {
+                json!({
+                    "direction": match m.direction {
+                        crate::session::Direction::Request => "send",
+                        crate::session::Direction::Response => "receive",
+                    },
+                    "kind": m.kind,
+                    "text": m.text,
+                })
             })
-        })
-        .collect();
+            .collect()
+    } else if zniff_core::grpc::is_grpc_flow(&flow) {
+        let specs = hub.proto_specs_for_flow(&flow);
+        let decoded = zniff_core::grpc::decode_grpc_messages_with_proto(&flow, &specs);
+        decoded
+            .messages
+            .into_iter()
+            .map(|m| {
+                json!({
+                    "direction": match m.direction {
+                        crate::session::Direction::Request => "send",
+                        crate::session::Direction::Response => "receive",
+                    },
+                    "kind": m.label,
+                    "text": m.text,
+                    "hint": m.hint,
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let grpc_status = zniff_core::grpc::grpc_status(&flow);
+    let grpc_status_name = grpc_status.and_then(zniff_core::grpc::grpc_status_name);
+    let grpc_message = zniff_core::grpc::grpc_message(&flow);
     tool_json(&json!({
         "id": flow.id,
         "protocol": flow.protocol.label(),
@@ -68,6 +92,9 @@ pub(super) fn tool_get_flow_detail(hub: &Hub, args: &Value) -> Value {
         "client_ip": flow.client_ip,
         "status": flow.status,
         "error": flow.error.as_deref().map(mcp_localize_error),
+        "grpc_status": grpc_status,
+        "grpc_status_name": grpc_status_name,
+        "grpc_message": grpc_message,
         "elapsed_ms": flow.elapsed_ms(),
         "request_bytes": flow.req_bytes(),
         "response_bytes": flow.res_bytes(),
@@ -103,6 +130,7 @@ pub(super) fn tool_get_flow_detail(hub: &Hub, args: &Value) -> Value {
         "request_headers": flow.request_headers,
         "request_body": req_body,
         "response_headers": flow.response_headers,
+        "response_trailers": flow.response_trailers(),
         "response_body": res_body,
         "messages": messages,
     }))

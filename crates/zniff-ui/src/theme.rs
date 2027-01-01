@@ -164,6 +164,24 @@ pub fn http_status_pill_palette(
     }
 }
 
+/// Palette `(fg, bg)` for gRPC status badges (`0` = OK green, `1..=16` = warning/error).
+pub fn grpc_status_palette(code: i32) -> (AdaptiveColor, AdaptiveColor) {
+    match code {
+        0 => (status_ok_fg(), status_ok_bg()),
+        // Client-cancelled / deadline / transient / permission-ish warnings vs server/internal errors.
+        1 | 4 | 5 | 6 | 8 | 9 | 10 | 11 | 14 => (status_warn_fg(), status_warn_bg()),
+        _ => (status_err_fg(), status_err_bg()),
+    }
+}
+
+pub fn grpc_status_fg(code: i32) -> AdaptiveColor {
+    grpc_status_palette(code).0
+}
+
+pub fn grpc_status_bg(code: i32) -> AdaptiveColor {
+    grpc_status_palette(code).1
+}
+
 /// Builds an `nsh_base::Theme` synchronized with zniff's semantic tokens and optional font overrides.
 pub fn build_nsh_theme_with_fonts(
     ui_family: Option<&str>,

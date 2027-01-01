@@ -346,16 +346,26 @@ where
     let resp_encoding = header_value(&resp_headers, "content-encoding");
     hub.set_response(id, status, resp_headers, Some(Protocol::Http2));
     if !response_has_no_body(method, status) {
-        let mut resp_body = response.into_body();
-        let mut decoder = Decoder::from_header(resp_encoding.as_deref());
-        if let Some(error) = decoder.error() {
-            hub.set_encoding_error(id, Direction::Response, error.to_string());
-        }
-        while let Some(frame) = resp_body.frame().await {
-            let frame = frame.context("读取响应体")?;
-            if let Ok(data) = frame.into_data()
-                && !data.is_empty()
-            {
+        stream_replay_h2_response(hub, id, response.into_body(), resp_encoding.as_deref()).await?;
+    }
+    hub.mark_finished(id);
+    Ok(())
+}
+
+async fn stream_replay_h2_response(
+    hub: &Hub,
+    id: u64,
+    mut resp_body: Incoming,
+    resp_encoding: Option<&str>,
+) -> Result<()> {
+    let mut decoder = Decoder::from_header(resp_encoding);
+    if let Some(error) = decoder.error() {
+        hub.set_encoding_error(id, Direction::Response, error.to_string());
+    }
+    while let Some(frame) = resp_body.frame().await {
+        let frame = frame.context("读取响应体")?;
+        match frame.into_data() {
+            Ok(data) if !data.is_empty() => {
                 let decoded = decoder.push(&data);
                 let error = decoder.error().map(|err| err.to_string());
                 hub.record_chunk(
@@ -366,12 +376,20 @@ where
                     error.as_deref(),
                 );
             }
+            Err(frame) => {
+                if let Ok(trailers) = frame.into_trailers() {
+                    let pairs = header_pairs(&trailers);
+                    if !pairs.is_empty() {
+                        hub.record_trailers(id, pairs);
+                    }
+                }
+            }
+            _ => {}
         }
-        let tail = decoder.finish();
-        let error = decoder.error().map(|err| err.to_string());
-        hub.record_chunk(id, Direction::Response, 0, &tail, error.as_deref());
     }
-    hub.mark_finished(id);
+    let tail = decoder.finish();
+    let error = decoder.error().map(|err| err.to_string());
+    hub.record_chunk(id, Direction::Response, 0, &tail, error.as_deref());
     Ok(())
 }
 

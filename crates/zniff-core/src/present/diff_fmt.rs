@@ -225,6 +225,13 @@ pub fn flow_snapshot_scoped(flow: &Flow, lang: Lang, scope: u8) -> String {
             t(lang, "响应头", "Response headers"),
             &header_block(&flow.response_headers),
         );
+        if !flow.response_trailers().is_empty() {
+            push_section(
+                &mut out,
+                t(lang, "响应 Trailers", "Response Trailers"),
+                &header_block(flow.response_trailers()),
+            );
+        }
     }
     if include_bodies {
         push_section(

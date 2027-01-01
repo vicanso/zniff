@@ -547,3 +547,47 @@ fn import_ignores_normal_http_status_text_and_round_trips_explicit_error() {
         Some("upstream reset mid-stream")
     );
 }
+
+#[test]
+fn exports_and_imports_response_trailers_and_grpc_extensions() {
+    let mut session = Session::default();
+    let id = session.open(FlowDraft {
+        protocol: Protocol::Http2,
+        method: "POST".into(),
+        host: "grpc.vicanso.dev".into(),
+        path: "/vicanso.Auth/Verify".into(),
+        url: "https://grpc.vicanso.dev/vicanso.Auth/Verify".into(),
+        request_headers: vec![("content-type".into(), "application/grpc".into())],
+    });
+    session.replace_response(
+        id,
+        200,
+        vec![("content-type".into(), "application/grpc".into())],
+        Vec::new(),
+    );
+    session.set_response_trailers(
+        id,
+        vec![
+            ("grpc-status".into(), "16".into()),
+            ("grpc-message".into(), "token%20expired".into()),
+        ],
+    );
+    let flow = session.get(id).unwrap().clone();
+    let har = export_har(&[flow]);
+    let entry = &har["log"]["entries"][0];
+    assert_eq!(entry["_grpcStatus"], 16);
+    assert_eq!(entry["_grpcStatusName"], "UNAUTHENTICATED");
+    assert_eq!(entry["_grpcMessage"], "token expired");
+    assert_eq!(entry["response"]["_trailers"][0]["name"], "grpc-status");
+    assert_eq!(entry["response"]["_trailers"][0]["value"], "16");
+
+    let reimported = import_har(&har);
+    assert_eq!(reimported.len(), 1);
+    assert_eq!(
+        reimported[0].response_trailers,
+        vec![
+            ("grpc-status".into(), "16".into()),
+            ("grpc-message".into(), "token%20expired".into()),
+        ]
+    );
+}

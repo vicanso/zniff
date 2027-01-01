@@ -20,9 +20,12 @@ pub(crate) struct Shown {
     pub(crate) rule_hits: Signal<Vec<session::RuleHit>>,
     pub(crate) gql_badge: Signal<String>,
     pub(crate) status: Signal<Option<u16>>,
+    pub(crate) grpc_status: Signal<Option<i32>>,
+    pub(crate) grpc_message: Signal<String>,
     pub(crate) error: Signal<String>,
     pub(crate) request_headers: Signal<Vec<HeaderLine>>,
     pub(crate) response_headers: Signal<Vec<HeaderLine>>,
+    pub(crate) response_trailers: Signal<Vec<HeaderLine>>,
     pub(crate) request_body: Signal<String>,
     pub(crate) response_body: Signal<String>,
     pub(crate) request_body_bytes: Signal<usize>,
@@ -617,6 +620,7 @@ fn response_cards(args: SideCardArgs) -> impl IntoElement {
         inspect_ctx,
         ..
     } = args;
+    let c_trailers = controls.clone();
     ui_col()
         .w_full()
         .gap_3p5()
@@ -635,6 +639,21 @@ fn response_cards(args: SideCardArgs) -> impl IntoElement {
             bit: FOLD_RES_HEADERS,
             controls,
         }))
+        .child(when(
+            move || !shown.response_trailers.with(Vec::is_empty),
+            move || {
+                header_section(HeaderSectionProps {
+                    zh: "响应 Trailers",
+                    en: "Response Trailers",
+                    lines: shown.response_trailers,
+                    loading: shown.res_headers_loading,
+                    pane_width: shown.pane_width,
+                    folded,
+                    bit: FOLD_RES_TRAILERS,
+                    controls: c_trailers.clone(),
+                })
+            },
+        ))
 }
 
 fn request_cards(args: SideCardArgs) -> impl IntoElement {
@@ -738,6 +757,7 @@ pub(crate) fn summary_left_badges(
                 }
             }),
         ))
+        .child(grpc_status_pill(shown))
         .child(summary_pill(
             bg_control(),
             ui_mono_xs(move || shown.protocol.get()).text_color(fg_muted()),
@@ -768,6 +788,81 @@ pub(crate) fn summary_left_badges(
                     )
             },
         ))
+}
+
+fn grpc_status_pill(shown: Shown) -> impl IntoElement {
+    when(
+        move || shown.grpc_status.get().is_some(),
+        move || {
+            view()
+                .tooltip(ui_tooltip(move || -> SharedString {
+                    let Some(code) = shown.grpc_status.get() else {
+                        return SharedString::new_static("");
+                    };
+                    let label = zniff_core::grpc::format_grpc_status_detail(code);
+                    let msg = shown.grpc_message.get();
+                    if msg.is_empty() {
+                        label.into()
+                    } else {
+                        format!("{label}: {msg}").into()
+                    }
+                }))
+                .child(summary_pill(
+                    move || {
+                        shown
+                            .grpc_status
+                            .get()
+                            .map_or_else(bg_control, grpc_status_bg)
+                    },
+                    ui_mono_xs(move || {
+                        shown
+                            .grpc_status
+                            .get()
+                            .map_or_else(String::new, zniff_core::grpc::format_grpc_status)
+                    })
+                    .tabular_nums()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(move || {
+                        shown
+                            .grpc_status
+                            .get()
+                            .map_or_else(fg_secondary, grpc_status_fg)
+                    }),
+                ))
+        },
+    )
+}
+
+fn grpc_message_banner(shown: Shown) -> impl IntoElement {
+    when(
+        move || !shown.grpc_message.get().is_empty(),
+        move || {
+            ui_row()
+                .w_full()
+                .px_2p5()
+                .py_1p5()
+                .rounded(px(RADIUS_MD))
+                .border_1()
+                .border_color(border_subtle())
+                .bg(move || shown.grpc_status.get().map_or_else(bg_code, grpc_status_bg))
+                .child(
+                    mono(move || {
+                        let code_lbl = shown.grpc_status.get().map_or_else(
+                            || "gRPC".to_string(),
+                            zniff_core::grpc::format_grpc_status_detail,
+                        );
+                        format!("{code_lbl}: {}", shown.grpc_message.get())
+                    })
+                    .text_size(move || scaled_px(TEXT_XS))
+                    .text_color(move || {
+                        shown
+                            .grpc_status
+                            .get()
+                            .map_or_else(fg_primary, grpc_status_fg)
+                    }),
+                )
+        },
+    )
 }
 
 pub(crate) fn diagram_resume_btn(
@@ -975,6 +1070,7 @@ pub(crate) fn summary(
             move || shown.timing_bar.with(present::TimingBreakdown::has_content),
             move || summary_timing_bar(shown.timing_bar),
         ))
+        .child(grpc_message_banner(shown))
         .child(error_summary_banner(shown, err_c, profiles))
 }
 

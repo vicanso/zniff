@@ -331,9 +331,9 @@ async fn read_buffered_plain_response(
     flow: &PlainHttpFlow<'_>,
     resp_head: &PlainRespHead,
     resp_cap: usize,
-) -> Result<Option<Vec<u8>>> {
+) -> Result<Option<(Vec<u8>, Vec<(String, String)>)>> {
     if resp_head.no_body {
-        return Ok(Some(Vec::new()));
+        return Ok(Some((Vec::new(), Vec::new())));
     }
     if let Some(len) = content_length(&resp_head.headers) {
         if len > resp_cap {
@@ -341,11 +341,14 @@ async fn read_buffered_plain_response(
                 .append_comment(flow.id, "[rule skipped: body > 1MB]");
             return Ok(None);
         }
-        return Ok(Some(read_exact(origin, len).await?));
+        return Ok(Some((read_exact(origin, len).await?, Vec::new())));
     }
     if is_chunked(&resp_head.headers) {
         return match read_chunked_limited(origin, resp_cap).await? {
-            LimitedRead::Whole(raw) => Ok(Some(raw)),
+            LimitedRead::Whole {
+                bytes: raw,
+                trailers,
+            } => Ok(Some((raw, trailers))),
             LimitedRead::Overflow { wire_prefix } => {
                 origin.rewind(wire_prefix);
                 flow.hub
@@ -355,7 +358,10 @@ async fn read_buffered_plain_response(
         };
     }
     match read_eof_limited(origin, resp_cap).await? {
-        LimitedRead::Whole(raw) => Ok(Some(raw)),
+        LimitedRead::Whole {
+            bytes: raw,
+            trailers,
+        } => Ok(Some((raw, trailers))),
         LimitedRead::Overflow { wire_prefix } => {
             origin.rewind(wire_prefix);
             flow.hub
@@ -370,6 +376,7 @@ async fn write_buffered_plain_response(
     flow: &PlainHttpFlow<'_>,
     resp_head: &mut PlainRespHead,
     raw: Vec<u8>,
+    trailers: Vec<(String, String)>,
     next_body: Option<Vec<u8>>,
     encoding: Option<&str>,
 ) -> Result<StepOutcome> {
@@ -388,7 +395,10 @@ async fn write_buffered_plain_response(
             resp_head.headers.clone(),
             next.clone(),
         );
-        write_bytes(
+        if !trailers.is_empty() {
+            flow.hub.record_trailers(flow.id, trailers.clone());
+        }
+        write_bytes_with_trailers(
             client,
             resp_head.status,
             &resp_head.reason,
@@ -398,6 +408,7 @@ async fn write_buffered_plain_response(
                 flow.force_close_client,
             ),
             &next,
+            &trailers,
             flow.plan.throttle_down_bps,
         )
         .await?;
@@ -408,12 +419,17 @@ async fn write_buffered_plain_response(
         !name.eq_ignore_ascii_case("transfer-encoding")
             && !name.eq_ignore_ascii_case("content-length")
     });
-    resp_head
-        .headers
-        .push(("Content-Length".into(), raw.len().to_string()));
+    if trailers.is_empty() {
+        resp_head
+            .headers
+            .push(("Content-Length".into(), raw.len().to_string()));
+    }
     flow.hub
         .replace_response_head(flow.id, resp_head.status, resp_head.headers.clone());
-    write_bytes(
+    if !trailers.is_empty() {
+        flow.hub.record_trailers(flow.id, trailers.clone());
+    }
+    write_bytes_with_trailers(
         client,
         resp_head.status,
         &resp_head.reason,
@@ -423,6 +439,7 @@ async fn write_buffered_plain_response(
             flow.force_close_client,
         ),
         &raw,
+        &trailers,
         flow.plan.throttle_down_bps,
     )
     .await?;
@@ -450,7 +467,9 @@ async fn try_buffered_plain_response(
     {
         return Ok(StepOutcome::Continue);
     }
-    let Some(raw) = read_buffered_plain_response(origin, flow, resp_head, resp_cap).await? else {
+    let Some((raw, trailers)) =
+        read_buffered_plain_response(origin, flow, resp_head, resp_cap).await?
+    else {
         return Ok(StepOutcome::Continue);
     };
     let encoding = header_value(&resp_head.headers, "content-encoding");
@@ -494,8 +513,16 @@ async fn try_buffered_plain_response(
             resp_head.reason = reason_phrase(resp_head.status).to_string();
         }
     }
-    write_buffered_plain_response(client, flow, resp_head, raw, next_body, encoding.as_deref())
-        .await
+    write_buffered_plain_response(
+        client,
+        flow,
+        resp_head,
+        raw,
+        trailers,
+        next_body,
+        encoding.as_deref(),
+    )
+    .await
 }
 
 async fn try_break_plain_response(
@@ -511,9 +538,15 @@ async fn try_break_plain_response(
     if !cond.matches_headers(&resp_head.headers) {
         return Ok(StepOutcome::Continue);
     }
-    let body = match read_capped_body(origin, &resp_head.headers, resp_cap, resp_head.no_body).await
+    let (body, trailers) = match read_capped_body_with_trailers(
+        origin,
+        &resp_head.headers,
+        resp_cap,
+        resp_head.no_body,
+    )
+    .await
     {
-        Ok(Some(body)) => body,
+        Ok(Some(res)) => res,
         Ok(None) => {
             flow.hub.set_error(flow.id, "响应断点跳过，body 超过 1 MB");
             return Ok(StepOutcome::Continue);
@@ -552,7 +585,10 @@ async fn try_break_plain_response(
         true
     };
     if !body_matched {
-        write_bytes(
+        if !trailers.is_empty() {
+            flow.hub.record_trailers(flow.id, trailers.clone());
+        }
+        write_bytes_with_trailers(
             client,
             resp_head.status,
             reason_phrase(resp_head.status),
@@ -562,6 +598,7 @@ async fn try_break_plain_response(
                 flow.force_close_client,
             ),
             &body,
+            &trailers,
             flow.plan.throttle_down_bps,
         )
         .await?;
@@ -569,6 +606,17 @@ async fn try_break_plain_response(
         return Ok(StepOutcome::Done);
     }
     let decision = flow.hub.wait_break(flow.id, BreakSide::Response).await;
+    finish_plain_response_break(client, flow, decision, resp_head, body, trailers).await
+}
+
+async fn finish_plain_response_break(
+    client: &mut Prefixed<&mut dyn AsyncStream>,
+    flow: &PlainHttpFlow<'_>,
+    decision: BreakDecision,
+    resp_head: &mut PlainRespHead,
+    body: Vec<u8>,
+    trailers: Vec<(String, String)>,
+) -> Result<StepOutcome> {
     if decision.drop {
         flow.hub.clear_response(flow.id);
         flow.hub.set_error(flow.id, "断点丢弃");
@@ -586,19 +634,24 @@ async fn try_break_plain_response(
     }
     let status = decision.status.unwrap_or(resp_head.status);
     let reason = reason_phrase(status);
+    let active_trailers = if replaced_body { Vec::new() } else { trailers };
     if replaced_body {
         flow.hub
             .replace_response(flow.id, status, next_headers.clone(), next_body.clone());
     } else {
         flow.hub
             .replace_response_head(flow.id, status, next_headers.clone());
+        if !active_trailers.is_empty() {
+            flow.hub.record_trailers(flow.id, active_trailers.clone());
+        }
     }
-    write_bytes(
+    write_bytes_with_trailers(
         client,
         status,
         reason,
         &wire_response_headers(&next_headers, status, flow.force_close_client),
         &next_body,
+        &active_trailers,
         flow.plan.throttle_down_bps,
     )
     .await?;

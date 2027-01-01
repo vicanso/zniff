@@ -182,6 +182,39 @@ impl StatusMatch {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum GrpcTerm {
+    Code(i32),
+    Err,
+    Unmatched,
+}
+
+impl GrpcTerm {
+    pub(super) fn parse(raw: &str) -> Self {
+        let lower = raw.trim().to_ascii_lowercase();
+        if matches!(lower.as_str(), "err" | "error" | "fail" | "failed" | "失败") {
+            return Self::Err;
+        }
+        if let Some(code) = crate::grpc::parse_grpc_status_code(&lower) {
+            return Self::Code(code);
+        }
+        Self::Unmatched
+    }
+
+    pub(super) fn matches(&self, flow: &Flow) -> bool {
+        match self {
+            Self::Code(code) => crate::grpc::grpc_status(flow) == Some(*code),
+            Self::Err => {
+                crate::grpc::is_grpc_flow(flow)
+                    && (crate::grpc::grpc_status(flow).is_some_and(|c| c != 0)
+                        || flow.is_failed()
+                        || flow.status.is_some_and(|s| s >= 400))
+            }
+            Self::Unmatched => false,
+        }
+    }
+}
+
 /// Splits filter text on whitespace while preserving quoted segments (`"..."`).
 pub fn split_filter_words(text: &str) -> Vec<String> {
     let mut out = Vec::new();

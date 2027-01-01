@@ -109,6 +109,8 @@ fn cached_views_and_details_preserve_metadata_and_track_server_rev() {
         rule_hits: Vec::new(),
         comment: "stream".into(),
         relay_source: None,
+        grpc_status: None,
+        is_grpc: false,
     };
     session.replace_cached_views(vec![view_v1.clone()]);
     session.set_cached_total(Some(42));
@@ -120,6 +122,7 @@ fn cached_views_and_details_preserve_metadata_and_track_server_rev() {
         rev: 10,
         request_headers: vec![("Upgrade".into(), "websocket".into())],
         response_headers: vec![("Upgrade".into(), "websocket".into())],
+        response_trailers: Vec::new(),
         request_body: vec![0xff, 0x00, 0xfe],
         response_body: vec![0x89, 0x50, 0x4e, 0x47],
         request_truncated: false,
@@ -198,6 +201,8 @@ fn cached_detail_loading_flags_and_stale_revs_behave_cleanly() {
         rule_hits: Vec::new(),
         comment: String::new(),
         relay_source: None,
+        grpc_status: None,
+        is_grpc: false,
     };
     session.replace_cached_views(vec![blank_view.clone()]);
     assert!(session.get(9).unwrap().detail_unloaded());
@@ -213,6 +218,7 @@ fn cached_detail_loading_flags_and_stale_revs_behave_cleanly() {
         rev: 5,
         request_headers: vec![],
         response_headers: vec![],
+        response_trailers: vec![],
         request_body: vec![],
         response_body: vec![],
         request_truncated: false,
@@ -236,6 +242,7 @@ fn cached_detail_loading_flags_and_stale_revs_behave_cleanly() {
         rev: 8,
         request_headers: vec![],
         response_headers: vec![],
+        response_trailers: vec![],
         request_body: vec![],
         response_body: vec![],
         request_truncated: false,
