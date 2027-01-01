@@ -35,12 +35,13 @@ Desktop、Web 与移动端（iOS / Android）共用 `crates/` 中的纯 Rust 核
 | **[ADR-0003：iOS 与 Android 移动客户端架构](./adr/0003-mobile-ios-android-clients.md)** | 架构决策 | 移动双模式定位、多 crate workspace 边界、TUN + 共享环形日志、桌面协同协议，以及 NSH 原生优先 + `zniff-ui` 四端共用 UI 复用模型。 |
 | **[产品与功能详细规格说明](./product-spec.md)** | 实时规格基线 | 界面布局、列表列与过滤语法、详情检查器、脚本角色与工作区、代理内核/规则、分享/中继、`--web` 与自动更新明细。 |
 | **[UI 设计规范 (`Design System`)](./design-system.md)** | 界面规范 | NSH 设计基线、字体/圆角/尺寸刻度、自适应色彩语义、焦点/无障碍与动效词表。 |
-| **[已知限制与行为边界](./known-issues.md)** | 实时维护的权威基线 | 明确不做的边界（Non-Goals）、平台差异（macOS / Windows / Linux / Wasm / iOS / Android）、代理与协议细节、界面/内存上限及已落地能力索引。修改代码前应以此与 `app/`、`crates/`、`ios/`、`android/` 源码为准。 |
+| **[移动端 UI 现代化改造规格](./design/mobile-ui-modernization.md)** | 移动端设计规格 | iOS / Android / Mac Catalyst `Density::Touch` 规范：绘制尺寸与 `>= 44pt` 命中区分离、分组列表、`header_right_items` 与逐屏验收基线。 |
+| **[已知限制与行为边界](./known-issues.md)** | 实时维护的权威基线（`v0.9.0`） | 明确不做的边界（Non-Goals）、平台差异（macOS / Windows / Linux / Wasm / iOS / Android）、代理与协议细节、界面/内存上限及已落地能力索引。修改代码前应以此与 `app/`、`crates/`、`ios/`、`android/` 源码为准。 |
 | **[产品与架构决策记录 (ADR)](./open-questions.md)** | 决策档案 | 第 1–24 项已落地交互习惯、协议语义边界、独立脚本工作区与产品复杂度取舍结论。 |
 | **[iOS 原生壳工程说明](../ios/README.md)** | 移动端工程指引 | `ZniffApp` / `ZniffPacketTunnel` Target、App Group 共享目录、Swift/C-ABI 静态校验与 XcodeGen 构建说明。 |
 | **[Android 原生壳工程说明](../android/README.md)** | 移动端工程指引 | `ZniffVpnService`、`play` / `github` 双 Flavor 权限边界、JNI 契约校验与 Gradle 构建说明。 |
-| **[v0.5 易用性与功能增强规划](./usability-roadmap-v0.5.md)** | 下一阶段规划 | 「可见与收敛」主题：信息架构收敛、规则命中可视化、出错自救、日常小摩擦、工作流增强、互操作与 MCP、托盘与移动端接入、性能基线与分发。 |
-| **[竞品横评与演进路线图](./competitive-gap-roadmap.md)** | 架构与规划 | 与 Proxyman / HTTP Toolkit / Reqable / mitmproxy / Charles 的能力对比、Phase 1–3b 已落地验收记录，以及 v0.4 竞品迁移与留存演进规划（Wave 1–4）。 |
+| **[v0.5 易用性与功能增强规划](./usability-roadmap-v0.5.md)** | 演进档案（已收口） | 「可见与收敛」演进记录：除 E7 / E9 明确暂缓外，信息架构收敛、规则命中可视化、出错自救、内联 Mock、API 集合导出、MCP 扩展与托盘接入等已全部落地至 `v0.9.0`。 |
+| **[竞品横评与演进路线图](./competitive-gap-roadmap.md)** | 架构与演进总览 | 与主流工具对比、Phase 1–3b 及 v0.4 Wave 1–4 落地记录，以及更新至 `v0.9.0 / nsh 0.12.0` 的基线演进注（15 个 MCP Tools + 2 Resources + 1 Prompt、ADR-0001 TSX 脚本、ADR-0003 iOS/Android `zniff-tun`、`--reverse` 反代）。 |
 
 ---
 

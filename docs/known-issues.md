@@ -2,7 +2,7 @@
 
 > 返回 [文档索引](./README.md) · 产品取舍决策见 [产品与架构决策记录 (ADR)](./open-questions.md) · 规则语法见 [规则与配置指南](./rules-zh.md)
 
-本文档维护 **zniff（当前基线 `v0.7.2` / `nsh 0.12.0`）** 明确接受的架构边界、平台限制与关键行为约束。核心阶段与演进能力已全部落地，见文末[已落地里程碑速查](#6-已落地里程碑速查)。
+本文档维护 **zniff（当前基线 `v0.9.0` / `nsh 0.12.0`）** 明确接受的架构边界、平台限制与关键行为约束。核心阶段与演进能力已全部落地，见文末[已落地里程碑速查](#6-已落地里程碑速查)。
 
 ---
 
@@ -123,7 +123,7 @@
   - 支持「左右分栏（`Split`，默认，左侧含可拖宽 `176–340 px`、可通过底栏按钮折叠的域名/应用侧栏）」与「上下分栏（`TopBottom`，宽屏详情将请求卡片排在左侧、响应卡片排在右侧）」。
   - 左栏列表默认宽 `660`（范围 `280–1100`）；`Split` 侧栏展开时上限受 `window_w - (sidebar_px + 406)` 约束以保留详情区空间，否则受 `window_w - 340` 约束。
   - 过滤弹出层宽度按 `window_w - list_px * 0.7 - 16` 在 `680–1360` 自适应，规则编辑器高度按 `84–460` 自适应。
-  - **macOS `nsh 0.7.0` 隐藏标题栏输入焦点约束**：在 macOS 原生窗口（`TitleBarStyle::Hidden`、`42 pt` 顶部栏）中，当任意单行 `NSTextField`（如侧栏/列表过滤或预设名称输入框）处于焦点编辑态时，AppKit 会拦截落在顶部栏区域内的指针点击（工作区与底栏按钮不受影响），按 `Tab` 或 `Esc` 退出输入框编辑后即可恢复顶栏点击；点击预设弹窗「保存」与快速规则切类已主动调用 `dismiss_keyboard()` 释放焦点。
+  - **macOS 隐藏标题栏输入焦点约束（自 `nsh 0.7.0` 起）**：在 macOS 原生窗口（`TitleBarStyle::Hidden`、`42 pt` 顶部栏）中，当任意单行 `NSTextField`（如侧栏/列表过滤或预设名称输入框）处于焦点编辑态时，AppKit 会拦截落在顶部栏区域内的指针点击（工作区与底栏按钮不受影响），按 `Tab` 或 `Esc` 退出输入框编辑后即可恢复顶栏点击；点击预设弹窗「保存」与快速规则切类已主动调用 `dismiss_keyboard()` 释放焦点。
 - **列表列与过滤**：
   - 共 10 列：默认开启 `序号、方法、路径、状态、间隔、耗时、大小`（7 列），默认关闭 `协议、主机、来源 IP`（3 列）；`路径` 默认宽 `300`，`主机` 默认宽 `88`。
   - 路径显示模式（`path_display`）支持 `auto`（默认：未开主机列且无生效正向 `host:`/`domain:` 过滤时显示域名+路径，否则仅显示路径）、`path_only`、`host_and_path`、`full_url`（兼容旧 `show_full_url`）；省略模式（`ellipsize`）支持 `head` / `middle`（默认） / `tail`。
@@ -135,7 +135,7 @@
 - **详情预览与图片**：
   - 支持 `美化 | 树形 | 原文`（JSON 含 GraphQL / MsgPack / `.proto` 解码时开启「树形」标签；可在「更多」或命令面板切换 `default_json_tree`），HTML 与 Markdown 各自带独立「预览」开关。
   - 图片预览支持 `png` / `jpeg` / `webp` / `gif` / `ico`（原图尺寸展示，任一边超过 `200 px` 等比缩小），**不预览 SVG**。
-  - 卡片折叠状态仅在当前窗口生命周期内保留，不持久化至 `config.toml`。
+  - **详情卡片折叠状态持久化（`folded_cards`）**：6 张内容详情卡片（请求头 `req_headers`、响应头 `res_headers`、查询参数 `query`、请求体 `req_body`、响应体 `res_body`、消息 `messages`）的折叠状态防抖持久化至 `config.toml` 的 `folded_cards`（`--web` 端同步存入浏览器本地偏好）；基准对比卡片（`diff`）折叠状态仅在当前窗口生命周期内保留，不持久化。
 - **扫码与局域网监听**：
   - 监听默认 `127.0.0.1:8877`，端口被占用直接报错不静默换端口。
   - 仅本机监听模式下底栏「扫码」入口保持可见，点击后提示并支持一键切换至局域网监听（`0.0.0.0`）后展示安装页二维码。
@@ -150,6 +150,6 @@
 | :--- | :--- | :--- |
 | **核心基线** | 单进程 MITM（HTTP/1.1 + HTTP/2 ALPN 跟随 + WebSocket/SSE）、`zniff-spill` 环形分片、HAR/HTML 导出与结构化脱敏（含 `multipart` 与 `redact_strict`）、`/s/{uuid}` 实时分享与 `--relay`、同构 Wasm `--web` | `zniff-core/src/proxy/`、`session.rs`、`ca.rs`、`redact.rs`、`har.rs`、`app/src/share.rs`、`relay.rs`、`web.rs` |
 | **P1–P3 调试体验** | 右键一键「本地映射」/「填入断点」、独立「构造请求」（含 cURL 粘贴）、`query` 改参、Body 卡片内搜索与 HTML/Markdown 预览、本地回环进程名归属（`lsof +c 0` / `/proc`）、8 槽位 FIFO 断点队列、备注与「清空未星标」、并发批量重放、列表统计与瀑布/时序/依赖图 | `app/src/local_proc.rs`、`zniff-core/src/rules.rs`、`present.rs`、`zniff-ui/`、`app/src/ui/` |
-| **P4 差异化增强** | 连接阶段耗时分段条（DNS/TCP/TLS/Wait/Download）与复用标记、内置 JSON-RPC 2.0 MCP（10 个 Tools：`POST /mcp` 与 `--mcp`）、Rust/Go 代码与类型生成、`no-cache`/`block`/`resolve` 规则、iOS 模拟器一键配置与 Linux 系统证书指引、`Split` 可折叠分面侧栏、JSON 树形视图、单行规则辅助条、全局命令面板与多屏窗口记忆 | `app/src/mcp.rs`、`zniff-ui/src/json_tree/`、`app/src/ui/rule_assist.rs`、`command_palette.rs`、`facet_sidebar.rs` |
+| **P4 差异化增强** | 连接阶段耗时分段条（DNS/TCP/TLS/Wait/Download）与复用标记、内置 JSON-RPC 2.0 MCP（`POST /mcp` 与 `--mcp`，现已演进为 **15 个 Tools**〔含 `mock_flow` 别名 `add_rule_from_flow`〕、**2 个 Resources** 与 **1 个 Prompt**）、Rust/Go 代码与类型生成、`no-cache`/`block`/`resolve` 规则、iOS 模拟器一键配置与 Linux 系统证书指引、`Split` 可折叠分面侧栏、JSON 树形视图、单行规则辅助条、全局命令面板与多屏窗口记忆 | `app/src/mcp.rs`、`mcp_tools.rs`、`mcp_resources.rs`、`zniff-ui/src/json_tree/`、`app/src/ui/rule_assist.rs`、`command_palette.rs`、`facet_sidebar.rs` |
 | **P5 高阶扩展** | 零配置接入三件套（免证书 SPKI 独立 Chromium / 预注入代理终端 / Android `adb` 一键反代）、`{{...}}` 动态模板变量与 `HMAC-SHA256`、本地回环 HTTP `webhook`、零依赖 `.proto` Schema 挂载解码、OpenAPI 3.0.3（JSON/YAML/复制）与批量本地 Mock 目录生成 | `app/src/launcher.rs`、`webhook.rs`、`openapi.rs`、`mock_gen.rs`、`zniff-core/src/rule_vars.rs`、`proto_schema.rs` |
-| **v0.4–v0.7 脚本、反代与移动端多工作区演进** | 无流量引导卡与底栏「接入中心」、Whistle/Charles 迁移导入、并行多组规则（`[[rule_groups]]`）、`socks5://`/`socks5h://` 上游、动态 `/proxy.pac`、LLM/AI SSE 聚合视图、构造历史、外部根证书探测复用、`allow_hosts`、`TopBottom` 并排详情、纯 HTTP 反向代理（`--reverse` / `/api/reverse`）、非 HTTP TCP/TLS 透明隧道采样、TSX 脚本（`Interceptor`/`Inspector`/`Action`）、独立「脚本」窗口与 MCP `list_scripts`/`run_script`；ADR-0003 多 crate 拆解（`zniff-core`/`zniff-tun`/`zniff-ui`/`zniff-mobile`）、共享环形日志、`smoltcp` TUN 引擎、桌面配对/mDNS/推流/规则同步/桥接，以及 `ios/` / `android/` 双端原生壳 | `app/src/import_*.rs`、`script_*.rs`、`mobile_sync*.rs`、`mobile_mdns*.rs`、`zniff-core/src/ring_log.rs`、`ca_mobile.rs`、`crates/zniff-tun/`、`crates/zniff-ui/`、`crates/zniff-mobile/`、`ios/`、`android/` |
+| **v0.4–v0.9 脚本、反代、移动端与基线演进** | 无流量引导卡与底栏「接入中心」、Whistle/Charles 迁移导入、并行多组规则（`[[rule_groups]]`）、`socks5://`/`socks5h://` 上游、动态 `/proxy.pac`、LLM/AI SSE 聚合视图、构造历史、外部根证书探测复用、`allow_hosts`、`TopBottom` 并排详情、纯 HTTP 反向代理（`--reverse` / `/api/reverse`）、非 HTTP TCP/TLS 透明隧道采样、TSX 脚本（`Interceptor`/`Inspector`/`Action`）、独立「脚本」窗口与 MCP 扩展（`wait_for_flow`/`mock_flow`/`diff_flows`/`list_scripts`/`run_script` + 2 Resources + 1 Prompt）；ADR-0003 多 crate 拆解（`zniff-core`/`zniff-tun`/`zniff-ui`/`zniff-mobile`）、共享环形日志、`smoltcp` TUN 引擎、桌面配对/mDNS/推流/规则同步/桥接、`ios/` / `android/` 双端原生壳（AppIntents、Live Activity、移动端可视化快速建规则与 CA 守卫/.p12 热重载）、请求条件匹配（`body=`/`header=`/`op=`）与方向性 `delay`，以及 `nsh 0.12.0` 原生组件与自定义快捷键 | `app/src/import_*.rs`、`script_*.rs`、`mcp_tools.rs`、`mcp_resources.rs`、`mobile_sync*.rs`、`mobile_mdns*.rs`、`zniff-core/src/ring_log.rs`、`ca_mobile.rs`、`reverse_proxy.rs`、`rules_cond.rs`、`crates/zniff-tun/`、`crates/zniff-ui/`、`crates/zniff-mobile/`、`ios/`、`android/` |

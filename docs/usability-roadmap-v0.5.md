@@ -1,10 +1,10 @@
 # zniff v0.5 易用性与功能增强规划
 
-> 返回 [文档索引](./README.md) · 边界见 [已知限制与行为边界](./known-issues.md) · 架构决策见 [产品与架构决策记录](./open-questions.md#四v05-规划决策已决策待实施)
+> 返回 [文档索引](./README.md) · 边界见 [已知限制与行为边界](./known-issues.md) · 架构决策见 [产品与架构决策记录](./open-questions.md#四v05-规划决策已决策并落地)
 
-- **基线**：`v0.4.0`（`nsh 0.6.1`），2026-11-21
+- **规划基线**：`v0.4.0`（`nsh 0.6.1`，2026-11-21）；**当前交付基线**：`v0.9.0`（`nsh 0.12.0`）——除 `E7` / `E9` 明确暂缓外，本规划其余全部项目均已落地。
 - **主题**：**可见与收敛**。v0.4 的能力已多于大多数同类工具，v0.5 不以堆功能为主，而是让已有能力**更好找、效果看得见、出错能自救**，再补少量高频工作流增强。
-- **约束**：仍遵守 [`known-issues.md`](./known-issues.md) 第 1 节 Non-Goals（不做 HTTP/3、QUIC、透明代理、SQLite、正则、内嵌脚本运行时、重型 Postman 集合）；新增界面一律拆独立模块，不向超 1200 行的历史文件追加成块代码。
+- **约束**：仍遵守 [`known-issues.md`](./known-issues.md#1-明确不做的边界non-goals) 第 1 节界定的 Non-Goals 边界（不做 HTTP/3、QUIC、桌面全局 TUN/TAP、SQLite、正则、重型脚本运行时或重型 Postman 集合）；新增界面一律拆独立模块，不向超 1200 行的历史文件追加成块代码。
 - **状态图例**：⬜ 未开始 · 🟦 已决策待实施 · ⏸ 暂缓 · ✅ 已落地
 
 ---
@@ -22,8 +22,8 @@
 
 | # | 项目 | 建议 | 涉及模块 | 状态 |
 |---|---|---|---|---|
-| B1 | 流量级规则命中记录 | 基于现有 `Flow.rule_hit` 扩展记录命中明细（来源分组 + 行号 + 动词，上限 8 条）；列表行显示小标记（`✎` 改写、`↪` 转发、`⏸` 断点、`⛔` 阻断、`⏱` 延迟/限速）；详情摘要列出命中规则，点击跳到对应规则行 | `session.rs`、`proxy/hub.rs`、`rules.rs`、`ui/flow_cells.rs`、`ui/rule_badges.rs` | ✅ ADR-19 (`0f780e0`) |
-| B2 | 规则行命中计数 | 规则编辑器每行显示本会话命中次数，0 次的行变灰；可用 `rule:<行号>` 过滤命中流量 | `ui/rule_assist.rs`、`ui/filter_autocomplete.rs`、`session.rs` | ✅ ADR-19 (`7789cf5`) |
+| B1 | 流量级规则命中记录 | 基于现有 `Flow.rule_hit` 扩展记录命中明细（来源分组 + 行号 + 动词，上限 8 条）；列表行显示小标记（`✎` 改写、`↪` 转发、`⏸` 断点、`⛔` 阻断、`⏱` 延迟/限速）；详情摘要列出命中规则，点击跳到对应规则行 | `zniff-core/src/session.rs`、`proxy/hub.rs`、`rules.rs`、`ui/flow_cells.rs`、`zniff-ui/src/rule_badges.rs` | ✅ ADR-19 (`0f780e0`) |
+| B2 | 规则行命中计数 | 规则编辑器每行显示本会话命中次数，0 次的行变灰；可用 `rule:<行号>` 过滤命中流量 | `ui/rule_assist.rs`、`zniff-ui/src/filter_autocomplete/`、`zniff-core/src/session.rs` | ✅ ADR-19 (`7789cf5`) |
 | B3 | 保存前试跑 | 保存规则时用当前会话流量离线试跑，提示「将命中 N 条已有流量」或「0 条命中，检查域名」 | `rules.rs`（纯函数）、`ui/rule_dry_run.rs` | ✅ (`ca1453a`) |
 
 ## 三、出错可自救
@@ -58,7 +58,7 @@
 | E4 | 规则模板库 | 快速添加旁提供常用片段：开发期 CORS、强制 500、慢接口、禁缓存、替换 baseURL、加签名头 | ✅ (`7961ecb`) |
 | E5 | 会话标记 | 插入时间分隔线（如「开始测登录」），列表中显示分隔行，支持 `mark:` 过滤与导出 | ✅ (`faed85c`) |
 | E6 | 匹配提醒（Watch） | 保存一个过滤表达式为提醒（如 `status:5xx host:api.x.com`），命中时发系统通知并在底栏计数 | ✅ (`2be35e3`) |
-| E7 | WebSocket 帧发送 | 在已建立的 WebSocket 连接上手动注入或重发一帧（文本 / 二进制） | ⏸ ADR-21（延至 v0.6） |
+| E7 | WebSocket 帧发送 | 在已建立的 WebSocket 连接上手动注入或重发一帧（文本 / 二进制） | ⏸ ADR-21（暂缓，截至 v0.9.0 仍未纳入） |
 | E8 | 条件断点 | 断点按 header 或正文子串匹配（`header=<k:v>` / `body=<substr>`），不引入正则，受 `1 MB` 上限约束 | ✅ ADR-21 (`b811027`) |
 | E9 | 会话快照（opt-in） | 退出时可选自动保存为 HAR，下次启动询问是否恢复 | ⏸ ADR-22（暂缓，维持手动导出） |
 | E10 | 导入的会话单独成标签 | 导入的 HAR / `.chlsj` 作为只读标签，与实时会话并列切换、互相对比 | ✅ ADR-22 (`b4505d7`) |
@@ -70,13 +70,13 @@
 | F1 | 更多复制格式 | HTTPie、PowerShell `Invoke-RestMethod`、JS `axios`、Kotlin `OkHttp`、Swift `URLSession` | ✅ (`3d0fbb3`) |
 | F2 | 导出 API 集合 | 按当前筛选导出 Postman Collection v2.1、Bruno、`.http`（VS Code REST Client / JetBrains HTTP Client） | ✅ (`19923bb`) |
 | F3 | 「复制给 AI」 | 一键生成脱敏后的 Markdown 上下文（请求、响应摘要、耗时分段、错误原因），直接贴给 LLM | ✅ (`9b8a04d`) |
-| F4 | MCP 增强 | 新增 `wait_for_flow`（阻塞等待匹配流量，带超时）、`mock_flow` / `add_rule_from_flow`、`diff_flows`；补 MCP `resources`（当前筛选结果）与 `prompts`（「分析这条失败请求」） | ✅ (`9ca2980`) |
+| F4 | MCP 增强 | 新增 `wait_for_flow`（阻塞等待匹配流量，带超时）、`mock_flow` / `add_rule_from_flow`、`diff_flows`；补 MCP `resources`（2 个：`zniff://flows/current`、`zniff://rules/active`）与 `prompts`（1 个：`analyze_failed_flow`）；后续 `v0.7.0` 增补 `list_scripts`/`run_script`，现共 **15 个 Tools + 2 个 Resources + 1 个 Prompt** | ✅ (`9ca2980`) |
 
 ## 七、桌面与移动端接入
 
 | # | 功能 | 说明 | 状态 |
 |---|---|---|---|
-| G1 | 菜单栏 / 系统托盘 | 基于 `nsh-core 0.6.1` `desktop::tray()` 提供轻量菜单（显示窗口、开始/停止、系统代理、退出）；关闭窗口驻留托盘默认关闭，在设置中按需开启 | ✅ ADR-23 (`d09f48e`) |
+| G1 | 菜单栏 / 系统托盘 | 基于 NSH `desktop::tray()`（初版基于 `nsh-core 0.6.1`，现随工作区升级至 `nsh-core 0.12.0`）提供轻量菜单（显示窗口、开始/停止、系统代理、退出）；关闭窗口驻留托盘默认关闭，在设置中按需开启 | ✅ ADR-23 (`d09f48e`) |
 | G2 | Android 用户证书引导 | Android 7+ 应用默认不信任用户证书：安装页和接入中心给出 `network_security_config.xml` 片段与 debug 构建说明；模拟器可选写入系统证书 | ✅ (`f5c8269`) |
 | G3 | iOS 真机分步检测 | 安装页 `/zniff` 分步提示「描述文件已安装 → 已在证书信任设置里开启」，页面回连一个 HTTPS 探测地址，成功后显示 ✓ | ✅ (`145fdb7`) |
 
@@ -99,15 +99,15 @@
 
 ---
 
-## 十、建议迭代顺序
+## 十、迭代执行与交付闭环（截至 `v0.9.0` 已收口）
 
 ```mermaid
 flowchart LR
-  A["v0.4.x：D1–D8、C1、I1–I3"] --> B["v0.5：B1–B3、A1–A4、C2–C4"]
-  B --> C["v0.5.x / v0.6：E1–E10、F1–F4、G1–G3"]
-  H["H1 基准，先于 H2"] -.贯穿.-> B
+  A["v0.4.x：D1–D8、C1、I1–I3（✅ 已落地）"] --> B["v0.5：B1–B3、A1–A4、C2–C4（✅ 已落地）"]
+  B --> C["v0.5.x–v0.9：E1–E6/E8/E10、F1–F4、G1–G3（✅ 已落地；E7/E9 ⏸ 暂缓）"]
+  H["H1–H4 性能与可访问性基线（✅ 已落地）"] -.贯穿.-> B
 ```
 
-1. **v0.4.x**：第四节小摩擦、C1 ERR 修复按钮、分发与 README，改动小、见效快。
-2. **v0.5**：规则命中可视化（B）和信息架构收敛（A），配合引导清单与诊断。
-3. **之后**：按用户反馈挑选第五至第七节的工作流增强。
+1. **v0.4.x（✅ 已落地）**：第四节日常小摩擦（D1–D8）、C1 ERR 修复按钮、分发清单与 README（I1–I3）。
+2. **v0.5（✅ 已落地）**：规则命中可视化（B1–B3）和信息架构收敛（A1–A4），配合引导清单与诊断包（C2–C4）。
+3. **v0.5.x–v0.9.0（✅ 已收口）**：工作流增强（E1–E6、E8、E10）、互操作与 MCP 扩展（F1–F4）、托盘与移动端接入（G1–G3）及性能/可访问性基线（H1–H4）已全部落地；仅 **E7**（WebSocket 帧注入）与 **E9**（退出自动保存 HAR 快照）按 ADR-21 / ADR-22 保持暂缓。
