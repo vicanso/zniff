@@ -799,6 +799,22 @@ upstream b.vicanso.dev direct header=X-Env:gray \"body=\\\"ok\\\"\"
     assert!(invalid_rule_lines(rules_text).is_empty());
     let parsed = parse_rules(rules_text);
     assert_eq!(parsed.len(), 5);
+
+    let ntlm_rules = "\
+upstream ntlm.vicanso.dev ntlm://CORP\\alice:p%40ss@127.0.0.1:8080
+upstream upn.vicanso.dev ntlm://alice@corp.vicanso.dev:secret@127.0.0.1:8080
+";
+    assert!(invalid_rule_lines(ntlm_rules).is_empty());
+    let parsed_ntlm = parse_rules(ntlm_rules);
+    assert_eq!(parsed_ntlm.len(), 2);
+    assert!(matches!(
+        &parsed_ntlm[0],
+        Rule::Upstream {
+            host,
+            target: UpstreamTarget::Proxy(url),
+            ..
+        } if host == "ntlm.vicanso.dev" && url == r"ntlm://CORP\alice:p%40ss@127.0.0.1:8080"
+    ));
     assert!(matches!(
         &parsed[0],
         Rule::Upstream {
@@ -921,6 +937,18 @@ upstream b.vicanso.dev direct header=X-Env:gray \"body=\\\"ok\\\"\"
         )
         .as_deref(),
         Some("upstream api.vicanso.dev https://proxy.vicanso.dev:8443\n")
+    );
+    assert_eq!(
+        append_quick_rule(
+            "",
+            QuickRule::Upstream,
+            "ntlm.vicanso.dev",
+            false,
+            r"ntlm://CORP\alice:secret@127.0.0.1:8080",
+            ""
+        )
+        .as_deref(),
+        Some("upstream ntlm.vicanso.dev \"ntlm://CORP\\\\alice:secret@127.0.0.1:8080\"\n")
     );
     assert_eq!(
         append_quick_rule(

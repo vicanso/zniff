@@ -85,7 +85,7 @@ const QUICK_ERRS: [&str; 17] = [
     "",
     "请输入合法目标 IP/主机名，且域名不能含路径或端口|Enter a valid target IP/host (source host without path/port)",
     "请输入本机回环 Webhook URL（http://127.0.0.1 或 ::1）|Enter a local loopback Webhook URL (http://127.0.0.1 or ::1)",
-    "请输入 direct 或以 http:// / https:// / socks5:// / socks5h:// 开头的上游地址|Enter direct or a URL starting with http://, https://, socks5://, or socks5h://",
+    "请输入 direct 或以 http:// / https:// / ntlm:// / socks5:// / socks5h:// 开头的上游地址|Enter direct or a URL starting with http://, https://, ntlm://, socks5://, or socks5h://",
 ];
 
 fn kind_has(kind: u8, flag: u8) -> bool {

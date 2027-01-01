@@ -277,7 +277,7 @@ fn parse_upstream_host_port(host_port: &str, default_port: u16) -> Option<(Strin
     None
 }
 
-/// Parses an explicit upstream URL (`http://`, `https://`, `socks5://`, `socks5h://`).
+/// Parses an explicit upstream URL (`http://`, `https://`, `ntlm://`, `socks5://`, `socks5h://`).
 pub fn parse_upstream_url_spec(raw: &str) -> Option<UpstreamUrlSpec> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -291,6 +291,8 @@ pub fn parse_upstream_url_spec(raw: &str) -> Option<UpstreamUrlSpec> {
         ("http", 80)
     } else if scheme_raw.eq_ignore_ascii_case("https") {
         ("https", 443)
+    } else if scheme_raw.eq_ignore_ascii_case("ntlm") {
+        ("ntlm", 8080)
     } else if scheme_raw.eq_ignore_ascii_case("socks5") {
         ("socks5", 1080)
     } else if scheme_raw.eq_ignore_ascii_case("socks5h") {

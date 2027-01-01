@@ -79,7 +79,8 @@ pub fn is_valid_upstream_proxy(text: &str) -> bool {
     }
     let (rest, default_port) = if let Some((scheme, after)) = text.split_once("://") {
         match scheme.to_ascii_lowercase().as_str() {
-            "http" => (after, 8080_u16),
+            "http" | "ntlm" => (after, 8080_u16),
+            "https" => (after, 443_u16),
             "socks5" | "socks5h" => (after, 1080_u16),
             _ => return false,
         }
@@ -372,4 +373,22 @@ pub(super) fn sample_flow() -> Flow {
     });
     session.append_body(id, crate::session::Direction::Request, br#"{"a":1}"#);
     session.get(id).unwrap().clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_valid_upstream_proxy;
+
+    #[test]
+    fn is_valid_upstream_proxy_accepts_ntlm_and_https_schemes() {
+        assert!(is_valid_upstream_proxy(
+            r"ntlm://CORP\alice:pass@proxy.vicanso.dev:8080"
+        ));
+        assert!(is_valid_upstream_proxy(
+            "ntlm://alice@corp.vicanso.dev:pass@proxy.vicanso.dev"
+        ));
+        assert!(is_valid_upstream_proxy("https://proxy.vicanso.dev:8443"));
+        assert!(!is_valid_upstream_proxy("ntlm://"));
+        assert!(!is_valid_upstream_proxy("ntlm://bad host:8080"));
+    }
 }

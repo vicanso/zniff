@@ -14,7 +14,16 @@ async fn buffer_request_for_match(
     has_op_rules: bool,
     ops: &mut Vec<String>,
 ) -> Result<Option<Vec<u8>>> {
-    if flow.has_expect || !flow.hub.needs_request_body_buffer(&flow.host, &flow.path) {
+    let upstream_needs_replay_buf =
+        flow.hub
+            .upstream_for(&flow.host, &flow.path)
+            .is_some_and(|u| {
+                u.is_http_proxy() && u.ntlm_creds.is_some() && u.kind != UpstreamKind::Ntlm
+            });
+    if flow.has_expect
+        || (!flow.hub.needs_request_body_buffer(&flow.host, &flow.path)
+            && !upstream_needs_replay_buf)
+    {
         return Ok(None);
     }
     let req_cap = flow.hub.request_buffer_cap();

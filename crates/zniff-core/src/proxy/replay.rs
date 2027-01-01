@@ -407,26 +407,24 @@ async fn stream_replay_h2_response(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn write_replay<S>(
-    hub: &Hub,
-    id: u64,
-    mut origin: S,
-    method: &str,
-    host: &str,
+struct ReplayHeadSpec<'a> {
+    method: &'a str,
+    host: &'a str,
     port: u16,
-    scheme: &str,
-    target: &str,
-    headers: &[(String, String)],
-    body: &[u8],
-    upstream: Option<&Upstream>,
-) -> Result<()>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    let mut outbound = format!("{method} {target} HTTP/1.1\r\n");
+    scheme: &'a str,
+    target: &'a str,
+    headers: &'a [(String, String)],
+}
+
+fn build_replay_head(
+    spec: &ReplayHeadSpec<'_>,
+    body_len: usize,
+    proxy_auth: Option<&str>,
+    keep_alive: bool,
+) -> String {
+    let mut outbound = format!("{} {} HTTP/1.1\r\n", spec.method, spec.target);
     let mut has_host = false;
-    for (name, value) in headers {
+    for (name, value) in spec.headers {
         if name.eq_ignore_ascii_case("proxy-connection")
             || name.eq_ignore_ascii_case("proxy-authorization")
             || name.eq_ignore_ascii_case("proxy-authenticate")
@@ -447,33 +445,144 @@ where
     if !has_host {
         outbound.push_str(&format!(
             "Host: {}\r\n",
-            display_authority(host, port, scheme)
+            display_authority(spec.host, spec.port, spec.scheme)
         ));
     }
-    if scheme == "http"
-        && let Some(auth) = upstream
-            .filter(|u| u.is_http_proxy())
-            .and_then(|u| u.auth_header.as_deref())
+    if spec.scheme == "http"
+        && let Some(auth) = proxy_auth
     {
         outbound.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
     }
+    let conn = if keep_alive { "keep-alive" } else { "close" };
     outbound.push_str(&format!(
-        "Content-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
+        "Content-Length: {body_len}\r\nConnection: {conn}\r\n\r\n"
     ));
+    outbound
+}
+
+fn replay_ntlm_probe(
+    spec: &ReplayHeadSpec<'_>,
+    prompt: &super::ntlm::ProxyAuthPrompt,
+) -> Option<Vec<u8>> {
+    match prompt {
+        super::ntlm::ProxyAuthPrompt::Initiate(scheme) => {
+            let t1 = super::ntlm::negotiate_auth_header(*scheme);
+            Some(build_replay_head(spec, 0, Some(&t1), true).into_bytes())
+        }
+        super::ntlm::ProxyAuthPrompt::Challenge(..) => None,
+    }
+}
+
+async fn replay_ntlm_initial<S>(
+    origin: &mut S,
+    spec: &ReplayHeadSpec<'_>,
+    creds: &super::ntlm::NtlmCredentials,
+    resp_timeout: Option<Duration>,
+) -> Result<Option<String>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let t1 = super::ntlm::negotiate_auth_header(super::ntlm::NtlmHttpScheme::Ntlm);
+    let probe = build_replay_head(spec, 0, Some(&t1), true);
+    origin.write_all(probe.as_bytes()).await?;
+    let (head_bytes, rest) = read_header_block_with_timeout(origin, resp_timeout).await?;
+    let head = parse_head(&head_bytes)?;
+    if status_and_reason(&head.start).0 == 407
+        && let Some(prompt) = super::ntlm::parse_proxy_authenticate_ntlm(&head.headers)
+    {
+        super::ntlm::drain_http_response_body(origin, &head.headers, rest).await?;
+        let probe_bytes = replay_ntlm_probe(spec, &prompt);
+        let type3 = super::ntlm::resolve_ntlm_407_with_probe(
+            origin,
+            creds,
+            prompt,
+            probe_bytes.as_deref(),
+            resp_timeout,
+        )
+        .await?;
+        return Ok(Some(type3));
+    }
+    Ok(None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn write_replay<S>(
+    hub: &Hub,
+    id: u64,
+    mut origin: S,
+    method: &str,
+    host: &str,
+    port: u16,
+    scheme: &str,
+    target: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    upstream: Option<&Upstream>,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let spec = ReplayHeadSpec {
+        method,
+        host,
+        port,
+        scheme,
+        target,
+        headers,
+    };
+    let resp_timeout = Some(
+        hub.response_header_timeout()
+            .unwrap_or_else(|| hub.connect_timeout()),
+    );
+    let mut initial_auth = upstream
+        .filter(|u| u.is_http_proxy())
+        .and_then(|u| u.auth_header.clone());
+    let mut sent_probe = false;
+    if scheme == "http"
+        && let Some(up) = upstream.filter(|u| u.kind == UpstreamKind::Ntlm)
+    {
+        let Some(creds) = up.ntlm_creds.as_ref() else {
+            anyhow::bail!("NTLM 上游代理需要用户名和密码");
+        };
+        initial_auth = replay_ntlm_initial(&mut origin, &spec, creds, resp_timeout).await?;
+        sent_probe = initial_auth.is_some();
+    }
+    let outbound = build_replay_head(&spec, body.len(), initial_auth.as_deref(), false);
     origin.write_all(outbound.as_bytes()).await?;
     origin.write_all(body).await?;
     if !body.is_empty() {
         hub.add_transfer(id, Direction::Request, body.len() as u64);
     }
-    let resp_timeout = Some(
-        hub.response_header_timeout()
-            .unwrap_or_else(|| hub.connect_timeout()),
-    );
     let (mut resp_bytes, mut resp_rest) =
         read_header_block_with_timeout(&mut origin, resp_timeout).await?;
     let mut resp = parse_head(&resp_bytes)?;
     let (mut status, _) = status_and_reason(&resp.start);
+    if !sent_probe
+        && status == 407
+        && scheme == "http"
+        && let Some(creds) = upstream.and_then(|u| u.ntlm_creds.as_ref())
+        && let Some(prompt) = super::ntlm::parse_proxy_authenticate_ntlm(&resp.headers)
+    {
+        super::ntlm::drain_http_response_body(&mut origin, &resp.headers, resp_rest).await?;
+        let probe_bytes = replay_ntlm_probe(&spec, &prompt);
+        let type3 = super::ntlm::resolve_ntlm_407_with_probe(
+            &mut origin,
+            creds,
+            prompt,
+            probe_bytes.as_deref(),
+            resp_timeout,
+        )
+        .await?;
+        let auth_head = build_replay_head(&spec, body.len(), Some(&type3), false);
+        origin.write_all(auth_head.as_bytes()).await?;
+        origin.write_all(body).await?;
+        let (next_bytes, next_rest) =
+            read_header_block_with_timeout(&mut origin, resp_timeout).await?;
+        resp_bytes = next_bytes;
+        resp_rest = next_rest;
+        resp = parse_head(&resp_bytes)?;
+        status = status_and_reason(&resp.start).0;
+    }
     let mut interim_count = 0;
     while (100..=199).contains(&status) && status != 101 {
         interim_count += 1;

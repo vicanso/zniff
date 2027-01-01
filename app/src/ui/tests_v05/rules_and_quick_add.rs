@@ -976,8 +976,8 @@ fn upstream_quick_rule_ui_roundtrip_and_grouped_menu() {
         tree.set_input_text(&mut core, from_id, EventKind::ChangeText, "bad-upstream", 1);
         assert!(tree.has_text(t(
             lang,
-            "请输入 direct 或以 http:// / https:// / socks5:// / socks5h:// 开头的上游地址",
-            "Enter direct or a URL starting with http://, https://, socks5://, or socks5h://",
+            "请输入 direct 或以 http:// / https:// / ntlm:// / socks5:// / socks5h:// 开头的上游地址",
+            "Enter direct or a URL starting with http://, https://, ntlm://, socks5://, or socks5h://",
         )));
 
         tree.set_input_text(

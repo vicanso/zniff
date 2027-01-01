@@ -129,6 +129,7 @@ pub struct Hub {
 pub enum UpstreamKind {
     Http,
     Https,
+    Ntlm,
     Socks5 { remote_dns: bool },
 }
 
@@ -139,11 +140,27 @@ pub struct Upstream {
     pub port: u16,
     pub auth_header: Option<String>,
     pub socks5_auth: Option<(String, String)>,
+    pub ntlm_creds: Option<super::ntlm::NtlmCredentials>,
 }
 
 impl Upstream {
     pub fn is_http_proxy(&self) -> bool {
-        matches!(self.kind, UpstreamKind::Http | UpstreamKind::Https)
+        matches!(
+            self.kind,
+            UpstreamKind::Http | UpstreamKind::Https | UpstreamKind::Ntlm
+        )
+    }
+
+    pub(super) fn auth_key_tag(&self) -> String {
+        if let Some(auth) = self.auth_header.as_deref() {
+            return auth.to_string();
+        }
+        if let Some(creds) = self.ntlm_creds.as_ref() {
+            let digest = super::ntlm::ntowfv2(&creds.password, &creds.user, &creds.domain);
+            let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+            return format!("ntlm:{}\\{}:{hex}", creds.domain, creds.user);
+        }
+        String::new()
     }
 }
 

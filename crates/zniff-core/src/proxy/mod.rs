@@ -181,6 +181,7 @@ mod hyper_helpers;
 mod hyper_resp;
 mod legacy_tls;
 pub mod local_routes;
+pub mod ntlm;
 mod plain_http;
 mod plain_http_req;
 mod plain_http_resp;
@@ -216,6 +217,7 @@ pub use self::local_routes::{
     is_tls_probe_host, parse_http_url, targets_self, write_untracked,
     write_untracked_encoded_for_method,
 };
+pub use self::ntlm::NtlmCredentials;
 use self::plain_http::*;
 use self::plain_http_req::*;
 use self::plain_http_resp::*;

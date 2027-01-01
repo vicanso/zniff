@@ -148,6 +148,7 @@ fn parse_upstream_supports_optional_scheme_and_basic_auth() {
             port: 7890,
             auth_header: None,
             socks5_auth: None,
+            ntlm_creds: None,
         })
     );
     let expected_auth = format!(
@@ -162,6 +163,7 @@ fn parse_upstream_supports_optional_scheme_and_basic_auth() {
             port: 7890,
             auth_header: Some(expected_auth.clone()),
             socks5_auth: None,
+            ntlm_creds: Some(NtlmCredentials::parse("alice", "p@ss:word")),
         })
     );
     assert_eq!(
@@ -172,6 +174,7 @@ fn parse_upstream_supports_optional_scheme_and_basic_auth() {
             port: 7890,
             auth_header: Some(expected_auth),
             socks5_auth: None,
+            ntlm_creds: Some(NtlmCredentials::parse("alice", "p@ss:word")),
         })
     );
     assert_eq!(
@@ -182,6 +185,7 @@ fn parse_upstream_supports_optional_scheme_and_basic_auth() {
             port: 1080,
             auth_header: None,
             socks5_auth: None,
+            ntlm_creds: None,
         })
     );
     assert_eq!(
@@ -192,6 +196,7 @@ fn parse_upstream_supports_optional_scheme_and_basic_auth() {
             port: 1088,
             auth_header: None,
             socks5_auth: Some(("suser".into(), "s@pass".into())),
+            ntlm_creds: None,
         })
     );
     assert!(matches!(
@@ -202,6 +207,7 @@ fn parse_upstream_supports_optional_scheme_and_basic_auth() {
             port: 8443,
             auth_header: Some(_),
             socks5_auth: None,
+            ntlm_creds: Some(_),
         }) if host == "proxy.vicanso.dev"
     ));
     assert!(matches!(
@@ -212,8 +218,31 @@ fn parse_upstream_supports_optional_scheme_and_basic_auth() {
             port: 443,
             auth_header: None,
             socks5_auth: None,
+            ntlm_creds: None,
         }) if host == "proxy.vicanso.dev"
     ));
+    assert_eq!(
+        parse_upstream(r"ntlm://CORP\alice:p%40ss@proxy.vicanso.dev:8080"),
+        Some(Upstream {
+            kind: UpstreamKind::Ntlm,
+            host: "proxy.vicanso.dev".into(),
+            port: 8080,
+            auth_header: None,
+            socks5_auth: None,
+            ntlm_creds: Some(NtlmCredentials::parse(r"CORP\alice", "p@ss")),
+        })
+    );
+    assert_eq!(
+        parse_upstream("ntlm://alice@corp.vicanso.dev:secret@proxy.vicanso.dev"),
+        Some(Upstream {
+            kind: UpstreamKind::Ntlm,
+            host: "proxy.vicanso.dev".into(),
+            port: 8080,
+            auth_header: None,
+            socks5_auth: None,
+            ntlm_creds: Some(NtlmCredentials::parse("alice@corp.vicanso.dev", "secret")),
+        })
+    );
     assert_eq!(parse_upstream("ftp://127.0.0.1:21"), None);
     assert_eq!(parse_upstream(""), None);
 }

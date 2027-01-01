@@ -282,8 +282,8 @@ fn upstream_proxy_card(upstream_text: Signal<String>, controls: Arc<Controls>) -
             )
             .child(when(invalid, || {
                 validation_err_line(
-                    "上游代理格式无效，请使用 http://、socks5:// 或 socks5h://host:port（当前沿用旧配置）",
-                    "Invalid upstream proxy URL: use http://, socks5://, or socks5h://host:port (previous setting remains active)",
+                    "上游代理格式无效，请使用 http://、https://、ntlm://、socks5:// 或 socks5h://host:port（当前沿用旧配置）",
+                    "Invalid upstream proxy URL: use http://, https://, ntlm://, socks5://, or socks5h://host:port (previous setting remains active)",
                 )
             })),
     )

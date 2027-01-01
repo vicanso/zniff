@@ -14,5 +14,6 @@ mod rules_hooks_and_delay;
 mod tcp_tunnel_passthrough;
 mod tls_mitm;
 mod upstream_auth_socks;
+mod upstream_ntlm;
 mod upstream_routing;
 mod websocket;

@@ -468,7 +468,7 @@ fn format_quick_upstream(pattern: &str, from: &str, cond: &ReqCond) -> Option<St
         return None;
     }
     let target = parse_upstream_target(from.trim())?;
-    let mut line = format!("upstream {pattern} {}", target.as_str());
+    let mut line = format!("upstream {pattern} {}", quote_rule_token(target.as_str()));
     cond.push_rule_tokens(&mut line, false);
     Some(line)
 }

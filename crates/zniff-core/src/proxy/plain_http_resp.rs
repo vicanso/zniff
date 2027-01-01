@@ -115,14 +115,28 @@ async fn open_or_reuse_plain_origin(
     }
 }
 
-fn build_plain_outbound_head(
-    flow: &mut PlainHttpFlow<'_>,
-    dial_host: &str,
+struct PlainDialCtx<'a> {
+    dial_host: &'a str,
     dial_port: u16,
-    upstream: Option<&Upstream>,
+    upstream: Option<&'a Upstream>,
+}
+
+fn plain_flow_has_body(flow: &PlainHttpFlow<'_>) -> bool {
+    if flow.body_override.is_some() {
+        return true;
+    }
+    let headers = flow.headers_owned.as_deref().unwrap_or(&flow.head.headers);
+    content_length(headers).is_some_and(|l| l > 0) || is_chunked(headers)
+}
+
+fn build_plain_outbound_head_with_auth(
+    flow: &mut PlainHttpFlow<'_>,
+    dial: &PlainDialCtx<'_>,
+    auth_override: Option<&str>,
+    force_empty_body: bool,
 ) -> (String, bool) {
     let strip = flow.strip_request_encoding;
-    if let Some(body) = &flow.body_override {
+    if !force_empty_body && let Some(body) = &flow.body_override {
         let len_str = body.len().to_string();
         let headers = flow
             .headers_owned
@@ -134,11 +148,11 @@ fn build_plain_outbound_head(
         });
         headers.push(("Content-Length".into(), len_str));
     }
-    let via_http_upstream = upstream.is_some_and(Upstream::is_http_proxy);
+    let via_http_upstream = dial.upstream.is_some_and(Upstream::is_http_proxy);
     let target = if via_http_upstream {
         format!(
             "http://{}{}",
-            display_authority(dial_host, dial_port, "http"),
+            display_authority(dial.dial_host, dial.dial_port, "http"),
             flow.path
         )
     } else {
@@ -149,10 +163,11 @@ fn build_plain_outbound_head(
     let mut has_connection = false;
     let mut connection_close = false;
     for (name, value) in flow.headers_owned.as_deref().unwrap_or(&flow.head.headers) {
+        let strip_body_hdr = force_empty_body || flow.body_override.is_some();
         if name.eq_ignore_ascii_case("proxy-connection")
             || name.eq_ignore_ascii_case("proxy-authorization")
             || name.eq_ignore_ascii_case("proxy-authenticate")
-            || (flow.body_override.is_some()
+            || (strip_body_hdr
                 && (name.eq_ignore_ascii_case("content-length")
                     || name.eq_ignore_ascii_case("transfer-encoding")))
             || (strip && name.eq_ignore_ascii_case("content-encoding"))
@@ -178,13 +193,17 @@ fn build_plain_outbound_head(
             display_authority(&flow.host, flow.port, "http")
         ));
     }
-    if via_http_upstream && let Some(auth) = upstream.and_then(|u| u.auth_header.as_deref()) {
+    if via_http_upstream && let Some(auth) = auth_override {
         outbound.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
     }
     if !has_connection {
         outbound.push_str("Connection: keep-alive\r\n");
     }
-    if let Some(body) = &flow.body_override {
+    if force_empty_body {
+        if plain_flow_has_body(flow) {
+            outbound.push_str("Content-Length: 0\r\n");
+        }
+    } else if let Some(body) = &flow.body_override {
         outbound.push_str(&format!("Content-Length: {}\r\n", body.len()));
     }
     outbound.push_str("\r\n");
@@ -230,19 +249,126 @@ async fn send_plain_request_body(
     Ok(false)
 }
 
+async fn send_plain_ntlm_probe(
+    origin: &mut OriginStream,
+    flow: &mut PlainHttpFlow<'_>,
+    dial: &PlainDialCtx<'_>,
+    auth_header: &str,
+) -> Result<()> {
+    let (probe_head, _) = build_plain_outbound_head_with_auth(flow, dial, Some(auth_header), true);
+    origin.write_all(probe_head.as_bytes()).await?;
+    Ok(())
+}
+
+async fn resolve_plain_407_to_type3(
+    origin: &mut OriginStream,
+    flow: &mut PlainHttpFlow<'_>,
+    dial: &PlainDialCtx<'_>,
+    creds: &super::ntlm::NtlmCredentials,
+    prompt: super::ntlm::ProxyAuthPrompt,
+) -> Result<String> {
+    let probe_bytes = match &prompt {
+        super::ntlm::ProxyAuthPrompt::Initiate(scheme) => {
+            let t1 = super::ntlm::negotiate_auth_header(*scheme);
+            let (probe_head, _) = build_plain_outbound_head_with_auth(flow, dial, Some(&t1), true);
+            Some(probe_head.into_bytes())
+        }
+        super::ntlm::ProxyAuthPrompt::Challenge(..) => None,
+    };
+    super::ntlm::resolve_ntlm_407_with_probe(
+        origin,
+        creds,
+        prompt,
+        probe_bytes.as_deref(),
+        flow.hub.response_header_timeout(),
+    )
+    .await
+}
+
+async fn negotiate_plain_ntlm_initial(
+    origin: &mut OriginStream,
+    flow: &mut PlainHttpFlow<'_>,
+    dial: &PlainDialCtx<'_>,
+    creds: &super::ntlm::NtlmCredentials,
+) -> Result<(Option<String>, Option<(Vec<u8>, Vec<u8>)>)> {
+    let t1 = super::ntlm::negotiate_auth_header(super::ntlm::NtlmHttpScheme::Ntlm);
+    send_plain_ntlm_probe(origin, flow, dial, &t1).await?;
+    let resp_timeout = flow.hub.response_header_timeout();
+    let (head_bytes, rest) = read_header_block_with_timeout(origin, resp_timeout).await?;
+    let head = parse_head(&head_bytes)?;
+    let (status, _) = status_and_reason(&head.start);
+    if status == 407
+        && let Some(prompt) = super::ntlm::parse_proxy_authenticate_ntlm(&head.headers)
+    {
+        super::ntlm::drain_http_response_body(origin, &head.headers, rest).await?;
+        let type3 = resolve_plain_407_to_type3(origin, flow, dial, creds, prompt).await?;
+        return Ok((Some(type3), None));
+    }
+    if !plain_flow_has_body(flow) {
+        return Ok((None, Some((head_bytes, rest))));
+    }
+    anyhow::bail!("上游 NTLM 代理未按预期返回 407 质询: {}", head.start.trim())
+}
+
+async fn try_upgrade_plain_407_ntlm(
+    origin: &mut OriginStream,
+    flow: &mut PlainHttpFlow<'_>,
+    dial: &PlainDialCtx<'_>,
+    resp_headers: &[(String, String)],
+    resp_rest: Vec<u8>,
+) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
+    if flow.websocket || (flow.body_override.is_none() && plain_flow_has_body(flow)) {
+        return Ok(None);
+    }
+    let Some(creds) = dial.upstream.and_then(|u| u.ntlm_creds.as_ref()) else {
+        return Ok(None);
+    };
+    let Some(prompt) = super::ntlm::parse_proxy_authenticate_ntlm(resp_headers) else {
+        return Ok(None);
+    };
+    super::ntlm::drain_http_response_body(origin, resp_headers, resp_rest).await?;
+    let type3 = resolve_plain_407_to_type3(origin, flow, dial, creds, prompt).await?;
+    let (outbound, _) = build_plain_outbound_head_with_auth(flow, dial, Some(&type3), false);
+    origin.write_all(outbound.as_bytes()).await?;
+    if let Some(body) = &flow.body_override {
+        write_all_throttled(origin, body, flow.plan.throttle_up_bps).await?;
+    }
+    let resp_timeout = flow.hub.response_header_timeout();
+    let next = read_header_block_with_timeout(origin, resp_timeout)
+        .await
+        .context("读取 NTLM 认证后源站响应")?;
+    Ok(Some(next))
+}
+
 async fn read_plain_http1_response_head(
     client: &mut Prefixed<&mut dyn AsyncStream>,
     origin: &mut OriginStream,
-    flow: &PlainHttpFlow<'_>,
+    flow: &mut PlainHttpFlow<'_>,
+    dial: &PlainDialCtx<'_>,
     encoding: &Option<String>,
     request_body_copied: &mut bool,
+    prefetched_resp: Option<(Vec<u8>, Vec<u8>)>,
 ) -> Result<(PlainRespHead, Vec<u8>, Vec<u8>)> {
     let resp_timeout = flow.hub.response_header_timeout();
-    let (mut resp_bytes, mut resp_rest) = read_header_block_with_timeout(origin, resp_timeout)
-        .await
-        .context("读取源站响应")?;
+    let (mut resp_bytes, mut resp_rest) = match prefetched_resp {
+        Some(pair) => pair,
+        None => read_header_block_with_timeout(origin, resp_timeout)
+            .await
+            .context("读取源站响应")?,
+    };
     let mut resp = parse_head(&resp_bytes)?;
     let (mut status, mut reason) = status_and_reason(&resp.start);
+    if status == 407
+        && let Some((next_bytes, next_rest)) =
+            try_upgrade_plain_407_ntlm(origin, flow, dial, &resp.headers, resp_rest.clone()).await?
+    {
+        resp_bytes = next_bytes;
+        resp_rest = next_rest;
+        resp = parse_head(&resp_bytes)?;
+        let (s, r) = status_and_reason(&resp.start);
+        status = s;
+        reason = r;
+    }
     let mut interim_count = 0;
     while (100..=199).contains(&status) && status != 101 {
         interim_count += 1;
@@ -659,9 +785,98 @@ async fn finish_plain_response_break(
     Ok(StepOutcome::Done)
 }
 
+struct PlainConnectOutcome {
+    origin: OriginStream,
+    pool_key: (String, u16),
+    connection_close: bool,
+    prefetched_resp: Option<(Vec<u8>, Vec<u8>)>,
+}
+
 async fn connect_and_send_plain_head(
     flow: &mut PlainHttpFlow<'_>,
-) -> Result<(OriginStream, (String, u16), bool)> {
+    dial: &PlainDialCtx<'_>,
+) -> Result<PlainConnectOutcome> {
+    let resolve = flow.hub.resolve_for_host(dial.dial_host);
+    let pool_key = pool_key_for_upstream(
+        dial.dial_host,
+        dial.dial_port,
+        resolve.as_ref(),
+        dial.upstream,
+    );
+    let (mut origin, mut conn_info) = open_or_reuse_plain_origin(
+        &pool_key,
+        dial.dial_host,
+        dial.dial_port,
+        &flow.hub,
+        dial.upstream,
+    )
+    .await?;
+    origin.set_nodelay(true).ok();
+
+    let is_ntlm_scheme = dial.upstream.is_some_and(|u| u.kind == UpstreamKind::Ntlm);
+    if is_ntlm_scheme && !conn_info.reused {
+        let Some(creds) = dial.upstream.and_then(|u| u.ntlm_creds.as_ref()) else {
+            anyhow::bail!("NTLM 上游代理需要用户名和密码");
+        };
+        let (type3, prefetched_resp) =
+            negotiate_plain_ntlm_initial(&mut origin, flow, dial, creds).await?;
+        let (outbound, connection_close) =
+            build_plain_outbound_head_with_auth(flow, dial, type3.as_deref(), false);
+        if prefetched_resp.is_none() {
+            origin.write_all(outbound.as_bytes()).await?;
+        }
+        flow.hub.set_conn_info(flow.id, conn_info);
+        return Ok(PlainConnectOutcome {
+            origin,
+            pool_key,
+            connection_close,
+            prefetched_resp,
+        });
+    }
+
+    let initial_auth = dial.upstream.and_then(|u| u.auth_header.as_deref());
+    let (outbound, connection_close) =
+        build_plain_outbound_head_with_auth(flow, dial, initial_auth, false);
+    if origin.write_all(outbound.as_bytes()).await.is_err() {
+        let (next_origin, next_info) =
+            dial_origin_plain(dial.dial_host, dial.dial_port, &flow.hub, dial.upstream).await?;
+        origin = next_origin;
+        conn_info = next_info;
+        origin.set_nodelay(true).ok();
+        if is_ntlm_scheme {
+            let Some(creds) = dial.upstream.and_then(|u| u.ntlm_creds.as_ref()) else {
+                anyhow::bail!("NTLM 上游代理需要用户名和密码");
+            };
+            let (type3, prefetched_resp) =
+                negotiate_plain_ntlm_initial(&mut origin, flow, dial, creds).await?;
+            let (real_head, real_close) =
+                build_plain_outbound_head_with_auth(flow, dial, type3.as_deref(), false);
+            if prefetched_resp.is_none() {
+                origin.write_all(real_head.as_bytes()).await?;
+            }
+            flow.hub.set_conn_info(flow.id, conn_info);
+            return Ok(PlainConnectOutcome {
+                origin,
+                pool_key,
+                connection_close: real_close,
+                prefetched_resp,
+            });
+        }
+        origin.write_all(outbound.as_bytes()).await?;
+    }
+    flow.hub.set_conn_info(flow.id, conn_info);
+    Ok(PlainConnectOutcome {
+        origin,
+        pool_key,
+        connection_close,
+        prefetched_resp: None,
+    })
+}
+
+pub(super) async fn forward_plain_http1(
+    client: &mut Prefixed<&mut dyn AsyncStream>,
+    flow: &mut PlainHttpFlow<'_>,
+) -> Result<()> {
     let (dial_host, dial_port) = flow
         .dial_override
         .clone()
@@ -671,58 +886,34 @@ async fn connect_and_send_plain_head(
     } else {
         flow.resolved_upstream.clone()
     };
-    let resolve = flow.hub.resolve_for_host(&dial_host);
-    let pool_key = pool_key_for_upstream(
-        &dial_host,
+    let dial = PlainDialCtx {
+        dial_host: &dial_host,
         dial_port,
-        resolve.as_ref(),
-        effective_upstream.as_ref(),
-    );
-    let (mut origin, mut conn_info) = open_or_reuse_plain_origin(
-        &pool_key,
-        &dial_host,
-        dial_port,
-        &flow.hub,
-        effective_upstream.as_ref(),
-    )
-    .await?;
-    origin.set_nodelay(true).ok();
-    let (outbound, connection_close) =
-        build_plain_outbound_head(flow, &dial_host, dial_port, effective_upstream.as_ref());
-    if origin.write_all(outbound.as_bytes()).await.is_err() {
-        let (next_origin, next_info) = dial_origin_plain(
-            &dial_host,
-            dial_port,
-            &flow.hub,
-            effective_upstream.as_ref(),
-        )
-        .await?;
-        origin = next_origin;
-        conn_info = next_info;
-        origin.set_nodelay(true).ok();
-        origin.write_all(outbound.as_bytes()).await?;
-    }
-    flow.hub.set_conn_info(flow.id, conn_info);
-    Ok((origin, pool_key, connection_close))
-}
-
-pub(super) async fn forward_plain_http1(
-    client: &mut Prefixed<&mut dyn AsyncStream>,
-    flow: &mut PlainHttpFlow<'_>,
-) -> Result<()> {
-    let (mut origin, pool_key, connection_close) = connect_and_send_plain_head(flow).await?;
+        upstream: effective_upstream.as_ref(),
+    };
+    let PlainConnectOutcome {
+        mut origin,
+        pool_key,
+        connection_close,
+        prefetched_resp,
+    } = connect_and_send_plain_head(flow, &dial).await?;
     let encoding = header_value(
         flow.headers_owned.as_deref().unwrap_or(&flow.head.headers),
         "content-encoding",
     );
-    let mut request_body_copied =
-        send_plain_request_body(client, &mut origin, flow, &encoding).await?;
+    let mut request_body_copied = if prefetched_resp.is_some() {
+        false
+    } else {
+        send_plain_request_body(client, &mut origin, flow, &encoding).await?
+    };
     let (mut resp_head, resp_bytes, resp_rest) = read_plain_http1_response_head(
         client,
         &mut origin,
         flow,
+        &dial,
         &encoding,
         &mut request_body_copied,
+        prefetched_resp,
     )
     .await?;
     if flow.websocket {

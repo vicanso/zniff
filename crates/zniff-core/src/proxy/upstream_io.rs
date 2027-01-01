@@ -85,12 +85,13 @@ pub(super) fn pool_key_for_upstream(
             let kind = match up.kind {
                 UpstreamKind::Http => "http",
                 UpstreamKind::Https => "https",
+                UpstreamKind::Ntlm => "ntlm",
                 UpstreamKind::Socks5 { remote_dns: false } => "socks5",
                 UpstreamKind::Socks5 { remote_dns: true } => "socks5h",
             };
-            let auth = up.auth_header.as_deref().unwrap_or("");
+            let auth = up.auth_key_tag();
             let p = match up.kind {
-                UpstreamKind::Http | UpstreamKind::Https => up.port,
+                UpstreamKind::Http | UpstreamKind::Https | UpstreamKind::Ntlm => up.port,
                 UpstreamKind::Socks5 { .. } => port,
             };
             (
@@ -130,40 +131,6 @@ async fn dial_https_proxy_tls(
         .context("HTTPS 上游代理 TLS 握手失败")
 }
 
-async fn connect_http_upstream<S>(
-    stream: &mut S,
-    host: &str,
-    port: u16,
-    upstream: &Upstream,
-) -> Result<()>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    let connect_authority = format!("{}:{port}", display_host(host));
-    let auth_line = upstream
-        .auth_header
-        .as_deref()
-        .map(|auth| format!("Proxy-Authorization: {auth}\r\n"))
-        .unwrap_or_default();
-    let req = format!(
-        "CONNECT {connect_authority} HTTP/1.1\r\nHost: {connect_authority}\r\n{auth_line}\r\n"
-    );
-    stream.write_all(req.as_bytes()).await?;
-    let (head, rest) = read_header_block(stream).await?;
-    let text = String::from_utf8_lossy(&head);
-    let ok = text.starts_with("HTTP/1.1 200") || text.starts_with("HTTP/1.0 200");
-    if !ok {
-        anyhow::bail!(
-            "上游代理拒绝 CONNECT: {}",
-            text.lines().next().unwrap_or("").trim()
-        );
-    }
-    if !rest.is_empty() {
-        anyhow::bail!("上游 CONNECT 响应带了多余字节");
-    }
-    Ok(())
-}
-
 async fn dial_via_upstream(
     host: &str,
     port: u16,
@@ -181,16 +148,16 @@ async fn dial_via_upstream(
         info.server_addr = peer.to_string();
     }
     let origin = match upstream.kind {
-        UpstreamKind::Http => {
+        UpstreamKind::Http | UpstreamKind::Ntlm => {
             if tunnel {
-                connect_http_upstream(&mut stream, host, port, upstream).await?;
+                super::ntlm::connect_http_upstream(&mut stream, host, port, upstream).await?;
             }
             OriginStream::Tcp(stream)
         }
         UpstreamKind::Https => {
             let mut tls_stream = dial_https_proxy_tls(stream, &upstream.host, hub).await?;
             if tunnel {
-                connect_http_upstream(&mut tls_stream, host, port, upstream).await?;
+                super::ntlm::connect_http_upstream(&mut tls_stream, host, port, upstream).await?;
             }
             OriginStream::Tls(Box::new(tls_stream))
         }
@@ -326,6 +293,7 @@ pub(super) fn parse_upstream(text: &str) -> Option<Upstream> {
         match scheme.to_ascii_lowercase().as_str() {
             "http" => (UpstreamKind::Http, after, 8080),
             "https" => (UpstreamKind::Https, after, 443),
+            "ntlm" => (UpstreamKind::Ntlm, after, 8080),
             "socks5" => (UpstreamKind::Socks5 { remote_dns: false }, after, 1080),
             "socks5h" => (UpstreamKind::Socks5 { remote_dns: true }, after, 1080),
             _ => return None,
@@ -337,7 +305,7 @@ pub(super) fn parse_upstream(text: &str) -> Option<Upstream> {
     if authority.is_empty() || authority.contains('?') || authority.contains('#') {
         return None;
     }
-    let (auth_header, socks5_auth, host_port) = match authority.rsplit_once('@') {
+    let (auth_header, socks5_auth, ntlm_creds, host_port) = match authority.rsplit_once('@') {
         Some((userinfo, hp)) if !userinfo.is_empty() => {
             let (u, p) = userinfo.split_once(':').unwrap_or((userinfo, ""));
             let user = decode_percent_userinfo(u);
@@ -346,13 +314,18 @@ pub(super) fn parse_upstream(text: &str) -> Option<Upstream> {
                 UpstreamKind::Http | UpstreamKind::Https => {
                     let creds = format!("{user}:{pass}");
                     let encoded = crate::session::base64_encode(creds.as_bytes());
-                    (Some(format!("Basic {encoded}")), None, hp)
+                    let ntlm = super::ntlm::NtlmCredentials::parse(&user, &pass);
+                    (Some(format!("Basic {encoded}")), None, Some(ntlm), hp)
                 }
-                UpstreamKind::Socks5 { .. } => (None, Some((user, pass)), hp),
+                UpstreamKind::Ntlm => {
+                    let ntlm = super::ntlm::NtlmCredentials::parse(&user, &pass);
+                    (None, None, Some(ntlm), hp)
+                }
+                UpstreamKind::Socks5 { .. } => (None, Some((user, pass)), None, hp),
             }
         }
-        Some((_, hp)) => (None, None, hp),
-        None => (None, None, authority),
+        Some((_, hp)) => (None, None, None, hp),
+        None => (None, None, None, authority),
     };
     if !host_port.starts_with('[') && host_port.matches(':').count() > 1 {
         return None;
@@ -367,6 +340,7 @@ pub(super) fn parse_upstream(text: &str) -> Option<Upstream> {
         port,
         auth_header,
         socks5_auth,
+        ntlm_creds,
     })
 }
 
