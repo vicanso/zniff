@@ -565,6 +565,7 @@ fn build_row_line(
         tunnel_passthrough,
         tunnel_open,
         pinned: flow.pinned,
+        color: flow.flow_color(),
         is_marker,
         rule_marker,
         rule_summary,

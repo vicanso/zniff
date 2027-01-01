@@ -105,6 +105,7 @@ fn cached_views_and_details_preserve_metadata_and_track_server_rev() {
         request_bytes: 0,
         response_bytes: 64,
         pinned: false,
+        color: None,
         rule_hit: "header".into(),
         rule_hits: Vec::new(),
         comment: "stream".into(),
@@ -197,6 +198,7 @@ fn cached_detail_loading_flags_and_stale_revs_behave_cleanly() {
         request_bytes: 0,
         response_bytes: 0,
         pinned: false,
+        color: None,
         rule_hit: String::new(),
         rule_hits: Vec::new(),
         comment: String::new(),
@@ -623,4 +625,44 @@ fn configurable_body_cap_clamps_and_captures_up_to_16mb() {
     let flow = session.get(id).unwrap();
     assert_eq!(flow.response_body.len(), 4 * BODY_CAP);
     assert!(flow.response_truncated);
+}
+
+#[test]
+fn flow_color_is_unbounded_by_pin_cap_and_parses_bilingual_names() {
+    assert_eq!(FlowColor::parse("Red"), Some(FlowColor::Red));
+    assert_eq!(FlowColor::parse("红"), Some(FlowColor::Red));
+    assert_eq!(FlowColor::parse("红色"), Some(FlowColor::Red));
+    assert_eq!(FlowColor::parse("橙色"), Some(FlowColor::Orange));
+    assert_eq!(FlowColor::parse("黄色"), Some(FlowColor::Yellow));
+    assert_eq!(FlowColor::parse("绿色"), Some(FlowColor::Green));
+    assert_eq!(FlowColor::parse("蓝色"), Some(FlowColor::Blue));
+    assert_eq!(FlowColor::parse("紫色"), Some(FlowColor::Purple));
+    assert_eq!(FlowColor::parse("unknown"), None);
+
+    let mut session = Session::default();
+    let mut ids = Vec::new();
+    for idx in 0..(PIN_CAP + 8) {
+        let id = session.open(draft(&format!("s{idx}.vicanso.dev")));
+        let color = FlowColor::ALL[idx % FlowColor::ALL.len()];
+        assert!(session.set_flow_color(id, Some(color)));
+        ids.push((id, color));
+    }
+    for (id, color) in &ids {
+        let flow = session.get(*id).unwrap();
+        assert_eq!(flow.flow_color(), Some(*color));
+        assert_eq!(flow.color(), Some(color.as_str()));
+        assert!(!flow.pinned);
+    }
+
+    // Chinese / mixed-case color strings normalize cleanly; clearing collapses color.
+    let first = ids[0].0;
+    assert!(session.set_color(first, Some(" 紫色 ".into())));
+    assert_eq!(session.get(first).unwrap().color(), Some("purple"));
+    assert_eq!(
+        session.get(first).unwrap().flow_color(),
+        Some(FlowColor::Purple)
+    );
+    assert!(session.set_flow_color(first, None));
+    assert_eq!(session.get(first).unwrap().color(), None);
+    assert_eq!(session.get(first).unwrap().flow_color(), None);
 }

@@ -260,6 +260,7 @@ function renderDetail(flow, visibleFlows) {
   summary.className = "card summary-card";
   summary.innerHTML = `<div class="summary-top">`
     + `<div class="summary-badges">`
+    + (flowColorKey(flow.color) ? `<span class="color-dot c-${flowColorKey(flow.color)}" title="${esc(flowColorKey(flow.color))}"></span>` : "")
     + `<span class="m-badge mono m-${esc(flow.method)}">${esc(flow.method)}</span>`
     + `<span class="${statusBadgeClass(flow)} mono">${esc(statusText)}</span>`
     + `<span class="proto-badge mono">${esc(flow.protocol || "HTTP/1.1")}</span>`

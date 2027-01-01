@@ -160,6 +160,22 @@ pub(crate) fn toggle_pin(controls: &Controls, id: Option<u64>) {
     );
 }
 
+pub(crate) fn set_flow_color(
+    controls: &Controls,
+    id: Option<u64>,
+    color: Option<session::FlowColor>,
+) {
+    if guard_read_only_tab(controls) {
+        return;
+    }
+    let Some(flow) = selected_flow(controls, id) else {
+        return;
+    };
+    if !controls.hub.set_color(flow.id, color) {
+        set_status(controls, StatusMsg::FlowGone);
+    }
+}
+
 pub(crate) fn set_baseline(
     controls: &Controls,
     id: Option<u64>,

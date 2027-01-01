@@ -36,6 +36,12 @@
     --t-dns: #5ac8fa; --t-tcp: #ff9f0a; --t-tls: #bf5af2; --t-wait: #30d158; --t-dl: #0a84ff;
     --diff-del-bg: rgba(255, 105, 97, 0.16); --diff-del-fg: #ff8a82;
     --diff-add-bg: rgba(48, 209, 88, 0.16); --diff-add-fg: #66e285;
+    --hl-red-bg: #2c1618; --hl-red-dot: #ff453a;
+    --hl-orange-bg: #2b1e12; --hl-orange-dot: #ff9f0a;
+    --hl-yellow-bg: #292411; --hl-yellow-dot: #ffd60a;
+    --hl-green-bg: #14291b; --hl-green-dot: #30d158;
+    --hl-blue-bg: #152336; --hl-blue-dot: #409cff;
+    --hl-purple-bg: #23182e; --hl-purple-dot: #bf5af2;
     --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.56);
     --shadow-card: 0 1px 4px rgba(0, 0, 0, 0.28);
   }
@@ -77,6 +83,12 @@
     --t-dns: #0071a4; --t-tcp: #b25000; --t-tls: #8944ab; --t-wait: #248a3d; --t-dl: #007aff;
     --diff-del-bg: rgba(255, 59, 48, 0.12); --diff-del-fg: #c9182b;
     --diff-add-bg: rgba(40, 205, 65, 0.12); --diff-add-fg: #1c7c34;
+    --hl-red-bg: #fdf1f2; --hl-red-dot: #d70015;
+    --hl-orange-bg: #fef5ed; --hl-orange-dot: #c95200;
+    --hl-yellow-bg: #fefae8; --hl-yellow-dot: #c28a00;
+    --hl-green-bg: #eff9f2; --hl-green-dot: #147034;
+    --hl-blue-bg: #f0f6ff; --hl-blue-dot: #0066cc;
+    --hl-purple-bg: #f7f1fc; --hl-purple-dot: #7d33b8;
     --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.14);
     --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.05);
   }
@@ -153,6 +165,18 @@
   .flow-table tbody tr:nth-child(even) { background: var(--bg-row-even); }
   .flow-table tbody tr:hover { background: var(--bg-row-hover); }
   .flow-table tbody tr.selected { background: var(--bg-row-selected); }
+  .flow-table tbody tr.hl-red:not(.selected) { background: var(--hl-red-bg); }
+  .flow-table tbody tr.hl-red:not(.selected) td.lead-cell { box-shadow: inset 3px 0 0 var(--hl-red-dot); }
+  .flow-table tbody tr.hl-orange:not(.selected) { background: var(--hl-orange-bg); }
+  .flow-table tbody tr.hl-orange:not(.selected) td.lead-cell { box-shadow: inset 3px 0 0 var(--hl-orange-dot); }
+  .flow-table tbody tr.hl-yellow:not(.selected) { background: var(--hl-yellow-bg); }
+  .flow-table tbody tr.hl-yellow:not(.selected) td.lead-cell { box-shadow: inset 3px 0 0 var(--hl-yellow-dot); }
+  .flow-table tbody tr.hl-green:not(.selected) { background: var(--hl-green-bg); }
+  .flow-table tbody tr.hl-green:not(.selected) td.lead-cell { box-shadow: inset 3px 0 0 var(--hl-green-dot); }
+  .flow-table tbody tr.hl-blue:not(.selected) { background: var(--hl-blue-bg); }
+  .flow-table tbody tr.hl-blue:not(.selected) td.lead-cell { box-shadow: inset 3px 0 0 var(--hl-blue-dot); }
+  .flow-table tbody tr.hl-purple:not(.selected) { background: var(--hl-purple-bg); }
+  .flow-table tbody tr.hl-purple:not(.selected) td.lead-cell { box-shadow: inset 3px 0 0 var(--hl-purple-dot); }
   .flow-table tbody td { padding: 0 6px; height: 29px; border-bottom: 1px solid var(--border-subtle); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: inherit; vertical-align: middle; }
   .flow-table tbody td.sticky-col { position: sticky; z-index: 2; background: inherit; }
   .flow-table .sticky-edge { border-right: 1px solid var(--border-subtle); }
@@ -163,6 +187,13 @@
   .method-wrap { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
   .pin-slot { width: 7px; height: 7px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
   .pin-dot { width: 6px; height: 6px; border-radius: 99px; background: var(--accent); }
+  .color-dot { width: 7px; height: 7px; border-radius: 99px; display: inline-block; flex-shrink: 0; }
+  .color-dot.c-red { background: var(--hl-red-dot); }
+  .color-dot.c-orange { background: var(--hl-orange-dot); }
+  .color-dot.c-yellow { background: var(--hl-yellow-dot); }
+  .color-dot.c-green { background: var(--hl-green-dot); }
+  .color-dot.c-blue { background: var(--hl-blue-dot); }
+  .color-dot.c-purple { background: var(--hl-purple-dot); }
   .m-badge { padding: 1px 5px; border-radius: 4px; font-size: 10.5px; font-weight: 700; line-height: 1.35; background: var(--bg-control); color: var(--fg-secondary); display: inline-block; }
   .m-GET { color: var(--m-get-fg); background: var(--m-get-bg); }
   .m-POST { color: var(--m-post-fg); background: var(--m-post-bg); }

@@ -222,6 +222,20 @@ function isPinned(flow) {
   return !!flow.pinned;
 }
 
+const COLOR_ALIASES = {
+  red: "red", "红": "red", "红色": "red",
+  orange: "orange", "橙": "orange", "橙色": "orange",
+  yellow: "yellow", "黄": "yellow", "黄色": "yellow",
+  green: "green", "绿": "green", "绿色": "green",
+  blue: "blue", "蓝": "blue", "蓝色": "blue",
+  purple: "purple", "紫": "purple", "紫色": "purple",
+};
+
+function flowColorKey(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  return COLOR_ALIASES[s] || "";
+}
+
 function togglePin(flow) {
   state.localPins.set(flow.id, !isPinned(flow));
   renderAll();
@@ -457,6 +471,19 @@ function evalSingleToken(flow, rawTok, ctx) {
     if (!val) return apply(comment.length > 0);
     const terms = val.split(/[|,]/).filter(Boolean);
     return apply(terms.some(k => comment.includes(k)));
+  }
+  if (tok.startsWith("color:")) {
+    const val = tok.slice(6);
+    const cur = flowColorKey(flow.color);
+    const rawCol = String(flow.color || "").trim().toLowerCase();
+    const hasAny = !!cur || !!rawCol;
+    if (!val) return apply(hasAny);
+    const terms = val.split(/[|,]/).filter(Boolean);
+    return apply(terms.some(k => {
+      if (k === "any" || k === "*" || k === "任意" || k === "全部") return hasAny;
+      const want = flowColorKey(k);
+      return want ? cur === want : false;
+    }));
   }
   if (tok.startsWith("repeat:")) {
     const val = tok.slice(7).trim();

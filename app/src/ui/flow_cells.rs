@@ -2,7 +2,7 @@
 use super::*;
 
 #[derive(Clone)]
-struct PtrEqRow(Arc<RowLine>);
+pub(crate) struct PtrEqRow(pub(crate) Arc<RowLine>);
 
 impl PartialEq for PtrEqRow {
     fn eq(&self, other: &Self) -> bool {
@@ -170,17 +170,35 @@ pub(crate) fn flow_header(
     }))
 }
 
-fn row_edge_mark_color(
+pub(crate) fn row_edge_mark_color(
     row: Memo<Option<PtrEqRow>>,
     selected: Signal<Option<u64>>,
     baseline: Signal<Option<u64>>,
 ) -> AdaptiveColor {
-    match row.with(|slot| slot.as_ref().map(|r| (r.0.id, r.0.is_marker))) {
-        Some((id, _)) if selected.get() == Some(id) => accent_blue(),
-        Some((_, true)) => accent_blue_border(),
-        Some((id, _)) if baseline.get() == Some(id) => baseline_mark(),
+    match row.with(|slot| slot.as_ref().map(|r| (r.0.id, r.0.is_marker, r.0.color))) {
+        Some((id, _, _)) if selected.get() == Some(id) => accent_blue(),
+        Some((_, true, _)) => accent_blue_border(),
+        Some((id, _, _)) if baseline.get() == Some(id) => baseline_mark(),
+        Some((_, false, Some(c))) => flow_color_dot(c),
         _ => AdaptiveColor::TRANSPARENT,
     }
+}
+
+pub(crate) fn cell_frame_row_bg(
+    is_marker: bool,
+    row_id: Option<u64>,
+    row_color: Option<session::FlowColor>,
+    selected: Option<u64>,
+) -> AdaptiveColor {
+    if is_marker {
+        return accent_blue_soft();
+    }
+    if let Some(color) = row_color
+        && (row_id.is_none() || selected != row_id)
+    {
+        return flow_color_row_bg(color);
+    }
+    AdaptiveColor::TRANSPARENT
 }
 
 fn cell_frame_edge_mark(ctx: CellCtx, col: ListColumn) -> (Memo<bool>, Memo<AdaptiveColor>) {
@@ -200,16 +218,25 @@ fn cell_frame(ctx: CellCtx, col: ListColumn, align_right: bool) -> View {
         ctx.row
             .with(|slot| slot.as_ref().is_some_and(|r| r.0.is_marker))
     });
+    let row_color = computed(move || ctx.row.with(|slot| slot.as_ref().and_then(|r| r.0.color)));
+    let row_bg = computed(move || {
+        let color = row_color.get();
+        let row_id = if !is_marker.get() && color.is_some() {
+            ctx.row.with(|slot| slot.as_ref().map(|r| r.0.id))
+        } else {
+            None
+        };
+        let sel = if !is_marker.get() && color.is_some() && row_id.is_some() {
+            ctx.selected.get()
+        } else {
+            None
+        };
+        cell_frame_row_bg(is_marker.get(), row_id, color, sel)
+    });
     let v = ui_row()
         .size_full()
         .min_w(px(0.0))
-        .bg(move || {
-            ui_pick(
-                is_marker.get(),
-                accent_blue_soft(),
-                AdaptiveColor::TRANSPARENT,
-            )
-        })
+        .bg(move || row_bg.get())
         .border_t_1()
         .border_b_1()
         .border_t_color(move || {
@@ -276,15 +303,24 @@ fn ellip_hover_cell(
 }
 
 fn method_cell_ctx(ctx: CellCtx) -> View {
+    let pinned = computed(move || ctx.row.with(|r| r.as_ref().is_some_and(|row| row.0.pinned)));
+    let row_color = computed(move || ctx.row.with(|r| r.as_ref().and_then(|row| row.0.color)));
     cell_frame(ctx, ListColumn::Method, false)
         .child(
             ui_row()
-                .w(px(10.0))
+                .w(move || {
+                    px(if pinned.get() && row_color.get().is_some() {
+                        15.0
+                    } else {
+                        10.0
+                    })
+                })
                 .h_full()
                 .flex_shrink_0()
                 .justify_center()
+                .gap(px(2.0))
                 .child(when(
-                    move || ctx.row.with(|r| r.as_ref().is_some_and(|row| row.0.pinned)),
+                    move || pinned.get(),
                     || {
                         view()
                             .w(px(6.0))
@@ -292,6 +328,30 @@ fn method_cell_ctx(ctx: CellCtx) -> View {
                             .rounded_full()
                             .flex_shrink_0()
                             .bg(accent_blue())
+                    },
+                ))
+                .child(when(
+                    move || row_color.get().is_some(),
+                    move || {
+                        view()
+                            .w(px(7.0))
+                            .h(px(7.0))
+                            .rounded_full()
+                            .flex_shrink_0()
+                            .bg(move || {
+                                row_color
+                                    .get()
+                                    .map(flow_color_dot)
+                                    .unwrap_or(AdaptiveColor::TRANSPARENT)
+                            })
+                            .label(move || {
+                                row_color
+                                    .get()
+                                    .map(|c| {
+                                        SharedString::from(format!("flow-color-dot:{}", c.as_str()))
+                                    })
+                                    .unwrap_or_default()
+                            })
                     },
                 )),
         )

@@ -5,6 +5,7 @@
 //! spill to rotating temporary segment files so the 256 MB in-memory cap keeps
 //! flow metadata and small payloads resident.
 
+mod color;
 mod facets;
 mod filter;
 mod filter_terms;
@@ -27,6 +28,7 @@ use rustc_hash::FxHashMap;
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, SystemTime};
 
+pub use color::FlowColor;
 pub use facets::{
     FacetEntry, FacetKind, FilteredStats, SessionFacets, classify_client_facet_kind,
     extract_client_app_facet, format_client_label, infer_client_os_hint, is_bare_loopback_ip,
@@ -474,11 +476,24 @@ impl Flow {
         self.cold.as_deref().and_then(|c| c.color.as_deref())
     }
 
+    pub fn flow_color(&self) -> Option<FlowColor> {
+        self.color().and_then(FlowColor::parse)
+    }
+
     pub fn set_color(&mut self, value: Option<String>) {
         let clean = value
             .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                FlowColor::parse(&s)
+                    .map(|c| c.as_str().to_string())
+                    .unwrap_or(s)
+            });
         self.set_cold_option(clean, |c| &mut c.color);
+    }
+
+    pub fn set_flow_color(&mut self, color: Option<FlowColor>) {
+        self.set_color(color.map(|c| c.as_str().to_string()));
     }
 
     pub fn cached_grpc_status(&self) -> Option<i32> {

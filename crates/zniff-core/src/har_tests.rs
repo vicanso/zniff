@@ -817,3 +817,48 @@ fn import_harmonizes_new_conn_info_trailers_and_caps_rule_hits() {
     assert_eq!(item.rule_hits.len(), crate::session::MAX_RULE_HITS);
     assert_eq!(item.rule_hits[0].line_no, 1);
 }
+
+#[test]
+fn flow_color_har_roundtrip_and_restore_to_live_session_preserves_colors() {
+    use crate::session::FlowColor;
+
+    let mut source = Session::default();
+    let f1 = source.open(FlowDraft {
+        protocol: Protocol::Http2,
+        method: "GET".into(),
+        host: "api.vicanso.dev".into(),
+        path: "/v1/orders".into(),
+        url: "https://api.vicanso.dev/v1/orders".into(),
+        request_headers: Vec::new(),
+    });
+    let f2 = source.open(FlowDraft {
+        protocol: Protocol::Http11,
+        method: "POST".into(),
+        host: "auth.vicanso.dev".into(),
+        path: "/v1/token".into(),
+        url: "https://auth.vicanso.dev/v1/token".into(),
+        request_headers: Vec::new(),
+    });
+    assert!(source.set_flow_color(f1, Some(FlowColor::Orange)));
+    assert!(source.set_color(f2, Some("红色".into())));
+
+    let flows: Vec<_> = source.iter().cloned().collect();
+    let har = export_har(&flows);
+    let entries = har["log"]["entries"].as_array().unwrap();
+    assert_eq!(entries[0]["_zniffColor"], json!("orange"));
+    assert_eq!(entries[1]["_zniffColor"], json!("red"));
+
+    let imported = import_har(&har);
+    let mut tab_session = Session::default();
+    assert_eq!(tab_session.import_flows(imported), 2);
+    let snapshots: Vec<_> = tab_session
+        .iter()
+        .filter_map(|f| tab_session.hydrated(f.id))
+        .collect();
+
+    let mut live = Session::default();
+    assert_eq!(live.restore_flow_snapshots(snapshots), 2);
+    let restored: Vec<_> = live.iter().collect();
+    assert_eq!(restored[0].flow_color(), Some(FlowColor::Orange));
+    assert_eq!(restored[1].flow_color(), Some(FlowColor::Red));
+}

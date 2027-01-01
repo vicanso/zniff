@@ -12,7 +12,41 @@ use super::filter_terms::{
     normalize_filter_pipes, path_prefix_matches, split_filter_words, split_or_terms, u64_eq_digits,
 };
 use super::spill::{SpillIo, SpillStore};
-use super::{Flow, Message, SLOW_AFTER, contains_ascii_ignore_case};
+use super::{Flow, FlowColor, Message, SLOW_AFTER, contains_ascii_ignore_case};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColorTerm {
+    Any,
+    Named(FlowColor),
+}
+
+impl ColorTerm {
+    fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("any")
+            || trimmed == "*"
+            || trimmed == "任意"
+            || trimmed == "全部"
+        {
+            Some(Self::Any)
+        } else {
+            FlowColor::parse(trimmed).map(Self::Named)
+        }
+    }
+
+    fn matches(self, flow: &Flow) -> bool {
+        match self {
+            Self::Any => flow.color().is_some(),
+            Self::Named(target) => flow.flow_color() == Some(target),
+        }
+    }
+}
+
+fn flow_matches_color_group(flow: &Flow, group: &[Option<ColorTerm>]) -> bool {
+    group
+        .iter()
+        .any(|term| term.is_some_and(|color| color.matches(flow)))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FlowQuery {
@@ -249,6 +283,7 @@ struct FilterClauseSet {
     ops: Vec<Vec<String>>,
     rules: Vec<Vec<RuleTerm>>,
     marks: Vec<Vec<String>>,
+    colors: Vec<Vec<Option<ColorTerm>>>,
 }
 
 impl FilterClauseSet {
@@ -353,6 +388,16 @@ impl FilterClauseSet {
         }
         if let Some(rest) = token.strip_prefix("mark:") {
             self.marks.push(split_or_terms(rest));
+            return true;
+        }
+        if let Some(rest) = token.strip_prefix("color:") {
+            let terms = split_or_terms(rest);
+            if terms.is_empty() {
+                self.colors.push(vec![Some(ColorTerm::Any)]);
+            } else {
+                self.colors
+                    .push(terms.into_iter().map(|t| ColorTerm::parse(&t)).collect());
+            }
             return true;
         }
         if let Some(keyword) = token.strip_prefix("body:") {
@@ -692,6 +737,19 @@ impl FlowStage {
                 .rules
                 .iter()
                 .any(|group| flow_matches_rule_group(flow, group))
+        {
+            return false;
+        }
+        if !self
+            .pos
+            .colors
+            .iter()
+            .all(|group| flow_matches_color_group(flow, group))
+            || self
+                .neg
+                .colors
+                .iter()
+                .any(|group| flow_matches_color_group(flow, group))
         {
             return false;
         }

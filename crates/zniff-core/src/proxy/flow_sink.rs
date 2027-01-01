@@ -108,6 +108,11 @@ pub trait FlowSink: Send + Sync {
     /// Pins or unpins `id`.
     fn set_pinned(&self, id: u64, pinned: bool) -> bool;
 
+    /// Sets or clears highlight color tag on `id`.
+    fn set_color(&self, _id: u64, _color: Option<&str>) -> bool {
+        false
+    }
+
     /// Returns true when `id` has recorded non-zero request wire bytes.
     fn has_request_bytes(&self, id: u64) -> bool;
 
@@ -330,6 +335,13 @@ impl FlowSink for SessionFlowSink {
             .set_pinned(id, pinned)
     }
 
+    fn set_color(&self, id: u64, color: Option<&str>) -> bool {
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_color(id, color.map(str::to_string))
+    }
+
     fn has_request_bytes(&self, id: u64) -> bool {
         self.session
             .lock()
@@ -511,6 +523,12 @@ impl FlowSink for Mutex<Session> {
         self.lock()
             .unwrap_or_else(|e| e.into_inner())
             .set_pinned(id, pinned)
+    }
+
+    fn set_color(&self, id: u64, color: Option<&str>) -> bool {
+        self.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_color(id, color.map(str::to_string))
     }
 
     fn has_request_bytes(&self, id: u64) -> bool {

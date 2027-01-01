@@ -12,6 +12,7 @@ pub struct FilterSuggestionsCatalog {
     pub hosts: Vec<String>,
     pub statuses: Vec<String>,
     pub grpc_statuses: Vec<String>,
+    pub colors: Vec<String>,
     pub apps: Vec<String>,
     pub graphql_ops: Vec<String>,
     pub methods: Vec<String>,
@@ -52,8 +53,9 @@ impl FilterSuggestionsCatalog {
         let mut grpc_counts: HashMap<i32, usize> = HashMap::new();
         let mut grpc_err_count: usize = 0;
         let mut err_count: usize = 0;
-        let (mut method_counts, mut op_counts, mut rule_token_counts) = (
+        let (mut method_counts, mut op_counts, mut rule_token_counts, mut color_counts) = (
             HashMap::<String, usize>::new(),
+            HashMap::new(),
             HashMap::new(),
             HashMap::new(),
         );
@@ -103,6 +105,9 @@ impl FilterSuggestionsCatalog {
                 }
             }
             record_flow_rule_hits(flow, &mut rule_token_counts, &mut rule_line_hits);
+            if let Some(c) = flow.flow_color() {
+                *color_counts.entry(c.as_str().to_string()).or_default() += 1;
+            }
         }
 
         let mut status_items: Vec<(String, usize)> = status_counts
@@ -124,6 +129,7 @@ impl FilterSuggestionsCatalog {
             hosts,
             statuses: sort_count_items(status_items),
             grpc_statuses: sort_count_items(grpc_items),
+            colors: sort_counts(color_counts),
             apps,
             graphql_ops: sort_counts(op_counts),
             methods: sort_counts(method_counts),
@@ -210,6 +216,7 @@ const PREFIX_SPECS: &[&str] = &[
     "method:|HTTP 方法|HTTP method",
     "type:|内容类型（json, html…）|Content-Type (json, html…)",
     "app:|来源应用或客户端 IP|Source app or client IP",
+    "color:|标记颜色（red, orange, yellow, green, blue, purple, any）|Highlight color (red, orange, yellow, green, blue, purple, any)",
     "op:|GraphQL 操作名|GraphQL operation name",
     "body:|请求/响应正文或 WS 消息|Request/response body or WS",
     "header:|请求/响应头（关键词或 name=val / name:val）|Header (keyword or name=val / name:val)",
@@ -234,6 +241,7 @@ const STANDARD_STATUSES: &[&str] = &["2xx", "3xx", "4xx", "5xx", "err", "200", "
 const STANDARD_GRPC_STATUSES: &[&str] = &[
     "ok", "err", "0", "1", "3", "4", "5", "7", "12", "13", "14", "16",
 ];
+const STANDARD_COLORS: &[&str] = &["red", "orange", "yellow", "green", "blue", "purple", "any"];
 const STANDARD_METHODS: &[&str] = &[
     "GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD", "TCP", "TLS",
 ];
@@ -258,6 +266,7 @@ pub enum FilterSyntaxErrorKind {
     UnknownPrefix(String),
     InvalidStatus(String),
     InvalidGrpc(String),
+    InvalidColor(String),
     MissingValue(String),
     UnexpectedValue(String),
     EmptyOrSegment(String),
@@ -290,6 +299,14 @@ fn is_valid_grpc_term(term: &str) -> bool {
     let lower = term.trim().to_ascii_lowercase();
     matches!(lower.as_str(), "err" | "error" | "fail" | "failed" | "失败")
         || zniff_core::grpc::parse_grpc_status_code(&lower).is_some()
+}
+
+fn is_valid_color_term(term: &str) -> bool {
+    let trimmed = term.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    matches!(lower.as_str(), "any" | "*")
+        || matches!(trimmed, "任意" | "全部")
+        || session::FlowColor::parse(trimmed).is_some()
 }
 
 fn looks_like_url_or_host_port(token: &str, prefix: &str, rest: &str) -> bool {
@@ -398,6 +415,16 @@ fn validate_single_token(token: &str, in_progress: bool) -> Option<FilterSyntaxE
             FilterSyntaxErrorKind::InvalidGrpc(bad.to_string()),
         ));
     }
+    if spec.prefix == "color:"
+        && let Some(bad) = rest
+            .split(['|', ','])
+            .find(|p| !p.is_empty() && !is_valid_color_term(p))
+    {
+        return Some(syntax_err(
+            token,
+            FilterSyntaxErrorKind::InvalidColor(bad.to_string()),
+        ));
+    }
     None
 }
 
@@ -415,6 +442,14 @@ pub fn format_filter_syntax_error(lang: Lang, err: &FilterSyntaxError) -> String
             Lang::Zh => format!("无效 gRPC 状态「{v}」（支持 0–16、ok、err 或标准名如 NOT_FOUND）"),
             Lang::En => format!(
                 "Invalid gRPC status \"{v}\" (use 0–16, ok, err, or a standard code like NOT_FOUND)"
+            ),
+        },
+        FilterSyntaxErrorKind::InvalidColor(v) => match lang {
+            Lang::Zh => format!(
+                "无效颜色「{v}」（支持 red/orange/yellow/green/blue/purple、中文颜色名或 any）"
+            ),
+            Lang::En => format!(
+                "Invalid color \"{v}\" (use red, orange, yellow, green, blue, purple, or any)"
             ),
         },
         FilterSyntaxErrorKind::MissingValue(p) => match lang {
@@ -524,6 +559,10 @@ fn value_candidates(
         "app" | "proc" | "client" | "ip" => {
             (catalog.apps.clone(), t(lang, "当前会话应用", "Session app"))
         }
+        "color" => (
+            merge_candidates(&catalog.colors, STANDARD_COLORS),
+            t(lang, "标记颜色", "Highlight color"),
+        ),
         "op" | "gql" | "operation" => (
             catalog.graphql_ops.clone(),
             t(lang, "GraphQL 操作", "GraphQL op"),
@@ -677,5 +716,51 @@ mod tests {
         assert_eq!(catalog.statuses, vec!["200", "err"]);
         assert_eq!(catalog.methods, vec!["GET", "POST"]);
         assert_eq!(catalog.graphql_ops, vec!["CreateItem"]);
+    }
+
+    #[test]
+    fn color_filter_catalog_autocomplete_and_validation_work() {
+        let mut s = session::Session::default();
+        let f1 = s.open(session::FlowDraft {
+            protocol: session::Protocol::Http11,
+            method: "GET".into(),
+            host: "api.vicanso.dev".into(),
+            path: "/color".into(),
+            url: "https://api.vicanso.dev/color".into(),
+            request_headers: Vec::new(),
+        });
+        assert!(s.set_flow_color(f1, Some(session::FlowColor::Purple)));
+        let flows: Vec<session::Flow> = s.iter().cloned().collect();
+        let facets = session::SessionFacets::from_flows(&flows);
+        let catalog = FilterSuggestionsCatalog::from_flows(&flows, &facets);
+        assert_eq!(catalog.colors, vec!["purple"]);
+
+        let pref = suggest_filter_completions("co", &catalog, Lang::En);
+        assert!(pref.iter().any(|p| p.insert_token == "color:"));
+
+        let vals = suggest_filter_completions("-color:p", &catalog, Lang::En);
+        assert_eq!(vals[0].insert_token, "-color:purple");
+
+        assert!(validate_filter_syntax("color:red").is_empty());
+        assert!(validate_filter_syntax("color:红").is_empty());
+        assert!(validate_filter_syntax("-color:any").is_empty());
+        assert!(validate_filter_syntax("color:*").is_empty());
+        assert!(validate_filter_syntax("color:").is_empty());
+
+        let missing = validate_filter_syntax("color: ");
+        assert_eq!(missing.len(), 1);
+        assert!(matches!(
+            missing[0].kind,
+            FilterSyntaxErrorKind::MissingValue(ref p) if p == "color:"
+        ));
+
+        let bad = validate_filter_syntax("color:teal");
+        assert_eq!(bad.len(), 1);
+        assert!(matches!(
+            bad[0].kind,
+            FilterSyntaxErrorKind::InvalidColor(ref v) if v == "teal"
+        ));
+        assert!(format_filter_syntax_error(Lang::En, &bad[0]).contains("teal"));
+        assert!(format_filter_syntax_error(Lang::Zh, &bad[0]).contains("teal"));
     }
 }

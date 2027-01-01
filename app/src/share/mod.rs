@@ -314,6 +314,8 @@ pub(super) struct ShareFlow {
     pub(super) ttfb_ms: Option<u128>,
     pub(super) total_ms: Option<u128>,
     pub(super) pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) color: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) is_marker: bool,
     pub(super) rule_hit: String,

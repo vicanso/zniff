@@ -781,6 +781,7 @@ pub(in crate::ui) fn make_row(id: u64, host: &str, path: &str) -> RowLine {
         tunnel_passthrough: false,
         tunnel_open: false,
         pinned: false,
+        color: None,
         is_marker: false,
         rule_marker: String::new(),
         rule_summary: String::new(),

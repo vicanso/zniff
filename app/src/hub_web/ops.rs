@@ -153,6 +153,20 @@ impl Hub {
         ok
     }
 
+    pub fn set_color(&self, id: u64, color: Option<crate::session::FlowColor>) -> bool {
+        let raw = color.map(|c| c.as_str().to_string());
+        let ok = self.with_session(|session| session.set_color(id, raw));
+        if ok {
+            self.bump();
+            post_op(json!({
+                "op": "color",
+                "id": id,
+                "color": color.map(crate::session::FlowColor::as_str),
+            }));
+        }
+        ok
+    }
+
     pub fn set_comment(&self, id: u64, comment: impl Into<String>) -> bool {
         let comment = comment.into();
         let ok = self.with_session(|session| session.set_comment(id, comment.clone()));

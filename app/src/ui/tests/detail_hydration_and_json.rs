@@ -258,6 +258,7 @@ fn cached_view_fixture(
         request_bytes,
         response_bytes,
         pinned: false,
+        color: None,
         rule_hit: String::new(),
         rule_hits: Vec::new(),
         comment: String::new(),

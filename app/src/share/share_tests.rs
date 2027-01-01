@@ -230,6 +230,7 @@ fn share_document_includes_rich_parity_fields_and_stays_inbound_compatible() {
 
     let mut flow = session.hydrated(id).unwrap();
     flow.pinned = true;
+    flow.set_flow_color(Some(crate::session::FlowColor::Green));
     flow.response_at = Some(flow.started + std::time::Duration::from_millis(90));
     flow.finished_at = Some(flow.started + std::time::Duration::from_millis(120));
 
@@ -243,6 +244,7 @@ fn share_document_includes_rich_parity_fields_and_stays_inbound_compatible() {
     let f = &doc_val["flows"][0];
     assert_eq!(f["client_ip"], "127.0.0.1 (curl)");
     assert_eq!(f["pinned"], true);
+    assert_eq!(f["color"], "green");
     assert_eq!(f["graphql_op"], "GetUserProfile");
     assert_eq!(f["request_body_kind"], "graphql");
     assert_eq!(f["response_body_kind"], "json");
@@ -265,6 +267,10 @@ fn share_document_includes_rich_parity_fields_and_stays_inbound_compatible() {
 
     let inbound = parse_inbound_share(doc_str.as_bytes()).expect("valid InboundShare");
     assert_eq!(inbound.flows.len(), 1);
+    let html = page(&doc_str, "", false);
+    assert!(html.contains("\"color\":\"green\""));
+    assert!(html.contains("hl-${flowColor}"));
+    assert!(html.contains("color-dot c-"));
     assert_eq!(inbound.flows[0].messages.len(), 200);
 
     let body_str = flow_body_document_with_redact(&flow, &RedactOptions::default());

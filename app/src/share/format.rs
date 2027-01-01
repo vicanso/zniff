@@ -414,6 +414,7 @@ pub(super) fn share_flow(
         ttfb_ms,
         total_ms,
         pinned: flow.pinned,
+        color: flow.color().map(str::to_string),
         is_marker: flow.is_marker(),
         rule_hit: flow.rule_hit.clone(),
         comment: flow.comment.clone(),

@@ -57,7 +57,7 @@ fn core_read_tool_schemas() -> Vec<Value> {
     vec![
         json!({
             "name": "list_flows",
-            "description": "List captured HTTP(S)/WebSocket/gRPC flows in zniff (newest first). Filter tokens are AND-combined (`|` or `,` for OR within a token): `host:`/`domain:` (`*.` wildcard), `path:`, method (`GET`, `POST`, ...), status (`200`, `4xx`, `5xx`, `失败`/`err`), `grpc:` (`0`, `ok`, `err`, `NOT_FOUND`, ...), `type:`/`ct:`, `body:` (req/res/WS), `header:` (keyword, `name=val`, or `name:val`), `note:`/`comment:`, `repeat:`/`repeat:<id>`, `op:`/`gql:`/`operation:` (`*` wildcard), `ip:`/`client:`/`app:`/`proc:`, `pin:`, `slow:` (>=1s), `mute:`/`-term` (exclude), or bare words matching host/path/comment.",
+            "description": "List captured HTTP(S)/WebSocket/gRPC flows in zniff (newest first). Filter tokens are AND-combined (`|` or `,` for OR within a token): `host:`/`domain:` (`*.` wildcard), `path:`, method (`GET`, `POST`, ...), status (`200`, `4xx`, `5xx`, `失败`/`err`), `grpc:` (`0`, `ok`, `err`, `NOT_FOUND`, ...), `type:`/`ct:`, `body:` (req/res/WS), `header:` (keyword, `name=val`, or `name:val`), `note:`/`comment:`, `color:` (`red`/`orange`/`yellow`/`green`/`blue`/`purple`/`any`, or Chinese color names), `repeat:`/`repeat:<id>`, `op:`/`gql:`/`operation:` (`*` wildcard), `ip:`/`client:`/`app:`/`proc:`, `pin:`, `slow:` (>=1s), `mute:`/`-term` (exclude), or bare words matching host/path/comment.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -101,7 +101,7 @@ fn core_read_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "annotate_flow",
-            "description": "Set or clear a flow's note/comment and/or pinned (starred, up to 32 flows) state.",
+            "description": "Set or clear a flow's note/comment, highlight color tag, and/or pinned (starred, up to 32 flows) state.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -116,6 +116,10 @@ fn core_read_tool_schemas() -> Vec<Value> {
                     "pinned": {
                         "type": "boolean",
                         "description": "Optional pin/star state (`true` to pin and keep inline in memory, `false` to unpin)."
+                    },
+                    "color": {
+                        "type": "string",
+                        "description": "Optional highlight color tag (`red`, `orange`, `yellow`, `green`, `blue`, `purple`, Chinese color names, or empty string / `clear` to remove)."
                     }
                 },
                 "required": ["id"]
@@ -460,6 +464,7 @@ pub(crate) fn flow_summary_json(f: &crate::session::Flow) -> Value {
         "rule_hit": f.rule_hit,
         "comment": f.comment,
         "pinned": f.pinned,
+        "color": f.color(),
         "timing": {
             "dns_ms": tb.dns_ms,
             "tcp_ms": tb.tcp_ms,

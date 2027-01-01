@@ -55,6 +55,7 @@ pub struct CachedFlowView {
     pub request_bytes: u64,
     pub response_bytes: u64,
     pub pinned: bool,
+    pub color: Option<String>,
     pub rule_hit: String,
     pub rule_hits: Vec<RuleHit>,
     pub comment: String,
@@ -143,6 +144,7 @@ fn same_cached_view(flow: &Flow, row: &CachedFlowView) -> bool {
         && flow.request_bytes == row.request_bytes
         && flow.response_bytes == row.response_bytes
         && flow.pinned == row.pinned
+        && flow.color() == row.color.as_deref()
         && flow.rule_hit == row.rule_hit
         && flow.rule_hits == row.rule_hits
         && flow.comment == row.comment
@@ -370,6 +372,7 @@ impl Session {
             flow.request_bytes = row.request_bytes;
             flow.response_bytes = row.response_bytes;
             flow.pinned = row.pinned;
+            flow.set_color(row.color);
             flow.rule_hit = row.rule_hit;
             flow.rule_hits = row.rule_hits;
             flow.comment = row.comment;

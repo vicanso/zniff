@@ -348,6 +348,7 @@ fn flow_summary(flow: &Flow) -> Value {
         "relay_source": flow.relay_source(),
         "url": flow.url,
         "pinned": flow.pinned,
+        "color": flow.color(),
         "rule_hit": flow.rule_hit,
         "rule_hits": rule_hits_json(&flow.rule_hits),
         "comment": flow.comment,

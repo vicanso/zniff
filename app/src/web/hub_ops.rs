@@ -444,6 +444,11 @@ fn apply_session_hub_op(
             };
             slot.hub.set_pinned(id, on);
         }
+        "color" => {
+            let id = require_json_id(value)?;
+            let color = parse_hub_color_arg(value)?;
+            slot.hub.set_color(id, color);
+        }
         "set_comment" => {
             let id = require_json_id(value)?;
             slot.hub.set_comment(id, json_text(value));
@@ -864,6 +869,36 @@ fn json_text(value: &Value) -> String {
 
 fn json_flag(value: &Value) -> Option<bool> {
     value.get("on").and_then(Value::as_bool)
+}
+
+fn parse_hub_color_arg(
+    value: &Value,
+) -> std::result::Result<Option<session::FlowColor>, Box<Reply>> {
+    let raw = match value.get("color").or_else(|| value.get("value")) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(s)) => s.trim(),
+        Some(_) => {
+            return Err(Box::new(json_reply(
+                400,
+                "Bad Request",
+                &json!({"error": "invalid color"}),
+            )));
+        }
+    };
+    if raw.is_empty()
+        || raw.eq_ignore_ascii_case("clear")
+        || raw.eq_ignore_ascii_case("none")
+        || matches!(raw, "清除" | "无")
+    {
+        return Ok(None);
+    }
+    session::FlowColor::parse(raw).map(Some).ok_or_else(|| {
+        Box::new(json_reply(
+            400,
+            "Bad Request",
+            &json!({"error": "invalid color"}),
+        ))
+    })
 }
 
 fn json_id(value: &Value) -> Option<u64> {

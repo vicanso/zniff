@@ -1093,3 +1093,62 @@ async fn mcp_list_and_detail_expose_grpc_status_trailers_and_frames() {
     assert_eq!(detail_payload["response_trailers"][0][0], "grpc-status");
     assert_eq!(detail_payload["messages"][0]["kind"], "→ gRPC #1");
 }
+
+#[tokio::test]
+async fn annotate_flow_color_and_list_flows_color_filter_work() {
+    let hub = test_hub();
+    let (id1, id2, id3) = hub.with_session(|s| {
+        let make = |host: &str, path: &str| FlowDraft {
+            protocol: Protocol::Http2,
+            method: "GET".into(),
+            host: host.into(),
+            path: path.into(),
+            url: format!("https://{host}{path}"),
+            request_headers: Vec::new(),
+        };
+        let a = s.open(make("api.vicanso.dev", "/v1/red"));
+        let b = s.open(make("auth.vicanso.dev", "/v1/blue"));
+        let c = s.open(make("cdn.vicanso.dev", "/v1/plain"));
+        for id in [a, b, c] {
+            s.set_response(id, 200, Vec::new(), None);
+            s.mark_finished(id);
+        }
+        (a, b, c)
+    });
+
+    let ann_red = parse_tool_payload(&tool_annotate_flow(
+        &hub,
+        &json!({ "id": id1, "color": "red" }),
+    ));
+    assert_eq!(ann_red["ok"], true);
+    assert_eq!(ann_red["color"], "red");
+
+    let ann_blue = parse_tool_payload(&tool_annotate_flow(
+        &hub,
+        &json!({ "id": id2, "color": "蓝色" }),
+    ));
+    assert_eq!(ann_blue["ok"], true);
+    assert_eq!(ann_blue["color"], "blue");
+
+    let bad = tool_annotate_flow(&hub, &json!({ "id": id1, "color": "chartreuse" }));
+    assert_eq!(bad["isError"], true);
+
+    let red_only = parse_tool_payload(&tool_list_flows(&hub, &json!({ "filter": "color:红" })));
+    assert_eq!(red_only["flows"].as_array().unwrap().len(), 1);
+    assert_eq!(red_only["flows"][0]["id"], id1);
+    assert_eq!(red_only["flows"][0]["color"], "red");
+
+    let uncolored = parse_tool_payload(&tool_list_flows(&hub, &json!({ "filter": "-color:any" })));
+    assert_eq!(uncolored["flows"].as_array().unwrap().len(), 1);
+    assert_eq!(uncolored["flows"][0]["id"], id3);
+
+    let detail = parse_tool_payload(&tool_get_flow_detail(&hub, &json!({ "id": id2 })));
+    assert_eq!(detail["color"], "blue");
+
+    let cleared = parse_tool_payload(&tool_annotate_flow(
+        &hub,
+        &json!({ "id": id1, "color": "clear" }),
+    ));
+    assert_eq!(cleared["ok"], true);
+    assert!(cleared["color"].is_null());
+}

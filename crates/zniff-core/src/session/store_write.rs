@@ -643,6 +643,10 @@ impl Session {
         true
     }
 
+    pub fn set_flow_color(&mut self, id: u64, color: Option<super::FlowColor>) -> bool {
+        self.set_color(id, color.map(|c| c.as_str().to_string()))
+    }
+
     #[doc(hidden)]
     #[allow(dead_code)]
     pub fn set_rule_hit(&mut self, id: u64, hit: impl Into<String>) {

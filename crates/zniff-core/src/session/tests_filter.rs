@@ -256,6 +256,48 @@ fn comment_app_filter_and_clear_unpinned_work() {
 }
 
 #[test]
+fn filter_matches_color_tags_bilingual_any_or_and_negation() {
+    let mut session = Session::default();
+    let f_red = session.open(draft("api.vicanso.dev"));
+    let f_blue = session.open(draft("cdn.vicanso.dev"));
+    let f_purple = session.open(draft("auth.vicanso.dev"));
+    let f_plain = session.open(draft("plain.vicanso.dev"));
+    assert!(session.set_flow_color(f_red, Some(FlowColor::Red)));
+    assert!(session.set_color(f_blue, Some("蓝色".into())));
+    assert!(session.set_flow_color(f_purple, Some(FlowColor::Purple)));
+
+    assert_eq!(session.ids_matching("color:red"), vec![f_red]);
+    assert_eq!(session.ids_matching("color:红"), vec![f_red]);
+    assert_eq!(session.ids_matching("color:红色"), vec![f_red]);
+    assert_eq!(session.ids_matching("color:blue"), vec![f_blue]);
+    assert_eq!(session.ids_matching("color:蓝"), vec![f_blue]);
+    assert_eq!(
+        session.ids_matching("color:red|purple"),
+        vec![f_red, f_purple]
+    );
+    assert_eq!(session.ids_matching("color:红,紫"), vec![f_red, f_purple]);
+    assert_eq!(
+        session.ids_matching("color:any"),
+        vec![f_red, f_blue, f_purple]
+    );
+    assert_eq!(
+        session.ids_matching("color:*"),
+        vec![f_red, f_blue, f_purple]
+    );
+    assert_eq!(
+        session.ids_matching("-color:red"),
+        vec![f_blue, f_purple, f_plain]
+    );
+    assert_eq!(
+        session.ids_matching("-color:蓝"),
+        vec![f_red, f_purple, f_plain]
+    );
+    assert_eq!(session.ids_matching("-color:any"), vec![f_plain]);
+    assert_eq!(session.ids_matching("-color:*"), vec![f_plain]);
+    assert!(session.ids_matching("color:bogus").is_empty());
+}
+
+#[test]
 fn filter_matches_ws_messages_and_repeat_tags() {
     let mut session = Session::default();
     let f1 = session.open(draft("ws.test"));

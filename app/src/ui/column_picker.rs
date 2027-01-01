@@ -587,6 +587,122 @@ fn marker_context_items(ctx: RowMenuCtx) -> impl IntoElement {
         ))
 }
 
+fn flow_color_swatch(ctx: &RowMenuCtx, color: session::FlowColor) -> impl IntoElement {
+    let (chk_c, ring_c, bg_c, lbl_c, act_c) = (
+        ctx.clone(),
+        ctx.clone(),
+        ctx.clone(),
+        ctx.clone(),
+        ctx.clone(),
+    );
+    button()
+        .w(px(24.0))
+        .h(px(24.0))
+        .p_0()
+        .rounded_full()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(move || {
+            ui_pick(
+                flow_color(&ring_c.controls, ring_c.picked.get()) == Some(color),
+                flow_color_dot(color),
+                border_control(),
+            )
+        })
+        .bg(move || {
+            ui_pick(
+                flow_color(&bg_c.controls, bg_c.picked.get()) == Some(color),
+                bg_control_active(),
+                AdaptiveColor::TRANSPARENT,
+            )
+        })
+        .hover(|s| s.bg(bg_control_hover()))
+        .disabled(move || !chk_c.can_mutate())
+        .focus_visible(apply_focus_ring)
+        .accessibility_label(move || {
+            let lang = lbl_c.lang();
+            SharedString::from(format!(
+                "{} {}",
+                t(lang, "标记颜色", "Highlight"),
+                color.label_full(lang)
+            ))
+        })
+        .on_press(move || {
+            act_c.menu_open.set(false);
+            let picked = act_c.picked.get();
+            let next = if flow_color(&act_c.controls, picked) == Some(color) {
+                None
+            } else {
+                Some(color)
+            };
+            set_flow_color(&act_c.controls, picked, next);
+        })
+        .child(
+            view()
+                .w(px(14.0))
+                .h(px(14.0))
+                .rounded_full()
+                .bg(flow_color_dot(color)),
+        )
+}
+
+fn flow_color_picker_row(ctx: &RowMenuCtx) -> impl IntoElement {
+    let (top_c, clear_chk_c, clear_act_c) = (ctx.clone(), ctx.clone(), ctx.clone());
+    let swatches = session::FlowColor::ALL
+        .into_iter()
+        .fold(ui_row().w_full().justify_between().gap_1(), |row, color| {
+            row.child(flow_color_swatch(ctx, color))
+        });
+    view()
+        .w_full()
+        .px_2()
+        .py_1()
+        .gap_1()
+        .child(
+            ui_row()
+                .w_full()
+                .justify_between()
+                .gap_1()
+                .child(
+                    text(move || {
+                        let lang = top_c.lang();
+                        let title = t(lang, "标记颜色", "Highlight");
+                        match flow_color(&top_c.controls, top_c.picked.get()) {
+                            Some(c) => SharedString::from(format!("{title} · {}", c.label(lang))),
+                            None => SharedString::from(title),
+                        }
+                    })
+                    .text_size(move || scaled_px(TEXT_XS))
+                    .text_color(fg_muted()),
+                )
+                .child(when(
+                    move || flow_color(&clear_chk_c.controls, clear_chk_c.picked.get()).is_some(),
+                    move || {
+                        let act_c = clear_act_c.clone();
+                        let chk_c = clear_act_c.clone();
+                        button()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(RADIUS_SM))
+                            .hover(|s| s.bg(bg_control_hover()))
+                            .disabled(move || !chk_c.can_mutate())
+                            .focus_visible(apply_focus_ring)
+                            .on_press(move || {
+                                act_c.menu_open.set(false);
+                                set_flow_color(&act_c.controls, act_c.picked.get(), None);
+                            })
+                            .child(
+                                text(tr("清除", "Clear"))
+                                    .text_size(move || scaled_px(TEXT_XS))
+                                    .text_color(accent_blue_text()),
+                            )
+                    },
+                )),
+        )
+        .child(swatches)
+}
+
 fn flow_state_replay_items(ctx: &RowMenuCtx) -> impl IntoElement {
     view()
         .w_full()
@@ -598,6 +714,7 @@ fn flow_state_replay_items(ctx: &RowMenuCtx) -> impl IntoElement {
             ("星标", "Star"),
             |c| toggle_pin(&c.controls, c.picked.get()),
         ))
+        .child(flow_color_picker_row(ctx))
         .child(ctx.tog_if(
             |c| {
                 c.baseline
@@ -910,6 +1027,14 @@ pub(crate) fn flow_pinned(controls: &Controls, id: Option<u64>) -> bool {
     id.is_some_and(|id| {
         with_active_session(controls, |session| {
             session.get(id).is_some_and(|flow| flow.pinned)
+        })
+    })
+}
+
+pub(crate) fn flow_color(controls: &Controls, id: Option<u64>) -> Option<session::FlowColor> {
+    id.and_then(|id| {
+        with_active_session(controls, |session| {
+            session.get(id).and_then(session::Flow::flow_color)
         })
     })
 }

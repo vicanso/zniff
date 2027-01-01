@@ -490,7 +490,8 @@ function renderList(flows) {
     }
     const isSel = flow.id === state.selectedId;
     const isBase = flow.id === state.baselineId;
-    const rowCls = [isSel ? "selected" : "", isBase ? "baseline" : ""].filter(Boolean).join(" ");
+    const flowColor = flowColorKey(flow.color);
+    const rowCls = [isSel ? "selected" : "", isBase ? "baseline" : "", flowColor ? `hl-${flowColor}` : ""].filter(Boolean).join(" ");
     const failed = !!flow.error && flow.status == null;
     const statusText = flow.status == null ? (failed ? "ERR" : "—") : String(flow.status);
     const sCls = statusClass(flow);
@@ -512,7 +513,8 @@ function renderList(flows) {
       if (c.key === "method") {
         baseCls.push("method-cell");
         const pinHtml = pinned ? `<span class="pin-dot"></span>` : "";
-        return `<td class="${baseCls.join(" ")}" style="${st}"><span class="method-wrap"><span class="base-bar"></span><span class="pin-slot">${pinHtml}</span><span class="m-badge mono m-${esc(flow.method)}">${esc(flow.method)}</span></span></td>`;
+        const colorHtml = flowColor ? `<span class="color-dot c-${flowColor}"></span>` : "";
+        return `<td class="${baseCls.join(" ")}" style="${st}"><span class="method-wrap"><span class="base-bar"></span><span class="pin-slot">${pinHtml}</span>${colorHtml}<span class="m-badge mono m-${esc(flow.method)}">${esc(flow.method)}</span></span></td>`;
       }
       if (c.key === "path") {
         baseCls.push("mono", "path-cell");

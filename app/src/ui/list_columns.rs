@@ -31,6 +31,7 @@ pub(crate) struct RowLine {
     pub(crate) tunnel_passthrough: bool,
     pub(crate) tunnel_open: bool,
     pub(crate) pinned: bool,
+    pub(crate) color: Option<session::FlowColor>,
     pub(crate) is_marker: bool,
     /// Compact rule category icons (e.g. `✎`, `↪`, `⏸`, `⛔`, `⏱`) when rules matched.
     pub(crate) rule_marker: String,

@@ -14,6 +14,7 @@ mod inspect_cards_and_stamps;
 mod layout_host_and_tsx;
 mod nsh_controls_and_escape;
 mod replay_har_ui;
+mod row_colors;
 mod rules_and_quick_add;
 mod tray_reopen_and_layout_perf;
 use inspect_cards_and_stamps::wait_preview_rev_gt;

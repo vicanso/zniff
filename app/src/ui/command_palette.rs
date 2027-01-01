@@ -11,6 +11,7 @@ pub(crate) struct CommandPaletteState {
     pub(crate) proxy_on: bool,
     pub(crate) has_rows: bool,
     pub(crate) has_selection: bool,
+    pub(crate) selected_color: Option<session::FlowColor>,
     pub(crate) active_tab_read_only: bool,
     pub(crate) layout_mode: config::LayoutMode,
     pub(crate) sidebar_collapsed: bool,
@@ -305,9 +306,41 @@ fn push_network_and_view_items(items: &mut Vec<CommandItem>, state: &CommandPale
     }
 }
 
+fn push_color_items(items: &mut Vec<CommandItem>, state: &CommandPaletteState) {
+    let lang = state.lang;
+    let group = t(lang, "标记颜色", "Highlight");
+    let can_highlight = state.has_selection && !state.active_tab_read_only;
+    for color in session::FlowColor::ALL {
+        let lbl = format!(
+            "{}: {}",
+            t(lang, "标记颜色", "Highlight color"),
+            color.label_full(lang)
+        );
+        let kw = format!(
+            "color highlight tag {} {} 颜色 标记 高亮",
+            color.as_str(),
+            color.label_full(Lang::Zh)
+        );
+        items.push(
+            make_cmd(format!("color_{}", color.as_str()), lbl, group, &kw)
+                .checked(state.selected_color == Some(color))
+                .disabled(!can_highlight),
+        );
+    }
+    items.push(
+        make_cmd(
+            "color_clear",
+            t(lang, "清除颜色标记", "Clear highlight color"),
+            group,
+            "color highlight clear remove 颜色 标记 清除",
+        )
+        .disabled(!can_highlight || state.selected_color.is_none()),
+    );
+}
+
 pub(crate) fn build_command_items(state: CommandPaletteState) -> Vec<CommandItem> {
     let lang = state.lang;
-    let mut items = Vec::with_capacity(64);
+    let mut items = Vec::with_capacity(72);
     let groups: &[(&[&'static str], &'static str, &'static str)] = &[
         (CAPTURE_CMDS, "抓包", "Capture"),
         #[cfg(not(target_arch = "wasm32"))]
@@ -322,6 +355,7 @@ pub(crate) fn build_command_items(state: CommandPaletteState) -> Vec<CommandItem
         push_packed_cmds(&mut items, cmds, t(lang, zh, en), &state);
     }
     push_capture_and_script_items(&mut items, &state);
+    push_color_items(&mut items, &state);
     push_network_and_view_items(&mut items, &state);
     items
 }
@@ -375,12 +409,18 @@ impl PaletteCtx {
         } else {
             Some(NetworkPreset::None)
         };
+        let selected_color = self.selected.get().and_then(|id| {
+            with_active_session(&self.controls, |s| {
+                s.get(id).and_then(session::Flow::flow_color)
+            })
+        });
         build_command_items(CommandPaletteState {
             lang: ui_lang(self.langs),
             running: self.running.get(),
             proxy_on: self.proxy_on.get(),
             has_rows: self.has_rows.get(),
             has_selection: self.has_selection.get(),
+            selected_color,
             active_tab_read_only: is_active_tab_read_only(&self.controls),
             layout_mode: self.profiles.layout_mode.get(),
             sidebar_collapsed: self.profiles.sidebar_collapsed.get(),
@@ -552,8 +592,13 @@ fn dispatch_general_command(id: &str, ctx: &PaletteCtx) {
         "zoom_reset" => reset_ui_zoom(&c),
         "open_settings" => open_settings_tab(ctx.profiles, SettingsTab::General),
         "open_scripts" => open_scripts_window(ctx.profiles, ctx.scripts_ui, &c),
+        "color_clear" => set_flow_color(&c, ctx.selected.get(), None),
         other => {
-            if let Some(sid) = other.strip_prefix("run_script:") {
+            if let Some(color_name) = other.strip_prefix("color_")
+                && let Some(color) = session::FlowColor::parse(color_name)
+            {
+                set_flow_color(&c, ctx.selected.get(), Some(color));
+            } else if let Some(sid) = other.strip_prefix("run_script:") {
                 launch_run_script(
                     c,
                     sid.to_string(),
@@ -770,6 +815,7 @@ mod tests {
             proxy_on: true,
             has_rows: true,
             has_selection: true,
+            selected_color: None,
             active_tab_read_only: false,
             layout_mode: config::LayoutMode::Split,
             sidebar_collapsed: false,
@@ -869,6 +915,7 @@ mod tests {
             proxy_on: false,
             has_rows: true,
             has_selection: true,
+            selected_color: None,
             active_tab_read_only: false,
             layout_mode: config::LayoutMode::Split,
             sidebar_collapsed: false,

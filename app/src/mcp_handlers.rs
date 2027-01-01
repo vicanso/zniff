@@ -115,6 +115,7 @@ pub(super) fn tool_get_flow_detail(hub: &Hub, args: &Value) -> Value {
             .collect::<Vec<_>>(),
         "comment": flow.comment,
         "pinned": flow.pinned,
+        "color": flow.color(),
         "timing": {
             "dns_ms": tb.dns_ms,
             "tcp_ms": tb.tcp_ms,
@@ -232,8 +233,30 @@ pub(super) fn tool_annotate_flow(hub: &Hub, args: &Value) -> Value {
     };
     let comment_arg = args.get("comment").and_then(Value::as_str);
     let pinned_arg = args.get("pinned").and_then(Value::as_bool);
-    if comment_arg.is_none() && pinned_arg.is_none() {
-        return tool_error("Provide at least one of `comment` or `pinned`.");
+    let color_arg = match args.get("color") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("clear")
+                || trimmed.eq_ignore_ascii_case("none")
+                || matches!(trimmed, "清除" | "无")
+            {
+                Some(None)
+            } else if let Some(c) = crate::session::FlowColor::parse(trimmed) {
+                Some(Some(c))
+            } else {
+                return tool_error(format!(
+                    "Invalid `color`: {raw:?}. Expected red, orange, yellow, green, blue, purple, or \"\" / \"clear\"."
+                ));
+            }
+        }
+        Some(_) => {
+            return tool_error("`color` must be a string.");
+        }
+    };
+    if comment_arg.is_none() && pinned_arg.is_none() && color_arg.is_none() {
+        return tool_error("Provide at least one of `comment`, `pinned`, or `color`.");
     }
     if hub.with_session(|session| session.get(id).is_none()) {
         return tool_error(format!("Flow #{id} not found in session."));
@@ -251,9 +274,16 @@ pub(super) fn tool_annotate_flow(hub: &Hub, args: &Value) -> Value {
     {
         return tool_error(format!("Flow #{id} not found in session."));
     }
-    let Some((comment, pinned)) =
-        hub.with_session(|session| session.get(id).map(|f| (f.comment.clone(), f.pinned)))
-    else {
+    if let Some(next_color) = color_arg
+        && !hub.set_color(id, next_color)
+    {
+        return tool_error(format!("Flow #{id} not found in session."));
+    }
+    let Some((comment, pinned, color)) = hub.with_session(|session| {
+        session
+            .get(id)
+            .map(|f| (f.comment.clone(), f.pinned, f.color().map(str::to_string)))
+    }) else {
         return tool_error(format!("Flow #{id} not found in session."));
     };
     tool_json(&json!({
@@ -261,6 +291,7 @@ pub(super) fn tool_annotate_flow(hub: &Hub, args: &Value) -> Value {
         "id": id,
         "comment": comment,
         "pinned": pinned,
+        "color": color,
     }))
 }
 

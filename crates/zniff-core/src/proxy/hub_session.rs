@@ -74,6 +74,16 @@ impl Hub {
         ok
     }
 
+    pub fn set_color(&self, id: u64, color: Option<crate::session::FlowColor>) -> bool {
+        let ok = self
+            .flow_sink
+            .set_color(id, color.map(crate::session::FlowColor::as_str));
+        if ok {
+            self.touch();
+        }
+        ok
+    }
+
     pub fn set_comment(&self, id: u64, comment: impl Into<String>) -> bool {
         let comment = comment.into();
         let ok = self.flow_sink.set_comment(id, &comment);

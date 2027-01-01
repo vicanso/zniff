@@ -714,3 +714,102 @@ async fn web_spilled_exports_detail_and_lan_cache_work_outside_session_lock() {
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn web_color_op_sets_clears_rejects_invalid_and_filters_flows() {
+    let dir = std::env::temp_dir().join(format!("zniff-web-color-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(new_desktop_hub(ca).unwrap());
+    let (id1, id2) = hub.with_session(|s| {
+        let f1 = s.open(session::FlowDraft {
+            protocol: session::Protocol::Http11,
+            method: "GET".into(),
+            host: "api.vicanso.dev".into(),
+            path: "/orders".into(),
+            url: "https://api.vicanso.dev/orders".into(),
+            request_headers: Vec::new(),
+        });
+        let f2 = s.open(session::FlowDraft {
+            protocol: session::Protocol::Http11,
+            method: "POST".into(),
+            host: "cdn.vicanso.dev".into(),
+            path: "/assets".into(),
+            url: "https://cdn.vicanso.dev/assets".into(),
+            request_headers: Vec::new(),
+        });
+        s.set_response(f1, 200, Vec::new(), None);
+        s.set_response(f2, 201, Vec::new(), None);
+        s.mark_finished(f1);
+        s.mark_finished(f2);
+        (f1, f2)
+    });
+
+    let server = WebServer::start(
+        "127.0.0.1:0".parse().unwrap(),
+        Arc::clone(&hub),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        reserve_port(),
+    )
+    .unwrap();
+    let addr = server.addr();
+
+    let (st1, _) = post(
+        addr,
+        "/api/hub",
+        &json!({"op": "color", "id": id1, "color": "orange"}).to_string(),
+    )
+    .await;
+    assert_eq!(st1, 200);
+
+    let (st2, _) = post(
+        addr,
+        "/api/hub",
+        &json!({"op": "color", "id": id2, "color": "紫色"}).to_string(),
+    )
+    .await;
+    assert_eq!(st2, 200);
+
+    let (st_bad, _) = post(
+        addr,
+        "/api/hub",
+        &json!({"op": "color", "id": id1, "color": "magenta"}).to_string(),
+    )
+    .await;
+    assert_eq!(st_bad, 400);
+
+    let (st_all, raw_all) = exchange(
+        addr,
+        "GET /api/flows HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(st_all, 200);
+    let body_all: Value = serde_json::from_str(body_of(&raw_all)).unwrap();
+    assert_eq!(body_all["flows"][0]["color"], "orange");
+    assert_eq!(body_all["flows"][1]["color"], "purple");
+
+    let (st_filt, raw_filt) = exchange(
+        addr,
+        "GET /api/flows?filter=color:orange HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(st_filt, 200);
+    let body_filt: Value = serde_json::from_str(body_of(&raw_filt)).unwrap();
+    assert_eq!(body_filt["flows"].as_array().unwrap().len(), 1);
+    assert_eq!(body_filt["flows"][0]["id"], id1);
+
+    let (st_clr, _) = post(
+        addr,
+        "/api/hub",
+        &json!({"op": "color", "id": id1, "color": null}).to_string(),
+    )
+    .await;
+    assert_eq!(st_clr, 200);
+    assert_eq!(
+        hub.with_session(|s| s.get(id1).and_then(|f| f.flow_color())),
+        None
+    );
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}

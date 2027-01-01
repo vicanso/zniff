@@ -236,6 +236,32 @@ pub fn build_nsh_theme(mono_family: Option<&str>) -> nsh_base::Theme {
     build_nsh_theme_with_fonts(None, mono_family)
 }
 
+/// Flow highlight color swatch / indicator dot (adaptive light/dark contrast).
+pub fn flow_color_dot(color: zniff_core::session::FlowColor) -> AdaptiveColor {
+    use zniff_core::session::FlowColor;
+    match color {
+        FlowColor::Red => AdaptiveColor::rgb(0xd70015, 0xff453a),
+        FlowColor::Orange => AdaptiveColor::rgb(0xc95200, 0xff9f0a),
+        FlowColor::Yellow => AdaptiveColor::rgb(0xc28a00, 0xffd60a),
+        FlowColor::Green => AdaptiveColor::rgb(0x147034, 0x30d158),
+        FlowColor::Blue => AdaptiveColor::rgb(0x0066cc, 0x409cff),
+        FlowColor::Purple => AdaptiveColor::rgb(0x7d33b8, 0xbf5af2),
+    }
+}
+
+/// Flow highlight accessible row background tint (preserves WCAG AA text/status contrast).
+pub fn flow_color_row_bg(color: zniff_core::session::FlowColor) -> AdaptiveColor {
+    use zniff_core::session::FlowColor;
+    match color {
+        FlowColor::Red => AdaptiveColor::rgb(0xfdf1f2, 0x2c1618),
+        FlowColor::Orange => AdaptiveColor::rgb(0xfef5ed, 0x2b1e12),
+        FlowColor::Yellow => AdaptiveColor::rgb(0xfefae8, 0x292411),
+        FlowColor::Green => AdaptiveColor::rgb(0xeff9f2, 0x14291b),
+        FlowColor::Blue => AdaptiveColor::rgb(0xf0f6ff, 0x152336),
+        FlowColor::Purple => AdaptiveColor::rgb(0xf7f1fc, 0x23182e),
+    }
+}
+
 /// Flow DataTable Tailwind utility classes aligned with the semantic surface/border/accent tokens.
 pub fn flow_table_theme_classes() -> DataTableClasses {
     let mut classes = DataTableClasses::default();
