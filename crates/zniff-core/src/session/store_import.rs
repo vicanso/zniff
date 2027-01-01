@@ -93,6 +93,9 @@ impl Session {
         for item in items {
             let _ = self.import_flow(item);
         }
+        if count > 0 {
+            self.session_epoch = self.session_epoch.wrapping_add(1);
+        }
         count
     }
 
@@ -103,6 +106,9 @@ impl Session {
         let count = flows.len();
         for flow in flows {
             let _ = self.restore_flow_snapshot(flow);
+        }
+        if count > 0 {
+            self.session_epoch = self.session_epoch.wrapping_add(1);
         }
         count
     }

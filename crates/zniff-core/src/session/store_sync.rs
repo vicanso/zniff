@@ -327,60 +327,90 @@ impl Session {
         self.spill_flow_if_needed(id, crate::clock::now());
     }
 
+    /// Applies a cached summary row into a reused or blank `Flow`.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    fn upsert_cached_row(
+        next_rev: &mut u64,
+        old_by_id: &mut FxHashMap<u64, Flow>,
+        row: CachedFlowView,
+    ) -> (Flow, bool) {
+        let mut flow = old_by_id
+            .remove(&row.id)
+            .unwrap_or_else(|| blank_cached_flow(row.id));
+        let changed = !same_cached_view(&flow, &row);
+        if changed {
+            *next_rev += 1;
+            flow.rev = *next_rev;
+        }
+        flow.set_cached_server_rev(row.rev);
+        flow.protocol = row.protocol;
+        flow.method = row.method;
+        flow.host = row.host;
+        flow.path = row.path;
+        flow.url = row.url;
+        flow.client_ip = row.client_ip;
+        flow.conn_info = row.conn_info.into();
+        flow.status = row.status;
+        flow.error = row.error;
+        flow.started = row.started;
+        flow.response_at = row.response_at;
+        flow.finished_at = row.finished_at;
+        flow.request_bytes = row.request_bytes;
+        flow.response_bytes = row.response_bytes;
+        flow.pinned = row.pinned;
+        flow.set_color(row.color);
+        flow.rule_hit = row.rule_hit;
+        flow.rule_hits = row.rule_hits;
+        flow.comment = row.comment;
+        flow.set_relay_source(row.relay_source);
+        flow.set_cached_grpc_status(row.grpc_status);
+        flow.set_cached_is_grpc(row.is_grpc);
+        (flow, changed)
+    }
+
     /// Replaces the rows the web view is showing. A summary does not erase a
     /// body already filled for that id. Desktop capture does not call this.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn replace_cached_views(&mut self, rows: Vec<CachedFlowView>) {
-        let order_same = self.flows.len() == rows.len()
-            && self.flows.iter().zip(&rows).all(|(f, r)| f.id == r.id);
-        let mut old_by_id: FxHashMap<u64, Flow> = if self.flows.is_empty() {
-            FxHashMap::default()
-        } else {
-            let mut map = FxHashMap::default();
-            map.reserve(self.flows.len());
-            for flow in self.flows.drain(..) {
-                map.insert(flow.id, flow);
+        self.apply_tail_cached_views(rows, false);
+    }
+
+    /// Applies the newest tail page while optionally keeping already-fetched older pages (`id < min(tail)`).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn apply_tail_cached_views(&mut self, tail: Vec<CachedFlowView>, retain_older: bool) {
+        if retain_older && tail.is_empty() {
+            self.apply_tail_cached_views(tail, false);
+            return;
+        }
+        let tail_floor = retain_older
+            .then(|| tail.iter().map(|r| r.id).min())
+            .flatten();
+        let old_ids: Vec<u64> = self.flows.iter().map(|f| f.id).collect();
+        let mut retained_older = Vec::new();
+        let mut old_by_id: FxHashMap<u64, Flow> = FxHashMap::default();
+        for flow in self.flows.drain(..) {
+            if let Some(floor) = tail_floor
+                && flow.id < floor
+            {
+                retained_older.push(flow);
+            } else {
+                old_by_id.insert(flow.id, flow);
             }
-            map
-        };
-        let mut next = VecDeque::with_capacity(rows.len());
-        let mut max_id = 0_u64;
+        }
+        let mut next = VecDeque::with_capacity(retained_older.len() + tail.len());
+        next.extend(retained_older);
+        let mut max_id = next.back().map_or(0, |f| f.id);
         let mut any_rev_changed = false;
-        for row in rows {
+        let mut next_rev = self.next_rev;
+        for row in tail {
             max_id = max_id.max(row.id);
-            let mut flow = old_by_id
-                .remove(&row.id)
-                .unwrap_or_else(|| blank_cached_flow(row.id));
-            if !same_cached_view(&flow, &row) {
-                self.next_rev += 1;
-                flow.rev = self.next_rev;
-                any_rev_changed = true;
-            }
-            flow.set_cached_server_rev(row.rev);
-            flow.protocol = row.protocol;
-            flow.method = row.method;
-            flow.host = row.host;
-            flow.path = row.path;
-            flow.url = row.url;
-            flow.client_ip = row.client_ip;
-            flow.conn_info = row.conn_info.into();
-            flow.status = row.status;
-            flow.error = row.error;
-            flow.started = row.started;
-            flow.response_at = row.response_at;
-            flow.finished_at = row.finished_at;
-            flow.request_bytes = row.request_bytes;
-            flow.response_bytes = row.response_bytes;
-            flow.pinned = row.pinned;
-            flow.set_color(row.color);
-            flow.rule_hit = row.rule_hit;
-            flow.rule_hits = row.rule_hits;
-            flow.comment = row.comment;
-            flow.set_relay_source(row.relay_source);
-            flow.set_cached_grpc_status(row.grpc_status);
-            flow.set_cached_is_grpc(row.is_grpc);
+            let (flow, changed) = Self::upsert_cached_row(&mut next_rev, &mut old_by_id, row);
+            any_rev_changed |= changed;
             next.push_back(flow);
         }
+        self.next_rev = next_rev;
+        let order_same =
+            old_ids.len() == next.len() && old_ids.iter().zip(&next).all(|(a, b)| *a == b.id);
         if !order_same {
             self.next_rev += 1;
         }
@@ -390,6 +420,39 @@ impl Session {
         if order_same && !any_rev_changed {
             self.prefix_epoch = prev_epoch;
         }
+        self.next_id = self.next_id.max(max_id.saturating_add(1));
+    }
+
+    /// Prepends an older cursor page (`before_id`) ahead of current rows, preserving hydrated details.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn merge_older_cached_views(&mut self, older: Vec<CachedFlowView>) {
+        if older.is_empty() {
+            return;
+        }
+        let existing_order: Vec<u64> = self.flows.iter().map(|f| f.id).collect();
+        let mut old_by_id: FxHashMap<u64, Flow> = FxHashMap::default();
+        old_by_id.reserve(self.flows.len());
+        for flow in self.flows.drain(..) {
+            old_by_id.insert(flow.id, flow);
+        }
+        let mut next = VecDeque::with_capacity(older.len() + existing_order.len());
+        let mut max_id = 0_u64;
+        let mut next_rev = self.next_rev;
+        for row in older {
+            max_id = max_id.max(row.id);
+            let (flow, _) = Self::upsert_cached_row(&mut next_rev, &mut old_by_id, row);
+            next.push_back(flow);
+        }
+        self.next_rev = next_rev;
+        for id in existing_order {
+            if let Some(flow) = old_by_id.remove(&id) {
+                max_id = max_id.max(flow.id);
+                next.push_back(flow);
+            }
+        }
+        self.next_rev += 1;
+        self.flows = next;
+        self.recompute_bookkeeping();
         self.next_id = self.next_id.max(max_id.saturating_add(1));
     }
 

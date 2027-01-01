@@ -12,7 +12,7 @@ use super::http::{
 use super::hub_ops::hub_dispatch;
 use super::state_export::{
     StateBody, cached_lan_info, export_collection_reply, export_har_reply, export_html_reply,
-    export_openapi_reply, flow_body_reply, flow_detail, flow_list, redact_options_for_target,
+    export_openapi_reply, flow_body_reply, flow_detail, flow_list_paged, redact_options_for_target,
     state_lite_value, state_of, state_value, state_value_from,
 };
 use super::static_assets::static_reply;
@@ -104,8 +104,16 @@ async fn await_state_change(slot: &Mutex<Slot>, head: &Head, method: &str) {
 async fn route_get_flows_or_export(head: &Head, path: &str, slot: &Mutex<Slot>) -> Option<Reply> {
     if path == "/api/flows" {
         let filter = query_value(&head.target, "filter");
+        let before_id = query_value_opt(&head.target, "before_id")
+            .and_then(|raw| raw.trim().parse::<u64>().ok());
+        let limit =
+            query_value_opt(&head.target, "limit").and_then(|raw| raw.trim().parse::<usize>().ok());
         let hub = Arc::clone(&lock(slot).hub);
-        return Some(json_reply(200, "OK", &flow_list(&hub, &filter)));
+        return Some(json_reply(
+            200,
+            "OK",
+            &flow_list_paged(&hub, &filter, before_id, limit),
+        ));
     }
     if path == "/api/export.har" {
         let filter = query_value(&head.target, "filter");

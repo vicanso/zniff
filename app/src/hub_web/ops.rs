@@ -235,6 +235,7 @@ impl Hub {
     }
 
     pub fn clear_session(&self) {
+        self.reset_older_pages();
         self.with_session(|session| session.clear());
         if self.clear_cached_detail_views() {
             self.preview_rev.fetch_add(1, Ordering::AcqRel);
@@ -250,6 +251,7 @@ impl Hub {
     pub fn clear_session_with_undo(&self) -> usize {
         let cleared = self.with_session(|session| session.clear_with_undo());
         if cleared > 0 {
+            self.reset_older_pages();
             if self.clear_cached_detail_views() {
                 self.preview_rev.fetch_add(1, Ordering::AcqRel);
             }
@@ -266,6 +268,7 @@ impl Hub {
     pub fn undo_clear_session(&self) -> usize {
         let restored = self.with_session(|session| session.undo_clear());
         if restored > 0 {
+            self.reset_older_pages();
             self.bump();
         }
         post_op(json!({"op": "undo_clear"}));
@@ -281,6 +284,7 @@ impl Hub {
     }
 
     pub fn import_har(&self, value: &Value) -> usize {
+        self.reset_older_pages();
         let count = value
             .get("log")
             .and_then(|log| log.get("entries"))
@@ -297,6 +301,7 @@ impl Hub {
     }
 
     pub fn clear_unpinned(&self) -> usize {
+        self.reset_older_pages();
         let (removed, keep) = self.with_session(|session| {
             let removed = session.clear_unpinned();
             let keep: Option<HashSet<u64>> =

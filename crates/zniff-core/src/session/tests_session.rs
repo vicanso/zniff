@@ -666,3 +666,85 @@ fn flow_color_is_unbounded_by_pin_cap_and_parses_bilingual_names() {
     assert_eq!(session.get(first).unwrap().color(), None);
     assert_eq!(session.get(first).unwrap().flow_color(), None);
 }
+
+#[test]
+fn cached_view_pagination_merges_older_pages_and_tracks_session_epoch() {
+    let view_row = |id: u64, rev: u64, status: Option<u16>| CachedFlowView {
+        id,
+        rev,
+        protocol: Protocol::Http11,
+        method: "GET".into(),
+        host: "api.vicanso.dev".into(),
+        path: format!("/v1/{id}"),
+        url: format!("https://api.vicanso.dev/v1/{id}"),
+        client_ip: String::new(),
+        conn_info: ConnInfo::default(),
+        status,
+        error: None,
+        started: SystemTime::UNIX_EPOCH + Duration::from_millis(id * 100),
+        response_at: None,
+        finished_at: None,
+        request_bytes: 0,
+        response_bytes: 0,
+        pinned: false,
+        color: None,
+        rule_hit: String::new(),
+        rule_hits: Vec::new(),
+        comment: String::new(),
+        relay_source: None,
+        grpc_status: None,
+        is_grpc: false,
+    };
+
+    let mut cached = Session::default();
+    cached.replace_cached_views(vec![view_row(3, 1, Some(200)), view_row(4, 1, None)]);
+    cached.fill_cached_detail(CachedFlowDetail {
+        id: 3,
+        rev: 1,
+        request_headers: vec![("Host".into(), "api.vicanso.dev".into())],
+        response_headers: Vec::new(),
+        response_trailers: Vec::new(),
+        request_body: b"req-3".to_vec(),
+        response_body: Vec::new(),
+        request_truncated: false,
+        response_truncated: false,
+        request_encoding_error: None,
+        response_encoding_error: None,
+        request_expired: None,
+        response_expired: None,
+        messages: Vec::new(),
+        messages_truncated: false,
+    });
+
+    // Load older page (1, 2) -> prepends before (3, 4) while preserving detail on 3.
+    cached.merge_older_cached_views(vec![view_row(1, 1, Some(200)), view_row(2, 1, Some(200))]);
+    let ids: Vec<u64> = cached.iter().map(|f| f.id).collect();
+    assert_eq!(ids, vec![1, 2, 3, 4]);
+    assert_eq!(cached.first_flow_id(), Some(1));
+    assert_eq!(cached.get(3).unwrap().request_body, b"req-3");
+
+    // Live tail poll updates row 4 and appends row 5 while retaining older rows (1, 2, 3).
+    cached.apply_tail_cached_views(
+        vec![view_row(4, 2, Some(201)), view_row(5, 1, Some(200))],
+        true,
+    );
+    let ids_after: Vec<u64> = cached.iter().map(|f| f.id).collect();
+    assert_eq!(ids_after, vec![1, 2, 3, 4, 5]);
+    assert_eq!(cached.get(4).unwrap().status, Some(201));
+    assert_eq!(cached.get(3).unwrap().request_body, b"req-3");
+
+    // Session epoch bumps on clear / clear_with_undo / undo_clear.
+    let mut live = Session::default();
+    let e0 = live.session_epoch();
+    let a = live.open(draft("api.vicanso.dev"));
+    assert_eq!(live.session_epoch(), e0);
+    assert_eq!(live.clear_with_undo(), 1);
+    assert!(live.session_epoch() > e0);
+    let e1 = live.session_epoch();
+    assert_eq!(live.undo_clear(), 1);
+    assert!(live.session_epoch() > e1);
+    assert_eq!(live.ids_matching(""), vec![a]);
+    let e2 = live.session_epoch();
+    live.clear();
+    assert!(live.session_epoch() > e2);
+}

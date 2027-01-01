@@ -24,3 +24,4 @@ mod reverse_proxy_and_selection;
 mod scripts_window_and_jose;
 mod session_save_restore;
 mod tunnels_and_transparent;
+mod web_pagination;

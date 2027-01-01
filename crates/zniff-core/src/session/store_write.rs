@@ -447,6 +447,7 @@ impl Session {
         self.id_index.clear();
         self.marker_count = 0;
         self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
+        self.session_epoch = self.session_epoch.wrapping_add(1);
         self.spill.clear();
         self.bytes = 0;
         self.dropped = 0;
@@ -473,6 +474,7 @@ impl Session {
         self.id_index.clear();
         self.marker_count = 0;
         self.prefix_epoch = self.prefix_epoch.wrapping_add(1);
+        self.session_epoch = self.session_epoch.wrapping_add(1);
         let snapshot = ClearUndoSnapshot {
             flows: std::mem::take(&mut self.flows),
             dropped: std::mem::take(&mut self.dropped),
@@ -538,6 +540,7 @@ impl Session {
             count
         };
         self.recompute_bookkeeping();
+        self.session_epoch = self.session_epoch.wrapping_add(1);
         self.dropped = self.dropped.saturating_add(snapshot.dropped);
         if let Some(old_total) = snapshot.cached_total {
             self.cached_total = Some(old_total.saturating_add(self.cached_total.unwrap_or(0)));
@@ -605,6 +608,7 @@ impl Session {
         self.next_rev += 1;
         self.flows.shrink_to_fit();
         self.recompute_bookkeeping();
+        self.session_epoch = self.session_epoch.wrapping_add(1);
         let dropped = std::mem::take(&mut self.dropped);
         let stashed_total = self.cached_total.map(|total| {
             let kept = total.saturating_sub(removed);

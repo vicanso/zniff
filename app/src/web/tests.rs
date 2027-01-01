@@ -63,3 +63,6 @@ mod api;
 
 #[path = "tests_features.rs"]
 mod features;
+
+#[path = "tests_pagination.rs"]
+mod pagination;

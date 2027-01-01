@@ -629,6 +629,7 @@ pub struct Session {
     pub(in crate::session) ids_unsorted: bool,
     pub(in crate::session) id_index: FxHashMap<u64, usize>,
     pub(in crate::session) prefix_epoch: u64,
+    pub(in crate::session) session_epoch: u64,
     pub(in crate::session) marker_count: usize,
     pub(in crate::session) spill: SpillStore,
     pub(in crate::session) bytes: usize,
@@ -647,6 +648,7 @@ impl Default for Session {
             ids_unsorted: false,
             id_index: FxHashMap::default(),
             prefix_epoch: 0,
+            session_epoch: 1,
             marker_count: 0,
             spill: SpillStore::default(),
             bytes: 0,
@@ -691,6 +693,20 @@ impl Session {
 
     pub fn prefix_epoch(&self) -> u64 {
         self.prefix_epoch
+    }
+
+    pub fn session_epoch(&self) -> u64 {
+        self.session_epoch
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn cached_len(&self) -> usize {
+        self.flows.len()
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn first_flow_id(&self) -> Option<u64> {
+        self.flows.front().map(|f| f.id)
     }
 
     pub fn is_prefix_cacheable(&self) -> bool {

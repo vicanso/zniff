@@ -19,6 +19,7 @@ pub(super) struct StateRuntime {
     pub(super) share_id: String,
     pub(super) generation: u64,
     pub(super) session_rev: u64,
+    pub(super) session_epoch: u64,
     pub(super) prefs_rev: u64,
     pub(super) paused: Option<PausedBody>,
     pub(super) paused_queue: Vec<PausedBody>,
@@ -141,9 +142,9 @@ pub(super) fn state_runtime(slot: &mut Slot) -> StateRuntime {
         .as_ref()
         .map(|capture| capture.addr.port())
         .unwrap_or(slot.capture_port);
-    let (flows, session_rev) = slot
+    let (flows, session_rev, session_epoch) = slot
         .hub
-        .with_session(|session| (session.len(), session.rev()));
+        .with_session(|session| (session.len(), session.rev(), session.session_epoch()));
     let queue = slot.hub.paused_queue();
     let denied = slot.hub.allow_denied_summary();
     let paired_devices = slot.hub.mobile_sync().list_devices();
@@ -158,6 +159,7 @@ pub(super) fn state_runtime(slot: &mut Slot) -> StateRuntime {
         share_id: slot.hub.share_id().unwrap_or_default(),
         generation: slot.hub.generation(),
         session_rev,
+        session_epoch,
         prefs_rev: slot.prefs_rev,
         paused: queue.first().map(|(id, side)| PausedBody {
             id: *id,
@@ -276,24 +278,48 @@ pub(super) fn state_lite_value(slot: &mut Slot) -> Value {
     serde_json::to_value(&body).unwrap_or(json!({}))
 }
 
-pub(super) fn flow_list(hub: &Hub, filter: &str) -> Value {
+pub(super) fn flow_list_paged(
+    hub: &Hub,
+    filter: &str,
+    before_id: Option<u64>,
+    limit: Option<usize>,
+) -> Value {
+    let page_limit = limit.unwrap_or(LIST_CAP).clamp(1, LIST_CAP);
     // `finish` reads spilled bodies and must not run under the session lock.
     let plan = hub.with_session(|session| session.plan_filter(filter));
     let matched = plan.finish();
-    let total = matched.len();
-    let start = total.saturating_sub(LIST_CAP);
-    let window = &matched[start..];
-    let (session_total, rows) = hub.with_session(|session| {
-        let rows = window
+    let total_matching = matched.len();
+    let (window_ids, start): (Vec<u64>, usize) = match before_id {
+        None => {
+            let start = total_matching.saturating_sub(page_limit);
+            (matched[start..].iter().map(|&(id, _)| id).collect(), start)
+        }
+        Some(cursor) => {
+            let eligible: Vec<u64> = matched
+                .iter()
+                .filter_map(|&(id, _)| (id < cursor).then_some(id))
+                .collect();
+            let start = eligible.len().saturating_sub(page_limit);
+            (eligible[start..].to_vec(), start)
+        }
+    };
+    let has_more_older = start > 0;
+    let oldest_id = window_ids.first().copied();
+    let (session_total, session_epoch, rows) = hub.with_session(|session| {
+        let rows = window_ids
             .iter()
-            .filter_map(|(id, _)| session.get(*id).map(flow_summary))
+            .filter_map(|id| session.get(*id).map(flow_summary))
             .collect::<Vec<_>>();
-        (session.len(), rows)
+        (session.len(), session.session_epoch(), rows)
     });
     json!({
-        "total": total,
+        "total": total_matching,
+        "total_matching": total_matching,
         "session_total": session_total,
+        "session_epoch": session_epoch,
         "omitted": start,
+        "has_more_older": has_more_older,
+        "oldest_id": oldest_id,
         "flows": rows,
     })
 }

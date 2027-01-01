@@ -105,6 +105,9 @@ pub(crate) fn url_encode_query_component(text: &str) -> String {
     out
 }
 
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) const WEB_PAGE_SIZE: usize = 2000;
+
 #[cfg(target_arch = "wasm32")]
 #[derive(Default)]
 struct WebFlowsSync {
@@ -113,6 +116,7 @@ struct WebFlowsSync {
     last_synced: Option<(u64, u64, String)>,
     in_flight: Option<(u64, u64, String)>,
     seq: u64,
+    pagination: Option<WebPaginationSignals>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -153,14 +157,7 @@ async fn sync_web_flows_if_needed(
     if !should_fetch {
         return;
     }
-    let flows_url = if trimmed_filter.is_empty() {
-        "api/flows".to_string()
-    } else {
-        format!(
-            "api/flows?filter={}",
-            url_encode_query_component(&trimmed_filter)
-        )
-    };
+    let flows_url = WebFlowsPagination::build_flows_url(&trimmed_filter, None, Some(WEB_PAGE_SIZE));
     let result = fetch(HttpRequest::get(flows_url)).await;
     {
         let mut sync = flows_sync.borrow_mut();
@@ -181,8 +178,67 @@ async fn sync_web_flows_if_needed(
     if !still_current {
         return;
     }
-    controls.hub.apply_flows(payload);
+    controls
+        .hub
+        .apply_flows_for_filter(&trimmed_filter, payload);
+    if let Some(sigs) = flows_sync.borrow().pagination.as_ref() {
+        sigs.sync_from(controls.hub.pagination_snapshot());
+    }
     flows_sync.borrow_mut().last_synced = desired_sync;
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn fetch_older_web_flows(
+    controls: Arc<Controls>,
+    effective_filter: Signal<String>,
+    pagination: WebPaginationSignals,
+) {
+    let Some((before_id, expected_filter, expected_epoch)) = controls.hub.begin_loading_older()
+    else {
+        return;
+    };
+    pagination.sync_from(controls.hub.pagination_snapshot());
+    let url =
+        WebFlowsPagination::build_flows_url(&expected_filter, Some(before_id), Some(WEB_PAGE_SIZE));
+    let Ok(response) = fetch(HttpRequest::get(url)).await else {
+        controls.hub.cancel_loading_older();
+        pagination.sync_from(controls.hub.pagination_snapshot());
+        return;
+    };
+    let Ok(payload) = serde_json::from_str::<proxy::ApiFlowsPayload>(&response.text()) else {
+        controls.hub.cancel_loading_older();
+        pagination.sync_from(controls.hub.pagination_snapshot());
+        return;
+    };
+    let still_same_filter = effective_filter.get_untracked().trim() == expected_filter.as_str();
+    if still_same_filter {
+        let _ = controls
+            .hub
+            .apply_older_flows(&expected_filter, expected_epoch, payload);
+    } else {
+        controls.hub.cancel_loading_older();
+    }
+    pagination.sync_from(controls.hub.pagination_snapshot());
+    proxy::notify_poll_wake();
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn provide_web_pagination_signals(
+    controls: Arc<Controls>,
+    effective_filter: Signal<String>,
+) -> WebPaginationSignals {
+    let holder: Rc<RefCell<Option<WebPaginationSignals>>> = Rc::new(RefCell::new(None));
+    let cb_holder = Rc::clone(&holder);
+    let sigs = WebPaginationSignals::new(Rc::new(move || {
+        let Some(sigs) = cb_holder.borrow().clone() else {
+            return;
+        };
+        let controls = controls.clone();
+        spawn(fetch_older_web_flows(controls, effective_filter, sigs));
+    }));
+    *holder.borrow_mut() = Some(sigs.clone());
+    provide_context(sigs.clone());
+    sigs
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -318,6 +374,10 @@ fn bind_web_filter_sync(
         if first || !changed || !flows_sync.borrow().seeded || web_bg.get_untracked() {
             return;
         }
+        controls.hub.reset_older_pages();
+        if let Some(sigs) = flows_sync.borrow().pagination.as_ref() {
+            sigs.sync_from(controls.hub.pagination_snapshot());
+        }
         let controls = controls.clone();
         let flows_sync = flows_sync.clone();
         spawn(async move {
@@ -433,6 +493,9 @@ async fn run_web_poll_loop(
             let mut sync = flows_sync.borrow_mut();
             sync.seeded = state.seeded;
             sync.last_stamp = state.last_snap.as_ref().map(|s| (s.gen_num, s.rev_num));
+            if let Some(sigs) = sync.pagination.as_ref() {
+                sigs.sync_from(controls.hub.pagination_snapshot());
+            }
         }
         let trimmed_filter = effective_filter.get_untracked().trim().to_string();
         if fetch_ok {
@@ -478,7 +541,13 @@ pub(crate) fn start_web_poll(
     web_bg: Signal<bool>,
     web_disconnected: Signal<Option<String>>,
 ) {
-    let flows_sync = Rc::new(RefCell::new(WebFlowsSync::default()));
+    let flows_sync = Rc::new(RefCell::new(WebFlowsSync {
+        pagination: Some(provide_web_pagination_signals(
+            controls.clone(),
+            effective_filter,
+        )),
+        ..Default::default()
+    }));
     bind_web_filter_sync(
         controls.clone(),
         effective_filter,

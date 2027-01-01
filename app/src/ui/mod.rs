@@ -190,6 +190,7 @@ mod toolbar;
 mod transparent_proxy_card;
 mod tray;
 mod watch_popover;
+mod web_pagination;
 mod web_poll;
 mod web_poll_sync;
 mod workspace_tick;
@@ -302,6 +303,8 @@ pub(crate) use self::transparent_proxy_card::*;
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
 pub(crate) use self::tray::*;
 pub(crate) use self::watch_popover::*;
+#[allow(unused_imports)]
+pub(crate) use self::web_pagination::*;
 #[allow(unused_imports)]
 pub(crate) use self::web_poll::*;
 pub(crate) use self::workspace_tick::install_workspace_tick;

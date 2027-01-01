@@ -35,7 +35,7 @@ const HEADER_CAP: usize = 16 * 1024;
 pub(in crate::web) const BODY_CAP: usize = 8 * 1024;
 /// Rules, HAR, and replay bodies. The small cap still applies to capture and clear.
 pub(in crate::web) const HUB_BODY_CAP: usize = 1024 * 1024;
-pub(in crate::web) const LIST_CAP: usize = 400;
+pub(in crate::web) const LIST_CAP: usize = 2000;
 pub(in crate::web) const PREVIEW_CAP: usize = 256 * 1024;
 pub(in crate::web) const MAX_STATE_WAIT_MS: u64 = 8_000;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);

@@ -606,6 +606,7 @@ pub(crate) fn flow_list(
             facet_quick_bar(facets, facets_open, facet_tab, list_filter)
         }))
         .child(tls_failure_banner_from_context())
+        .child(web_older_flows_banner())
         .child(
             view()
                 .flex_1()

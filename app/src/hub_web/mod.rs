@@ -98,6 +98,7 @@ pub struct Hub {
     paused_queue: Mutex<Vec<(u64, BreakSide)>>,
     active_ws_ids: Mutex<Vec<u64>>,
     in_flight_details: Mutex<HashSet<u64>>,
+    pagination: Mutex<crate::ui::WebFlowsPagination>,
     share_id: Mutex<Option<String>>,
     relay_accept: AtomicBool,
     relay_token: Mutex<String>,
@@ -131,6 +132,7 @@ impl Hub {
             paused_queue: Mutex::new(Vec::new()),
             active_ws_ids: Mutex::new(Vec::new()),
             in_flight_details: Mutex::new(HashSet::new()),
+            pagination: Mutex::new(crate::ui::WebFlowsPagination::default()),
             share_id: Mutex::new(None),
             relay_accept: AtomicBool::new(false),
             relay_token: Mutex::new(String::new()),
@@ -283,9 +285,21 @@ impl Hub {
                 session.set_cached_total(Some(flows as usize));
                 session.rev() != rev_before
             });
+            if flows == 0 {
+                self.pagination
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .reset_for_clear();
+            }
             if total_changed {
                 changed = true;
             }
+        }
+        if let Some(epoch) = value.get("session_epoch").and_then(Value::as_u64) {
+            self.pagination
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .observe_server_epoch(epoch);
         }
         if let Some(prefs) = value.get("prefs") {
             changed |= self.apply_state_prefs(prefs);
@@ -343,25 +357,122 @@ impl Hub {
         }
     }
 
+    pub fn pagination_snapshot(&self) -> crate::ui::WebPaginationSnapshot {
+        self.pagination
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .snapshot()
+    }
+
+    pub fn begin_loading_older(&self) -> Option<(u64, String, Option<u64>)> {
+        let next = self
+            .pagination
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .begin_loading_older();
+        if next.is_some() {
+            self.bump();
+        }
+        next
+    }
+
+    pub fn cancel_loading_older(&self) {
+        self.pagination
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .cancel_loading_older();
+        self.bump();
+    }
+
+    pub fn reset_older_pages(&self) {
+        self.pagination
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .reset_for_clear();
+        self.bump();
+    }
+
     pub fn apply_flows(&self, payload: ApiFlowsPayload) {
+        self.apply_flows_for_filter("", payload);
+    }
+
+    pub fn apply_flows_for_filter(&self, filter: &str, payload: ApiFlowsPayload) {
         let Some(flows) = payload.flows else {
             return;
         };
-        let session_total = payload
-            .session_total
-            .or(payload.total)
-            .map(|count| count as usize);
+        let row_count = flows.len();
+        let meta = crate::ui::WebPageMeta {
+            total_matching: payload
+                .total_matching
+                .or(payload.total)
+                .unwrap_or(row_count as u64) as usize,
+            session_total: payload
+                .session_total
+                .or(payload.total_matching)
+                .or(payload.total)
+                .map(|count| count as usize),
+            session_epoch: payload.session_epoch,
+            has_more_older: payload
+                .has_more_older
+                .unwrap_or_else(|| payload.omitted.is_some_and(|o| o > 0)),
+            oldest_id: payload.oldest_id,
+        };
         let rows = flows
             .into_iter()
             .filter_map(view_from_api)
             .collect::<Vec<_>>();
+        let mut pag = self
+            .pagination
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         self.with_session(|session| {
-            session.replace_cached_views(rows);
-            if let Some(total) = session_total {
-                session.set_cached_total(Some(total));
-            }
+            pag.apply_tail_page(session, filter, rows, meta);
         });
+        drop(pag);
         self.bump();
+    }
+
+    pub fn apply_older_flows(
+        &self,
+        expected_filter: &str,
+        expected_epoch: Option<u64>,
+        payload: ApiFlowsPayload,
+    ) -> bool {
+        let Some(flows) = payload.flows else {
+            self.cancel_loading_older();
+            return false;
+        };
+        let row_count = flows.len();
+        let meta = crate::ui::WebPageMeta {
+            total_matching: payload
+                .total_matching
+                .or(payload.total)
+                .unwrap_or(row_count as u64) as usize,
+            session_total: payload
+                .session_total
+                .or(payload.total_matching)
+                .or(payload.total)
+                .map(|count| count as usize),
+            session_epoch: payload.session_epoch,
+            has_more_older: payload
+                .has_more_older
+                .unwrap_or_else(|| payload.omitted.is_some_and(|o| o > 0)),
+            oldest_id: payload.oldest_id,
+        };
+        let rows = flows
+            .into_iter()
+            .filter_map(view_from_api)
+            .collect::<Vec<_>>();
+        let mut pag = self
+            .pagination
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let ok = self.with_session(|session| {
+            pag.apply_older_page(session, expected_filter, expected_epoch, rows, meta)
+        });
+        drop(pag);
+        self.bump();
+        ok
     }
 
     pub fn fill_detail(&self, value: &Value) -> Option<u64> {

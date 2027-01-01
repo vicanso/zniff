@@ -12,9 +12,14 @@ pub(super) fn parse_paused(value: &Value) -> Option<(u64, BreakSide)> {
 #[derive(Default, serde::Deserialize)]
 #[serde(default)]
 pub struct ApiFlowsPayload {
-    pub(super) total: Option<u64>,
-    pub(super) session_total: Option<u64>,
-    pub(super) flows: Option<Vec<ApiFlowView>>,
+    pub total: Option<u64>,
+    pub total_matching: Option<u64>,
+    pub session_total: Option<u64>,
+    pub session_epoch: Option<u64>,
+    pub omitted: Option<u64>,
+    pub has_more_older: Option<bool>,
+    pub oldest_id: Option<u64>,
+    pub flows: Option<Vec<ApiFlowView>>,
 }
 
 #[derive(Default, serde::Deserialize)]
