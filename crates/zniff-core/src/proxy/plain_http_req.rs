@@ -100,12 +100,13 @@ pub(super) async fn prepare_plain_http_plan(
         let decoded_for_match =
             buffer_request_for_match(client, flow, has_op_rules, &mut ops).await?;
         let match_body = if flow.request_overflowed {
+            let cap = flow.hub.request_buffer_cap();
             if flow.hub.has_req_body_break(&flow.host, &flow.path) {
                 flow.hub
-                    .append_comment(flow.id, "[break skipped: body > 1MB]");
+                    .append_comment(flow.id, &break_skipped_body_note(cap));
             } else if flow.hub.has_req_body_cond(&flow.host, &flow.path) {
                 flow.hub
-                    .append_comment(flow.id, "[rule skipped: body > 1MB]");
+                    .append_comment(flow.id, &rule_skipped_body_note(cap));
             }
             None
         } else if let Some(ref dec) = decoded_for_match {
@@ -459,7 +460,7 @@ async fn rewrite_plain_request_body(
     }
     if flow.request_overflowed {
         flow.hub
-            .append_comment(flow.id, "[rule skipped: body > 1MB]");
+            .append_comment(flow.id, &rule_skipped_body_note(req_cap));
         return Ok(());
     }
     let encoding = header_value(&flow.head.headers, "content-encoding");
@@ -475,7 +476,7 @@ async fn rewrite_plain_request_body(
     if let Some(len) = content_length(&flow.head.headers) {
         if len > req_cap {
             flow.hub
-                .append_comment(flow.id, "[rule skipped: body > 1MB]");
+                .append_comment(flow.id, &rule_skipped_body_note(req_cap));
         } else if len > 0 {
             flow.request_taken = true;
             let raw = read_exact(client, len).await?;
@@ -520,7 +521,7 @@ async fn rewrite_plain_request_body(
             LimitedRead::Overflow { wire_prefix } => {
                 client.rewind(wire_prefix);
                 flow.hub
-                    .append_comment(flow.id, "[rule skipped: body > 1MB]");
+                    .append_comment(flow.id, &rule_skipped_body_note(req_cap));
             }
         }
     }

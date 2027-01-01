@@ -864,6 +864,11 @@ fn pref_unsaved_text(name: PrefName, err: &str, lang: Lang) -> String {
             "转发超时设置没有记住:",
             "Forwarding timeout settings were not saved:",
         ),
+        PrefName::MaxBodySize => t(
+            lang,
+            "最大抓取体上限没有记住:",
+            "Max body size limit was not saved:",
+        ),
         PrefName::Onboarding => t(
             lang,
             "引导提示状态没有记住:",

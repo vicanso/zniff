@@ -1,7 +1,7 @@
 //! FlowSink abstraction and Hub constructors decoupled from in-memory Session.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
@@ -60,6 +60,9 @@ pub trait FlowSink: Send + Sync {
         encoding_error: Option<&str>,
     );
 
+    /// Marks `direction` body truncated when upstream decoding stopped at the active cap.
+    fn mark_body_truncated(&self, _id: u64, _direction: Direction) {}
+
     /// Records raw tunnel wire bytes and an optional bounded payload sample.
     fn record_tunnel_chunk(&self, id: u64, direction: Direction, data: &[u8], sample_cap: usize);
 
@@ -113,18 +116,24 @@ pub trait FlowSink: Send + Sync {
 
     /// Clears captured flows (for ring logs, advances epoch and removes old segments).
     fn clear(&self);
+
+    /// Updates per-direction body capture cap (`1 MB..=16 MB`) when supported by the sink.
+    fn set_body_cap(&self, _cap: usize) {}
 }
 
 /// Desktop [`FlowSink`] backed by an in-memory [`Session`] and spill store.
 pub struct SessionFlowSink {
     session: Arc<Mutex<Session>>,
-    body_cap: usize,
+    body_cap: AtomicUsize,
 }
 
 impl SessionFlowSink {
     /// Wraps `session` as a [`FlowSink`] enforcing `body_cap` per direction.
     pub fn new(session: Arc<Mutex<Session>>, body_cap: usize) -> Self {
-        Self { session, body_cap }
+        Self {
+            session,
+            body_cap: AtomicUsize::new(body_cap),
+        }
     }
 
     #[allow(dead_code)]
@@ -207,7 +216,7 @@ impl FlowSink for SessionFlowSink {
     ) {
         session_record_chunk(
             &self.session,
-            self.body_cap,
+            self.body_cap.load(Ordering::Acquire),
             id,
             direction,
             wire,
@@ -219,12 +228,28 @@ impl FlowSink for SessionFlowSink {
     fn record_tunnel_chunk(&self, id: u64, direction: Direction, data: &[u8], sample_cap: usize) {
         session_record_tunnel_chunk(
             &self.session,
-            self.body_cap,
+            self.body_cap.load(Ordering::Acquire),
             id,
             direction,
             data,
             sample_cap,
         );
+    }
+
+    fn set_body_cap(&self, cap: usize) {
+        let clamped = crate::session::clamp_body_cap(cap);
+        self.body_cap.store(clamped, Ordering::Release);
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_body_cap(clamped);
+    }
+
+    fn mark_body_truncated(&self, id: u64, direction: Direction) {
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mark_body_truncated(id, direction);
     }
 
     fn mark_finished(&self, id: u64) {
@@ -394,26 +419,25 @@ impl FlowSink for Mutex<Session> {
         decoded: &[u8],
         encoding_error: Option<&str>,
     ) {
-        session_record_chunk(
-            self,
-            crate::session::BODY_CAP,
-            id,
-            direction,
-            wire,
-            decoded,
-            encoding_error,
-        );
+        let cap = self.lock().unwrap_or_else(|e| e.into_inner()).body_cap();
+        session_record_chunk(self, cap, id, direction, wire, decoded, encoding_error);
     }
 
     fn record_tunnel_chunk(&self, id: u64, direction: Direction, data: &[u8], sample_cap: usize) {
-        session_record_tunnel_chunk(
-            self,
-            crate::session::BODY_CAP,
-            id,
-            direction,
-            data,
-            sample_cap,
-        );
+        let cap = self.lock().unwrap_or_else(|e| e.into_inner()).body_cap();
+        session_record_tunnel_chunk(self, cap, id, direction, data, sample_cap);
+    }
+
+    fn set_body_cap(&self, cap: usize) {
+        self.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_body_cap(cap);
+    }
+
+    fn mark_body_truncated(&self, id: u64, direction: Direction) {
+        self.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mark_body_truncated(id, direction);
     }
 
     fn mark_finished(&self, id: u64) {
@@ -670,6 +694,7 @@ impl Hub {
             session,
             flow_sink,
             limits,
+            body_cap: AtomicUsize::new(limits.body_cap),
             memory_pressure: AtomicBool::new(false),
             pressure_tripped: AtomicBool::new(false),
             memory_pressure_hook: arc_swap::ArcSwapOption::from(None),
@@ -705,12 +730,44 @@ impl Hub {
 
     /// Returns the active [`ProxyLimits`] governing memory and connection pooling.
     pub fn limits(&self) -> ProxyLimits {
-        self.limits
+        let mut limits = self.limits;
+        limits.body_cap = self.body_cap();
+        limits
+    }
+
+    /// Returns the active per-direction body capture/rewrite cap in bytes.
+    pub fn body_cap(&self) -> usize {
+        self.body_cap.load(Ordering::Acquire)
+    }
+
+    /// Returns the active per-direction body capture/rewrite cap in MiB (`1..=16`).
+    pub fn max_body_mb(&self) -> u8 {
+        crate::session::body_cap_mb(self.body_cap()) as u8
+    }
+
+    /// Updates per-direction body capture/rewrite cap (`1 MB..=16 MB` on Desktop;
+    /// pinned at `1 MB` on `MobileExtension` for iOS Jetsam safety).
+    pub fn set_body_cap(&self, cap: usize) -> usize {
+        if self.limits.profile == super::RuntimeProfile::MobileExtension {
+            return self.limits.body_cap;
+        }
+        let next = crate::session::clamp_body_cap(cap);
+        self.body_cap.store(next, Ordering::Release);
+        self.flow_sink.set_body_cap(next);
+        self.with_session(|session| session.set_body_cap(next));
+        self.touch();
+        next
+    }
+
+    /// Updates per-direction body cap from a MiB setting (`1..=16`).
+    pub fn set_max_body_mb(&self, mb: u8) -> u8 {
+        let bytes = crate::config::max_body_cap_bytes(mb);
+        crate::session::body_cap_mb(self.set_body_cap(bytes)) as u8
     }
 
     /// Effective per-direction request buffering cap before streaming through.
     pub fn request_buffer_cap(&self) -> usize {
-        self.limits.effective_request_buffer_cap()
+        self.limits().effective_request_buffer_cap()
     }
 
     /// Explicitly activates or clears memory-pressure passthrough degradation.

@@ -12,6 +12,7 @@ use crate::session::BODY_CAP;
 #[derive(Debug)]
 pub struct Decoder {
     layers: Vec<Layer>,
+    cap: usize,
     emitted: usize,
     truncated: bool,
     error: Option<String>,
@@ -95,6 +96,12 @@ fn is_zlib_header(b0: u8, b1: u8) -> bool {
 
 impl Decoder {
     pub fn from_header(header: Option<&str>) -> Self {
+        Self::from_header_with_cap(header, BODY_CAP)
+    }
+
+    /// Builds a streaming body decoder bounding decompressed output to `cap` bytes (`1..=16 MB`).
+    pub fn from_header_with_cap(header: Option<&str>, cap: usize) -> Self {
+        let cap = cap.clamp(1, crate::session::MAX_BODY_CAP);
         let codings = header
             .unwrap_or("")
             .split(',')
@@ -105,16 +112,14 @@ impl Decoder {
         let mut layers = Vec::new();
         for coding in codings.into_iter().rev() {
             match coding.to_ascii_lowercase().as_str() {
-                "gzip" | "x-gzip" => {
-                    layers.push(Layer::Gzip(GzDecoder::new(CappedBuf::new(BODY_CAP))))
-                }
+                "gzip" | "x-gzip" => layers.push(Layer::Gzip(GzDecoder::new(CappedBuf::new(cap)))),
                 "deflate" => {
                     layers.push(Layer::Deflate(DeflateInner::Sniff(Vec::with_capacity(2))))
                 }
                 "br" => layers.push(Layer::Brotli(Box::new(
-                    brotli_decompressor::DecompressorWriter::new(CappedBuf::new(BODY_CAP), 4096),
+                    brotli_decompressor::DecompressorWriter::new(CappedBuf::new(cap), 4096),
                 ))),
-                "zstd" => match zstd::stream::write::Decoder::new(CappedBuf::new(BODY_CAP)) {
+                "zstd" => match zstd::stream::write::Decoder::new(CappedBuf::new(cap)) {
                     Ok(decoder) => layers.push(Layer::Zstd(decoder)),
                     Err(err) => {
                         return Self::failed(format!("zstd 解码器不可用: {err}"));
@@ -128,6 +133,7 @@ impl Decoder {
         }
         Self {
             layers,
+            cap,
             emitted: 0,
             truncated: false,
             error: None,
@@ -138,6 +144,7 @@ impl Decoder {
     fn failed(error: String) -> Self {
         Self {
             layers: Vec::new(),
+            cap: BODY_CAP,
             emitted: 0,
             truncated: false,
             error: Some(error),
@@ -145,7 +152,6 @@ impl Decoder {
         }
     }
 
-    #[cfg(test)]
     pub fn truncated(&self) -> bool {
         self.truncated
     }
@@ -156,8 +162,8 @@ impl Decoder {
 
     /// Feeds wire bytes and returns newly decoded bytes within the cap.
     pub fn push(&mut self, input: &[u8]) -> Vec<u8> {
-        if self.finished || self.truncated || self.emitted >= BODY_CAP || input.is_empty() {
-            if self.emitted >= BODY_CAP {
+        if self.finished || self.truncated || self.emitted >= self.cap || input.is_empty() {
+            if self.emitted >= self.cap {
                 self.truncated = true;
             }
             return Vec::new();
@@ -173,9 +179,9 @@ impl Decoder {
     }
 
     pub fn finish(&mut self) -> Vec<u8> {
-        if self.finished || self.truncated || self.emitted >= BODY_CAP {
+        if self.finished || self.truncated || self.emitted >= self.cap {
             self.finished = true;
-            if self.emitted >= BODY_CAP {
+            if self.emitted >= self.cap {
                 self.truncated = true;
             }
             return Vec::new();
@@ -195,7 +201,7 @@ impl Decoder {
             if finish || input.is_empty() {
                 return Ok(Vec::new());
             }
-            let room = BODY_CAP.saturating_sub(self.emitted);
+            let room = self.cap.saturating_sub(self.emitted);
             if room == 0 {
                 self.truncated = true;
                 return Ok(Vec::new());
@@ -207,13 +213,13 @@ impl Decoder {
             self.emitted += take_len;
             return Ok(input[..take_len].to_vec());
         }
-        let room = BODY_CAP.saturating_sub(self.emitted);
+        let room = self.cap.saturating_sub(self.emitted);
         let mut current = std::borrow::Cow::Borrowed(input);
         let last = self.layers.len().saturating_sub(1);
         let mut final_hit_limit = false;
         for (index, layer) in self.layers.iter_mut().enumerate() {
             let is_last = index == last;
-            let layer_limit = if is_last { room } else { BODY_CAP + 64 * 1024 };
+            let layer_limit = if is_last { room } else { self.cap + 64 * 1024 };
             let (out, hit_limit) = layer.consume(&current, finish, layer_limit)?;
             current = std::borrow::Cow::Owned(out);
             if is_last && hit_limit {
@@ -228,11 +234,11 @@ impl Decoder {
     }
 
     fn take(&mut self, mut bytes: Vec<u8>) -> Result<Vec<u8>, String> {
-        if self.emitted >= BODY_CAP {
+        if self.emitted >= self.cap {
             self.truncated = true;
             return Ok(Vec::new());
         }
-        let room = BODY_CAP - self.emitted;
+        let room = self.cap - self.emitted;
         if bytes.len() > room {
             bytes.truncate(room);
             self.truncated = true;

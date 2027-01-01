@@ -25,7 +25,7 @@ use crate::script_runtime::{
     RequestInterceptorState, RequestLocation, ResponseInterceptorState, ResponseLocation,
     run_request_interceptors, run_response_interceptors,
 };
-use crate::session::{BODY_CAP, base64_decode, base64_encode};
+use crate::session::{base64_decode, base64_encode, body_cap_mb};
 
 struct LoopbackEndpoint {
     connect_host: String,
@@ -85,7 +85,12 @@ fn parse_endpoint(raw_url: &str) -> Result<LoopbackEndpoint> {
     })
 }
 
-async fn post_hook_json(url: &str, body: Vec<u8>, limit: Duration) -> Result<Option<Value>> {
+async fn post_hook_json(
+    url: &str,
+    body: Vec<u8>,
+    limit: Duration,
+    body_cap: usize,
+) -> Result<Option<Value>> {
     let endpoint = parse_endpoint(url)?;
     let raw_resp = timeout(limit, async {
         let stream = TcpStream::connect((endpoint.connect_host.as_str(), endpoint.port))
@@ -120,7 +125,7 @@ async fn post_hook_json(url: &str, body: Vec<u8>, limit: Duration) -> Result<Opt
         if !status.is_success() {
             anyhow::bail!("HTTP {}", status.as_u16());
         }
-        if collected.len() > BODY_CAP + 512 * 1024 {
+        if collected.len() > body_cap + 512 * 1024 {
             anyhow::bail!("hook response exceeds size cap");
         }
         Ok::<Vec<u8>, anyhow::Error>(collected.to_vec())
@@ -172,25 +177,29 @@ fn parse_headers_override(val: &Value) -> Result<Vec<(String, String)>> {
     }
 }
 
-fn parse_body_override(obj: &serde_json::Map<String, Value>) -> Result<Option<Vec<u8>>> {
+fn parse_body_override(
+    obj: &serde_json::Map<String, Value>,
+    body_cap: usize,
+) -> Result<Option<Vec<u8>>> {
+    let cap_mb = body_cap_mb(body_cap);
     if let Some(b64) = obj.get("body_base64").and_then(Value::as_str) {
         let decoded = base64_decode(b64).context("invalid body_base64 in hook response")?;
-        if decoded.len() > BODY_CAP {
-            anyhow::bail!("hook body_base64 exceeds 1 MB");
+        if decoded.len() > body_cap {
+            anyhow::bail!("hook body_base64 exceeds {cap_mb} MB");
         }
         return Ok(Some(decoded));
     }
     if let Some(text) = obj.get("body_utf8").and_then(Value::as_str) {
-        if text.len() > BODY_CAP {
-            anyhow::bail!("hook body_utf8 exceeds 1 MB");
+        if text.len() > body_cap {
+            anyhow::bail!("hook body_utf8 exceeds {cap_mb} MB");
         }
         return Ok(Some(text.as_bytes().to_vec()));
     }
     Ok(None)
 }
 
-fn encode_body_fields(body: &[u8]) -> (String, Value) {
-    let slice = &body[..body.len().min(BODY_CAP)];
+fn encode_body_fields(body: &[u8], body_cap: usize) -> (String, Value) {
+    let slice = &body[..body.len().min(body_cap)];
     let b64 = base64_encode(slice);
     let utf8 = match std::str::from_utf8(slice) {
         Ok(s) => Value::String(s.to_string()),
@@ -241,10 +250,11 @@ pub async fn run_request_hooks(
     let mut changed_headers = false;
     let mut changed_body = false;
 
+    let body_cap = hub.body_cap();
     for spec in specs.iter().filter(|s| s.phase.runs_request()) {
         match &spec.target {
             HookTarget::Http(url) => {
-                let (body_b64, body_utf8) = encode_body_fields(&cur_body);
+                let (body_b64, body_utf8) = encode_body_fields(&cur_body, body_cap);
                 let payload = json!({
                     "id": id,
                     "phase": "request",
@@ -259,7 +269,7 @@ pub async fn run_request_hooks(
                 let Ok(bytes) = serde_json::to_vec(&payload) else {
                     continue;
                 };
-                match post_hook_json(url, bytes, spec.timeout).await {
+                match post_hook_json(url, bytes, spec.timeout, body_cap).await {
                     Ok(Some(Value::Object(map))) => {
                         if let Some(next_path) = map.get("path").and_then(Value::as_str)
                             && next_path.starts_with('/')
@@ -278,7 +288,7 @@ pub async fn run_request_hooks(
                                 }
                             }
                         }
-                        match parse_body_override(&map) {
+                        match parse_body_override(&map, body_cap) {
                             Ok(Some(next_body)) => {
                                 cur_body = next_body;
                                 changed_body = true;
@@ -388,10 +398,11 @@ pub async fn run_response_hooks(
     let mut changed_headers = false;
     let mut changed_body = false;
 
+    let body_cap = hub.body_cap();
     for spec in specs.iter().filter(|s| s.phase.runs_response()) {
         match &spec.target {
             HookTarget::Http(hook_url) => {
-                let (body_b64, body_utf8) = encode_body_fields(&cur_body);
+                let (body_b64, body_utf8) = encode_body_fields(&cur_body, body_cap);
                 let payload = json!({
                     "id": id,
                     "phase": "response",
@@ -405,7 +416,7 @@ pub async fn run_response_hooks(
                 let Ok(bytes) = serde_json::to_vec(&payload) else {
                     continue;
                 };
-                match post_hook_json(hook_url, bytes, spec.timeout).await {
+                match post_hook_json(hook_url, bytes, spec.timeout, body_cap).await {
                     Ok(Some(Value::Object(map))) => {
                         if let Some(code) = map.get("status").and_then(Value::as_u64)
                             && (100..600).contains(&code)
@@ -424,7 +435,7 @@ pub async fn run_response_hooks(
                                 }
                             }
                         }
-                        match parse_body_override(&map) {
+                        match parse_body_override(&map, body_cap) {
                             Ok(Some(next_body)) => {
                                 cur_body = next_body;
                                 changed_body = true;

@@ -85,7 +85,7 @@ where
     if no_body {
         return Ok(true);
     }
-    let mut decoder = Decoder::from_header(encoding.as_deref());
+    let mut decoder = Decoder::from_header_with_cap(encoding.as_deref(), hub.limits().body_cap);
     if let Some(error) = decoder.error() {
         hub.set_encoding_error(id, direction, error.to_string());
     }
@@ -132,6 +132,9 @@ where
     let tail = decoder.finish();
     let error = decoder.error().map(|err| err.to_string());
     hub.record_chunk(id, direction, 0, &tail, error.as_deref());
+    if decoder.truncated() {
+        hub.mark_body_truncated(id, direction);
+    }
     Ok(reusable)
 }
 
@@ -402,7 +405,7 @@ where
                 break;
             }
             if out.len().saturating_add(size) > cap {
-                anyhow::bail!("响应断点跳过，body 超过 1 MB");
+                anyhow::bail!("{}", response_break_skipped_error(cap));
             }
             out.extend(read_exact(reader, size).await?);
             let _ = read_exact(reader, 2).await?;
@@ -417,7 +420,7 @@ where
             break;
         }
         if out.len() + n > cap {
-            anyhow::bail!("响应断点跳过，body 超过 1 MB");
+            anyhow::bail!("{}", response_break_skipped_error(cap));
         }
         out.extend_from_slice(&buf[..n]);
     }
@@ -543,6 +546,26 @@ pub fn split_host_port(authority: &str, default_port: u16) -> Result<(String, u1
 pub struct Head {
     pub start: String,
     pub headers: Vec<(String, String)>,
+}
+
+pub(super) fn rule_skipped_body_note(cap: usize) -> String {
+    let mb = crate::session::body_cap_mb(cap);
+    format!("[rule skipped: body > {mb}MB]")
+}
+
+pub(super) fn break_skipped_body_note(cap: usize) -> String {
+    let mb = crate::session::body_cap_mb(cap);
+    format!("[break skipped: body > {mb}MB]")
+}
+
+pub(super) fn json_rule_skipped_body_note(cap: usize) -> String {
+    let mb = crate::session::body_cap_mb(cap);
+    format!("[json rule skipped: body exceeds {mb} MB]")
+}
+
+pub(super) fn response_break_skipped_error(cap: usize) -> String {
+    let mb = crate::session::body_cap_mb(cap);
+    format!("响应断点跳过，body 超过 {mb} MB")
 }
 
 pub fn parse_head(bytes: &[u8]) -> Result<Head> {
@@ -877,7 +900,7 @@ impl<B> RecordingBody<B> {
         direction: Direction,
         encoding: Option<&str>,
     ) -> Self {
-        let decoder = Decoder::from_header(encoding);
+        let decoder = Decoder::from_header_with_cap(encoding, hub.limits().body_cap);
         if let Some(error) = decoder.error() {
             hub.set_encoding_error(id, direction, error.to_string());
         }
@@ -1000,6 +1023,9 @@ impl<B> RecordingBody<B> {
         record
             .hub
             .append_body(record.id, record.direction, &decoded);
+        if record.decoder.truncated() {
+            record.hub.mark_body_truncated(record.id, record.direction);
+        }
         if direction == Direction::Response {
             hub.mark_finished(id);
         }

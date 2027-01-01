@@ -836,3 +836,31 @@ fn folded_cards_defaults_empty_normalizes_and_omits_when_empty() {
     let text = fs::read_to_string(dir.path().join("config.toml")).unwrap();
     assert!(!text.contains("folded_cards"), "{text}");
 }
+
+#[test]
+fn max_body_mb_roundtrip_defaults_and_clamping() {
+    let dir = Scratch::new();
+    let initial = load(dir.path());
+    assert_eq!(initial.max_body_mb, DEFAULT_MAX_BODY_MB);
+    let text = fs::read_to_string(dir.path().join("config.toml")).unwrap_or_default();
+    assert!(!text.contains("max_body_mb"), "{text}");
+
+    update(dir.path(), |config| {
+        config.max_body_mb = 4;
+    })
+    .unwrap();
+    let text = fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert!(text.contains("max_body_mb = 4"), "{text}");
+    assert_eq!(load(dir.path()).max_body_mb, 4);
+
+    update(dir.path(), |config| {
+        config.max_body_mb = 99;
+    })
+    .unwrap();
+    assert_eq!(load(dir.path()).max_body_mb, MAX_BODY_MB);
+
+    fs::write(dir.path().join("config.toml"), "max_body_mb = 0\n").unwrap();
+    assert_eq!(load(dir.path()).max_body_mb, DEFAULT_MAX_BODY_MB);
+    assert_eq!(clamp_max_body_mb(0), 1);
+    assert_eq!(clamp_max_body_mb(24), 16);
+}

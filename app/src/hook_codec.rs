@@ -166,8 +166,12 @@ pub(crate) fn encode_form_pairs(
         pct_encode(&mut out, k, form_mode);
         out.push('=');
         pct_encode(&mut out, v, form_mode);
-        if out.len() > crate::session::BODY_CAP {
-            return Err("encoded form/query exceeds 1 MB limit".to_string());
+        let body_cap = crate::hook_bridge::active_body_cap();
+        if out.len() > body_cap {
+            return Err(format!(
+                "encoded form/query exceeds {} MB limit",
+                crate::session::body_cap_mb(body_cap)
+            ));
         }
     }
     Ok(out)

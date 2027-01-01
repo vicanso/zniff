@@ -14,6 +14,17 @@ impl Hub {
         post_op(json!({"op": "set_timeouts", "timeouts": next}));
     }
 
+    pub fn set_max_body_mb(&self, mb: u8) -> u8 {
+        let next = crate::config::clamp_max_body_mb(mb);
+        self.max_body_mb.store(next, Ordering::Release);
+        self.session
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .set_body_cap(crate::config::max_body_cap_bytes(next));
+        post_op(json!({"op": "set_max_body_mb", "max_body_mb": next}));
+        next
+    }
+
     pub fn set_proxy_auth(&self, auth: &str) {
         let trimmed = auth.trim().to_string();
         *self

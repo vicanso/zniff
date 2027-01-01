@@ -49,6 +49,13 @@ impl HookSessionHost {
         self.state_tx.send_modify(|v| *v = v.wrapping_add(1));
     }
 
+    pub(crate) fn body_cap(&self) -> usize {
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .body_cap()
+    }
+
     fn with_session<R>(&self, f: impl FnOnce(&mut Session) -> R) -> R {
         let (out, rev_changed) = {
             let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
@@ -138,12 +145,22 @@ impl HookQuota {
 struct ActiveHookCall {
     host: Option<HookSessionHost>,
     quota: HookQuota,
+    body_cap: usize,
     body_reads_used: usize,
     body_bytes_used: usize,
 }
 
 thread_local! {
     static ACTIVE_HOOK_CALL: RefCell<Option<ActiveHookCall>> = const { RefCell::new(None) };
+}
+
+/// Active per-direction script/hook body cap (`1 MB..=16 MB`), defaulting to `BODY_CAP`.
+pub(crate) fn active_body_cap() -> usize {
+    ACTIVE_HOOK_CALL.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map_or(crate::session::BODY_CAP, |active| active.body_cap)
+    })
 }
 
 /// RAII scope guard binding session access and per-invocation quotas on the worker thread.
@@ -155,10 +172,14 @@ impl HookCallGuard {
     }
 
     fn enter_with_quota(host: Option<HookSessionHost>, quota: HookQuota) -> Self {
+        let body_cap = host
+            .as_ref()
+            .map_or(crate::session::BODY_CAP, HookSessionHost::body_cap);
         ACTIVE_HOOK_CALL.with(|cell| {
             *cell.borrow_mut() = Some(ActiveHookCall {
                 host,
                 quota,
+                body_cap,
                 body_reads_used: 0,
                 body_bytes_used: 0,
             });

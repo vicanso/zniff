@@ -6,7 +6,7 @@ use rquickjs::{Array, ArrayBuffer, Ctx, Object, Result as JsResult, TypedArray, 
 use crate::hook_codec::{encode_form_pairs, extract_form_entries, parse_query_pairs_str};
 use crate::script_action::{MAX_SCRIPT_HEADERS, extract_script_body};
 use crate::script_worker::format_js_err;
-use crate::session::BODY_CAP;
+use crate::session::body_cap_mb;
 
 const MAX_QUERY_PATH_BYTES: usize = 64 * 1024;
 
@@ -249,8 +249,12 @@ pub(crate) fn extract_body_or_structured<'js>(
             .transpose()
             .map_err(|e| format_js_err(cx, e))?
             .ok_or_else(|| "cannot JSON-serialize hook `json` field".to_string())?;
-        if json.len() > BODY_CAP {
-            return Err("hook JSON body exceeds 1 MB limit".to_string());
+        let body_cap = crate::hook_bridge::active_body_cap();
+        if json.len() > body_cap {
+            return Err(format!(
+                "hook JSON body exceeds {} MB limit",
+                body_cap_mb(body_cap)
+            ));
         }
         return Ok(Some(ExtractedHookBody {
             bytes: json.into_bytes(),

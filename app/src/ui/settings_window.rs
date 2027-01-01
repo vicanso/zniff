@@ -348,6 +348,70 @@ fn settings_sidebar(active_tab: Signal<SettingsTab>) -> impl IntoElement {
         }))
 }
 
+fn set_max_body_mb(controls: &Controls, max_body_mb: Signal<u8>, mb: u8) {
+    let applied = controls.hub.set_max_body_mb(mb);
+    if max_body_mb.get_untracked() != applied {
+        max_body_mb.set(applied);
+    }
+    save_config_or_notify(controls, PrefName::MaxBodySize, |cfg| {
+        cfg.max_body_mb = applied;
+    });
+}
+
+fn settings_max_body_row(max_body_mb: Signal<u8>, controls: Arc<Controls>) -> impl IntoElement {
+    let options: [(u8, &'static str, ElementRef); 5] = [
+        (1, "1 MB", element_ref()),
+        (2, "2 MB", element_ref()),
+        (4, "4 MB", element_ref()),
+        (8, "8 MB", element_ref()),
+        (16, "16 MB", element_ref()),
+    ];
+    let lookup: Vec<(u8, ElementRef)> = options.iter().map(|(mb, _, r)| (*mb, *r)).collect();
+    let target_ref = move || {
+        let cur = config::clamp_max_body_mb(max_body_mb.get());
+        lookup.iter().find(|(mb, _)| *mb == cur).map(|(_, r)| *r)
+    };
+    view()
+        .w_full()
+        .px_2p5()
+        .py_1()
+        .gap_1()
+        .flex_col()
+        .child(
+            ui_row_between()
+                .child(control_text(tr("单条正文上限", "Max body size")).text_color(fg_secondary()))
+                .child(
+                    ui_segmented_radio_track(tr_opt("单条正文上限", "Max body size"))
+                        .child(ui_sliding_indicator(target_ref, SegmentedTone::Accent))
+                        .children(options.into_iter().map(move |(mb, label, item_ref)| {
+                            let c = controls.clone();
+                            let checked =
+                                move || config::clamp_max_body_mb(max_body_mb.get()) == mb;
+                            ui_tracked_radio(
+                                item_ref,
+                                checked,
+                                Some(label.into()),
+                                move || set_max_body_mb(&c, max_body_mb, mb),
+                                compact_control_text(label, TEXT_XS)
+                                    .tabular_nums()
+                                    .text_color(move || {
+                                        ui_pick(checked(), accent_blue_text(), fg_secondary())
+                                    }),
+                            )
+                        })),
+                ),
+        )
+        .child(
+            text(tr(
+                "单条请求或响应抓取、断点及规则改写上限，支持 1–16 MB（默认 1 MB）。",
+                "Per-direction capture, breakpoint, and rule rewrite cap: 1–16 MB (default 1 MB).",
+            ))
+            .text_size(px(TEXT_XS))
+            .line_height(Points(16.0))
+            .text_color(fg_muted()),
+        )
+}
+
 fn general_reading_card(
     controls: Arc<Controls>,
     pretty: Signal<bool>,
@@ -381,7 +445,11 @@ fn general_reading_card(
                 }
             },
         ))
-        .child(settings_layout_row(profiles.layout_mode, controls.clone()));
+        .child(settings_layout_row(profiles.layout_mode, controls.clone()))
+        .child(settings_max_body_row(
+            profiles.max_body_mb,
+            controls.clone(),
+        ));
     let body = if let Some(layout_ui) = use_context::<LayoutUiState>() {
         body.child(settings_custom_layouts_section(
             layout_ui,

@@ -10,7 +10,25 @@ use std::time::{Duration, SystemTime};
 use super::{Flow, Session};
 
 pub const BODY_CAP: usize = 1024 * 1024;
+pub const MAX_CONFIGURABLE_BODY_MB: u8 = 16;
+pub const MAX_BODY_CAP: usize = (MAX_CONFIGURABLE_BODY_MB as usize) * BODY_CAP;
 pub const SESSION_CAP: usize = 256 * 1024 * 1024;
+
+/// Clamps a byte-size capture/rewrite limit into `[BODY_CAP, MAX_BODY_CAP]` (1 MB..=16 MB).
+pub const fn clamp_body_cap(cap: usize) -> usize {
+    if cap < BODY_CAP {
+        BODY_CAP
+    } else if cap > MAX_BODY_CAP {
+        MAX_BODY_CAP
+    } else {
+        cap
+    }
+}
+
+/// Converts a byte cap into whole MiB (`1..=16`) for diagnostic labels.
+pub const fn body_cap_mb(cap: usize) -> usize {
+    clamp_body_cap(cap) / BODY_CAP
+}
 /// Bodies up to 16 KB stay inline in RAM; larger finished bodies spill to temporary segment files.
 pub const INLINE_BODY_CAP: usize = 16 * 1024;
 /// Each temporary spill segment file grows up to 64 MB before rolling to a new file.

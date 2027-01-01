@@ -34,8 +34,9 @@ pub use facets::{
 pub use filter::FilterPlan;
 pub use filter_terms::{combine_filters, normalize_filter_pipes, split_filter_words};
 pub use spill::{
-    BODY_CAP, BodyReadPlan, DeferredFlowHydration, FinishSpill, INLINE_BODY_CAP, SESSION_CAP,
-    SPILL_MAX_SEGMENTS, SPILL_SEGMENT_CAP, SPILL_SEGMENT_TTL, SpillIo, SpillRef, SpillWrite,
+    BODY_CAP, BodyReadPlan, DeferredFlowHydration, FinishSpill, INLINE_BODY_CAP, MAX_BODY_CAP,
+    MAX_CONFIGURABLE_BODY_MB, SESSION_CAP, SPILL_MAX_SEGMENTS, SPILL_SEGMENT_CAP,
+    SPILL_SEGMENT_TTL, SpillIo, SpillRef, SpillWrite, body_cap_mb, clamp_body_cap,
 };
 pub use store_sync::{CachedFlowDetail, CachedFlowView, RelayDraft};
 pub use store_write::trim_memory;
@@ -593,7 +594,7 @@ pub(in crate::session) struct ClearUndoSnapshot {
     pub(in crate::session) expires_at: SystemTime,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Session {
     pub(in crate::session) flows: VecDeque<Flow>,
     pub(in crate::session) ids_unsorted: bool,
@@ -607,10 +608,39 @@ pub struct Session {
     pub(in crate::session) next_rev: u64,
     pub(in crate::session) cached_total: Option<usize>,
     pub(in crate::session) clear_undo: Option<ClearUndoSnapshot>,
+    pub(in crate::session) body_cap: usize,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            flows: VecDeque::new(),
+            ids_unsorted: false,
+            id_index: FxHashMap::default(),
+            prefix_epoch: 0,
+            marker_count: 0,
+            spill: SpillStore::default(),
+            bytes: 0,
+            dropped: 0,
+            next_id: 0,
+            next_rev: 0,
+            cached_total: None,
+            clear_undo: None,
+            body_cap: BODY_CAP,
+        }
+    }
 }
 
 impl Session {
     pub(in crate::session) const TAIL_MUTATION_WINDOW: usize = 8;
+
+    pub fn body_cap(&self) -> usize {
+        self.body_cap
+    }
+
+    pub fn set_body_cap(&mut self, cap: usize) {
+        self.body_cap = clamp_body_cap(cap);
+    }
 
     #[doc(hidden)]
     #[allow(dead_code)]

@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -100,6 +100,7 @@ pub struct Hub {
     share_id: Mutex<Option<String>>,
     relay_accept: AtomicBool,
     relay_token: Mutex<String>,
+    max_body_mb: AtomicU8,
 }
 
 impl Hub {
@@ -131,7 +132,17 @@ impl Hub {
             share_id: Mutex::new(None),
             relay_accept: AtomicBool::new(false),
             relay_token: Mutex::new(String::new()),
+            max_body_mb: AtomicU8::new(crate::config::DEFAULT_MAX_BODY_MB),
         })
+    }
+
+    pub fn max_body_mb(&self) -> u8 {
+        crate::config::clamp_max_body_mb(self.max_body_mb.load(Ordering::Acquire))
+    }
+
+    #[allow(dead_code)]
+    pub fn body_cap(&self) -> usize {
+        crate::config::max_body_cap_bytes(self.max_body_mb())
     }
 
     fn apply_state_prefs(&self, prefs: &Value) -> bool {
@@ -140,6 +151,16 @@ impl Hub {
             && self.relay_accept.swap(accept, Ordering::Relaxed) != accept
         {
             changed = true;
+        }
+        if let Some(mb) = prefs.get("max_body_mb").and_then(Value::as_u64) {
+            let next = crate::config::clamp_max_body_mb(mb.clamp(1, u64::from(u8::MAX)) as u8);
+            if self.max_body_mb.swap(next, Ordering::AcqRel) != next {
+                self.session
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .set_body_cap(crate::config::max_body_cap_bytes(next));
+                changed = true;
+            }
         }
         if let Some(auth) = prefs.get("proxy_auth").and_then(Value::as_str) {
             let next = auth.trim().to_string();

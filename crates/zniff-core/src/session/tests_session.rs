@@ -596,3 +596,31 @@ fn lazy_conn_info_and_cold_metadata_shrink_flow_footprint() {
     flow.set_relay_source(None);
     assert!(flow.cold.is_none());
 }
+
+#[test]
+fn configurable_body_cap_clamps_and_captures_up_to_16mb() {
+    let mut session = Session::default();
+    assert_eq!(session.body_cap(), BODY_CAP);
+
+    session.set_body_cap(0);
+    assert_eq!(session.body_cap(), BODY_CAP);
+    session.set_body_cap(32 * BODY_CAP);
+    assert_eq!(session.body_cap(), MAX_BODY_CAP);
+
+    session.set_body_cap(4 * BODY_CAP);
+    assert_eq!(session.body_cap(), 4 * BODY_CAP);
+
+    let big_2_5mb = vec![b'z'; 2 * BODY_CAP + 512 * 1024];
+    let id = session.open(draft("api.vicanso.dev"));
+    assert!(!session.append_body(id, Direction::Response, &big_2_5mb));
+    let flow = session.get(id).unwrap();
+    assert_eq!(flow.response_body.len(), big_2_5mb.len());
+    assert!(!flow.response_truncated);
+
+    // Next 2 MB hits the 4 MB ceiling and marks truncation.
+    let extra = vec![b'y'; 2 * BODY_CAP];
+    assert!(session.append_body(id, Direction::Response, &extra));
+    let flow = session.get(id).unwrap();
+    assert_eq!(flow.response_body.len(), 4 * BODY_CAP);
+    assert!(flow.response_truncated);
+}

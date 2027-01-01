@@ -17,7 +17,7 @@ pub(super) async fn hold_hyper_response(
         .and_then(|text| text.parse::<usize>().ok())
         .is_some_and(|len| len > body_cap);
     if too_big {
-        hub.set_error(id, "响应断点跳过，body 超过 1 MB");
+        hub.set_error(id, response_break_skipped_error(body_cap));
         hub.set_response(
             id,
             parts.status.as_u16(),
@@ -29,7 +29,7 @@ pub(super) async fn hold_hyper_response(
     }
     match take_limited(body, body_cap).await? {
         Take::Overflow { prefix, rest } => {
-            hub.set_error(id, "响应断点跳过，body 超过 1 MB");
+            hub.set_error(id, response_break_skipped_error(body_cap));
             hub.set_response(
                 id,
                 parts.status.as_u16(),
@@ -58,7 +58,7 @@ pub(super) async fn hold_hyper_response(
             if let Some(ref t) = trailers {
                 hub.record_trailers(id, header_pairs(t));
             }
-            if cond.needs_body() && !cond.matches_body(&decoded) {
+            if cond.needs_body() && !cond.matches_body_capped(&decoded, body_cap) {
                 hub.mark_finished(id);
                 return Ok(Response::from_parts(
                     parts,
@@ -196,7 +196,7 @@ pub(super) async fn drain_and_record_request(
     mut body: Incoming,
     encoding: Option<&str>,
 ) -> Result<()> {
-    let mut decoder = Decoder::from_header(encoding);
+    let mut decoder = Decoder::from_header_with_cap(encoding, hub.limits().body_cap);
     let early = decoder.error().map(str::to_string);
     loop {
         match body.frame().await {
@@ -215,6 +215,9 @@ pub(super) async fn drain_and_record_request(
                 let tail = decoder.finish();
                 let error = decoder.error().map(str::to_string).or(early);
                 hub.record_chunk(id, Direction::Request, 0, &tail, error.as_deref());
+                if decoder.truncated() {
+                    hub.mark_body_truncated(id, Direction::Request);
+                }
                 return Ok(());
             }
         }
@@ -302,7 +305,7 @@ pub(super) fn decode_body_for_hook(
     if raw.len() > body_cap {
         return None;
     }
-    let mut decoder = Decoder::from_header(encoding);
+    let mut decoder = Decoder::from_header_with_cap(encoding, body_cap);
     let mut decoded = decoder.push(raw);
     decoded.extend(decoder.finish());
     if decoded.len() > body_cap {
@@ -385,11 +388,11 @@ pub(super) fn rewrite_body(
     let body_cap = hub.limits().body_cap;
     if (pairs.is_empty() && json_ops.is_empty()) || raw.len() > body_cap {
         if !json_ops.is_empty() && raw.len() > body_cap {
-            hub.append_comment(id, "[json rule skipped: body exceeds 1 MB]");
+            hub.append_comment(id, &json_rule_skipped_body_note(body_cap));
         }
         return None;
     }
-    let mut decoder = Decoder::from_header(encoding);
+    let mut decoder = Decoder::from_header_with_cap(encoding, body_cap);
     let mut decoded = decoder.push(raw);
     decoded.extend(decoder.finish());
     if decoder.error().is_some() {
@@ -446,7 +449,7 @@ pub(super) fn note_decoded(
     raw: &[u8],
     encoding: Option<&str>,
 ) -> Vec<u8> {
-    let mut decoder = Decoder::from_header(encoding);
+    let mut decoder = Decoder::from_header_with_cap(encoding, hub.limits().body_cap);
     let early = decoder.error().map(|err| err.to_string());
     let mut decoded = decoder.push(raw);
     let tail = decoder.finish();
@@ -455,6 +458,9 @@ pub(super) fn note_decoded(
     }
     let error = decoder.error().map(|err| err.to_string()).or(early);
     hub.record_chunk(id, direction, raw.len() as u64, &decoded, error.as_deref());
+    if decoder.truncated() {
+        hub.mark_body_truncated(id, direction);
+    }
     let cap = hub.limits().body_cap;
     if decoded.len() > cap {
         decoded.truncate(cap);

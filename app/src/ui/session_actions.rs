@@ -893,6 +893,7 @@ pub(crate) fn apply_saved_prefs(hub: &Hub) {
     hub.set_reverse_routes(&saved.reverse_proxy.routes);
     hub.set_upstream(&saved.upstream_proxy);
     hub.set_timeouts(saved.timeouts);
+    hub.set_max_body_mb(saved.max_body_mb);
     hub.set_proxy_auth(&config::runtime_proxy_auth(&saved.proxy_auth));
     let allow = config::runtime_allow_hosts(&saved.allow_hosts);
     hub.configure_allow_hosts(&allow.text, allow.strict, allow.locked);

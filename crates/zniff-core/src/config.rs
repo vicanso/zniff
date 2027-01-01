@@ -547,3 +547,29 @@ pub fn clamp_ui_zoom(zoom: u16) -> u16 {
     }
     zoom.clamp(UI_ZOOM_MIN, UI_ZOOM_MAX)
 }
+
+pub const DEFAULT_MAX_BODY_MB: u8 = 1;
+pub const MIN_MAX_BODY_MB: u8 = 1;
+pub const MAX_BODY_MB: u8 = 16;
+pub const MAX_BODY_MB_OPTIONS: [u8; 5] = [1, 2, 4, 8, 16];
+
+/// Clamps the per-direction body capture/rewrite limit in MiB to `1..=16`.
+pub fn clamp_max_body_mb(mb: u8) -> u8 {
+    if mb == 0 {
+        return DEFAULT_MAX_BODY_MB;
+    }
+    mb.clamp(MIN_MAX_BODY_MB, MAX_BODY_MB)
+}
+
+pub fn default_max_body_mb() -> u8 {
+    DEFAULT_MAX_BODY_MB
+}
+
+pub fn is_default_max_body_mb(mb: &u8) -> bool {
+    clamp_max_body_mb(*mb) == DEFAULT_MAX_BODY_MB
+}
+
+/// Converts a configured MiB ceiling (`1..=16`) into byte count (`1 MB..=16 MB`).
+pub fn max_body_cap_bytes(mb: u8) -> usize {
+    (usize::from(clamp_max_body_mb(mb))) * 1024 * 1024
+}

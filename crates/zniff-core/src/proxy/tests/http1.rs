@@ -769,3 +769,99 @@ X-Next-Token: page-2\r\n\r\n";
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn configurable_body_cap_truncates_at_1mb_default_and_rewrites_2mb_at_4mb() {
+    let dir = std::env::temp_dir().join(format!("zniff-body-cap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+
+    // MobileExtension limit must stay strictly pinned at 1 MB even if set_max_body_mb(4) is called.
+    let mobile_hub = Hub::with_limits_and_sink(
+        Arc::clone(&ca),
+        ProxyLimits::mobile_extension(),
+        Arc::new(crate::proxy::SessionFlowSink::new(
+            Arc::new(Mutex::new(crate::session::Session::default())),
+            crate::session::BODY_CAP,
+        )),
+    )
+    .unwrap();
+    assert_eq!(mobile_hub.set_max_body_mb(4), 1);
+    assert_eq!(mobile_hub.limits().body_cap, crate::session::BODY_CAP);
+
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    let seen_reqs: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_reqs_bg = Arc::clone(&seen_reqs);
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = origin.accept().await {
+            let seen_reqs_bg = Arc::clone(&seen_reqs_bg);
+            tokio::spawn(async move {
+                let raw = read_h1_message(&mut sock).await;
+                let text = String::from_utf8_lossy(&raw).into_owned();
+                let body_start = text.find("\r\n\r\n").map_or(text.len(), |p| p + 4);
+                let resp_json = &text[body_start..];
+                seen_reqs_bg.lock().unwrap().push(resp_json.to_string());
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_json.len(),
+                    resp_json
+                );
+                let _ = sock.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+
+    let hub = Arc::new(Hub::new(ca).unwrap());
+    hub.set_rules(&format!(
+        "resolve api.vicanso.dev {origin_addr}\n\
+         json api.vicanso.dev/big req set /req_tag \"v2\"\n\
+         json api.vicanso.dev/big res set /status \"rewritten\""
+    ));
+    let proxy = listen().await.unwrap();
+    let proxy_addr = proxy.local_addr().unwrap();
+    serve_proxy(proxy, Arc::clone(&hub));
+
+    let payload = format!(
+        r#"{{"status":"orig","blob":"{}"}}"#,
+        "v".repeat(2 * 1024 * 1024 + 4096)
+    );
+    let req = format!(
+        "POST http://api.vicanso.dev/big HTTP/1.1\r\nHost: api.vicanso.dev\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+
+    // 1. Default 1 MB: forwarding succeeds, record is truncated at 1 MB, and JSON rewrite skips.
+    let raw1 = send_proxy_http_raw(proxy_addr, req.as_bytes()).await;
+    let body1 = &raw1[raw1.find("\r\n\r\n").unwrap() + 4..];
+    assert_eq!(body1.len(), payload.len());
+    assert!(body1.starts_with(r#"{"status":"orig""#));
+    let f1 = hub.with_session(|s| s.hydrated(1)).unwrap();
+    assert_eq!(f1.request_body.len(), crate::session::BODY_CAP);
+    assert_eq!(f1.response_body.len(), crate::session::BODY_CAP);
+    assert!(f1.request_truncated && f1.response_truncated);
+    assert!(
+        f1.comment.contains("[rule skipped: body > 1MB]"),
+        "{}",
+        f1.comment
+    );
+
+    // 2. Increase cap to 4 MB: full >2 MB payload is captured AND JSON-rewritten.
+    assert_eq!(hub.set_max_body_mb(4), 4);
+    assert_eq!(hub.body_cap(), 4 * 1024 * 1024);
+    assert_eq!(hub.request_buffer_cap(), 4 * 1024 * 1024);
+    let raw2 = send_proxy_http_raw(proxy_addr, req.as_bytes()).await;
+    let body2 = &raw2[raw2.find("\r\n\r\n").unwrap() + 4..];
+    assert!(body2.len() > 2 * 1024 * 1024);
+    assert!(body2.contains(r#""status":"rewritten""#), "{:.120}", body2);
+    assert!(body2.contains(r#""req_tag":"v2""#), "{:.120}", body2);
+    let f2 = hub.with_session(|s| s.hydrated(2)).unwrap();
+    assert!(!f2.request_truncated && !f2.response_truncated);
+    assert_eq!(f2.response_body.len(), body2.len());
+    assert_eq!(
+        crate::i18n::localize_error(crate::i18n::Lang::En, "响应断点跳过，body 超过 4 MB"),
+        "Response break skipped, body is over 4 MB"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

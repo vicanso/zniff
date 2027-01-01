@@ -533,6 +533,8 @@ pub struct Config {
     pub reverse_proxy: crate::reverse_proxy::ReverseProxyConfig,
     /// User-configurable proxy forwarding and relay timeouts (seconds).
     pub timeouts: ProxyTimeouts,
+    /// Per-direction max captured/rewritten body size in MiB (`1..=16`, default `1`).
+    pub max_body_mb: u8,
     /// Custom keyboard shortcut overrides keyed by action ID (`""` unbinds).
     pub shortcuts: BTreeMap<String, String>,
 }
@@ -620,6 +622,7 @@ impl Default for Config {
             tp_block_quic: true,
             reverse_proxy: crate::reverse_proxy::ReverseProxyConfig::default(),
             timeouts: ProxyTimeouts::default(),
+            max_body_mb: DEFAULT_MAX_BODY_MB,
             shortcuts: BTreeMap::new(),
         }
     }

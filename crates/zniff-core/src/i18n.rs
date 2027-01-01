@@ -71,6 +71,7 @@ pub enum PrefName {
     TransparentProxy,
     ReverseProxy,
     Timeouts,
+    MaxBodySize,
     Onboarding,
     Shortcuts,
 }

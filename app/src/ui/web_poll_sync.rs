@@ -33,6 +33,7 @@ pub(super) struct WebServerSyncState {
     pub(super) filter: String,
     pub(super) relay_url: String,
     pub(super) timeouts: config::ProxyTimeouts,
+    pub(super) max_body_mb: u8,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -232,6 +233,9 @@ fn capture_server_sync(prefs: &serde_json::Value, prefs_rev: u64) -> WebServerSy
         timeouts: json_typed::<config::ProxyTimeouts>(prefs, "timeouts")
             .map(config::ProxyTimeouts::sanitized)
             .unwrap_or_default(),
+        max_body_mb: json_u64(prefs, "max_body_mb")
+            .map(|v| config::clamp_max_body_mb(v.clamp(1, u64::from(u8::MAX)) as u8))
+            .unwrap_or(config::DEFAULT_MAX_BODY_MB),
     }
 }
 
@@ -334,6 +338,14 @@ fn sync_changed_server_prefs(
         cfg.timeouts = next;
         ui.profiles.timeouts.set(next);
     }
+    if let Some(raw_mb) = json_u64(prefs, "max_body_mb") {
+        let next = config::clamp_max_body_mb(raw_mb.clamp(1, u64::from(u8::MAX)) as u8);
+        if next != sync.max_body_mb {
+            sync.max_body_mb = next;
+            cfg.max_body_mb = next;
+            ui.profiles.max_body_mb.set(next);
+        }
+    }
     sync_typed_list(
         prefs,
         "saved_profiles",
@@ -414,6 +426,11 @@ fn seed_web_profiles_and_redaction(
     {
         cfg.timeouts = timeouts;
         profiles.timeouts.set(timeouts);
+    }
+    if let Some(raw_mb) = json_u64(prefs, "max_body_mb") {
+        let mb = config::clamp_max_body_mb(raw_mb.clamp(1, u64::from(u8::MAX)) as u8);
+        cfg.max_body_mb = mb;
+        profiles.max_body_mb.set(mb);
     }
     seed_bool(
         prefs,

@@ -515,6 +515,7 @@ pub(in crate::ui) fn make_profiles() -> ProfileSignals {
         focused_rule_line: signal(None),
         upstream: signal(String::new()),
         timeouts: signal(config::ProxyTimeouts::default()),
+        max_body_mb: signal(config::DEFAULT_MAX_BODY_MB),
         rules_on: signal(true),
         breaks_on: signal(true),
         show_tunnels: signal(false),

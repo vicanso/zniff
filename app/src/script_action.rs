@@ -11,7 +11,7 @@ use crate::hook_params::{
 use crate::hook_view_spec::{PreviewCardNode, validate_preview_cards};
 use crate::script_spec::{ScriptActionReport, ScriptInspectResult};
 use crate::script_worker::{PACKET_MAX_OUTPUT_BYTES, format_js_err};
-use crate::session::BODY_CAP;
+use crate::session::body_cap_mb;
 
 pub(crate) const MAX_SCRIPT_HEADERS: usize = 512;
 
@@ -151,17 +151,19 @@ pub(crate) fn extract_script_body<'js>(
     val: Value<'js>,
     allow_json_obj: bool,
 ) -> Result<(Vec<u8>, bool), String> {
+    let body_cap = crate::hook_bridge::active_body_cap();
+    let cap_mb = body_cap_mb(body_cap);
     if let Some(s) = val.as_string() {
         let text = s.to_string().map_err(|e| format_js_err(cx, e))?;
-        if text.len() > BODY_CAP {
-            return Err("script body exceeds 1 MB limit".to_string());
+        if text.len() > body_cap {
+            return Err(format!("script body exceeds {cap_mb} MB limit"));
         }
         return Ok((text.into_bytes(), false));
     }
     if val.is_object() {
         if let Ok(bytes) = extract_bytes_arg(cx, val.clone()) {
-            if bytes.len() > BODY_CAP {
-                return Err("script binary body exceeds 1 MB limit".to_string());
+            if bytes.len() > body_cap {
+                return Err(format!("script binary body exceeds {cap_mb} MB limit"));
             }
             return Ok((bytes, false));
         }
@@ -173,8 +175,8 @@ pub(crate) fn extract_script_body<'js>(
                 .transpose()
                 .map_err(|e| format_js_err(cx, e))?
                 .ok_or_else(|| "cannot JSON-serialize script body".to_string())?;
-            if json.len() > BODY_CAP {
-                return Err("script JSON body exceeds 1 MB limit".to_string());
+            if json.len() > body_cap {
+                return Err(format!("script JSON body exceeds {cap_mb} MB limit"));
             }
             return Ok((json.into_bytes(), true));
         }

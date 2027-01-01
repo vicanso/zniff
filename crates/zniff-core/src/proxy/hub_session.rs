@@ -531,6 +531,11 @@ impl Hub {
         }
     }
 
+    pub(super) fn mark_body_truncated(&self, id: u64, direction: Direction) {
+        self.flow_sink.mark_body_truncated(id, direction);
+        self.touch_body();
+    }
+
     /// Ids that match `filter`, oldest first, with the session revision taken
     /// in the same lock as the plan. Spill reads happen in `finish`, outside the lock.
     pub fn matching_ids(&self, filter: &str) -> (Vec<(u64, Option<std::time::SystemTime>)>, u64) {

@@ -372,7 +372,7 @@ async fn stream_replay_h2_response(
     mut resp_body: Incoming,
     resp_encoding: Option<&str>,
 ) -> Result<()> {
-    let mut decoder = Decoder::from_header(resp_encoding);
+    let mut decoder = Decoder::from_header_with_cap(resp_encoding, hub.limits().body_cap);
     if let Some(error) = decoder.error() {
         hub.set_encoding_error(id, Direction::Response, error.to_string());
     }
@@ -404,6 +404,9 @@ async fn stream_replay_h2_response(
     let tail = decoder.finish();
     let error = decoder.error().map(|err| err.to_string());
     hub.record_chunk(id, Direction::Response, 0, &tail, error.as_deref());
+    if decoder.truncated() {
+        hub.mark_body_truncated(id, Direction::Response);
+    }
     Ok(())
 }
 

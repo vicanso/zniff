@@ -24,7 +24,11 @@ impl BreakCondition {
     }
 
     pub fn matches_body(&self, body: &[u8]) -> bool {
-        body_cond_matches(self.body.as_deref(), body)
+        self.matches_body_capped(body, crate::session::BODY_CAP)
+    }
+
+    pub fn matches_body_capped(&self, body: &[u8], cap: usize) -> bool {
+        body_cond_matches_capped(self.body.as_deref(), body, cap)
     }
 
     pub fn format_header_spec(&self) -> String {
@@ -106,7 +110,8 @@ impl ReqCond {
             let Some(body) = ctx.body else {
                 return false;
             };
-            if !body_cond_matches(Some(substr.as_str()), body) {
+            if !body_cond_matches_capped(Some(substr.as_str()), body, crate::session::MAX_BODY_CAP)
+            {
                 return false;
             }
         }
@@ -158,15 +163,12 @@ fn header_cond_matches(cond: Option<&(String, String)>, headers: &[(String, Stri
     })
 }
 
-fn body_cond_matches(substr: Option<&str>, body: &[u8]) -> bool {
+fn body_cond_matches_capped(substr: Option<&str>, body: &[u8], cap: usize) -> bool {
     let Some(substr) = substr else {
         return true;
     };
-    let capped = if body.len() > crate::session::BODY_CAP {
-        &body[..crate::session::BODY_CAP]
-    } else {
-        body
-    };
+    let cap = cap.min(crate::session::MAX_BODY_CAP);
+    let capped = if body.len() > cap { &body[..cap] } else { body };
     memchr::memmem::find(capped, substr.as_bytes()).is_some()
 }
 

@@ -565,6 +565,60 @@ async fn web_hub_sets_and_persists_proxy_timeouts() {
 }
 
 #[tokio::test]
+async fn web_hub_sets_and_persists_max_body_mb() {
+    let dir = std::env::temp_dir().join(format!("zniff-web-body-cap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(new_desktop_hub(ca).unwrap());
+    let server = WebServer::start_with_prefs(
+        "127.0.0.1:0".parse().unwrap(),
+        Arc::clone(&hub),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        reserve_port(),
+        None,
+        WebPrefs {
+            config_dir: Some(dir.clone()),
+            ..WebPrefs::default()
+        },
+    )
+    .unwrap();
+    let web = server.addr();
+
+    let (status, raw) = post(
+        web,
+        "/api/hub",
+        &json!({ "op": "set_max_body_mb", "max_body_mb": 4 }).to_string(),
+    )
+    .await;
+    assert_eq!(status, 200, "{raw}");
+    assert_eq!(hub.max_body_mb(), 4);
+    assert_eq!(hub.body_cap(), 4 * 1024 * 1024);
+    assert_eq!(hub.request_buffer_cap(), 4 * 1024 * 1024);
+    assert_eq!(crate::config::load(&dir).max_body_mb, 4);
+
+    let (s_state, raw_state) = exchange(
+        web,
+        "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(s_state, 200);
+    let body: Value = serde_json::from_str(body_of(&raw_state)).unwrap();
+    assert_eq!(body["prefs"]["max_body_mb"], 4);
+
+    let (status_hi, _) = post(
+        web,
+        "/api/hub",
+        &json!({ "op": "set_max_body_mb", "max_body_mb": 99 }).to_string(),
+    )
+    .await;
+    assert_eq!(status_hi, 200);
+    assert_eq!(hub.max_body_mb(), 16);
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn web_spilled_exports_detail_and_lan_cache_work_outside_session_lock() {
     let dir = std::env::temp_dir().join(format!("zniff-web-spill-exp-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

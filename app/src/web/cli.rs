@@ -316,6 +316,7 @@ fn load_config_into_hub(hub: &Hub, data_dir: &Path, dev_mode: bool) -> crate::co
     hub.set_scripts(&loaded.scripts);
     hub.set_upstream(&loaded.upstream_proxy);
     hub.set_timeouts(loaded.timeouts);
+    hub.set_max_body_mb(loaded.max_body_mb);
     let allow = crate::config::runtime_allow_hosts(&loaded.allow_hosts);
     hub.configure_allow_hosts(&allow.text, allow.strict, allow.locked);
     hub.set_proxy_auth(&crate::config::runtime_proxy_auth(&loaded.proxy_auth));

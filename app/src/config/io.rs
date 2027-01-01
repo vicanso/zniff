@@ -335,6 +335,7 @@ pub(super) fn normalize_for(mut config: Config, dev: bool) -> Config {
     config.ui_font = sanitize_font_family(&config.ui_font);
     config.mono_font = sanitize_font_family(&config.mono_font);
     config.ui_zoom = clamp_ui_zoom(config.ui_zoom);
+    config.max_body_mb = clamp_max_body_mb(config.max_body_mb);
     config.active_layout = sanitize_layout_id_pref(&config.active_layout);
     let clean_panes = sanitize_layout_pane_sizes(std::mem::take(&mut config.layout_pane_sizes));
     config.layout_pane_sizes = clean_panes;

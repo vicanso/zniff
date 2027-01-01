@@ -386,13 +386,12 @@ pub(super) async fn forward_request(
                 }
             }
         }
-        let match_body = if request_prefixed.is_some()
-            || known.is_some_and(|len| len > hub.request_buffer_cap())
-        {
+        let req_cap = hub.request_buffer_cap();
+        let match_body = if request_prefixed.is_some() || known.is_some_and(|len| len > req_cap) {
             if hub.has_req_body_break(&host, &path) {
-                hub.append_comment(id, "[break skipped: body > 1MB]");
+                hub.append_comment(id, &break_skipped_body_note(req_cap));
             } else if hub.has_req_body_cond(&host, &path) {
-                hub.append_comment(id, "[rule skipped: body > 1MB]");
+                hub.append_comment(id, &rule_skipped_body_note(req_cap));
             }
             None
         } else if let Some(ref dec) = decoded_for_match {
@@ -733,7 +732,7 @@ pub(super) async fn forward_request(
                     body_override = Some(taken);
                 }
             } else if request_prefixed.is_some() || known.is_some_and(|len| len > req_cap) {
-                hub.append_comment(id, "[rule skipped: body > 1MB]");
+                hub.append_comment(id, &rule_skipped_body_note(req_cap));
             } else if incoming.as_ref().is_some_and(|b| !b.is_end_stream()) && known != Some(0) {
                 match take_limited(incoming.take().expect("request body"), req_cap).await? {
                     Take::Whole { bytes: raw, .. } => {
@@ -765,7 +764,7 @@ pub(super) async fn forward_request(
                         }
                     }
                     Take::Overflow { prefix, rest } => {
-                        hub.append_comment(id, "[rule skipped: body > 1MB]");
+                        hub.append_comment(id, &rule_skipped_body_note(req_cap));
                         request_prefixed = Some(prefix);
                         request_prefix_recorded = false;
                         incoming = Some(rest);

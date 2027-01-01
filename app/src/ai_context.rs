@@ -299,7 +299,7 @@ fn write_body_excerpt(
             ));
         }
         if captured_truncated {
-            notes.push("capture reached 1 MB body cap".to_string());
+            notes.push("capture reached body size cap".to_string());
         }
         let _ = writeln!(out, "_{}._", notes.join("; "));
     }

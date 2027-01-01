@@ -86,6 +86,7 @@ pub struct Hub {
     pub(super) session: Arc<Mutex<Session>>,
     pub(super) flow_sink: Arc<dyn FlowSink>,
     pub(super) limits: ProxyLimits,
+    pub(super) body_cap: std::sync::atomic::AtomicUsize,
     pub(super) memory_pressure: AtomicBool,
     pub(super) pressure_tripped: AtomicBool,
     pub(super) memory_pressure_hook: arc_swap::ArcSwapOption<MemoryPressureHook>,

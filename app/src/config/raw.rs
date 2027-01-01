@@ -180,6 +180,11 @@ pub(super) struct RawConfig {
     pub(super) reverse_proxy: crate::reverse_proxy::ReverseProxyConfig,
     #[serde(default, skip_serializing_if = "ProxyTimeouts::is_default")]
     pub(super) timeouts: ProxyTimeouts,
+    #[serde(
+        default = "default_max_body_mb",
+        skip_serializing_if = "is_default_max_body_mb"
+    )]
+    pub(super) max_body_mb: u8,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) shortcuts: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -471,6 +476,7 @@ impl From<RawConfig> for Config {
             tp_block_quic: raw.tp_block_quic,
             reverse_proxy: raw.reverse_proxy.sanitized(),
             timeouts: raw.timeouts.sanitized(),
+            max_body_mb: clamp_max_body_mb(raw.max_body_mb),
             shortcuts: sanitize_shortcuts(raw.shortcuts),
         }
     }
@@ -555,6 +561,7 @@ impl From<Config> for RawConfig {
             tp_block_quic: config.tp_block_quic,
             reverse_proxy: config.reverse_proxy.sanitized(),
             timeouts: config.timeouts.sanitized(),
+            max_body_mb: clamp_max_body_mb(config.max_body_mb),
             shortcuts: sanitize_shortcuts(config.shortcuts),
             saved_filters: config.saved_filters,
             saved_rules: config.saved_rules,

@@ -126,7 +126,7 @@ async fn try_buffered_hyper_response(
         .and_then(|value| value.to_str().ok())
         .and_then(|text| text.parse::<usize>().ok());
     if known.is_some_and(|len| len > resp_cap) {
-        hub.append_comment(id, "[rule skipped: body > 1MB]");
+        hub.append_comment(id, &rule_skipped_body_note(resp_cap));
         return Ok(stream_passthrough_response(
             hub, id, parts, body, state, ctx,
         ));
@@ -147,7 +147,7 @@ async fn try_buffered_hyper_response(
             trailers,
         } => finalize_whole_hyper_response(hub, id, parts, (raw, trailers), state, ctx).await,
         Take::Overflow { prefix, rest } => {
-            hub.append_comment(id, "[rule skipped: body > 1MB]");
+            hub.append_comment(id, &rule_skipped_body_note(resp_cap));
             hub.set_response(
                 id,
                 parts.status.as_u16(),

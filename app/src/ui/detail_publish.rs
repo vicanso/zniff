@@ -318,16 +318,17 @@ fn build_side_body_view(
         .as_deref()
         .or(present::content_type(headers));
     let is_tunnel = flow.protocol == session::Protocol::Tunnel;
-    let mut presented = display_body(
-        body_bytes,
-        !is_tunnel && truncated,
+    let mut presented = display_body_with_cap(BodyDisplayInput {
+        body: body_bytes,
+        truncated: !is_tunnel && truncated,
         expired,
         encoding_error,
-        effective_type,
+        content_type: effective_type,
         pretty,
         lang,
         offset,
-    );
+        max_body_mb: hub.max_body_mb(),
+    });
     if let Some(extra) = ov.note {
         prepend_body_note(&mut presented.note, &extra);
     }
@@ -774,20 +775,31 @@ pub(crate) struct BodyText {
     pub(crate) parsed_json: Option<Option<serde_json::Value>>,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn display_body(
-    body: &[u8],
-    truncated: bool,
-    expired: Option<usize>,
-    encoding_error: Option<&str>,
-    content_type: Option<&str>,
-    pretty: bool,
-    lang: Lang,
-    offset: usize,
-) -> BodyText {
-    let mut presented = body_text(body, truncated, expired, encoding_error, lang, offset);
-    if pretty {
-        let (decoded, maybe_val) = present::pretty_binary_body_with_json(content_type, body);
+pub(crate) struct BodyDisplayInput<'a> {
+    pub(crate) body: &'a [u8],
+    pub(crate) truncated: bool,
+    pub(crate) expired: Option<usize>,
+    pub(crate) encoding_error: Option<&'a str>,
+    pub(crate) content_type: Option<&'a str>,
+    pub(crate) pretty: bool,
+    pub(crate) lang: Lang,
+    pub(crate) offset: usize,
+    pub(crate) max_body_mb: u8,
+}
+
+pub(crate) fn display_body_with_cap(input: BodyDisplayInput<'_>) -> BodyText {
+    let mut presented = body_text_with_cap(
+        input.body,
+        input.truncated,
+        input.expired,
+        input.encoding_error,
+        input.lang,
+        input.offset,
+        input.max_body_mb,
+    );
+    if input.pretty {
+        let (decoded, maybe_val) =
+            present::pretty_binary_body_with_json(input.content_type, input.body);
         if let Some(decoded) = decoded {
             presented.hex.clear();
             presented.note = present::without_hex_cap_note(&presented.note);
@@ -796,15 +808,21 @@ pub(crate) fn display_body(
             presented.parsed_json = Some(maybe_val);
             presented.window = TextWindow {
                 offset: 0,
-                end: body.len(),
-                total: body.len(),
+                end: input.body.len(),
+                total: input.body.len(),
             };
             return presented;
         }
-        if std::str::from_utf8(body).is_ok() {
+        if std::str::from_utf8(input.body).is_ok() {
             presented.hex.clear();
         }
-        apply_pretty(&mut presented, body, content_type, lang, offset);
+        apply_pretty(
+            &mut presented,
+            input.body,
+            input.content_type,
+            input.lang,
+            input.offset,
+        );
     }
     presented
 }
@@ -926,6 +944,7 @@ fn hex_body_preview(body: &[u8], lang: Lang, note: &mut String) -> (String, Vec<
     (hex_display_rows(&hex, 16), hex)
 }
 
+#[cfg(test)]
 pub(crate) fn body_text(
     body: &[u8],
     truncated: bool,
@@ -933,6 +952,26 @@ pub(crate) fn body_text(
     encoding_error: Option<&str>,
     lang: Lang,
     offset: usize,
+) -> BodyText {
+    body_text_with_cap(
+        body,
+        truncated,
+        expired,
+        encoding_error,
+        lang,
+        offset,
+        config::DEFAULT_MAX_BODY_MB,
+    )
+}
+
+pub(crate) fn body_text_with_cap(
+    body: &[u8],
+    truncated: bool,
+    expired: Option<usize>,
+    encoding_error: Option<&str>,
+    lang: Lang,
+    offset: usize,
+    max_body_mb: u8,
 ) -> BodyText {
     let mut note = encoding_error.map_or_else(String::new, |err| {
         format!(
@@ -981,14 +1020,14 @@ pub(crate) fn body_text(
         rows
     };
     if truncated {
-        append_note_line(
-            &mut note,
-            t(
-                lang,
-                "body 已超过 1 MB，记录被截断，转发仍继续。",
-                "The body passed 1 MB. The record is truncated; forwarding continued.",
-            ),
-        );
+        let mb = config::clamp_max_body_mb(max_body_mb);
+        let msg = match lang {
+            Lang::Zh => format!("body 已超过 {mb} MB，记录被截断，转发仍继续。"),
+            Lang::En => {
+                format!("The body passed {mb} MB. The record is truncated; forwarding continued.")
+            }
+        };
+        append_note_line(&mut note, &msg);
     }
     BodyText {
         text,

@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, SystemTime};
 
-use super::spill::BODY_CAP;
+use super::spill::MAX_BODY_CAP;
 use super::{
     CLEAR_UNDO_TTL, ClearUndoSnapshot, ConnInfo, Direction, Flow, FlowDraft, LazyConnInfo,
     MAX_RULE_HITS, Message, Protocol, RuleHit, Session, headers_size,
@@ -708,7 +708,7 @@ impl Session {
 
     /// Appends decompressed bytes. Returns whether this direction is now truncated.
     pub fn append_body(&mut self, id: u64, direction: Direction, data: &[u8]) -> bool {
-        self.append_body_capped(id, direction, data, BODY_CAP)
+        self.append_body_capped(id, direction, data, self.body_cap)
     }
 
     /// Appends captured bytes up to `cap` bytes without marking `truncated` when `cap == 0`.
@@ -719,7 +719,7 @@ impl Session {
         data: &[u8],
         cap: usize,
     ) -> bool {
-        let cap = cap.min(BODY_CAP);
+        let cap = cap.min(MAX_BODY_CAP);
         if cap == 0 {
             return false;
         }
@@ -759,6 +759,23 @@ impl Session {
         self.bytes += added;
         self.evict(id);
         truncated_now
+    }
+
+    /// Marks `direction`'s body as truncated when a streaming decoder hit the active byte cap.
+    pub fn mark_body_truncated(&mut self, id: u64, direction: Direction) {
+        self.next_rev += 1;
+        let rev = self.next_rev;
+        let Some(flow) = self.get_mut_touch(id) else {
+            return;
+        };
+        let truncated = match direction {
+            Direction::Request => &mut flow.request_truncated,
+            Direction::Response => &mut flow.response_truncated,
+        };
+        if !*truncated {
+            *truncated = true;
+            flow.rev = rev;
+        }
     }
 
     pub fn set_method(&mut self, id: u64, method: impl Into<String>) -> bool {

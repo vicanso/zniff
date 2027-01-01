@@ -464,7 +464,7 @@ async fn read_buffered_plain_response(
     if let Some(len) = content_length(&resp_head.headers) {
         if len > resp_cap {
             flow.hub
-                .append_comment(flow.id, "[rule skipped: body > 1MB]");
+                .append_comment(flow.id, &rule_skipped_body_note(resp_cap));
             return Ok(None);
         }
         return Ok(Some((read_exact(origin, len).await?, Vec::new())));
@@ -478,7 +478,7 @@ async fn read_buffered_plain_response(
             LimitedRead::Overflow { wire_prefix } => {
                 origin.rewind(wire_prefix);
                 flow.hub
-                    .append_comment(flow.id, "[rule skipped: body > 1MB]");
+                    .append_comment(flow.id, &rule_skipped_body_note(resp_cap));
                 Ok(None)
             }
         };
@@ -491,7 +491,7 @@ async fn read_buffered_plain_response(
         LimitedRead::Overflow { wire_prefix } => {
             origin.rewind(wire_prefix);
             flow.hub
-                .append_comment(flow.id, "[rule skipped: body > 1MB]");
+                .append_comment(flow.id, &rule_skipped_body_note(resp_cap));
             Ok(None)
         }
     }
@@ -674,7 +674,8 @@ async fn try_break_plain_response(
     {
         Ok(Some(res)) => res,
         Ok(None) => {
-            flow.hub.set_error(flow.id, "响应断点跳过，body 超过 1 MB");
+            flow.hub
+                .set_error(flow.id, response_break_skipped_error(resp_cap));
             return Ok(StepOutcome::Continue);
         }
         Err(err) => {
@@ -706,7 +707,7 @@ async fn try_break_plain_response(
         Vec::new()
     };
     let body_matched = if cond.needs_body() {
-        cond.matches_body(&decoded)
+        cond.matches_body_capped(&decoded, resp_cap)
     } else {
         true
     };

@@ -177,6 +177,33 @@ fn assert_reverse_proxy_lifecycle(
     assert!(tree.has_text(t(lang, "未启动", "Stopped")));
 }
 
+fn assert_max_body_size_section(
+    core: &mut Core<ApproxTextEngine>,
+    tree: &mut HeadlessTree,
+    controls: &Controls,
+    lang: Lang,
+) {
+    assert!(tree.has_text(t(lang, "单条正文上限", "Max body size")));
+    assert_eq!(controls.hub.max_body_mb(), 1);
+    assert!(tree.press_text(core, "4 MB"));
+    assert_eq!(controls.hub.max_body_mb(), 4);
+    assert_eq!(controls.hub.body_cap(), 4 * 1024 * 1024);
+    assert!(tree.press_text(core, "16 MB"));
+    assert_eq!(controls.hub.max_body_mb(), 16);
+
+    let note = super::detail_publish::body_text_with_cap(
+        b"truncated-sample",
+        true,
+        None,
+        None,
+        lang,
+        0,
+        4,
+    )
+    .note;
+    assert!(note.contains("4 MB"), "{note}");
+}
+
 #[test]
 fn reverse_proxy_settings_save_start_restart_stop_zh_en() {
     for lang in [Lang::Zh, Lang::En] {
@@ -186,6 +213,7 @@ fn reverse_proxy_settings_save_start_restart_stop_zh_en() {
         let data_dir = controls.hub.ca.dir().to_path_buf();
         let _cleanup = TempCleanup(data_dir);
 
+        assert_max_body_size_section(&mut core, &mut tree, &controls, lang);
         assert_forwarding_timeouts_section(&mut core, &mut tree, &controls, lang);
         assert_reverse_proxy_lifecycle(&mut core, &mut tree, &controls, lang);
     }

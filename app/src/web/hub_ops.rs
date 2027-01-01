@@ -152,6 +152,16 @@ fn apply_config_hub_op(
             slot.hub.set_timeouts(parsed);
             *save_error = persist_slot_config(slot, |cfg| cfg.timeouts = parsed);
         }
+        "set_max_body_mb" => {
+            let raw_mb = value
+                .get("max_body_mb")
+                .or_else(|| value.get("value"))
+                .and_then(Value::as_u64)
+                .map(|v| v.clamp(1, u64::from(u8::MAX)) as u8)
+                .unwrap_or_else(|| slot.hub.max_body_mb());
+            let mb = slot.hub.set_max_body_mb(raw_mb);
+            *save_error = persist_slot_config(slot, |cfg| cfg.max_body_mb = mb);
+        }
         "set_proxy_auth" => {
             let text = json_text(value);
             slot.hub.set_proxy_auth(&text);
@@ -552,6 +562,7 @@ fn sync_hub_op(slot: &mut Slot, op: &str, value: &Value) -> Reply {
         op,
         "set_rule_groups"
             | "set_timeouts"
+            | "set_max_body_mb"
             | "set_relay_accept"
             | "set_relay_token"
             | "set_relay_url"
@@ -574,6 +585,7 @@ fn sync_hub_op(slot: &mut Slot, op: &str, value: &Value) -> Reply {
             | "set_rule_groups"
             | "set_upstream"
             | "set_timeouts"
+            | "set_max_body_mb"
             | "set_proxy_auth"
             | "set_allow_hosts"
             | "set_relay_token"

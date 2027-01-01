@@ -161,6 +161,12 @@ pub fn localize_error(lang: Lang, text: &str) -> String {
     {
         return format!("Non-HTTP ALPN ({alpn}), tunneled instead");
     }
+    if let Some(mb) = text
+        .strip_prefix("响应断点跳过，body 超过 ")
+        .and_then(|s| s.strip_suffix(" MB"))
+    {
+        return format!("Response break skipped, body is over {mb} MB");
+    }
     text.to_string()
 }
 

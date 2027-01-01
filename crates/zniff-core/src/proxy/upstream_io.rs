@@ -814,7 +814,7 @@ where
             Some((Vec::new(), Vec::new()))
         } else if let Some(len) = content_length(&resp_headers) {
             if len > resp_cap {
-                hub.append_comment(id, "[rule skipped: body > 1MB]");
+                hub.append_comment(id, &rule_skipped_body_note(resp_cap));
                 None
             } else {
                 Some((read_exact(&mut origin, len).await?, Vec::new()))
@@ -827,7 +827,7 @@ where
                 } => Some((raw, trailers)),
                 LimitedRead::Overflow { wire_prefix } => {
                     origin.rewind(wire_prefix);
-                    hub.append_comment(id, "[rule skipped: body > 1MB]");
+                    hub.append_comment(id, &rule_skipped_body_note(resp_cap));
                     None
                 }
             }
@@ -839,7 +839,7 @@ where
                 } => Some((raw, trailers)),
                 LimitedRead::Overflow { wire_prefix } => {
                     origin.rewind(wire_prefix);
-                    hub.append_comment(id, "[rule skipped: body > 1MB]");
+                    hub.append_comment(id, &rule_skipped_body_note(resp_cap));
                     None
                 }
             }
@@ -952,7 +952,7 @@ where
                     Vec::new()
                 };
                 let body_matched = if cond.needs_body() {
-                    cond.matches_body(&decoded)
+                    cond.matches_body_capped(&decoded, resp_cap)
                 } else {
                     true
                 };
@@ -1018,7 +1018,7 @@ where
                 return Ok(());
             }
             Ok(None) => {
-                hub.set_error(id, "响应断点跳过，body 超过 1 MB");
+                hub.set_error(id, response_break_skipped_error(resp_cap));
             }
             Err(err) => {
                 let text = format!("响应断点读 body 失败: {err}");
