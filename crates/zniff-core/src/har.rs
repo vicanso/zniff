@@ -4,7 +4,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::session::{ConnInfo, Direction, Flow, Message, Protocol};
+use crate::session::{ConnInfo, Direction, Flow, Message, Protocol, RuleHit};
+
+#[path = "har_meta.rs"]
+mod har_meta;
 
 #[cfg(test)]
 #[path = "har_tests.rs"]
@@ -20,6 +23,7 @@ pub struct Imported {
     pub host: String,
     pub path: String,
     pub url: String,
+    pub client_ip: String,
     pub status: Option<u16>,
     pub error: Option<String>,
     pub request_headers: Vec<(String, String)>,
@@ -33,8 +37,11 @@ pub struct Imported {
     /// `None` when HAR `bodySize` is missing or negative.
     pub request_bytes: Option<u64>,
     pub response_bytes: Option<u64>,
+    pub pinned: bool,
     pub comment: Option<String>,
+    pub color: Option<String>,
     pub conn_info: ConnInfo,
+    pub rule_hits: Vec<RuleHit>,
     #[cfg_attr(not(test), allow(dead_code))]
     pub messages: Vec<Message>,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -94,7 +101,7 @@ pub fn import_har(value: &Value) -> Vec<Imported> {
 }
 
 fn marker_entry(flow: &Flow) -> Value {
-    json!({
+    let mut obj = json!({
         "_zniffMarker": true,
         "_zniffMarkerLabel": flow.path,
         "startedDateTime": iso_utc(flow.started),
@@ -123,7 +130,9 @@ fn marker_entry(flow: &Flow) -> Value {
         },
         "cache": {},
         "timings": {"send": 0, "wait": 0, "receive": 0},
-    })
+    });
+    har_meta::append_common_metadata(&mut obj, flow, false);
+    obj
 }
 
 fn entry(flow: &Flow) -> Value {
@@ -180,45 +189,15 @@ fn append_flow_extensions(obj: &mut Value, flow: &Flow) {
     if let Some(err) = flow.error.as_deref().filter(|s| !s.is_empty()) {
         obj["_error"] = json!(err);
     }
-    if !flow.conn_info.server_addr.is_empty() {
-        let ip_only = flow
-            .conn_info
-            .server_addr
-            .parse::<std::net::SocketAddr>()
-            .map(|a| a.ip().to_string())
-            .unwrap_or_else(|_| flow.conn_info.server_addr.clone());
-        obj["serverIPAddress"] = json!(ip_only);
-        obj["_serverAddress"] = json!(flow.conn_info.server_addr);
+    if !flow.client_ip.is_empty() {
+        obj["_zniffClientIp"] = json!(flow.client_ip);
     }
-    if !flow.conn_info.tls_version.is_empty() {
-        obj["_tlsVersion"] = json!(flow.conn_info.tls_version);
+    if !flow.response_trailers().is_empty() {
+        obj["_responseTrailers"] = header_json(flow.response_trailers());
     }
-    if !flow.conn_info.client_cert.is_empty() {
-        obj["_clientCert"] = json!(flow.conn_info.client_cert);
-    }
-    if flow.conn_info.reused {
-        obj["_reusedConnection"] = json!(true);
-    }
-    if flow.conn_info.dialed_before_start {
-        obj["_dialedBeforeStart"] = json!(true);
-    }
-    if !flow.comment.is_empty() {
-        obj["comment"] = json!(flow.comment);
-    }
-    if !flow.rule_hits.is_empty() {
-        obj["_zniffRules"] = Value::Array(
-            flow.rule_hits
-                .iter()
-                .map(|hit| {
-                    json!({
-                        "group": hit.group_name,
-                        "line": hit.line_no,
-                        "verb": hit.verb,
-                    })
-                })
-                .collect(),
-        );
-    }
+    har_meta::append_conn_info(obj, &flow.conn_info);
+    har_meta::append_common_metadata(obj, flow, true);
+    har_meta::append_rule_hits(obj, flow);
     if let Some(code) = crate::grpc::grpc_status(flow) {
         obj["_grpcStatus"] = json!(code);
         if let Some(name) = crate::grpc::grpc_status_name(code) {
@@ -319,6 +298,7 @@ fn import_marker_entry(entry: &Value) -> Imported {
         host: String::new(),
         path: label,
         url: String::new(),
+        client_ip: String::new(),
         status: None,
         error: None,
         request_headers: Vec::new(),
@@ -331,8 +311,14 @@ fn import_marker_entry(entry: &Value) -> Imported {
         finished_at: Some(started),
         request_bytes: Some(0),
         response_bytes: Some(0),
-        comment: None,
+        pinned: entry
+            .get("_zniffPinned")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        comment: har_meta::trimmed_non_empty(entry.get("_zniffComment")),
+        color: har_meta::trimmed_non_empty(entry.get("_zniffColor")),
         conn_info: ConnInfo::default(),
+        rule_hits: Vec::new(),
         messages: Vec::new(),
         messages_truncated: false,
         message_times: Vec::new(),
@@ -340,49 +326,7 @@ fn import_marker_entry(entry: &Value) -> Imported {
 }
 
 fn import_conn_info(entry: &Value, timings: Option<&Value>) -> ConnInfo {
-    let dns_ms = non_negative_ms(timings.and_then(|t| t.get("dns")));
-    let tcp_ms = non_negative_ms(timings.and_then(|t| t.get("connect")));
-    let tls_ms = non_negative_ms(timings.and_then(|t| t.get("ssl")));
-    let server_addr = entry
-        .get("_serverAddress")
-        .or_else(|| entry.get("serverIPAddress"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_default()
-        .to_string();
-    let tls_version = entry
-        .get("_tlsVersion")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_default()
-        .to_string();
-    let client_cert = entry
-        .get("_clientCert")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_default()
-        .to_string();
-    let reused = entry
-        .get("_reusedConnection")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let dialed_before_start = entry
-        .get("_dialedBeforeStart")
-        .and_then(Value::as_bool)
-        .unwrap_or(entry.get("_serverAddress").is_none());
-    ConnInfo {
-        dns_ms,
-        tcp_ms,
-        tls_ms,
-        reused,
-        server_addr,
-        tls_version,
-        client_cert,
-        dialed_before_start,
-    }
+    har_meta::import_conn_info(entry, timings, non_negative_ms)
 }
 
 fn import_entry(entry: &Value) -> Option<Imported> {
@@ -454,12 +398,16 @@ fn import_entry(entry: &Value) -> Option<Imported> {
         host,
         path,
         url,
+        client_ip: har_meta::trimmed_non_empty(entry.get("_zniffClientIp")).unwrap_or_default(),
         status,
         error,
         request_headers: headers_from(request),
         response_headers: response.map(headers_from).unwrap_or_default(),
-        response_trailers: response
-            .and_then(|r| r.get("_trailers"))
+        response_trailers: entry
+            .get("_responseTrailers")
+            .or_else(|| {
+                response.and_then(|r| r.get("_trailers").or_else(|| r.get("_responseTrailers")))
+            })
             .map(pairs_from_headers_value)
             .unwrap_or_default(),
         request_body: request
@@ -475,13 +423,16 @@ fn import_entry(entry: &Value) -> Option<Imported> {
         finished_at,
         request_bytes: non_negative_ms(request.get("bodySize")),
         response_bytes: response.and_then(|response| non_negative_ms(response.get("bodySize"))),
-        comment: entry
-            .get("comment")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string),
+        pinned: entry
+            .get("_zniffPinned")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        comment: har_meta::trimmed_non_empty(
+            entry.get("_zniffComment").or_else(|| entry.get("comment")),
+        ),
+        color: har_meta::trimmed_non_empty(entry.get("_zniffColor")),
         conn_info,
+        rule_hits: har_meta::import_rule_hits(entry),
         messages: ws.messages,
         messages_truncated: ws.truncated,
         message_times: ws.message_times,

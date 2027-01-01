@@ -768,54 +768,16 @@ impl Hub {
     }
 
     pub fn import_flows(&self, items: Vec<crate::har::Imported>) -> usize {
-        let count = items.len();
-        for item in items {
-            if item.protocol == Protocol::Marker {
-                self.with_session(|session| {
-                    session.add_marker_at(item.path, item.started);
-                });
-                self.touch();
-                continue;
-            }
-            let id = self.open(FlowDraft {
-                protocol: item.protocol,
-                method: item.method,
-                host: item.host,
-                path: item.path,
-                url: item.url,
-                request_headers: item.request_headers,
-            });
-            self.with_session(|session| session.set_started(id, item.started));
-            if let Some(status) = item.status {
-                self.set_response(id, status, item.response_headers, Some(item.protocol));
-            }
-            self.append_body(id, Direction::Request, &item.request_body);
-            self.append_body(id, Direction::Response, &item.response_body);
-            if let Some(error) = item.error {
-                self.set_error(id, error);
-            }
-            self.mark_finished(id);
-            self.with_session(|session| {
-                session.restore_imported(
-                    id,
-                    item.response_at,
-                    item.finished_at,
-                    item.request_bytes,
-                    item.response_bytes,
-                );
-                if let Some(comment) = item.comment {
-                    session.set_comment(id, comment);
-                }
-                if !item.conn_info.is_empty() {
-                    session.set_conn_info(id, item.conn_info);
-                }
-                for msg in item.messages {
-                    session.add_message(id, msg.direction, msg.kind, msg.text);
-                }
-                if item.messages_truncated {
-                    session.mark_messages_truncated(id);
-                }
-            });
+        let count = self.with_session(|session| session.import_flows(items));
+        if count > 0 {
+            self.touch();
+        }
+        count
+    }
+
+    pub fn restore_flows(&self, flows: Vec<crate::session::Flow>) -> usize {
+        let count = self.with_session(|session| session.restore_flow_snapshots(flows));
+        if count > 0 {
             self.touch();
         }
         count

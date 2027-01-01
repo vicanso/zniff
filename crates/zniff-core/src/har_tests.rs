@@ -591,3 +591,229 @@ fn exports_and_imports_response_trailers_and_grpc_extensions() {
         ]
     );
 }
+
+fn seed_full_metadata_session() -> Session {
+    let mut source = Session::default();
+    let api_id = source.open(FlowDraft {
+        protocol: Protocol::Http2,
+        method: "POST".into(),
+        host: "api.vicanso.dev".into(),
+        path: "/v2/orders".into(),
+        url: "https://api.vicanso.dev/v2/orders".into(),
+        request_headers: vec![("x-req".into(), "1".into())],
+    });
+    source.set_client_ip(api_id, "10.2.3.4");
+    source.append_body(api_id, Direction::Request, br#"{"sku":"a"}"#);
+    source.set_response(
+        api_id,
+        200,
+        vec![("content-type".into(), "application/json".into())],
+        Some(Protocol::Http2),
+    );
+    source.append_body(api_id, Direction::Response, br#"{"id":42}"#);
+    source.set_response_trailers(
+        api_id,
+        vec![
+            ("grpc-status".into(), "0".into()),
+            ("x-sig".into(), "ok".into()),
+        ],
+    );
+    source.mark_finished(api_id);
+    source.set_conn_info(
+        api_id,
+        ConnInfo {
+            dns_ms: Some(4),
+            tcp_ms: Some(9),
+            tls_ms: Some(15),
+            reused: true,
+            server_addr: "198.51.100.10:443".into(),
+            tls_version: "TLS 1.3".into(),
+            client_cert: "/tmp/vicanso.pem".into(),
+            dialed_before_start: false,
+        },
+    );
+    source.set_pinned(api_id, true);
+    source.set_comment(api_id, "checkout regression");
+    source.set_color(api_id, Some("amber".into()));
+    source.set_rule_hit_details(
+        api_id,
+        "header map-local",
+        vec![
+            crate::session::RuleHit {
+                group_name: None,
+                line_no: 3,
+                verb: "header".into(),
+            },
+            crate::session::RuleHit {
+                group_name: Some("vicanso-mock".into()),
+                line_no: 7,
+                verb: "map-local".into(),
+            },
+        ],
+    );
+
+    let ws_id = source.open(FlowDraft {
+        protocol: Protocol::WebSocket,
+        method: "GET".into(),
+        host: "ws.vicanso.dev".into(),
+        path: "/events".into(),
+        url: "wss://ws.vicanso.dev/events".into(),
+        request_headers: vec![("Upgrade".into(), "websocket".into())],
+    });
+    source.set_response(
+        ws_id,
+        101,
+        vec![("Upgrade".into(), "websocket".into())],
+        Some(Protocol::WebSocket),
+    );
+    source.add_message(ws_id, Direction::Request, "文本", "ping");
+    source.add_message(ws_id, Direction::Response, "文本", "pong");
+    source.mark_messages_truncated(ws_id);
+    source.set_color(ws_id, Some("blue".into()));
+    source.mark_finished(ws_id);
+
+    let marker_id = source.add_marker("checkout-phase");
+    source.set_pinned(marker_id, true);
+    source.set_comment(marker_id, "after login");
+    source.set_color(marker_id, Some("green".into()));
+    source
+}
+
+#[test]
+fn full_metadata_roundtrip_save_import_and_restore_to_live_session() {
+    let source = seed_full_metadata_session();
+
+    let flows: Vec<_> = source.iter().cloned().collect();
+    let saved_har = export_har(&flows);
+    let entries = saved_har["log"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0]["_zniffPinned"], json!(true));
+    assert_eq!(entries[0]["_zniffComment"], json!("checkout regression"));
+    assert_eq!(entries[0]["comment"], json!("checkout regression"));
+    assert_eq!(entries[0]["_zniffColor"], json!("amber"));
+    assert_eq!(entries[0]["_zniffClientIp"], json!("10.2.3.4"));
+    assert_eq!(entries[0]["_zniffConnInfo"]["tlsVersion"], json!("TLS 1.3"));
+    assert_eq!(entries[0]["_zniffConnInfo"]["reused"], json!(true));
+    assert_eq!(
+        entries[0]["_zniffConnInfo"]["dialedBeforeStart"],
+        json!(false)
+    );
+    assert_eq!(entries[0]["_responseTrailers"][1]["name"], json!("x-sig"));
+    assert_eq!(entries[0]["response"]["_trailers"][1]["value"], json!("ok"));
+    assert_eq!(entries[0]["_zniffRules"].as_array().unwrap().len(), 2);
+    assert_eq!(entries[1]["_zniffColor"], json!("blue"));
+    assert_eq!(entries[1]["_webSocketMessagesTruncated"], json!(true));
+    assert_eq!(entries[2]["_zniffMarker"], json!(true));
+    assert_eq!(entries[2]["_zniffPinned"], json!(true));
+    assert_eq!(entries[2]["_zniffComment"], json!("after login"));
+    assert_eq!(entries[2]["_zniffColor"], json!("green"));
+
+    let imported_items = import_har(&saved_har);
+    assert_eq!(imported_items.len(), 3);
+    let mut tab_session = Session::default();
+    assert_eq!(tab_session.import_flows(imported_items), 3);
+
+    let mut live_session = Session::default();
+    let existing_id = live_session.open(FlowDraft {
+        protocol: Protocol::Http11,
+        method: "GET".into(),
+        host: "test.vicanso.dev".into(),
+        path: "/existing".into(),
+        url: "https://test.vicanso.dev/existing".into(),
+        request_headers: Vec::new(),
+    });
+    let restored_snapshots: Vec<_> = tab_session
+        .iter()
+        .filter_map(|f| tab_session.hydrated(f.id))
+        .collect();
+    assert_eq!(live_session.restore_flow_snapshots(restored_snapshots), 3);
+    assert_eq!(live_session.len(), 4);
+    assert!(live_session.get(existing_id).is_some());
+
+    let restored_flows: Vec<_> = live_session.iter().skip(1).collect();
+    let api = restored_flows[0];
+    assert!(api.pinned);
+    assert_eq!(api.comment, "checkout regression");
+    assert_eq!(api.color(), Some("amber"));
+    assert_eq!(api.client_ip, "10.2.3.4");
+    assert_eq!(api.conn_info.server_addr, "198.51.100.10:443");
+    assert_eq!(api.conn_info.tls_version, "TLS 1.3");
+    assert!(!api.conn_info.dialed_before_start);
+    assert!(api.conn_info.reused);
+    assert_eq!(api.response_trailers().len(), 2);
+    assert_eq!(api.rule_hits.len(), 2);
+    assert_eq!(api.rule_hit, "header map-local");
+
+    let ws = restored_flows[1];
+    assert_eq!(ws.protocol, Protocol::WebSocket);
+    assert_eq!(ws.color(), Some("blue"));
+    assert_eq!(ws.messages.len(), 2);
+    assert!(ws.messages_truncated);
+
+    let marker = restored_flows[2];
+    assert!(marker.is_marker());
+    assert_eq!(marker.path, "checkout-phase");
+    assert!(marker.pinned);
+    assert_eq!(marker.comment, "after login");
+    assert_eq!(marker.color(), Some("green"));
+}
+
+#[test]
+fn import_harmonizes_new_conn_info_trailers_and_caps_rule_hits() {
+    let mut rules = Vec::new();
+    rules.push(json!({ "group": "", "line": 1, "verb": "   " }));
+    for i in 1..=10 {
+        rules.push(json!({ "group": "ops", "line": i, "verb": "replace" }));
+    }
+    let doc = json!({
+        "log": {
+            "version": "1.2",
+            "entries": [{
+                "startedDateTime": "2026-06-01T12:00:00.000Z",
+                "time": 30,
+                "request": {
+                    "method": "POST",
+                    "url": "https://api.vicanso.dev/sync",
+                    "httpVersion": "HTTP/2",
+                    "headers": []
+                },
+                "response": {
+                    "status": 200,
+                    "statusText": "OK",
+                    "httpVersion": "HTTP/2",
+                    "headers": [],
+                    "content": { "size": 2, "mimeType": "application/json", "text": "{}" }
+                },
+                "_responseTrailers": [{ "name": "grpc-status", "value": "0" }],
+                "_zniffConnInfo": {
+                    "dnsMs": 3,
+                    "tcpMs": 8,
+                    "tlsMs": 14,
+                    "reused": false,
+                    "serverAddr": "203.0.113.5:443",
+                    "tlsVersion": "TLS 1.3",
+                    "dialedBeforeStart": true
+                },
+                "_zniffPinned": true,
+                "_zniffComment": "via ext",
+                "_zniffColor": "rose",
+                "_zniffRules": rules
+            }]
+        }
+    });
+    let imported = import_har(&doc);
+    assert_eq!(imported.len(), 1);
+    let item = &imported[0];
+    assert!(item.pinned);
+    assert_eq!(item.comment.as_deref(), Some("via ext"));
+    assert_eq!(item.color.as_deref(), Some("rose"));
+    assert_eq!(
+        item.response_trailers,
+        vec![("grpc-status".into(), "0".into())]
+    );
+    assert_eq!(item.conn_info.dns_ms, Some(3));
+    assert_eq!(item.conn_info.server_addr, "203.0.113.5:443");
+    assert!(item.conn_info.dialed_before_start);
+    assert_eq!(item.rule_hits.len(), crate::session::MAX_RULE_HITS);
+    assert_eq!(item.rule_hits[0].line_no, 1);
+}

@@ -276,6 +276,12 @@ impl Hub {
         count
     }
 
+    pub fn restore_flows(&self, flows: Vec<crate::session::Flow>) -> usize {
+        let value =
+            crate::har::export_har_with_redact(&flows, &crate::redact::RedactOptions::default());
+        self.import_har(&value)
+    }
+
     pub fn clear_unpinned(&self) -> usize {
         let (removed, keep) = self.with_session(|session| {
             let removed = session.clear_unpinned();

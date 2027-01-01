@@ -221,55 +221,91 @@ pub(crate) fn tab_display_name(path: &str) -> String {
 pub(crate) fn build_imported_session(
     items: Vec<crate::har::Imported>,
 ) -> (session::Session, usize) {
-    let count = items.len();
     let mut session = session::Session::default();
-    for item in items {
-        if item.protocol == session::Protocol::Marker {
-            session.add_marker_at(item.path, item.started);
-            continue;
-        }
-        let id = session.open(session::FlowDraft {
-            protocol: item.protocol,
-            method: item.method,
-            host: item.host,
-            path: item.path,
-            url: item.url,
-            request_headers: item.request_headers,
-        });
-        session.set_started(id, item.started);
-        if let Some(status) = item.status {
-            session.set_response(id, status, item.response_headers, Some(item.protocol));
-        }
-        if !item.response_trailers.is_empty() {
-            session.set_response_trailers(id, item.response_trailers);
-        }
-        session.append_body(id, Direction::Request, &item.request_body);
-        session.append_body(id, Direction::Response, &item.response_body);
-        if let Some(error) = item.error {
-            session.set_error(id, error);
-        }
-        session.mark_finished(id);
-        session.restore_imported(
-            id,
-            item.response_at,
-            item.finished_at,
-            item.request_bytes,
-            item.response_bytes,
-        );
-        if let Some(comment) = item.comment {
-            session.set_comment(id, comment);
-        }
-        if !item.conn_info.is_empty() {
-            session.set_conn_info(id, item.conn_info);
-        }
-        for msg in item.messages {
-            session.add_message(id, msg.direction, msg.kind, msg.text);
-        }
-        if item.messages_truncated {
-            session.mark_messages_truncated(id);
-        }
-    }
+    let count = session.import_flows(items);
     (session, count)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn active_all_hydrated_flows(controls: &Controls) -> Vec<session::Flow> {
+    let plans = with_active_session(controls, |session| {
+        session
+            .iter()
+            .filter_map(|flow| session.deferred_hydration(flow.id))
+            .collect::<Vec<_>>()
+    });
+    plans
+        .into_iter()
+        .map(session::DeferredFlowHydration::hydrate)
+        .collect()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn save_session_filename(controls: &Controls, unix_secs: u64) -> String {
+    let active_ro_name = lock_with(&controls.session_tabs, |store| {
+        let active = store.active_tab_id();
+        (active != LIVE_TAB_ID)
+            .then(|| {
+                store
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == active)
+                    .map(|t| t.name.clone())
+            })
+            .flatten()
+    });
+    match active_ro_name {
+        Some(name) => {
+            let trimmed = name.trim();
+            if trimmed.to_ascii_lowercase().ends_with(".har") {
+                trimmed.to_string()
+            } else {
+                let stem = std::path::Path::new(trimmed)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("zniff-session");
+                format!("{stem}.har")
+            }
+        }
+        None => format!("zniff-session-{unix_secs}.har"),
+    }
+}
+
+/// Restores every flow in imported tab `tab_id` (preserving pins, comments, markers, colors,
+/// rules, trailers, conn info, and WS messages) into the Live session and switches back to Live.
+pub(crate) fn restore_tab_flows_to_live(
+    controls: &Controls,
+    tab_id: u64,
+) -> Option<(usize, String)> {
+    if tab_id == LIVE_TAB_ID {
+        return None;
+    }
+    let (name, flows) = lock_with(&controls.session_tabs, |store| {
+        let tab = store.tabs.iter().find(|t| t.id == tab_id)?;
+        let flows = tab
+            .session
+            .iter()
+            .filter_map(|flow| tab.session.deferred_hydration(flow.id))
+            .map(session::DeferredFlowHydration::hydrate)
+            .collect::<Vec<_>>();
+        Some((tab.name.clone(), flows))
+    })?;
+    if flows.is_empty() {
+        return Some((0, name));
+    }
+    let count = controls.hub.restore_flows(flows);
+    lock_with(&controls.session_tabs, |store| {
+        let _ = store.switch_to(LIVE_TAB_ID);
+    });
+    set_status(
+        controls,
+        StatusMsg::SessionRestored {
+            count,
+            name: name.clone(),
+        },
+    );
+    Some((count, name))
 }
 
 fn lock_tabs(controls: &Controls) -> std::sync::MutexGuard<'_, SessionTabsStore> {
@@ -442,6 +478,82 @@ fn close_imported_tab(props: &SessionTabBarProps, tab_id: u64) {
     }
 }
 
+fn restore_active_tab_to_live(props: &SessionTabBarProps, tab_id: u64) {
+    if restore_tab_flows_to_live(&props.controls, tab_id).is_some() {
+        props.active_tab.set(LIVE_TAB_ID);
+        reset_tab_selection(props);
+        props
+            .baseline
+            .set(baseline_id_for_active_tab(&props.controls));
+    }
+}
+
+pub(crate) fn restore_active_imported_tab(
+    controls: &Controls,
+    selected: Signal<Option<u64>>,
+    baseline: Signal<Option<u64>>,
+    compose: Compose,
+    seq_builder: SeqBuilder,
+) {
+    let tab_id = active_tab_id(controls);
+    if restore_tab_flows_to_live(controls, tab_id).is_some() {
+        selected.set(None);
+        reset_compose(compose);
+        close_sequence_diagram(seq_builder);
+        baseline.set(baseline_id_for_active_tab(controls));
+    }
+}
+
+fn session_tab_restore_button(props: SessionTabBarProps) -> impl IntoElement {
+    let active_tab = props.active_tab;
+    let tabs_sig = props.tabs;
+    when(
+        move || active_tab.get() != LIVE_TAB_ID,
+        move || {
+            let p = props.clone();
+            let active_empty = move || {
+                let cur = active_tab.get();
+                tabs_sig.with(|list| {
+                    list.iter()
+                        .find(|t| t.id == cur)
+                        .is_none_or(|t| t.count == 0)
+                })
+            };
+            view()
+                .flex_shrink_0()
+                .tooltip(label_tip(
+                    "将当前只读会话中的全部流量（含星标、备注、标记、颜色、连接信息与规则命中）恢复到实时会话",
+                    "Restore all flows from this tab (pins, comments, markers, colors, conn info & rule hits) into Live session",
+                ))
+                .child(
+                    ui_button(ButtonVariant::Outline, ControlSize::Xs)
+                        .disabled(active_empty)
+                        .disabled_style(|s| s.opacity(0.45))
+                        .border_color(accent_blue_border())
+                        .bg(accent_blue_soft())
+                        .hover(|s| s.bg(accent_blue_soft_hover()))
+                        .on_press(move || {
+                            let tab_id = active_tab.get_untracked();
+                            restore_active_tab_to_live(&p, tab_id);
+                        })
+                        .child(glyph_px(
+                            11.0,
+                            || Glyph::Refresh,
+                            || color(accent_blue_text()),
+                        ))
+                        .child(
+                            compact_control_text(
+                                tr("恢复到主会话", "Restore to live session"),
+                                TEXT_XS,
+                            )
+                            .font_weight(UI_WEIGHT_MEDIUM)
+                            .text_color(accent_blue_text()),
+                        ),
+                )
+        },
+    )
+}
+
 /// Compact session tab bar rendered above the flow list only when >= 1 imported tab is open.
 pub(crate) fn session_tab_bar() -> impl IntoElement {
     let Some(props) = use_context::<SessionTabBarProps>() else {
@@ -452,6 +564,7 @@ pub(crate) fn session_tab_bar() -> impl IntoElement {
         move || tabs_sig.with(|list| list.len() > 1),
         move || {
             let props = props.clone();
+            let restore_props = props.clone();
             ui_row()
                 .w_full()
                 .h(px(32.0))
@@ -460,27 +573,32 @@ pub(crate) fn session_tab_bar() -> impl IntoElement {
                 .border_b_1()
                 .border_b_color(border_strong())
                 .px_2()
+                .gap_2()
+                .items_center()
                 .child(
-                    scroll()
-                        .w_full()
-                        .horizontal()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            tabs()
-                                .orientation(Axis::Horizontal)
-                                .accessibility_label(tr_opt("会话标签页", "Session tabs"))
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .child(each(
-                                    move || props.tabs.get(),
-                                    |tab| tab.id,
-                                    move |item, _index| session_tab_chip(props.clone(), item),
-                                )),
-                        ),
+                    view().flex_1().min_w(px(0.0)).child(
+                        scroll()
+                            .w_full()
+                            .horizontal()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                tabs()
+                                    .orientation(Axis::Horizontal)
+                                    .accessibility_label(tr_opt("会话标签页", "Session tabs"))
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(each(
+                                        move || props.tabs.get(),
+                                        |tab| tab.id,
+                                        move |item, _index| session_tab_chip(props.clone(), item),
+                                    )),
+                            ),
+                    ),
                 )
+                .child(session_tab_restore_button(restore_props))
         },
     )
     .into_element()

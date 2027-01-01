@@ -382,6 +382,29 @@ pub(crate) fn export_har_file(controls: Arc<Controls>, filter: &str) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn save_session_file(controls: Arc<Controls>) {
+    let flows = active_all_hydrated_flows(&controls);
+    let value = crate::har::export_har_with_redact(&flows, &redact::RedactOptions::default());
+    let bytes = match serde_json::to_vec_pretty(&value) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            set_status(&controls, StatusMsg::SaveFailed(err.to_string()));
+            return;
+        }
+    };
+    let file_name = save_session_filename(&controls, unix_secs_now());
+    let dialog = save_dialog_with_default_dir().file_name(file_name).filter(
+        nsh_core::file_dialog::FileFilter::new("zniff Session / HAR", ["har"]),
+    );
+    spawn_save_bytes_dialog(controls, dialog, bytes, false);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn open_session_file(controls: Arc<Controls>) {
+    prompt_import_har(controls);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn export_diagnostics_file(controls: Arc<Controls>) {
     let secs = unix_secs_now();
     let cfg = saved_config();
@@ -513,6 +536,30 @@ fn web_export_download(controls: Arc<Controls>, rel: String, exported_name: &'st
 pub(crate) fn export_har_file(controls: Arc<Controls>, filter: &str) {
     let rel = format!("api/export.har?{}", export_filter_query(&controls, filter));
     web_export_download(controls, rel, "zniff.har");
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn save_session_file(controls: Arc<Controls>) {
+    let rel = "api/export.har?filter=&redact=0&redact_strict=0&redact_fields=".to_string();
+    spawn_web_open(controls, rel, StatusMsg::Saved("zniff-session.har".into()));
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn open_session_file(controls: Arc<Controls>) {
+    let lang = use_context::<Signal<Option<Lang>>>()
+        .map(ui_lang)
+        .unwrap_or(Lang::En);
+    set_status(
+        &controls,
+        StatusMsg::ImportFailed(
+            t(
+                lang,
+                "网页控制台暂不支持本地文件选择器，请使用桌面端「打开会话…」或通过 /api 导入 HAR",
+                "Local session file picker is only available in the desktop app",
+            )
+            .to_string(),
+        ),
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]

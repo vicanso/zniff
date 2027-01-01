@@ -197,6 +197,10 @@ pub enum StatusMsg {
         count: usize,
         path: String,
     },
+    SessionRestored {
+        count: usize,
+        name: String,
+    },
     CopiedEnv,
     CopiedMcpConfig(u16),
     CopiedFetch,

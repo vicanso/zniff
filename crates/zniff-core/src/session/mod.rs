@@ -9,6 +9,7 @@ mod facets;
 mod filter;
 mod filter_terms;
 mod spill;
+mod store_import;
 mod store_read;
 mod store_sync;
 mod store_write;
@@ -212,6 +213,7 @@ pub(in crate::session) struct FlowCold {
     pub(in crate::session) request_encoding_error: Option<String>,
     pub(in crate::session) response_encoding_error: Option<String>,
     pub(in crate::session) response_trailers: Vec<(String, String)>,
+    pub(in crate::session) color: Option<String>,
     pub(in crate::session) relay_source: Option<String>,
     pub(in crate::session) relay_remote_id: Option<u64>,
     pub(in crate::session) cached_server_rev: u64,
@@ -228,6 +230,7 @@ impl FlowCold {
             && self.request_encoding_error.is_none()
             && self.response_encoding_error.is_none()
             && self.response_trailers.is_empty()
+            && self.color.is_none()
             && self.relay_source.is_none()
             && self.relay_remote_id.is_none()
             && self.cached_server_rev == 0
@@ -465,6 +468,17 @@ impl Flow {
         let cold = self.cold.get_or_insert_with(Box::default);
         cold.response_trailers = trailers;
         self.collapse_cold_if_default();
+    }
+
+    pub fn color(&self) -> Option<&str> {
+        self.cold.as_deref().and_then(|c| c.color.as_deref())
+    }
+
+    pub fn set_color(&mut self, value: Option<String>) {
+        let clean = value
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self.set_cold_option(clean, |c| &mut c.color);
     }
 
     pub fn cached_grpc_status(&self) -> Option<i32> {

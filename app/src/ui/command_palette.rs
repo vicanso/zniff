@@ -11,6 +11,7 @@ pub(crate) struct CommandPaletteState {
     pub(crate) proxy_on: bool,
     pub(crate) has_rows: bool,
     pub(crate) has_selection: bool,
+    pub(crate) active_tab_read_only: bool,
     pub(crate) layout_mode: config::LayoutMode,
     pub(crate) sidebar_collapsed: bool,
     pub(crate) pretty: bool,
@@ -31,6 +32,7 @@ const CAPTURE_CMDS: &[&str] = &[
     "focus_filter|聚焦列表过滤框|Focus list filter input|filter search find 过滤 搜索",
     "clear_all|清空全部流量|Clear all flows|clear reset trash 清空",
     "clear_unpinned|清空未星标流量|Clear unstarred flows|clear unstarred pin 星标 清空",
+    "restore_to_live|恢复到主会话|Restore to live session|restore tab live session merge 恢复 主会话 实时",
 ];
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -51,6 +53,7 @@ const COPY_CMDS: &[&str] = &[
 ];
 
 const EXPORT_CMDS: &[&str] = &[
+    "save_session|保存会话…|Save session…|save session har export 保存 会话 存档",
     "export_har|导出 HAR 1.2|Export HAR 1.2|har export 导出",
     "export_diagnostics|导出诊断包…|Export Diagnostics…|diagnostics debug issue bug support export 诊断 排查 导出",
     "export_html|导出 HTML 快照|Export HTML snapshot|html snapshot export 快照 导出",
@@ -67,6 +70,7 @@ const EXPORT_DESKTOP_CMDS: &[&str] = &[
     "init_scripts|初始化脚本目录（zniff-script.d.ts）|Initialize scripts dir (zniff-script.d.ts)|script tsx dts init 脚本",
     "copy_openapi_yaml|复制 OpenAPI 3.0 YAML|Copy OpenAPI 3.0 YAML|openapi swagger yaml copy 复制",
     "export_mock_dir|生成本地 Mock 目录…|Export local Mock directory…|mock map-local stub 本地 目录",
+    "open_session|打开会话…|Open session…|open load session har chlsj 打开 会话",
     "import_har|导入 HAR / Charles 会话…|Import HAR / .chlsj…|import har chlsj charles 导入",
     "import_rules|导入 Whistle / Charles 规则…|Import Whistle / Charles rules…|import whistle charles xml txt 迁移 导入",
 ];
@@ -111,6 +115,8 @@ fn resolve_cmd_shortcut(id: &str, overrides: &BTreeMap<String, String>) -> Optio
     }
     let action = match id {
         "add_marker" => ShortcutAction::InsertMarker,
+        "save_session" => ShortcutAction::SaveSession,
+        "open_session" => ShortcutAction::OpenSession,
         "replay_selected" => ShortcutAction::ReplayFlow,
         "focus_filter" => ShortcutAction::FocusFilter,
         "clear_all" => ShortcutAction::ClearSession,
@@ -155,6 +161,7 @@ fn push_packed_cmds(
         };
         let disabled = match id {
             "sequence_diagram" => !state.has_rows,
+            "restore_to_live" => !state.active_tab_read_only || !state.has_rows,
             "replay_selected" | "show_summary" => !state.has_selection,
             s if s.starts_with("copy_")
                 && !matches!(s, "copy_env" | "copy_mcp" | "copy_openapi_yaml") =>
@@ -374,6 +381,7 @@ impl PaletteCtx {
             proxy_on: self.proxy_on.get(),
             has_rows: self.has_rows.get(),
             has_selection: self.has_selection.get(),
+            active_tab_read_only: is_active_tab_read_only(&self.controls),
             layout_mode: self.profiles.layout_mode.get(),
             sidebar_collapsed: self.profiles.sidebar_collapsed.get(),
             pretty: self.pretty.get(),
@@ -464,6 +472,7 @@ fn dispatch_desktop_command(id: &str, ctx: &PaletteCtx) -> bool {
         "copy_mcp" => copy_mcp_config(&c),
         "copy_openapi_yaml" => copy_openapi_yaml(&c, &ctx.filter.get()),
         "export_mock_dir" => export_mock_dir(c, &ctx.filter.get(), ctx.profiles.rules),
+        "open_session" => open_session_file(c),
         "import_har" => prompt_import_har(c),
         "import_rules" => prompt_import_migration(c, ctx.profiles),
         "init_scripts" => {
@@ -511,6 +520,14 @@ fn dispatch_general_command(id: &str, ctx: &PaletteCtx) {
             ctx.seq_builder,
             ctx.shown,
         ),
+        "restore_to_live" => restore_active_imported_tab(
+            &c,
+            ctx.selected,
+            ctx.baseline,
+            ctx.compose,
+            ctx.seq_builder,
+        ),
+        "save_session" => save_session_file(c),
         "export_har" => export_har_file(c, &ctx.filter.get()),
         "export_diagnostics" => export_diagnostics_file(c),
         "export_html" => export_html_file(c, &ctx.filter.get(), ui_lang(ctx.langs) == Lang::Zh),
@@ -753,6 +770,7 @@ mod tests {
             proxy_on: true,
             has_rows: true,
             has_selection: true,
+            active_tab_read_only: false,
             layout_mode: config::LayoutMode::Split,
             sidebar_collapsed: false,
             pretty: true,
@@ -841,13 +859,17 @@ mod tests {
             assert!(adb.label.contains("ADB · 2"), "{}", adb.label);
             assert!(adb.checked);
         }
+    }
 
+    #[test]
+    fn command_palette_applies_shortcut_overrides() {
         let custom_items = build_command_items(CommandPaletteState {
             lang: Lang::En,
             running: false,
             proxy_on: false,
             has_rows: true,
             has_selection: true,
+            active_tab_read_only: false,
             layout_mode: config::LayoutMode::Split,
             sidebar_collapsed: false,
             pretty: true,

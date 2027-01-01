@@ -192,9 +192,11 @@ pub(crate) fn menu_import_row(
     let (har_ctrl, rules_ctrl) = (controls.clone(), controls);
     ui_menu_inline_row(Glyph::Download, tr("导入", "Import")).child(
         pills_row()
-            .child(ui_action_pill(open, "HAR/.chlsj", move || {
-                prompt_import_har(har_ctrl.clone())
-            }))
+            .child(ui_action_pill(
+                open,
+                tr("打开会话…", "Open session…"),
+                move || open_session_file(har_ctrl.clone()),
+            ))
             .child(ui_action_pill(
                 open,
                 tr("规则迁移", "Rules"),
@@ -211,6 +213,7 @@ pub(crate) fn menu_export_row(
     filter: Signal<String>,
 ) -> impl IntoElement {
     let langs = ui_langs();
+    let (html_ctrl, save_ctrl) = (controls.clone(), controls);
     ui_menu_inline_row(Glyph::Download, tr("导出", "Export"))
         .child(when(
             move || !filter.get().is_empty(),
@@ -225,8 +228,20 @@ pub(crate) fn menu_export_row(
             pills_row()
                 .child(ui_action_pill(open, "HAR", export_har))
                 .child(ui_action_pill(open, "HTML", move || {
-                    export_html_file(controls.clone(), &filter.get(), ui_lang(langs) == Lang::Zh);
-                })),
+                    export_html_file(html_ctrl.clone(), &filter.get(), ui_lang(langs) == Lang::Zh);
+                }))
+                .child(
+                    view()
+                        .tooltip(label_tip(
+                            "保存当前会话完整快照（含星标、备注、标记、颜色、连接信息与规则命中）",
+                            "Save lossless session snapshot (pins, comments, markers, colors, conn info & rule hits)",
+                        ))
+                        .child(ui_action_pill(
+                            open,
+                            tr("保存会话…", "Save session…"),
+                            move || save_session_file(save_ctrl.clone()),
+                        )),
+                ),
         )
 }
 

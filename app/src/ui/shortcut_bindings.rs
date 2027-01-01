@@ -15,6 +15,8 @@ pub(crate) enum ShortcutAction {
     ClearSession,
     ReplayFlow,
     InsertMarker,
+    SaveSession,
+    OpenSession,
     CommandPalette,
     OpenSettings,
     OpenShortcuts,
@@ -24,11 +26,13 @@ pub(crate) enum ShortcutAction {
 }
 
 impl ShortcutAction {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::FocusFilter,
         Self::ClearSession,
         Self::ReplayFlow,
         Self::InsertMarker,
+        Self::SaveSession,
+        Self::OpenSession,
         Self::CommandPalette,
         Self::OpenSettings,
         Self::OpenShortcuts,
@@ -43,6 +47,8 @@ impl ShortcutAction {
             Self::ClearSession => "clear_session",
             Self::ReplayFlow => "replay_flow",
             Self::InsertMarker => "insert_marker",
+            Self::SaveSession => "save_session",
+            Self::OpenSession => "open_session",
             Self::CommandPalette => "command_palette",
             Self::OpenSettings => "open_settings",
             Self::OpenShortcuts => "open_shortcuts",
@@ -58,6 +64,8 @@ impl ShortcutAction {
             Self::ClearSession => "mod+k",
             Self::ReplayFlow => "mod+r",
             Self::InsertMarker => "mod+shift+m",
+            Self::SaveSession => "mod+s",
+            Self::OpenSession => "mod+o",
             Self::CommandPalette => "mod+shift+p",
             Self::OpenSettings => "mod+,",
             Self::OpenShortcuts => "mod+/",
@@ -72,7 +80,9 @@ impl ShortcutAction {
             Self::FocusFilter | Self::ClearSession | Self::ReplayFlow | Self::InsertMarker => {
                 When::Auto
             }
-            Self::CommandPalette
+            Self::SaveSession
+            | Self::OpenSession
+            | Self::CommandPalette
             | Self::OpenSettings
             | Self::OpenShortcuts
             | Self::ZoomIn
@@ -87,6 +97,8 @@ impl ShortcutAction {
             Self::ClearSession => ("清空会话流量", "Clear session flows"),
             Self::ReplayFlow => ("重放当前选中的流量", "Replay selected flow"),
             Self::InsertMarker => ("插入会话时间标记", "Insert session marker"),
+            Self::SaveSession => ("保存当前会话", "Save current session"),
+            Self::OpenSession => ("打开会话文件", "Open session file"),
             Self::CommandPalette => ("打开 / 关闭命令面板", "Toggle Command Palette"),
             Self::OpenSettings => ("打开 / 关闭设置", "Toggle Settings"),
             Self::OpenShortcuts => ("打开 / 关闭快捷键速查", "Toggle Keyboard Shortcuts"),

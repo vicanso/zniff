@@ -1,45 +1,6 @@
 #[allow(unused_imports)]
 use super::*;
 
-#[cfg(not(target_arch = "wasm32"))]
-fn install_desktop_tray_and_menu(rt: &AppRuntime) {
-    use nsh_core::desktop::QuitMode;
-    use nsh_core::element::desktop::{on_reopen, set_quit_mode};
-
-    let (show_mode, min_mode) = (rt.show_tray, rt.minimize_to_tray);
-    effect(move || {
-        let mode = if show_mode.get() && min_mode.get() {
-            QuitMode::Explicit
-        } else {
-            QuitMode::LastWindowClosed
-        };
-        set_quit_mode(mode);
-    });
-    let (main_win, main_open, tray_clear_rev) = (rt.main_win, rt.main_open, rt.tray_clear_rev);
-    on_reopen(move || reveal_main_window(main_win, main_open));
-    let (tray_controls, tray_rt) = (rt.controls.clone(), rt.clone());
-    install_system_tray(TrayProps {
-        controls: rt.controls.clone(),
-        langs: rt.langs,
-        show_tray: rt.show_tray,
-        main_win,
-        main_open,
-        running: rt.running,
-        listen: rt.listen,
-        use_system_proxy: rt.use_system_proxy,
-        on_clear: Rc::new(move || {
-            if clear_captured_session(&tray_controls) {
-                clear_runtime_selection(&tray_rt);
-                tray_clear_rev.set(tray_clear_rev.get_untracked().wrapping_add(1));
-            }
-            reveal_main_window(main_win, main_open);
-        }),
-    });
-    #[cfg(target_os = "macos")]
-    install_macos_application_menu(rt.about_open, rt.settings_open, main_win, main_open);
-    install_background_maintenance(rt);
-}
-
 fn base_main_window_attrs() -> nsh_core::desktop::WindowAttributes {
     let mut title_bar = nsh_core::desktop::TitleBarOptions::default();
     title_bar.style = nsh_core::desktop::TitleBarStyle::Hidden;
@@ -622,7 +583,31 @@ fn bind_global_shortcuts(rt: &AppRuntime, ws: Ws) {
     };
     let toggle = |sig: Signal<bool>| sig.set(!sig.get());
     let zoom = config::UI_ZOOM_STEP as i16;
-    let [c1, c1b, c2, c3, c3b, c4, c4b] = std::array::from_fn(|_| rt.controls.clone());
+    let [
+        c1,
+        c1b,
+        c2,
+        c3,
+        c3b,
+        c4,
+        c4b,
+        c_save,
+        c_save_b,
+        c_open,
+        c_open_b,
+    ] = std::array::from_fn(|_| rt.controls.clone());
+    bind_slot(
+        sc,
+        ShortcutAction::SaveSession,
+        || on_key_with("mod+s", ak(), move |_| save_session_file(c_save.clone())),
+        move || save_session_file(c_save_b.clone()),
+    );
+    bind_slot(
+        sc,
+        ShortcutAction::OpenSession,
+        || on_key_with("mod+o", ak(), move |_| open_session_file(c_open.clone())),
+        move || open_session_file(c_open_b.clone()),
+    );
     bind_slot(
         sc,
         ShortcutAction::OpenSettings,

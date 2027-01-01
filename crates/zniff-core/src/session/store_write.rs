@@ -632,6 +632,17 @@ impl Session {
         true
     }
 
+    pub fn set_color(&mut self, id: u64, color: Option<String>) -> bool {
+        self.next_rev += 1;
+        let rev = self.next_rev;
+        let Some(flow) = self.get_mut_touch(id) else {
+            return false;
+        };
+        flow.set_color(color);
+        flow.rev = rev;
+        true
+    }
+
     #[doc(hidden)]
     #[allow(dead_code)]
     pub fn set_rule_hit(&mut self, id: u64, hit: impl Into<String>) {

@@ -67,6 +67,18 @@ pub(crate) const SHORTCUT_SECTIONS: &[ShortcutSection] = &[
                 en: "Insert session marker",
             },
             ShortcutEntry {
+                action: Some(ShortcutAction::SaveSession),
+                keys: &["mod+s"],
+                zh: "保存当前会话（HAR 1.2 无损元数据）",
+                en: "Save current session (lossless HAR 1.2)",
+            },
+            ShortcutEntry {
+                action: Some(ShortcutAction::OpenSession),
+                keys: &["mod+o"],
+                zh: "打开已保存的会话文件（新建只读标签页）",
+                en: "Open a saved session file (new tab)",
+            },
+            ShortcutEntry {
                 action: None,
                 keys: &["mod+enter"],
                 zh: "在编辑重发 / 断点框内一键发送或放行",

@@ -17,4 +17,5 @@ mod tray_reopen_and_layout_perf;
 use inspect_cards_and_stamps::wait_preview_rev_gt;
 mod reverse_proxy_and_selection;
 mod scripts_window_and_jose;
+mod session_save_restore;
 mod tunnels_and_transparent;

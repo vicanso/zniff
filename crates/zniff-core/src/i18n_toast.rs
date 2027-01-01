@@ -27,6 +27,7 @@ impl StatusMsg {
                 | Self::Exported(_)
                 | Self::MockExported { .. }
                 | Self::Imported { .. }
+                | Self::SessionRestored { .. }
                 | Self::Saved(_)
                 | Self::CopiedUrl
                 | Self::CopiedHeaders { .. }
@@ -173,6 +174,7 @@ impl StatusMsg {
             Self::ProfilesImported { .. } | Self::Imported { .. } | Self::RulesMigrated { .. } => {
                 t(lang, "导入成功", "Import Succeeded")
             }
+            Self::SessionRestored { .. } => t(lang, "已恢复到实时会话", "Restored to Live Session"),
             Self::ProfileSaved(_)
             | Self::Saved(_)
             | Self::MappedLocal(_)

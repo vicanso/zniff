@@ -632,15 +632,9 @@ pub fn import_charles_chlsj(value: &Value) -> Vec<crate::har::Imported> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn import_chlsj_item(entry: &Value) -> Option<crate::har::Imported> {
-    use crate::session::ConnInfo;
-
-    let obj = entry.as_object()?;
-    let method = obj
-        .get("method")
-        .and_then(Value::as_str)
-        .unwrap_or("GET")
-        .to_string();
+fn chlsj_target_and_protocol(
+    obj: &serde_json::Map<String, Value>,
+) -> (String, String, String, crate::session::Protocol) {
     let host = obj.get("host").and_then(Value::as_str).unwrap_or("");
     let port = obj.get("port").and_then(Value::as_u64);
     let scheme = obj
@@ -671,11 +665,30 @@ fn import_chlsj_item(entry: &Value) -> Option<crate::har::Imported> {
     } else {
         parsed_host
     };
+    let final_path = if parsed_path.is_empty() {
+        path_and_query
+    } else {
+        parsed_path
+    };
     let protocol = obj
         .get("protocolVersion")
         .and_then(Value::as_str)
         .map(crate::har::protocol_from)
         .unwrap_or(crate::session::Protocol::Http11);
+    (url, final_host, final_path, protocol)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn import_chlsj_item(entry: &Value) -> Option<crate::har::Imported> {
+    use crate::session::ConnInfo;
+
+    let obj = entry.as_object()?;
+    let method = obj
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("GET")
+        .to_string();
+    let (url, final_host, final_path, protocol) = chlsj_target_and_protocol(obj);
 
     let req = obj.get("request");
     let res = obj.get("response");
@@ -728,12 +741,9 @@ fn import_chlsj_item(entry: &Value) -> Option<crate::har::Imported> {
         protocol,
         method,
         host: final_host,
-        path: if parsed_path.is_empty() {
-            path_and_query
-        } else {
-            parsed_path
-        },
+        path: final_path,
         url,
+        client_ip: String::new(),
         status,
         error: None,
         request_headers,
@@ -746,13 +756,16 @@ fn import_chlsj_item(entry: &Value) -> Option<crate::har::Imported> {
         finished_at,
         request_bytes,
         response_bytes,
+        pinned: false,
         comment: obj
             .get("notes")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string),
+        color: None,
         conn_info,
+        rule_hits: Vec::new(),
         messages: Vec::new(),
         messages_truncated: false,
         message_times: Vec::new(),

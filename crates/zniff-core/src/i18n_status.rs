@@ -415,6 +415,11 @@ impl StatusMsg {
                 t(lang, "已导入", "Imported"),
                 t(lang, "条", "flows")
             ),
+            Self::SessionRestored { count, name } => match lang {
+                Lang::Zh => format!("已恢复 {count} 条流量到主会话 · {name}"),
+                Lang::En if *count == 1 => format!("Restored 1 flow to live session · {name}"),
+                Lang::En => format!("Restored {count} flows to live session · {name}"),
+            },
             Self::PinLimit => t(lang, "星标已满 32 条", "The star list is full at 32").into(),
             Self::BaselineSet => t(lang, "已设为对比基准", "Set as the comparison baseline").into(),
             Self::BaselineCleared => {

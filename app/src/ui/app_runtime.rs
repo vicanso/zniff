@@ -678,3 +678,42 @@ pub(crate) fn install_background_maintenance(rt: &AppRuntime) {
         run_background_maintenance(&rt_tick)
     });
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn install_desktop_tray_and_menu(rt: &AppRuntime) {
+    use nsh_core::desktop::QuitMode;
+    use nsh_core::element::desktop::{on_reopen, set_quit_mode};
+
+    let (show_mode, min_mode) = (rt.show_tray, rt.minimize_to_tray);
+    effect(move || {
+        let mode = if show_mode.get() && min_mode.get() {
+            QuitMode::Explicit
+        } else {
+            QuitMode::LastWindowClosed
+        };
+        set_quit_mode(mode);
+    });
+    let (main_win, main_open, tray_clear_rev) = (rt.main_win, rt.main_open, rt.tray_clear_rev);
+    on_reopen(move || reveal_main_window(main_win, main_open));
+    let (tray_controls, tray_rt) = (rt.controls.clone(), rt.clone());
+    install_system_tray(TrayProps {
+        controls: rt.controls.clone(),
+        langs: rt.langs,
+        show_tray: rt.show_tray,
+        main_win,
+        main_open,
+        running: rt.running,
+        listen: rt.listen,
+        use_system_proxy: rt.use_system_proxy,
+        on_clear: Rc::new(move || {
+            if clear_captured_session(&tray_controls) {
+                clear_runtime_selection(&tray_rt);
+                tray_clear_rev.set(tray_clear_rev.get_untracked().wrapping_add(1));
+            }
+            reveal_main_window(main_win, main_open);
+        }),
+    });
+    #[cfg(target_os = "macos")]
+    install_macos_application_menu(rt.about_open, rt.settings_open, main_win, main_open);
+    install_background_maintenance(rt);
+}

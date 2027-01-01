@@ -7,6 +7,8 @@ pub const SHORTCUT_DEFAULTS: &[(&str, &str)] = &[
     ("clear_session", "mod+k"),
     ("replay_flow", "mod+r"),
     ("insert_marker", "mod+shift+m"),
+    ("save_session", "mod+s"),
+    ("open_session", "mod+o"),
     ("command_palette", "mod+shift+p"),
     ("open_settings", "mod+,"),
     ("open_shortcuts", "mod+/"),
