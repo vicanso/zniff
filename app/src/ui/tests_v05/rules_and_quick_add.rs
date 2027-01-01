@@ -10,9 +10,9 @@ fn rules_panel_redesign_tabs_grouped_kind_menu_and_collapsible_quick_add() {
         .iter()
         .flat_map(|g| g.items.iter().map(|it| it.idx))
         .collect();
-    assert_eq!(seen.len(), 17);
+    assert_eq!(seen.len(), 18);
     assert_eq!(*seen.first().unwrap(), 0);
-    assert_eq!(*seen.last().unwrap(), 16);
+    assert_eq!(*seen.last().unwrap(), 17);
 
     #[component]
     fn RulesPanelHarness() -> impl IntoElement {
@@ -998,5 +998,42 @@ fn upstream_quick_rule_ui_roundtrip_and_grouped_menu() {
         assert!(tree.has_text_containing(
             "UPSTREAM_HUD|kind=16|host=api.vicanso.dev|path=/v1|op=PayOp|hdr=X-Env:gray|from=direct|"
         ));
+    }
+}
+
+#[test]
+fn ws_replace_quick_rule_builder_and_example_roundtrip() {
+    #[component]
+    fn WsReplaceQuickAddHarness() -> impl IntoElement {
+        let lang = TEST_LANG.with(Cell::get);
+        provide_base_contexts(lang);
+        let controls = make_controls("ws-replace-quick-add");
+        let profiles = make_profiles();
+        let draft = make_rule_draft();
+        view()
+            .w(px(760.0))
+            .h(px(860.0))
+            .flex_col()
+            .child(rules_panel(profiles, controls, draft))
+            .child(text(move || {
+                format!("RULES={}", profiles.rules.get().replace('\n', ";"))
+            }))
+    }
+
+    for lang in [Lang::Zh, Lang::En] {
+        TEST_LANG.set(lang);
+        let (mut core, mut tree) =
+            mount::<WsReplaceQuickAddHarness>(Size::new(px(760.0), px(860.0)));
+        let replace_lbl = t(lang, "替换", "Replace");
+        assert!(tree.press_text(&mut core, t(lang, "+ 添加规则", "+ Add rule")));
+        assert!(tree.press_text(&mut core, replace_lbl));
+        assert!(tree.press_text(&mut core, replace_lbl));
+        let ws_lbl = t(lang, "WS 替换", "WS Replace");
+        assert!(tree.has_text(ws_lbl));
+        assert!(tree.press_text(&mut core, ws_lbl));
+        assert!(tree.has_text(r#"ws-replace api.vicanso.dev/ws both "old" -> "new""#));
+        assert!(tree.press_text(&mut core, t(lang, "填入示例", "Use example")));
+        assert!(tree.press_text(&mut core, t(lang, "确认添加", "Add")));
+        assert!(tree.has_text_containing(r#"RULES=ws-replace api.vicanso.dev/ws"#));
     }
 }

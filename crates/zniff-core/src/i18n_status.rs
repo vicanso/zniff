@@ -207,6 +207,12 @@ impl StatusMsg {
             }
             Self::CopiedJsonValue => t(lang, "已复制 JSON 值", "Copied JSON value").into(),
             Self::CopiedMessage => t(lang, "已复制消息", "Copied message").into(),
+            Self::WsFrameSent => t(lang, "已发送 WebSocket 帧", "Sent WebSocket frame").into(),
+            Self::WsSendFailed(err) => format!(
+                "{} {}",
+                t(lang, "发送失败:", "Send failed:"),
+                localize_error(lang, err)
+            ),
             Self::CopiedThinking => t(lang, "已复制思考过程", "Copied thinking").into(),
             Self::CopiedToolArgs => t(lang, "已复制工具参数", "Copied tool arguments").into(),
             Self::CopiedMarker => t(lang, "已复制标记名称", "Copied marker label").into(),

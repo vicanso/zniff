@@ -29,6 +29,7 @@ pub(super) struct HubConfigSnap {
     pub(super) has_origin_dial_rules: bool,
     pub(super) has_op_rules: bool,
     pub(super) has_req_body_rules: bool,
+    pub(super) has_ws_replace_rules: bool,
     pub(super) timeouts: crate::config::ProxyTimeouts,
 }
 
@@ -52,6 +53,7 @@ impl Clone for HubConfigSnap {
             has_origin_dial_rules: self.has_origin_dial_rules,
             has_op_rules: self.has_op_rules,
             has_req_body_rules: self.has_req_body_rules,
+            has_ws_replace_rules: self.has_ws_replace_rules,
             timeouts: self.timeouts,
         }
     }
@@ -77,6 +79,7 @@ impl Default for HubConfigSnap {
             has_origin_dial_rules: false,
             has_op_rules: false,
             has_req_body_rules: false,
+            has_ws_replace_rules: false,
             timeouts: crate::config::ProxyTimeouts::default(),
         }
     }
@@ -123,6 +126,7 @@ pub struct Hub {
     #[cfg(test)]
     pub(super) refresh_h2: AtomicBool,
     pub(super) break_queue: Mutex<std::collections::VecDeque<BreakSlot>>,
+    pub(super) ws_channels: Mutex<HashMap<u64, super::ws_relay::WsChannelEntry>>,
     pub(super) hooks: arc_swap::ArcSwapOption<Arc<dyn ProxyHooks>>,
 }
 
@@ -272,6 +276,9 @@ impl Hub {
         });
         snap.has_op_rules = next_rules.iter().any(|r| r.op().is_some());
         snap.has_req_body_rules = next_rules.iter().any(rule_uses_request_body);
+        snap.has_ws_replace_rules = next_rules
+            .iter()
+            .any(|r| matches!(r, rules::Rule::WsReplace { .. }));
         snap.rules = Arc::from(next_rules);
         snap.attributed_rules = Arc::from(attributed);
         origin_rules_changed

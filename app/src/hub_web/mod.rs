@@ -96,6 +96,7 @@ pub struct Hub {
     breaks_on: AtomicBool,
     show_tunnels: AtomicBool,
     paused_queue: Mutex<Vec<(u64, BreakSide)>>,
+    active_ws_ids: Mutex<Vec<u64>>,
     in_flight_details: Mutex<HashSet<u64>>,
     share_id: Mutex<Option<String>>,
     relay_accept: AtomicBool,
@@ -128,6 +129,7 @@ impl Hub {
             breaks_on: AtomicBool::new(true),
             show_tunnels: AtomicBool::new(false),
             paused_queue: Mutex::new(Vec::new()),
+            active_ws_ids: Mutex::new(Vec::new()),
             in_flight_details: Mutex::new(HashSet::new()),
             share_id: Mutex::new(None),
             relay_accept: AtomicBool::new(false),
@@ -255,6 +257,19 @@ impl Hub {
             let next: Vec<(u64, BreakSide)> = queue.iter().filter_map(parse_paused).collect();
             let mut guard = self
                 .paused_queue
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if *guard != next {
+                *guard = next;
+                changed = true;
+            }
+        }
+        if let Some(raw_ws) = value.get("active_ws_ids").and_then(Value::as_array) {
+            let mut next: Vec<u64> = raw_ws.iter().filter_map(Value::as_u64).collect();
+            next.sort_unstable();
+            next.dedup();
+            let mut guard = self
+                .active_ws_ids
                 .lock()
                 .unwrap_or_else(|err| err.into_inner());
             if *guard != next {
@@ -447,6 +462,53 @@ impl Hub {
 
     pub fn paused_remaining_secs(&self) -> Option<u64> {
         None
+    }
+
+    pub fn active_ws_ids(&self) -> Vec<u64> {
+        self.active_ws_ids
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+    }
+
+    pub fn is_ws_active(&self, id: u64) -> bool {
+        self.active_ws_ids
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .binary_search(&id)
+            .is_ok()
+    }
+
+    pub fn inject_ws_frame(
+        &self,
+        flow_id: u64,
+        direction: Direction,
+        opcode: u8,
+        payload: Vec<u8>,
+    ) -> anyhow::Result<()> {
+        crate::ws::validate_frame_input(opcode, &payload).map_err(|e| anyhow!(e))?;
+        if !self.is_ws_active(flow_id) {
+            return Err(anyhow!("WebSocket 未连接或已关闭"));
+        }
+        let dir_str = match direction {
+            Direction::Request => "to_server",
+            Direction::Response => "to_client",
+        };
+        let mut op = json!({
+            "op": "ws_send",
+            "id": flow_id,
+            "direction": dir_str,
+            "opcode": opcode,
+        });
+        if opcode == crate::ws::OP_TEXT
+            && let Ok(text) = std::str::from_utf8(&payload)
+        {
+            op["data"] = json!(text);
+        } else {
+            op["hex"] = json!(crate::ws::encode_hex(&payload));
+        }
+        post_op(op);
+        Ok(())
     }
 
     pub fn generation(&self) -> u64 {

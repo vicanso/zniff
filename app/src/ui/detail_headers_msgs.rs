@@ -155,10 +155,66 @@ pub(crate) fn row_copy_button(
         )
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct WsSendSignals {
+    pub(crate) flow_id: Signal<Option<u64>>,
+    pub(crate) active: Signal<bool>,
+    pub(crate) dir: Signal<u8>,
+    pub(crate) mode: Signal<u8>,
+    pub(crate) text: Signal<String>,
+    pub(crate) error: Signal<String>,
+}
+
+impl WsSendSignals {
+    pub(crate) fn new() -> Self {
+        Self {
+            flow_id: signal(None),
+            active: signal(false),
+            dir: signal(0),
+            mode: signal(0),
+            text: signal(String::new()),
+            error: signal(String::new()),
+        }
+    }
+
+    pub(crate) fn clear(self) {
+        self.flow_id.set(None);
+        self.active.set(false);
+        self.dir.set(0);
+        self.mode.set(0);
+        self.text.set(String::new());
+        self.error.set(String::new());
+    }
+}
+
+/// Synchronizes live WebSocket state on [`Shown`] without clearing the compose bar
+/// during same-flow updates (`A -> A'`). Switches (`A -> B`) reset transient text/error.
+pub(crate) fn sync_ws_state(shown: &Shown, flow_id: u64, active: bool) {
+    if shown.ws.flow_id.get_untracked() != Some(flow_id) {
+        shown.ws.flow_id.set(Some(flow_id));
+        shown.ws.active.set(active);
+        shown.ws.dir.set(0);
+        shown.ws.mode.set(0);
+        shown.ws.text.set(String::new());
+        shown.ws.error.set(String::new());
+    } else if shown.ws.active.get_untracked() != active {
+        shown.ws.active.set(active);
+    }
+}
+
 pub(crate) fn detail_kv_rows(
     lines: impl Fn() -> Vec<HeaderLine> + Copy + 'static,
     pane_width: Signal<f32>,
     hoverable: bool,
+) -> impl IntoElement {
+    detail_kv_rows_with_action(lines, pane_width, hoverable, None)
+}
+
+fn detail_kv_rows_with_action(
+    lines: impl Fn() -> Vec<HeaderLine> + Copy + 'static,
+    pane_width: Signal<f32>,
+    hoverable: bool,
+    ws_resend: Option<(WsSendSignals, Arc<Controls>)>,
 ) -> impl IntoElement {
     ui_selectable_area(view().w_full()).child(
         nsh_base::table()
@@ -186,6 +242,7 @@ pub(crate) fn detail_kv_rows(
                     if hoverable {
                         row = row.hover(|s| s.bg(bg_control()));
                     }
+                    let resend_opt = ws_resend.clone();
                     row.child(
                         nsh_base::table_cell()
                             .flex_shrink_0()
@@ -199,7 +256,31 @@ pub(crate) fn detail_kv_rows(
                             .min_w(px(0.0))
                             .flex_row()
                             .items_start()
-                            .child(kv_value_cell(line)),
+                            .justify_between()
+                            .gap_2()
+                            .child(view().flex_1().min_w(px(0.0)).child(kv_value_cell(line)))
+                            .child(when(
+                                move || {
+                                    resend_opt.as_ref().is_some_and(|(ws, _)| {
+                                        ws.active.get()
+                                            && line.with(|l| {
+                                                l.name != "…"
+                                                    && crate::ws::parse_resend_payload(
+                                                        &l.name, &l.value,
+                                                    )
+                                                    .is_some()
+                                            })
+                                    })
+                                },
+                                {
+                                    let resend_pair = ws_resend.clone();
+                                    move || {
+                                        let (ws, c) =
+                                            resend_pair.clone().expect("ws_resend guarded");
+                                        ws_row_resend_button(ws, c, line)
+                                    }
+                                },
+                            )),
                     )
                 },
             ))),
@@ -295,6 +376,274 @@ pub(crate) fn msg_search_box(
         ))
 }
 
+fn submit_ws_send(ws: WsSendSignals, controls: &Controls, lang: Lang) {
+    let Some(flow_id) = ws.flow_id.get_untracked() else {
+        return;
+    };
+    let is_hex = ws.mode.get_untracked() == 1;
+    let raw = ws.text.get_untracked();
+    let payload = if is_hex {
+        if raw.trim().is_empty() {
+            ws.error.set(
+                t(
+                    lang,
+                    "请输入 Hex 字节（如 deadbeef）",
+                    "Enter hex bytes (e.g. deadbeef)",
+                )
+                .to_string(),
+            );
+            return;
+        }
+        match crate::ws::decode_hex(&raw) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                ws.error
+                    .set(crate::i18n::localize_error(lang, &err.to_string()));
+                return;
+            }
+        }
+    } else if raw.is_empty() {
+        ws.error
+            .set(t(lang, "请输入要发送的帧内容", "Enter a frame payload").to_string());
+        return;
+    } else {
+        raw.into_bytes()
+    };
+    let direction = if ws.dir.get_untracked() == 1 {
+        session::Direction::Response
+    } else {
+        session::Direction::Request
+    };
+    let opcode = if is_hex {
+        crate::ws::OP_BINARY
+    } else {
+        crate::ws::OP_TEXT
+    };
+    match controls
+        .hub
+        .inject_ws_frame(flow_id, direction, opcode, payload)
+    {
+        Ok(()) => {
+            ws.error.set(String::new());
+            ws.text.set(String::new());
+            set_status(controls, StatusMsg::WsFrameSent);
+        }
+        Err(err) => {
+            let localized = crate::i18n::localize_error(lang, &err.to_string());
+            ws.error.set(localized.clone());
+            set_status(controls, StatusMsg::WsSendFailed(localized));
+        }
+    }
+}
+
+fn resend_ws_line(
+    ws: WsSendSignals,
+    controls: &Controls,
+    line: ReadSignal<HeaderLine>,
+    lang: Lang,
+) {
+    let Some(flow_id) = ws.flow_id.get_untracked() else {
+        return;
+    };
+    let (name, value) = line.with_untracked(|l| (l.name.clone(), l.value.clone()));
+    let Some((opcode, payload)) = crate::ws::parse_resend_payload(&name, &value) else {
+        let msg = t(lang, "该消息已截断或不支持重发", "Message cannot be resent").to_string();
+        ws.error.set(msg.clone());
+        set_status(controls, StatusMsg::WsSendFailed(msg));
+        return;
+    };
+    let direction = if present::is_ws_client_message(&name) {
+        session::Direction::Request
+    } else {
+        session::Direction::Response
+    };
+    match controls
+        .hub
+        .inject_ws_frame(flow_id, direction, opcode, payload)
+    {
+        Ok(()) => {
+            ws.error.set(String::new());
+            set_status(controls, StatusMsg::WsFrameSent);
+        }
+        Err(err) => {
+            let localized = crate::i18n::localize_error(lang, &err.to_string());
+            ws.error.set(localized.clone());
+            set_status(controls, StatusMsg::WsSendFailed(localized));
+        }
+    }
+}
+
+fn ws_row_resend_button(
+    ws: WsSendSignals,
+    controls: Arc<Controls>,
+    line: ReadSignal<HeaderLine>,
+) -> impl IntoElement {
+    let langs = ui_langs();
+    view()
+        .flex_shrink_0()
+        .tooltip(label_tip("按原方向重发此帧", "Resend this frame"))
+        .child(
+            ui_button(ButtonVariant::Ghost, ControlSize::Xs)
+                .h(move || scaled_px(22.0))
+                .px_1p5()
+                .accessibility_label(tr_opt("重发", "Resend"))
+                .on_press(move || resend_ws_line(ws, &controls, line, ui_lang(langs)))
+                .child(
+                    ui_xs(tr("重发", "Resend"))
+                        .number_of_lines(1)
+                        .font_weight(UI_WEIGHT_MEDIUM)
+                        .text_color(fg_secondary()),
+                ),
+        )
+}
+
+fn ws_live_badge() -> impl IntoElement {
+    view()
+        .px_1p5()
+        .py_0p5()
+        .rounded_full()
+        .bg(status_ok_bg())
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .flex_shrink_0()
+        .child(
+            view()
+                .w(px(6.0))
+                .h(px(6.0))
+                .rounded_full()
+                .bg(status_ok_fg()),
+        )
+        .child(
+            ui_xs(tr("实时连接中", "Live"))
+                .number_of_lines(1)
+                .font_weight(UI_WEIGHT_MEDIUM)
+                .text_color(status_ok_fg()),
+        )
+}
+
+struct WsSegSpec {
+    sig: Signal<u8>,
+    a11y: (&'static str, &'static str),
+    zero: (&'static str, &'static str),
+    one: (&'static str, &'static str),
+}
+
+fn ws_segmented_pair(spec: WsSegSpec) -> impl IntoElement {
+    let (r0, r1) = (element_ref(), element_ref());
+    let target_ref = move || Some(if spec.sig.get() == 1 { r1 } else { r0 });
+    let is0 = move || spec.sig.get() == 0;
+    let is1 = move || spec.sig.get() == 1;
+    ui_segmented_radio_track(tr_opt(spec.a11y.0, spec.a11y.1))
+        .child(ui_sliding_indicator(target_ref, SegmentedTone::Accent))
+        .child(ui_tracked_radio(
+            r0,
+            is0,
+            tr_opt(spec.zero.0, spec.zero.1),
+            move || spec.sig.set(0),
+            ui_xs(tr(spec.zero.0, spec.zero.1))
+                .number_of_lines(1)
+                .font_weight(UI_WEIGHT_MEDIUM)
+                .text_color(move || ui_pick(is0(), accent_blue_text(), fg_secondary())),
+        ))
+        .child(ui_tracked_radio(
+            r1,
+            is1,
+            tr_opt(spec.one.0, spec.one.1),
+            move || spec.sig.set(1),
+            ui_xs(tr(spec.one.0, spec.one.1))
+                .number_of_lines(1)
+                .font_weight(UI_WEIGHT_MEDIUM)
+                .text_color(move || ui_pick(is1(), accent_blue_text(), fg_secondary())),
+        ))
+}
+
+fn ws_payload_input(ws: WsSendSignals, controls: Arc<Controls>) -> impl IntoElement {
+    let langs = ui_langs();
+    view().flex_1().min_w(px(140.0)).child(
+        ui_text_input(
+            move || ws.text.get(),
+            move || SharedString::from(tr("WebSocket 发送内容", "WebSocket frame payload")()),
+            move || {
+                let l = ui_lang(langs);
+                if ws.mode.get() == 1 {
+                    t(l, "十六进制字节，如 deadbeef…", "Hex bytes, e.g. deadbeef…").to_string()
+                } else {
+                    t(l, "输入文本帧内容…", "Text frame payload…").to_string()
+                }
+            },
+            move |next| {
+                ws.text.set(next.to_string());
+                if !ws.error.get_untracked().is_empty() {
+                    ws.error.set(String::new());
+                }
+            },
+        )
+        .h(move || scaled_px(26.0))
+        .text_size(move || scaled_px(12.0))
+        .on_submit(move |_: &str| {
+            submit_ws_send(ws, &controls, ui_lang(langs));
+        }),
+    )
+}
+
+fn ws_send_bar(ws: WsSendSignals, controls: Arc<Controls>) -> impl IntoElement {
+    let langs = ui_langs();
+    let (c_in, c_btn) = (controls.clone(), controls);
+    ui_col()
+        .w_full()
+        .px_3p5()
+        .py_2()
+        .gap_1p5()
+        .bg(bg_code())
+        .border_b_1()
+        .border_b_color(border_subtle())
+        .child(
+            ui_row()
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .child(ws_segmented_pair(WsSegSpec {
+                    sig: ws.dir,
+                    a11y: ("发送方向", "Send direction"),
+                    zero: ("发往服务端", "To Server"),
+                    one: ("发往客户端", "To Client"),
+                }))
+                .child(ws_segmented_pair(WsSegSpec {
+                    sig: ws.mode,
+                    a11y: ("负载格式", "Payload format"),
+                    zero: ("文本", "Text"),
+                    one: ("Hex", "Hex"),
+                }))
+                .child(ws_payload_input(ws, c_in))
+                .child(
+                    view()
+                        .flex_shrink_0()
+                        .tooltip(label_tip("发送 WebSocket 帧", "Send WebSocket frame"))
+                        .child(
+                            ui_button(ButtonVariant::Primary, ControlSize::Xs)
+                                .h(move || scaled_px(26.0))
+                                .px_2p5()
+                                .accessibility_label(tr_opt("发送", "Send"))
+                                .on_press(move || submit_ws_send(ws, &c_btn, ui_lang(langs)))
+                                .child(
+                                    compact_control_text(tr("发送", "Send"), TEXT_XS)
+                                        .text_color(fg_on_accent()),
+                                ),
+                        ),
+                ),
+        )
+        .child(when(
+            move || !ws.error.get().is_empty(),
+            move || {
+                ui_xs(move || ws.error.get())
+                    .text_color(status_err_fg())
+                    .px_0p5()
+            },
+        ))
+}
+
 fn messages_content(
     shown: Shown,
     controls: Arc<Controls>,
@@ -303,15 +652,33 @@ fn messages_content(
     let is_llm = move || shown.llm_stream.with(Option::is_some) && shown.msg_llm_view.get();
     when(move || shown.messages_loading.get(), detail_loading_row).otherwise(move || {
         let ai_c = controls.clone();
+        let body_c = controls.clone();
         when(is_llm, move || {
             llm_stream_panel(shown.llm_stream, ai_c.clone())
         })
         .otherwise(move || {
-            when(
-                move || filtered_msgs.with(Vec::is_empty),
-                || view().px_3p5().py_2p5().child(muted_line(tr("无", "None"))),
-            )
-            .otherwise(move || detail_kv_rows(move || filtered_msgs.get(), shown.pane_width, true))
+            let send_c = body_c.clone();
+            let row_c = body_c.clone();
+            ui_col()
+                .w_full()
+                .child(when(
+                    move || shown.ws.active.get(),
+                    move || ws_send_bar(shown.ws, send_c.clone()),
+                ))
+                .child(
+                    when(
+                        move || filtered_msgs.with(Vec::is_empty),
+                        || view().px_3p5().py_2p5().child(muted_line(tr("无", "None"))),
+                    )
+                    .otherwise(move || {
+                        detail_kv_rows_with_action(
+                            move || filtered_msgs.get(),
+                            shown.pane_width,
+                            true,
+                            Some((shown.ws, row_c.clone())),
+                        )
+                    }),
+                )
         })
     })
 }
@@ -443,7 +810,8 @@ pub(crate) fn messages_section(
                     let matched = filtered_msgs.with(Vec::len);
                     format!("{}/{total_str}", present::format_thousands(matched as u64))
                 }
-            })),
+            }))
+            .child(when(move || shown.ws.active.get(), ws_live_badge)),
         )
         .child(when(
             move || !card_folded(folded, FOLD_MESSAGES) && !shown.messages_loading.get(),

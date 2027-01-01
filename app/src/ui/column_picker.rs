@@ -798,7 +798,8 @@ pub(crate) fn quick_kind(kind: u8) -> crate::rules::QuickRule {
         QuickRule::Resolve,
         QuickRule::Hook,
         QuickRule::Upstream,
-    ][(kind % 17) as usize]
+        QuickRule::WsReplace,
+    ][(kind % 18) as usize]
 }
 
 fn save_rules_and_notify(

@@ -700,6 +700,7 @@ pub(in crate::ui) fn make_shown(url: &str, status: Option<u16>, error: &str) -> 
         res_body_loading: signal(false),
         messages_loading: signal(false),
         diff_loading: signal(false),
+        ws: WsSendSignals::new(),
     }
 }
 

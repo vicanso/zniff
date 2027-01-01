@@ -34,6 +34,7 @@ impl StatusMsg {
                 | Self::CopiedBody { .. }
                 | Self::CopiedJsonValue
                 | Self::CopiedMessage
+                | Self::WsFrameSent
                 | Self::CopiedThinking
                 | Self::CopiedToolArgs
                 | Self::CopiedMarker
@@ -115,6 +116,7 @@ impl StatusMsg {
                 | Self::WebOpFailed(_)
                 | Self::ProxyManual(_)
                 | Self::ReplayFailed(_)
+                | Self::WsSendFailed(_)
                 | Self::InstallFailed(_)
                 | Self::RemoveFailed(_)
                 | Self::ExternalCaSwitchFailed { .. }
@@ -224,6 +226,7 @@ impl StatusMsg {
             | Self::ProxyOptionUnsaved(_)
             | Self::WebConfigUnsaved(_) => t(lang, "保存失败", "Save Failed"),
             Self::Replayed(_) | Self::Repeated { .. } => t(lang, "重放已发送", "Replay Sent"),
+            Self::WsFrameSent => t(lang, "已发送", "Frame Sent"),
             Self::UpdateUpToDate(_) | Self::UpdateAvailable(_) => {
                 t(lang, "检查更新", "Update Check")
             }
@@ -235,6 +238,7 @@ impl StatusMsg {
             | Self::ImportFailed(_)
             | Self::SaveFailed(_)
             | Self::ReplayFailed(_)
+            | Self::WsSendFailed(_)
             | Self::InstallFailed(_)
             | Self::RemoveFailed(_)
             | Self::ExternalCaSwitchFailed { .. }

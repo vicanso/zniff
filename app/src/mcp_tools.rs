@@ -135,7 +135,43 @@ pub(crate) fn extra_tool_schemas() -> Vec<Value> {
                 }
             }
         }),
+        send_ws_frame_schema(),
     ]
+}
+
+fn send_ws_frame_schema() -> Value {
+    json!({
+        "name": "send_ws_frame",
+        "description": "Inject one RFC 6455 WebSocket frame into an active live WebSocket flow toward the server (`to_server`) or client (`to_client`).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["flow_id", "direction"],
+            "properties": {
+                "flow_id": {
+                    "type": "integer",
+                    "description": "Active WebSocket flow ID."
+                },
+                "direction": {
+                    "type": "string",
+                    "enum": ["to_server", "to_client"],
+                    "description": "`to_server` sends masked client->origin frame; `to_client` sends unmasked origin->client frame."
+                },
+                "opcode": {
+                    "type": "string",
+                    "enum": ["text", "binary", "ping", "pong", "close"],
+                    "description": "RFC 6455 frame opcode (default `text`)."
+                },
+                "data": {
+                    "type": "string",
+                    "description": "UTF-8 text payload (for text, ping, pong, or close frames)."
+                },
+                "hex": {
+                    "type": "string",
+                    "description": "Hex-encoded binary payload bytes (alternative to `data`)."
+                }
+            }
+        }
+    })
 }
 
 fn find_matching_flow_id(hub: &Hub, filter: &str, cursor_id: &mut u64) -> Option<u64> {
@@ -784,5 +820,55 @@ pub(crate) async fn tool_run_script(hub: Arc<Hub>, args: &Value) -> Value {
             "duration_ms": report.duration_ms,
         })),
         Err(err) => tool_error(err),
+    }
+}
+
+pub(crate) fn tool_send_ws_frame(hub: &Hub, args: &Value) -> Value {
+    let Some(flow_id) = args.get("flow_id").and_then(Value::as_u64) else {
+        return tool_error("Missing required parameter: flow_id");
+    };
+    let Some(dir_raw) = args.get("direction").and_then(Value::as_str) else {
+        return tool_error("Missing required parameter: direction (`to_server` or `to_client`)");
+    };
+    let Some(direction) = crate::ws::parse_direction(dir_raw) else {
+        return tool_error(format!(
+            "Invalid `direction`: {dir_raw} (expected `to_server` or `to_client`)"
+        ));
+    };
+    let opcode = match args.get("opcode") {
+        None | Some(Value::Null) => crate::ws::OP_TEXT,
+        Some(Value::String(raw)) => match crate::ws::parse_opcode(raw) {
+            Some(op) => op,
+            None => return tool_error(format!("Invalid `opcode`: {raw}")),
+        },
+        Some(Value::Number(num)) => match num.as_u64().and_then(|v| u8::try_from(v).ok()) {
+            Some(op) => op,
+            None => return tool_error("Invalid integer `opcode`"),
+        },
+        Some(_) => return tool_error("`opcode` must be a string name or integer"),
+    };
+    let payload = if let Some(hex_raw) = args.get("hex").and_then(Value::as_str) {
+        match crate::ws::decode_hex(hex_raw) {
+            Ok(bytes) => bytes,
+            Err(err) => return tool_error(format!("Invalid `hex`: {err}")),
+        }
+    } else if let Some(data_raw) = args.get("data").and_then(Value::as_str) {
+        data_raw.as_bytes().to_vec()
+    } else {
+        Vec::new()
+    };
+    let byte_len = payload.len();
+    match hub.inject_ws_frame(flow_id, direction, opcode, payload) {
+        Ok(()) => tool_json(&json!({
+            "ok": true,
+            "flow_id": flow_id,
+            "direction": match direction {
+                crate::session::Direction::Request => "to_server",
+                crate::session::Direction::Response => "to_client",
+            },
+            "opcode": crate::ws::frame_label(opcode),
+            "bytes": byte_len,
+        })),
+        Err(err) => tool_error(err.to_string()),
     }
 }

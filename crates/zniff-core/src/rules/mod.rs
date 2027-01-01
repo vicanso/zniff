@@ -43,9 +43,9 @@ use std::time::Duration;
 pub use crate::rules_cond::{BreakCondition, ReqCond, ReqMatchCtx};
 
 pub use eval::{
-    apply_header_ops, apply_json_ops, apply_query_ops, apply_replaces, cors_pairs, effect_with_ops,
-    effect_with_req, ensure_cors, hit_details_with_ops, hit_details_with_req, replace_target,
-    without_breaks,
+    apply_header_ops, apply_json_ops, apply_query_ops, apply_replaces, apply_ws_replace,
+    cors_pairs, effect_with_ops, effect_with_req, ensure_cors, hit_details_with_ops,
+    hit_details_with_req, replace_target, without_breaks,
 };
 #[cfg(test)]
 pub use eval::{
@@ -236,6 +236,40 @@ pub enum Rule {
         target: UpstreamTarget,
         cond: ReqCond,
     },
+    /// Substitute matching UTF-8 text inside live WebSocket text (`0x1`) frames.
+    WsReplace {
+        host: String,
+        path_prefix: String,
+        direction: WsDirection,
+        from: String,
+        to: String,
+    },
+}
+
+/// Direction filter for [`Rule::WsReplace`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WsDirection {
+    Req,
+    Res,
+    Both,
+}
+
+impl WsDirection {
+    pub fn matches(self, dir: crate::session::Direction) -> bool {
+        match self {
+            Self::Req => dir == crate::session::Direction::Request,
+            Self::Res => dir == crate::session::Direction::Response,
+            Self::Both => true,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Req => "req",
+            Self::Res => "res",
+            Self::Both => "both",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -473,6 +507,9 @@ impl Rule {
                 host, path_prefix, ..
             }
             | Self::Upstream {
+                host, path_prefix, ..
+            }
+            | Self::WsReplace {
                 host, path_prefix, ..
             } => (host, path_prefix),
             Self::Cert { host, .. }

@@ -166,7 +166,6 @@ mod web_reverse_api;
 mod web_scripts_api;
 #[cfg(not(target_arch = "wasm32"))]
 mod webhook;
-#[cfg(not(target_arch = "wasm32"))]
 pub use zniff_core::ws;
 
 #[cfg(not(target_arch = "wasm32"))]

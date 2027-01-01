@@ -962,3 +962,117 @@ upstream b.vicanso.dev direct header=X-Env:gray \"body=\\\"ok\\\"\"
         None
     );
 }
+
+#[test]
+fn ws_replace_rules_parse_match_rewrite_and_record_attributed_hits() {
+    use crate::rules::{WsDirection, apply_ws_replace, parse_rules_attributed};
+    use crate::session::Direction;
+
+    let text = "\
+ws-replace api.vicanso.dev/ws req \"hello world\" -> \"hi earth\"
+ws-replace *.vicanso.dev/ws res foo -> bar
+ws-replace api.vicanso.dev/ws both drop_me ->
+ws-replace other.vicanso.dev both a -> b";
+    assert!(invalid_rule_lines(text).is_empty());
+    let parsed = parse_rules(text);
+    assert_eq!(parsed.len(), 4);
+    assert!(matches!(
+        &parsed[0],
+        Rule::WsReplace {
+            host,
+            path_prefix,
+            direction: WsDirection::Req,
+            from,
+            to
+        } if host == "api.vicanso.dev" && path_prefix == "/ws" && from == "hello world" && to == "hi earth"
+    ));
+    assert!(matches!(
+        &parsed[2],
+        Rule::WsReplace {
+            direction: WsDirection::Both,
+            from,
+            to,
+            ..
+        } if from == "drop_me" && to.is_empty()
+    ));
+
+    let attr = parse_rules_attributed(&[], text);
+    // Request direction triggers lines 1 and 3
+    let (rewritten_req, hits_req) = apply_ws_replace(
+        &attr,
+        "api.vicanso.dev",
+        "/ws/chat",
+        Direction::Request,
+        "hello world drop_me!",
+    )
+    .expect("req ws-replace matches");
+    assert_eq!(rewritten_req, "hi earth !");
+    assert_eq!(hits_req.len(), 2);
+    assert_eq!(hits_req[0].verb, "ws-replace");
+    assert_eq!(hits_req[0].line_no, 1);
+    assert_eq!(hits_req[1].line_no, 3);
+
+    // Response direction triggers lines 2 and 3
+    let (rewritten_res, hits_res) = apply_ws_replace(
+        &attr,
+        "api.vicanso.dev",
+        "/ws/chat",
+        Direction::Response,
+        "foo drop_me",
+    )
+    .expect("res ws-replace matches");
+    assert_eq!(rewritten_res, "bar ");
+    assert_eq!(hits_res.len(), 2);
+    assert_eq!(hits_res[0].line_no, 2);
+    assert_eq!(hits_res[1].line_no, 3);
+
+    // Non-matching text allocates/records nothing
+    assert!(
+        apply_ws_replace(
+            &attr,
+            "api.vicanso.dev",
+            "/ws/chat",
+            Direction::Request,
+            "untouched"
+        )
+        .is_none()
+    );
+
+    // QuickRule::WsReplace formatting and op rejection
+    assert_eq!(
+        append_quick_rule(
+            "",
+            QuickRule::WsReplace,
+            "api.vicanso.dev/ws",
+            false,
+            "ping token",
+            "pong token"
+        )
+        .as_deref(),
+        Some("ws-replace api.vicanso.dev/ws req \"ping token\" -> \"pong token\"\n")
+    );
+    assert_eq!(
+        append_quick_rule(
+            "",
+            QuickRule::WsReplace,
+            "api.vicanso.dev/ws",
+            true,
+            "secret",
+            ""
+        )
+        .as_deref(),
+        Some("ws-replace api.vicanso.dev/ws res secret -> \"\"\n")
+    );
+    assert!(
+        append_quick_rule_with_op(
+            "",
+            QuickRule::WsReplace,
+            "api.vicanso.dev/ws",
+            false,
+            "a",
+            "b",
+            "GetUser"
+        )
+        .is_none()
+    );
+}

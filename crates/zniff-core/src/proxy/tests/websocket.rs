@@ -508,3 +508,313 @@ async fn wss_coalesced_101_and_initial_frame_recorded_before_client_reads() {
     let _ = hold_tx.send(());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+async fn spawn_ws_capture_origin(
+    min_bytes: usize,
+) -> (
+    std::net::SocketAddr,
+    tokio::sync::oneshot::Receiver<Vec<u8>>,
+) {
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    let (origin_done_tx, origin_done_rx) = tokio::sync::oneshot::channel::<Vec<u8>>();
+    tokio::spawn(async move {
+        let (mut sock, _) = origin.accept().await.unwrap();
+        let _ = read_h1_message(&mut sock).await;
+        sock.write_all(
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        let mut collected = Vec::new();
+        let mut tmp = [0u8; 256];
+        while collected.len() < min_bytes {
+            let n = timeout(Duration::from_secs(5), sock.read(&mut tmp))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_ne!(n, 0);
+            collected.extend_from_slice(&tmp[..n]);
+        }
+        let _ = origin_done_tx.send(collected);
+        let mut eof = [0u8; 16];
+        let _ = sock.read(&mut eof).await;
+    });
+    (origin_addr, origin_done_rx)
+}
+
+#[tokio::test]
+async fn live_websocket_injects_masked_and_unmasked_frames_records_messages_and_cleans_up_on_close()
+{
+    let dir = std::env::temp_dir().join(format!("zniff-ws-inject-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(Hub::new(ca).unwrap());
+    assert!(hub.active_ws_ids().is_empty());
+
+    let (origin_addr, origin_done_rx) =
+        spawn_ws_capture_origin(2 + 4 + b"from-proxy-to-origin".len()).await;
+
+    let proxy = listen().await.unwrap();
+    let proxy_addr = proxy.local_addr().unwrap();
+    serve_one(proxy, hub.clone());
+
+    let mut client = TcpStream::connect(proxy_addr).await.unwrap();
+    let req = format!(
+        "GET http://{origin_addr}/ws HTTP/1.1\r\nHost: api.vicanso.dev\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
+    );
+    client.write_all(req.as_bytes()).await.unwrap();
+    assert!(String::from_utf8_lossy(&read_h1_message(&mut client).await).contains("101"));
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !hub.is_ws_active(1) && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(hub.active_ws_ids(), vec![1]);
+
+    hub.inject_ws_frame(
+        1,
+        Direction::Request,
+        crate::ws::OP_TEXT,
+        b"from-proxy-to-origin".to_vec(),
+    )
+    .unwrap();
+    let raw_to_origin = timeout(Duration::from_secs(5), origin_done_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(raw_to_origin[0], 0x81);
+    assert_ne!(
+        raw_to_origin[1] & 0x80,
+        0,
+        "c2s injected frame must be masked"
+    );
+    let parsed_c2s = crate::ws::FrameFeed::default().push(&raw_to_origin);
+    assert_eq!(parsed_c2s.len(), 1);
+    assert_eq!(parsed_c2s[0].payload, b"from-proxy-to-origin");
+
+    hub.inject_ws_frame(
+        1,
+        Direction::Response,
+        crate::ws::OP_BINARY,
+        vec![0xde, 0xad, 0xbe, 0xef],
+    )
+    .unwrap();
+    let mut raw_to_client = [0u8; 6];
+    timeout(
+        Duration::from_secs(5),
+        client.read_exact(&mut raw_to_client),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(raw_to_client, [0x82, 0x04, 0xde, 0xad, 0xbe, 0xef]);
+
+    let flow = hub.with_session(|s| s.get(1).cloned()).expect("flow");
+    assert_eq!(flow.messages.len(), 2);
+    assert_eq!(flow.messages[0].text, "from-proxy-to-origin");
+    assert_eq!(flow.messages[1].text, "deadbeef");
+
+    drop(client);
+    let close_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while hub.is_ws_active(1) && std::time::Instant::now() < close_deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!hub.is_ws_active(1));
+    assert!(hub.active_ws_ids().is_empty());
+    assert!(
+        hub.inject_ws_frame(1, Direction::Request, crate::ws::OP_TEXT, b"late".to_vec())
+            .is_err()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn live_websocket_injection_defers_across_partial_frames_and_fragments_without_interleaving()
+{
+    let dir = std::env::temp_dir().join(format!("zniff-ws-boundary-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(Hub::new(ca).unwrap());
+    let id = hub.open(FlowDraft {
+        protocol: Protocol::WebSocket,
+        method: "GET".into(),
+        host: "api.vicanso.dev".into(),
+        path: "/stream".into(),
+        url: "ws://api.vicanso.dev/stream".into(),
+        request_headers: Vec::new(),
+    });
+
+    let (mut client_proxy, mut client_peer) = tokio::io::duplex(1024);
+    let (mut origin_proxy, mut origin_peer) = tokio::io::duplex(1024);
+    let hub_bg = Arc::clone(&hub);
+    let copier = tokio::spawn(async move {
+        let _ =
+            super::wire::copy_with_messages(&mut client_proxy, &mut origin_proxy, &hub_bg, id, &[])
+                .await;
+    });
+
+    while !hub.is_ws_active(id) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    // 1) Partial masked frame client -> origin, inject mid-frame, then finish frame.
+    let frame1 = crate::ws::encode_frame(crate::ws::OP_TEXT, b"hello", true).unwrap();
+    client_peer.write_all(&frame1[..4]).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    hub.inject_ws_frame(
+        id,
+        Direction::Request,
+        crate::ws::OP_TEXT,
+        b"injected".to_vec(),
+    )
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    client_peer.write_all(&frame1[4..]).await.unwrap();
+
+    // 2) Fragmented message: send start fragment (!fin), inject Data frame (must wait!)
+    //    AND Ping (allowed between fragments!), then end fragment (fin=1).
+    let frag_start = crate::ws::encode_frame_with_flags(
+        false,
+        0,
+        crate::ws::OP_TEXT,
+        b"p1-",
+        Some([1, 2, 3, 4]),
+    )
+    .unwrap();
+    let frag_end =
+        crate::ws::encode_frame_with_flags(true, 0, crate::ws::OP_CONT, b"p2", Some([5, 6, 7, 8]))
+            .unwrap();
+    client_peer.write_all(&frag_start).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    hub.inject_ws_frame(
+        id,
+        Direction::Request,
+        crate::ws::OP_TEXT,
+        b"after-frag".to_vec(),
+    )
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    client_peer.write_all(&frag_end).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    drop(client_peer);
+
+    let mut received = Vec::new();
+    let mut tmp = [0u8; 256];
+    while let Ok(Ok(n)) = timeout(Duration::from_secs(2), origin_peer.read(&mut tmp)).await {
+        if n == 0 {
+            break;
+        }
+        received.extend_from_slice(&tmp[..n]);
+    }
+    let mut feed = crate::ws::FrameFeed::default();
+    let frames = feed.push(&received);
+    let texts: Vec<String> = frames
+        .iter()
+        .map(|f| String::from_utf8_lossy(&f.payload).into_owned())
+        .collect();
+    assert_eq!(texts, vec!["hello", "injected", "p1-", "p2", "after-frag"]);
+
+    drop(origin_peer);
+    let _ = copier.await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn ws_replace_rewrites_utf8_text_frames_including_length_and_fragment_transitions_and_records_rule_hit()
+ {
+    let dir = std::env::temp_dir().join(format!("zniff-ws-replace-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(Hub::new(ca).unwrap());
+    hub.set_rules(
+        "ws-replace api.vicanso.dev/chat req \"short\" -> \"a_much_longer_replacement_over_126_bytes___________________________________________________________________________________\"\n\
+         ws-replace api.vicanso.dev/chat res \"secret\" -> \"***\"\n\
+         ws-replace api.vicanso.dev/chat both \"split_tok\" -> \"rewritten_frag\"\n",
+    );
+    let id = hub.open(FlowDraft {
+        protocol: Protocol::WebSocket,
+        method: "GET".into(),
+        host: "api.vicanso.dev".into(),
+        path: "/chat".into(),
+        url: "ws://api.vicanso.dev/chat".into(),
+        request_headers: Vec::new(),
+    });
+
+    let (mut client_proxy, mut client_peer) = tokio::io::duplex(4096);
+    let (mut origin_proxy, mut origin_peer) = tokio::io::duplex(4096);
+    let hub_bg = Arc::clone(&hub);
+    let copier = tokio::spawn(async move {
+        let _ =
+            super::wire::copy_with_messages(&mut client_proxy, &mut origin_proxy, &hub_bg, id, &[])
+                .await;
+    });
+
+    // 1) Request frame crosses <126 -> >=126 length transition
+    let c2s_short = crate::ws::encode_frame(crate::ws::OP_TEXT, b"say short", true).unwrap();
+    client_peer.write_all(&c2s_short).await.unwrap();
+
+    // 2) Fragmented client text frame whose match spans across fragment boundary
+    let f1 = crate::ws::encode_frame_with_flags(
+        false,
+        0,
+        crate::ws::OP_TEXT,
+        b"pre split_",
+        Some([9, 8, 7, 6]),
+    )
+    .unwrap();
+    let f2 = crate::ws::encode_frame_with_flags(
+        true,
+        0,
+        crate::ws::OP_CONT,
+        b"tok post",
+        Some([5, 4, 3, 2]),
+    )
+    .unwrap();
+    client_peer.write_all(&f1).await.unwrap();
+    client_peer.write_all(&f2).await.unwrap();
+
+    // 3) Response frame must rewrite `secret` -> `***` and NOT touch `short` (req-only rule)
+    let s2c = crate::ws::encode_frame(crate::ws::OP_TEXT, b"secret stays short", false).unwrap();
+    origin_peer.write_all(&s2c).await.unwrap();
+
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    drop(client_peer);
+
+    let mut origin_seen = Vec::new();
+    let mut tmp = [0u8; 512];
+    while let Ok(Ok(n)) = timeout(Duration::from_secs(2), origin_peer.read(&mut tmp)).await {
+        if n == 0 {
+            break;
+        }
+        origin_seen.extend_from_slice(&tmp[..n]);
+    }
+    drop(origin_peer);
+    let _ = copier.await;
+
+    let mut c2s_feed = crate::ws::FrameFeed::default();
+    let origin_frames = c2s_feed.push(&origin_seen);
+    assert_eq!(origin_frames.len(), 2);
+    let first_text = String::from_utf8(origin_frames[0].payload.clone()).unwrap();
+    assert!(first_text.starts_with("say a_much_longer_replacement_over_126_bytes"));
+    assert!(first_text.len() > 126);
+    assert_eq!(
+        String::from_utf8(origin_frames[1].payload.clone()).unwrap(),
+        "pre rewritten_frag post"
+    );
+
+    let flow = hub.with_session(|s| s.get(id).cloned()).expect("flow");
+    assert!(
+        flow.rule_hits.iter().any(|h| h.verb == "ws-replace"),
+        "expected ws-replace rule hit: {:?}",
+        flow.rule_hits
+    );
+    assert!(
+        flow.messages
+            .iter()
+            .any(|m| m.direction == Direction::Response && m.text == "*** stays short"),
+        "expected res ws-replace message, got {:?}",
+        flow.messages
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

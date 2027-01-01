@@ -9,6 +9,7 @@ pub(super) struct WebPollSnapshot {
     pub(super) rev_num: u64,
     pub(super) prefs_rev: u64,
     pub(super) paused_len: usize,
+    pub(super) active_ws_ids: Vec<u64>,
     pub(super) share_id: String,
     pub(super) relay_accept: bool,
 }
@@ -205,6 +206,13 @@ pub(super) fn apply_web_state_snapshot(
         .get("paused_queue")
         .and_then(serde_json::Value::as_array)
         .map_or(0, Vec::len);
+    let mut active_ws_ids: Vec<u64> = value
+        .get("active_ws_ids")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| items.iter().filter_map(serde_json::Value::as_u64).collect())
+        .unwrap_or_default();
+    active_ws_ids.sort_unstable();
+    active_ws_ids.dedup();
     let share_id = json_str(value, "share_id").unwrap_or("").to_string();
     Some(WebPollSnapshot {
         capturing,
@@ -212,6 +220,7 @@ pub(super) fn apply_web_state_snapshot(
         rev_num,
         prefs_rev,
         paused_len,
+        active_ws_ids,
         share_id,
         relay_accept,
     })

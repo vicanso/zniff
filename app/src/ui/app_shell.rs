@@ -329,6 +329,7 @@ fn init_shown(saved: &config::Config) -> Shown {
         res_body_loading: flag_f(),
         messages_loading: flag_f(),
         diff_loading: flag_f(),
+        ws: WsSendSignals::new(),
     }
 }
 

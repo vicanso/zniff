@@ -203,6 +203,7 @@ fn publish_marker_flow(shown: &Shown, flow: session::Flow, lang: Lang) {
     sync_if_changed(shown.protocol, flow.protocol.label_in(lang).to_string());
     sync_if_changed(shown.metrics, present::format_clock(flow.started));
     sync_if_changed(shown.pinned, flow.pinned);
+    shown.ws.clear();
     sync_if_changed(shown.phase, Phase::Ready);
 }
 
@@ -622,6 +623,7 @@ fn publish_detail_with_flows(
     sync_if_changed(shown.inspect_res_cards, inspect_slots.response);
     publish_loading_and_diff(shown, &flow, base_state, lang);
     publish_bodies_and_images(shown, hub, id, &flow, lang);
+    sync_ws_state(shown, flow.id, hub.is_ws_active(flow.id));
     #[cfg(not(target_arch = "wasm32"))]
     let proto_specs = hub.proto_specs_for_flow(&flow);
     #[cfg(target_arch = "wasm32")]

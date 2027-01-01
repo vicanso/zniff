@@ -35,7 +35,7 @@ impl QuickRuleModeSignals {
     }
 
     pub(crate) fn signal_for(self, kind: u8) -> Signal<bool> {
-        match kind % 17 {
+        match kind % 18 {
             2 => self.local_fallback,
             3 => self.delay_res,
             10 => self.mitm_mtls,
@@ -57,9 +57,9 @@ pub(crate) fn effective_quick_inputs<'a>(
     from: &'a str,
     to: &'a str,
 ) -> (&'a str, &'a str) {
-    let k = kind % 17;
+    let k = kind % 18;
     let from_used = !matches!(k, 8 | 12) && !(k == 13 && mode);
-    let to_used = matches!(k, 0 | 2 | 4 | 5 | 6 | 7 | 9 | 10 | 11 | 14 | 15);
+    let to_used = matches!(k, 0 | 2 | 4 | 5 | 6 | 7 | 9 | 10 | 11 | 14 | 15 | 17);
     (
         if from_used { from } else { "" },
         if to_used { to } else { "" },
@@ -67,7 +67,7 @@ pub(crate) fn effective_quick_inputs<'a>(
 }
 
 pub(crate) fn effective_quick_path(kind: u8, path: &str) -> &str {
-    if matches!(kind % 17, 10 | 14) {
+    if matches!(kind % 18, 10 | 14) {
         ""
     } else {
         path
@@ -83,7 +83,7 @@ pub(crate) fn effective_quick_op(kind: u8, op: &str) -> &str {
 }
 
 pub(crate) fn kind_shows_body_cond_chip(kind: u8) -> bool {
-    matches!(kind % 17, 0 | 1 | 2 | 3 | 6 | 7 | 11 | 12 | 13 | 15 | 16)
+    matches!(kind % 18, 0 | 1 | 2 | 3 | 6 | 7 | 11 | 12 | 13 | 15 | 16)
 }
 
 pub(crate) fn effective_quick_req_cond<'a>(
@@ -92,7 +92,7 @@ pub(crate) fn effective_quick_req_cond<'a>(
     req_header: &'a str,
 ) -> (&'a str, &'a str) {
     if matches!(
-        kind % 17,
+        kind % 18,
         0 | 1 | 2 | 3 | 5 | 6 | 7 | 11 | 12 | 13 | 15 | 16
     ) {
         (req_body, req_header)

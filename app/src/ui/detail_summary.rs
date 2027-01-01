@@ -96,6 +96,7 @@ pub(crate) struct Shown {
     pub(crate) res_body_loading: Signal<bool>,
     pub(crate) messages_loading: Signal<bool>,
     pub(crate) diff_loading: Signal<bool>,
+    pub(crate) ws: WsSendSignals,
 }
 
 #[derive(Clone, Copy)]
@@ -521,6 +522,7 @@ fn ready_footer_slots(
                 shown.messages_loading.get()
                     || !shown.messages.with(Vec::is_empty)
                     || shown.llm_stream.with(Option::is_some)
+                    || shown.ws.active.get()
             },
             move || messages_section(shown, c_ms.clone(), folded),
         ))

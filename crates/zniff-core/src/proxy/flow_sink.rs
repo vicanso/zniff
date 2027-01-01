@@ -724,6 +724,7 @@ impl Hub {
             #[cfg(test)]
             refresh_h2: AtomicBool::new(false),
             break_queue: Mutex::new(std::collections::VecDeque::new()),
+            ws_channels: Mutex::new(HashMap::new()),
             hooks: arc_swap::ArcSwapOption::from(None),
         })
     }

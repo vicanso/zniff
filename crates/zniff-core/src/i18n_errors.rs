@@ -104,6 +104,14 @@ const EXACT_ERRORS: &[(&str, &str)] = &[
         "Response break skipped, body is over 1 MB",
     ),
     ("消息已截断", "Messages truncated"),
+    ("Hex 长度必须为偶数", "Hex payload length must be even"),
+    ("非法 Hex 字符", "Invalid hex character"),
+    (
+        "WebSocket 未连接或已关闭",
+        "WebSocket connection is closed or inactive",
+    ),
+    ("WebSocket 发送队列已满", "WebSocket send queue is full"),
+    ("WebSocket 连接已关闭", "WebSocket connection closed"),
 ];
 
 const ERROR_PREFIXES: &[(&str, &str)] = &[

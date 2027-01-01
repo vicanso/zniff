@@ -85,6 +85,7 @@ fn blank_shown() -> Shown {
         res_body_loading: signal(false),
         messages_loading: signal(false),
         diff_loading: signal(false),
+        ws: WsSendSignals::new(),
     }
 }
 

@@ -8,13 +8,13 @@ use crate::rules_cond::{
     try_apply_req_cond_token,
 };
 
-use super::Rule;
 use super::matcher::split_pattern;
 use super::parse_tokens::{
     next_rule_token, parse_delay, parse_hook_options, parse_hook_target, parse_json_path,
     parse_json_rule_value, parse_resolve_target, parse_status_opt, parse_throttle_tokens,
     parse_upstream_target, rule_tokens, strip_rule_comment, unquote_optional,
 };
+use super::{Rule, WsDirection};
 
 pub fn parse_single_rule(line: &str) -> Option<Rule> {
     let clean = strip_rule_comment(line).trim();
@@ -106,6 +106,7 @@ pub(super) fn parse_line(line: &str) -> Option<Rule> {
         }
         "block" => parse_block_rule(host, path_prefix, rest),
         "replace" => parse_replace_rule(host, path_prefix, rest),
+        "ws-replace" => parse_ws_replace_rule(host, path_prefix, rest),
         "json" => parse_json_rule(host, path_prefix, rest),
         _ => None,
     }
@@ -469,8 +470,7 @@ fn parse_query_rule(host: String, path_prefix: String, rest: &str) -> Option<Rul
     })
 }
 
-fn parse_replace_rule(host: String, path_prefix: String, rest: &str) -> Option<Rule> {
-    let (side, rest) = next_rule_token(rest)?;
+fn split_arrow_from_to(rest: &str) -> Option<(String, &str)> {
     let rest = rest.trim();
     // `from ->` with nothing after the arrow deletes that text.
     // Whitespace around the arrow is not part of either side unless quoted.
@@ -484,7 +484,12 @@ fn parse_replace_rule(host: String, path_prefix: String, rest: &str) -> Option<R
     if from.is_empty() {
         return None;
     }
-    let raw_to = raw_to.trim();
+    Some((from, raw_to.trim()))
+}
+
+fn parse_replace_rule(host: String, path_prefix: String, rest: &str) -> Option<Rule> {
+    let (side, rest) = next_rule_token(rest)?;
+    let (from, raw_to) = split_arrow_from_to(rest)?;
     let (to, cond) = if raw_to.starts_with('"') {
         let (token, after_to) = next_rule_token(raw_to)?;
         let cond = parse_req_cond_tokens(&rule_tokens(after_to)?)?;
@@ -506,6 +511,35 @@ fn parse_replace_rule(host: String, path_prefix: String, rest: &str) -> Option<R
         from,
         to,
         cond,
+    })
+}
+
+fn parse_ws_replace_rule(host: String, path_prefix: String, rest: &str) -> Option<Rule> {
+    let (side, rest) = next_rule_token(rest)?;
+    let direction = match side.as_str() {
+        "req" | "request" => WsDirection::Req,
+        "res" | "response" => WsDirection::Res,
+        "both" => WsDirection::Both,
+        _ => return None,
+    };
+    let (from, raw_to) = split_arrow_from_to(rest)?;
+    let to = if raw_to.is_empty() {
+        String::new()
+    } else if raw_to.starts_with('"') {
+        let (token, after_to) = next_rule_token(raw_to)?;
+        if !after_to.trim().is_empty() {
+            return None;
+        }
+        token
+    } else {
+        unquote_optional(raw_to)?
+    };
+    Some(Rule::WsReplace {
+        host,
+        path_prefix,
+        direction,
+        from,
+        to,
     })
 }
 

@@ -173,6 +173,14 @@ fn rewrite_rule_parts(rule: crate::rules::Rule) -> Option<RuleDraftParts> {
             to,
             cond,
         } => dp(0, host, &p, Some(&cond), from, to).mode(response),
+        Rule::WsReplace {
+            host,
+            path_prefix: p,
+            direction,
+            from,
+            to,
+        } => dp(17, host, &p, None, from, to)
+            .mode(matches!(direction, crate::rules::WsDirection::Res)),
         Rule::MapRemote {
             host,
             path_prefix: p,
@@ -410,6 +418,7 @@ fn parse_rule_draft_parts(raw_line: &str) -> Option<RuleDraftParts> {
     let rule = crate::rules::parse_single_rule(uncommented_rule(raw_line))?;
     match &rule {
         Rule::Replace { .. }
+        | Rule::WsReplace { .. }
         | Rule::MapRemote { .. }
         | Rule::MapLocal { .. }
         | Rule::Header { .. }

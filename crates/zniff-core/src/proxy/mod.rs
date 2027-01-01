@@ -43,7 +43,6 @@ use crate::session::{
     Direction, FlowDraft, Protocol, Session, TUNNEL_NOTICE_BYPASS, TUNNEL_NOTICE_NOT_TLS,
     TUNNEL_NOTICE_SERVER_FIRST, TUNNEL_SAMPLE_CAP,
 };
-use crate::ws::{self, FrameFeed};
 
 pub const IO_TIMEOUT: Duration = Duration::from_secs(20);
 /// Drop a cached origin HTTP/2 connection before a typical server idle timeout.
@@ -196,6 +195,7 @@ mod tls_mitm;
 mod tunnel;
 mod upstream_io;
 mod wire;
+mod ws_relay;
 
 #[cfg(test)]
 mod tests;

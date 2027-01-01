@@ -165,6 +165,8 @@ pub enum StatusMsg {
         count: u32,
     },
     ReplayFailed(String),
+    WsFrameSent,
+    WsSendFailed(String),
     ExportCancelled,
     ExportFailed(String),
     Exported(String),

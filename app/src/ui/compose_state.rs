@@ -216,6 +216,7 @@ pub(crate) fn clear_shown(shown: Shown) {
     shown.res_body_loading.set(false);
     shown.messages_loading.set(false);
     shown.diff_loading.set(false);
+    shown.ws.clear();
 }
 
 /// Only hides the panels. The panel's views and memos are still mounted until

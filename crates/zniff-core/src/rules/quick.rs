@@ -31,6 +31,7 @@ pub enum QuickRule {
     Resolve,
     Hook,
     Upstream,
+    WsReplace,
 }
 
 impl QuickRule {
@@ -53,13 +54,14 @@ impl QuickRule {
             Self::Resolve => ("解析", "Resolve"),
             Self::Hook => ("钩子", "Hook"),
             Self::Upstream => ("上游", "Upstream"),
+            Self::WsReplace => ("WS 替换", "WS Replace"),
         }
     }
 
     pub const fn supports_graphql_op(self) -> bool {
         !matches!(
             self,
-            Self::Cors | Self::Throttle | Self::Cert | Self::Resolve
+            Self::Cors | Self::Throttle | Self::Cert | Self::Resolve | Self::WsReplace
         )
     }
 }
@@ -279,9 +281,31 @@ pub fn append_quick_rule_with_cond(
         QuickRule::Resolve => format_quick_resolve(pattern, from, to, &cond)?,
         QuickRule::Hook => format_quick_hook(pattern, response, from, to, &cond)?,
         QuickRule::Upstream => format_quick_upstream(pattern, from, &cond)?,
+        QuickRule::WsReplace => format_quick_ws_replace(pattern, response, from, to)?,
     };
     parse_single_rule(&line)?;
     push_line(existing, &line)
+}
+
+fn format_quick_ws_replace(pattern: &str, response: bool, from: &str, to: &str) -> Option<String> {
+    if from.is_empty()
+        || from.contains("->")
+        || pattern.contains('\n')
+        || from.contains('\n')
+        || to.contains('\n')
+    {
+        return None;
+    }
+    let side = if response { "res" } else { "req" };
+    let quoted_from = quote_rule_token(from);
+    let rhs = if to.is_empty() {
+        "\"\"".to_string()
+    } else {
+        quote_rule_token(to)
+    };
+    Some(format!(
+        "ws-replace {pattern} {side} {quoted_from} -> {rhs}"
+    ))
 }
 
 fn format_quick_replace(

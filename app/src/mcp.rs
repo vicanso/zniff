@@ -413,6 +413,7 @@ async fn call_tool(hub: Arc<Hub>, name: &str, args: &Value) -> Value {
         "diff_flows" => crate::mcp_tools::tool_diff_flows(&hub, args),
         "list_scripts" => crate::mcp_tools::tool_list_scripts(&hub),
         "run_script" => crate::mcp_tools::tool_run_script(hub, args).await,
+        "send_ws_frame" => crate::mcp_tools::tool_send_ws_frame(&hub, args),
         _ => tool_error(format!("Unknown tool: {name}")),
     }
 }

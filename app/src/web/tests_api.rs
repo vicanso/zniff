@@ -1008,3 +1008,147 @@ async fn web_flows_and_detail_expose_grpc_status_message_and_response_trailers()
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+async fn spawn_live_ws_test_proxy(
+    hub: &Arc<crate::proxy::Hub>,
+) -> (
+    crate::proxy::Capture,
+    tokio::net::TcpStream,
+    tokio::sync::oneshot::Receiver<Vec<u8>>,
+    u64,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    let (origin_rx_tx, origin_rx_rx) = tokio::sync::oneshot::channel::<Vec<u8>>();
+    tokio::spawn(async move {
+        let (mut sock, _) = origin.accept().await.unwrap();
+        let mut head = Vec::new();
+        let mut b = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            let _ = sock.read(&mut b).await.unwrap();
+            head.push(b[0]);
+        }
+        sock.write_all(
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        let mut buf = [0u8; 64];
+        let n = sock.read(&mut buf).await.unwrap();
+        let _ = origin_rx_tx.send(buf[..n].to_vec());
+        let mut hold = [0u8; 8];
+        let _ = sock.read(&mut hold).await;
+    });
+
+    let proxy =
+        crate::proxy::Capture::spawn(Arc::clone(hub), "127.0.0.1:0".parse().unwrap()).unwrap();
+    let mut client = TcpStream::connect(proxy.addr).await.unwrap();
+    let upgrade_req = format!(
+        "GET http://{origin_addr}/ws HTTP/1.1\r\nHost: api.vicanso.dev\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
+    );
+    client.write_all(upgrade_req.as_bytes()).await.unwrap();
+    let mut resp_head = Vec::new();
+    let mut b = [0u8; 1];
+    while !resp_head.ends_with(b"\r\n\r\n") {
+        client.read_exact(&mut b).await.unwrap();
+        resp_head.push(b[0]);
+    }
+    assert!(String::from_utf8_lossy(&resp_head).contains("101"));
+    while hub.active_ws_ids().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let ws_id = hub.active_ws_ids()[0];
+    (proxy, client, origin_rx_rx, ws_id)
+}
+
+#[tokio::test]
+async fn web_state_and_hub_expose_active_ws_ids_and_inject_live_ws_frames() {
+    use tokio::io::AsyncReadExt;
+
+    let dir = std::env::temp_dir().join(format!("zniff-web-ws-send-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(crate::ca::Ca::open(&dir).unwrap());
+    let hub = Arc::new(crate::proxy::Hub::new(ca).unwrap());
+    let (proxy, mut client, origin_rx_rx, ws_id) = spawn_live_ws_test_proxy(&hub).await;
+
+    let server = WebServer::start(
+        "127.0.0.1:0".parse().unwrap(),
+        Arc::clone(&hub),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        proxy.addr.port(),
+    )
+    .unwrap();
+    let web = server.addr();
+
+    let (status, raw_state) = exchange(
+        web,
+        "GET /api/state?lite=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let state_json: Value = serde_json::from_str(body_of(&raw_state)).unwrap();
+    assert_eq!(state_json["active_ws_ids"], json!([ws_id]));
+
+    let post_hub = |body: Value| {
+        let payload = serde_json::to_string(&body).unwrap();
+        format!(
+            "POST /api/hub HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            payload.len(),
+            payload
+        )
+    };
+    let (status1, _) = exchange(
+        web,
+        &post_hub(json!({
+            "op": "ws_send",
+            "id": ws_id,
+            "direction": "to_server",
+            "opcode": "text",
+            "data": "hello-web"
+        })),
+    )
+    .await;
+    assert_eq!(status1, 200);
+    let origin_bytes = origin_rx_rx.await.unwrap();
+    assert_eq!(
+        crate::ws::FrameFeed::default().push(&origin_bytes)[0].payload,
+        b"hello-web"
+    );
+
+    let (status2, _) = exchange(
+        web,
+        &post_hub(json!({
+            "op": "ws_send",
+            "id": ws_id,
+            "direction": "to_client",
+            "opcode": "binary",
+            "hex": "deadbeef"
+        })),
+    )
+    .await;
+    assert_eq!(status2, 200);
+    let mut client_frame = [0u8; 6];
+    client.read_exact(&mut client_frame).await.unwrap();
+    assert_eq!(client_frame, [0x82, 0x04, 0xde, 0xad, 0xbe, 0xef]);
+
+    let (status3, _) = exchange(
+        web,
+        &post_hub(json!({
+            "op": "ws_send",
+            "id": ws_id,
+            "direction": "to_server",
+            "opcode": "binary",
+            "hex": "abc"
+        })),
+    )
+    .await;
+    assert_eq!(status3, 400);
+
+    drop(client);
+    drop(server);
+    proxy.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}

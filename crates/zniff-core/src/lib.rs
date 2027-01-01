@@ -45,7 +45,6 @@ pub mod sample_har;
 pub mod session;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tls_provider;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod ws;
 
 #[doc(hidden)]

@@ -886,3 +886,217 @@ async fn ready_detail_renders_grpc_status_trailers_messages_and_clears_on_flow_s
         assert!(!tree.has_text("→ gRPC #1"));
     }
 }
+
+struct LiveWsUiState {
+    controls: Arc<Controls>,
+    ws_id: u64,
+    other_id: u64,
+}
+
+thread_local! {
+    static LIVE_WS_UI_ST: RefCell<Option<LiveWsUiState>> = const { RefCell::new(None) };
+}
+
+#[component]
+fn LiveWsMessagesHarness() -> impl IntoElement {
+    let lang = TEST_LANG.with(Cell::get);
+    provide_base_contexts(lang);
+    let (controls, ws_id, other_id) = LIVE_WS_UI_ST.with(|s| {
+        let b = s.borrow();
+        let st = b.as_ref().expect("live ws state");
+        (st.controls.clone(), st.ws_id, st.other_id)
+    });
+    let shown = make_shown("api.vicanso.dev", Some(101), "");
+    let folded = signal(0_u8);
+    let (c_load, c_other, c_msg) = (controls.clone(), controls.clone(), controls);
+
+    view()
+        .w(px(760.0))
+        .h(px(760.0))
+        .flex_col()
+        .child(
+            ui_row()
+                .child(
+                    button()
+                        .on_press(move || {
+                            publish_detail_for_controls(&shown, &c_load, Some(ws_id), lang, None);
+                        })
+                        .child(text("LOAD_WS")),
+                )
+                .child(
+                    button()
+                        .on_press(move || {
+                            publish_detail_for_controls(
+                                &shown,
+                                &c_other,
+                                Some(other_id),
+                                lang,
+                                None,
+                            );
+                        })
+                        .child(text("LOAD_OTHER")),
+                ),
+        )
+        .child(messages_section(shown, c_msg, folded))
+}
+
+fn find_ws_input(tree: &HeadlessTree, placeholder: &str) -> NodeId {
+    tree.live_node_ids()
+        .into_iter()
+        .find(|id| {
+            tree.kinds.get(id) == Some(&ViewKind::Input)
+                && tree.placeholders.get(id).is_some_and(|p| p == placeholder)
+        })
+        .unwrap_or_else(|| panic!("missing Input `{placeholder}`"))
+}
+
+async fn start_live_ws_ui_fixture(
+    lang: Lang,
+) -> (
+    Arc<Controls>,
+    crate::proxy::Capture,
+    tokio::net::TcpStream,
+    tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    u64,
+    u64,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    let (origin_rx_tx, origin_rx_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    tokio::spawn(async move {
+        let (mut sock, _) = origin.accept().await.unwrap();
+        let mut head = Vec::new();
+        let mut b = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            let _ = sock.read(&mut b).await.unwrap();
+            head.push(b[0]);
+        }
+        sock.write_all(
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        let mut buf = [0u8; 256];
+        while let Ok(n) = sock.read(&mut buf).await {
+            if n == 0 {
+                break;
+            }
+            let _ = origin_rx_tx.send(buf[..n].to_vec());
+        }
+    });
+
+    let controls = make_controls(&format!("live-ws-ui-{lang:?}"));
+    let proxy =
+        crate::proxy::Capture::spawn(Arc::clone(&controls.hub), "127.0.0.1:0".parse().unwrap())
+            .unwrap();
+    let mut client = TcpStream::connect(proxy.addr).await.unwrap();
+    let req = format!(
+        "GET http://{origin_addr}/ws HTTP/1.1\r\nHost: api.vicanso.dev\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
+    );
+    client.write_all(req.as_bytes()).await.unwrap();
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        client.read_exact(&mut b).await.unwrap();
+        head.push(b[0]);
+    }
+    while controls.hub.active_ws_ids().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let ws_id = controls.hub.active_ws_ids()[0];
+    let other_id = controls.hub.open(session::FlowDraft {
+        protocol: session::Protocol::Http11,
+        method: "GET".into(),
+        host: "api.vicanso.dev".into(),
+        path: "/plain".into(),
+        url: "https://api.vicanso.dev/plain".into(),
+        request_headers: Vec::new(),
+    });
+    controls.hub.mark_finished(other_id);
+    (controls, proxy, client, origin_rx_rx, ws_id, other_id)
+}
+
+#[tokio::test]
+async fn live_websocket_messages_card_sends_validates_resends_and_preserves_draft_across_same_flow_refresh()
+ {
+    use tokio::io::AsyncReadExt;
+
+    for lang in [Lang::Zh, Lang::En] {
+        TEST_LANG.set(lang);
+        let (controls, proxy, mut client, mut origin_rx, ws_id, other_id) =
+            start_live_ws_ui_fixture(lang).await;
+        LIVE_WS_UI_ST.with(|s| {
+            *s.borrow_mut() = Some(LiveWsUiState {
+                controls,
+                ws_id,
+                other_id,
+            });
+        });
+
+        let (mut core, mut tree) =
+            mount_reduced::<LiveWsMessagesHarness>(Size::new(px(760.0), px(760.0)));
+        assert!(tree.press_text(&mut core, "LOAD_WS"));
+        assert!(tree.has_text(t(lang, "实时连接中", "Live")));
+        assert!(tree.has_text(t(lang, "发往服务端", "To Server")));
+        assert!(tree.has_text(t(lang, "发往客户端", "To Client")));
+        assert!(tree.has_text(t(lang, "发送", "Send")));
+
+        assert!(tree.press_text(&mut core, t(lang, "发送", "Send")));
+        assert!(tree.has_text(t(lang, "请输入要发送的帧内容", "Enter a frame payload")));
+
+        let input_id = find_ws_input(&tree, t(lang, "输入文本帧内容…", "Text frame payload…"));
+        tree.set_input_text(&mut core, input_id, EventKind::ChangeText, "ui-live-msg", 1);
+        assert!(tree.press_text(&mut core, "LOAD_WS"));
+        assert!(tree.press_text(&mut core, t(lang, "发送", "Send")));
+
+        let first_wire = tokio::time::timeout(Duration::from_secs(3), origin_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut feed = crate::ws::FrameFeed::default();
+        assert_eq!(feed.push(&first_wire)[0].payload, b"ui-live-msg");
+
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(tree.press_text(&mut core, "LOAD_WS"));
+        assert!(tree.has_text("ui-live-msg"));
+        assert!(tree.press_text(&mut core, t(lang, "重发", "Resend")));
+        let resent_wire = tokio::time::timeout(Duration::from_secs(3), origin_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(feed.push(&resent_wire)[0].payload, b"ui-live-msg");
+
+        assert!(tree.press_text(&mut core, t(lang, "发往客户端", "To Client")));
+        assert!(tree.press_text(&mut core, "Hex"));
+        let hex_input = find_ws_input(
+            &tree,
+            t(
+                lang,
+                "十六进制字节，如 deadbeef…",
+                "Hex bytes, e.g. deadbeef…",
+            ),
+        );
+        tree.set_input_text(&mut core, hex_input, EventKind::ChangeText, "abc", 1);
+        assert!(tree.press_text(&mut core, t(lang, "发送", "Send")));
+        assert!(tree.has_text_containing("Hex"));
+
+        tree.set_input_text(&mut core, hex_input, EventKind::ChangeText, "deadbeef", 1);
+        assert!(tree.press_text(&mut core, t(lang, "发送", "Send")));
+        let mut client_frame = [0u8; 6];
+        tokio::time::timeout(Duration::from_secs(3), client.read_exact(&mut client_frame))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(client_frame, [0x82, 0x04, 0xde, 0xad, 0xbe, 0xef]);
+
+        assert!(tree.press_text(&mut core, "LOAD_OTHER"));
+        assert!(!tree.has_text(t(lang, "实时连接中", "Live")));
+        assert!(!tree.has_text(t(lang, "发往服务端", "To Server")));
+
+        drop(client);
+        proxy.stop();
+    }
+}

@@ -22,6 +22,7 @@ pub(super) struct StateRuntime {
     pub(super) prefs_rev: u64,
     pub(super) paused: Option<PausedBody>,
     pub(super) paused_queue: Vec<PausedBody>,
+    pub(super) active_ws_ids: Vec<u64>,
     pub(super) allow_denied_total: u64,
     pub(super) allow_denied_hosts: Vec<(String, u64)>,
     pub(super) lan_addrs: Vec<LanAddrBody>,
@@ -169,6 +170,7 @@ pub(super) fn state_runtime(slot: &mut Slot) -> StateRuntime {
                 side: break_side_name(*side),
             })
             .collect(),
+        active_ws_ids: slot.hub.active_ws_ids(),
         allow_denied_total: denied.total,
         allow_denied_hosts: denied.hosts,
         lan_addrs,

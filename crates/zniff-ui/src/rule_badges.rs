@@ -16,6 +16,7 @@ fn rule_verb_slot(verb: &str) -> Option<usize> {
         "block" => Some(1),
         "map-local" | "map-remote" | "resolve" | "upstream" => Some(2),
         "delay" | "throttle" => Some(4),
+        "ws-replace" => Some(3),
         _ => Some(3),
     }
 }

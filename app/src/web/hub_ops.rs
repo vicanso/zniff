@@ -499,6 +499,7 @@ fn apply_session_hub_op(
             let document = value.get("value").unwrap_or(&Value::Null);
             slot.hub.import_har(document);
         }
+        "ws_send" => ws_send_op(slot, value)?,
         "revoke_mobile_device" => {
             let id = value
                 .get("device_id")
@@ -525,6 +526,51 @@ fn apply_session_hub_op(
         }
     }
     Ok(())
+}
+
+fn ws_send_op(slot: &Slot, value: &Value) -> std::result::Result<(), Box<Reply>> {
+    let bad = |msg: &str| Box::new(json_reply(400, "Bad Request", &json!({ "error": msg })));
+    let id = value
+        .get("id")
+        .or_else(|| value.get("flow_id"))
+        .and_then(Value::as_u64)
+        .ok_or_else(|| bad("need id"))?;
+    let direction = match value
+        .get("direction")
+        .or_else(|| value.get("dir"))
+        .and_then(Value::as_str)
+    {
+        None => crate::session::Direction::Request,
+        Some(raw) => crate::ws::parse_direction(raw).ok_or_else(|| bad("invalid direction"))?,
+    };
+    let opcode = match value.get("opcode") {
+        None | Some(Value::Null) => crate::ws::OP_TEXT,
+        Some(Value::String(raw)) => {
+            crate::ws::parse_opcode(raw).ok_or_else(|| bad("invalid opcode"))?
+        }
+        Some(Value::Number(num)) => num
+            .as_u64()
+            .and_then(|v| u8::try_from(v).ok())
+            .ok_or_else(|| bad("invalid opcode"))?,
+        Some(_) => return Err(bad("invalid opcode")),
+    };
+    let raw_text = value
+        .get("data")
+        .or_else(|| value.get("payload"))
+        .or_else(|| value.get("text"))
+        .and_then(Value::as_str);
+    let payload = if let Some(hex_raw) = value.get("hex").and_then(Value::as_str) {
+        crate::ws::decode_hex(hex_raw).map_err(|err| bad(&err.to_string()))?
+    } else if value.get("is_hex").and_then(Value::as_bool) == Some(true) {
+        crate::ws::decode_hex(raw_text.unwrap_or("")).map_err(|err| bad(&err.to_string()))?
+    } else if let Some(b64_raw) = value.get("payload_b64").and_then(Value::as_str) {
+        session::base64_decode(b64_raw).ok_or_else(|| bad("invalid payload_b64"))?
+    } else {
+        raw_text.unwrap_or("").as_bytes().to_vec()
+    };
+    slot.hub
+        .inject_ws_frame(id, direction, opcode, payload)
+        .map_err(|err| bad(&err.to_string()))
 }
 
 fn sync_hub_op(slot: &mut Slot, op: &str, value: &Value) -> Reply {

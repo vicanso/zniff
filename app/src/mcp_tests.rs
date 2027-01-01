@@ -1,3 +1,6 @@
+#[path = "mcp_tests_ws.rs"]
+mod ws_tests;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
@@ -341,9 +344,10 @@ resolve api.example.com 127.0.0.1:8443";
     assert!(names.contains(&"diff_flows"));
     assert!(names.contains(&"list_scripts"));
     assert!(names.contains(&"run_script"));
+    assert!(names.contains(&"send_ws_frame"));
     assert!(!names.contains(&"list_script_hooks"));
     assert!(!names.contains(&"run_script_hook"));
-    assert_eq!(names.len(), 15);
+    assert_eq!(names.len(), 16);
 
     let openapi_res = parse_tool_payload(&tool_generate_openapi(&hub, &json!({ "filter": "" })));
     assert_eq!(openapi_res["spec"]["openapi"], "3.0.3");

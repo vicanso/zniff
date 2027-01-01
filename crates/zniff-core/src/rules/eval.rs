@@ -28,7 +28,7 @@ fn rule_verb_and_terminal(rule: &Rule) -> Option<(&'static str, bool)> {
         Rule::Block { .. } => Some(("block", true)),
         Rule::Resolve { .. } => Some(("resolve", false)),
         Rule::Upstream { .. } => Some(("upstream", false)),
-        Rule::Proto { .. } => None,
+        Rule::Proto { .. } | Rule::WsReplace { .. } => None,
         Rule::Hook { .. } => Some(("webhook", false)),
     }
 }
@@ -323,8 +323,49 @@ fn apply_terminal_rule_to_effect(effect: &mut Effect, rule: &Rule) {
                 status: *status,
             });
         }
+        Rule::WsReplace { .. } => {}
         _ => {}
     }
+}
+
+/// Applies all matching `ws-replace` rules sequentially to a UTF-8 WebSocket text
+/// frame (`opcode == 0x1`) for `(host, path, direction)`, returning the rewritten
+/// string and attributed `RuleHit` entries when any `from` matched.
+pub fn apply_ws_replace(
+    rules: &[AttributedRule],
+    host: &str,
+    path: &str,
+    direction: crate::session::Direction,
+    text: &str,
+) -> Option<(String, Vec<crate::session::RuleHit>)> {
+    let mut current: Option<String> = None;
+    let mut hits: Vec<crate::session::RuleHit> = Vec::new();
+    for entry in rules {
+        let Rule::WsReplace {
+            direction: ws_dir,
+            from,
+            to,
+            ..
+        } = &entry.rule
+        else {
+            continue;
+        };
+        if !ws_dir.matches(direction) || !entry.rule.matches_location(host, path) {
+            continue;
+        }
+        let haystack = current.as_deref().unwrap_or(text);
+        if haystack.contains(from.as_str()) {
+            current = Some(haystack.replace(from.as_str(), to.as_str()));
+            if hits.len() < crate::session::MAX_RULE_HITS {
+                hits.push(crate::session::RuleHit {
+                    group_name: entry.group_name.clone(),
+                    line_no: entry.line_no,
+                    verb: "ws-replace".to_string(),
+                });
+            }
+        }
+    }
+    current.map(|rewritten| (rewritten, hits))
 }
 
 fn apply_no_cache_ops(effect: &mut Effect) {
