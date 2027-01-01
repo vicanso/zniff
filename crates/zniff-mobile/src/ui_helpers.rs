@@ -4,28 +4,30 @@ use nsh_base::{SheetDetent, SheetEvent, sheet};
 use nsh_core::EllipsizeMode;
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
-use zniff_core::i18n::Lang;
+use zniff_core::i18n::{Lang, t};
 use zniff_ui::a11y::apply_focus_ring;
 use zniff_ui::appearance::scaled_px;
 use zniff_ui::context::{tr, tr_opt, ui_lang, ui_langs};
 use zniff_ui::font::mono;
 use zniff_ui::icon::{Glyph, glyph_px};
 use zniff_ui::kit::{
-    ButtonVariant, ControlSize, MOTION_PRESS_MS, RADIUS_SHEET_TOUCH, TOUCH_ROW_MIN_PT, TypeRole,
-    apply_type_role, bind_escape_while, motion_ms, provide_sheet_surface, touch_cell_pressed_bg,
-    touch_keyboard_bottom_pad, touch_sheet_bg, ui_col, ui_row, ui_row_between,
-    ui_touch_sheet_action, ui_touch_sheet_header,
+    ButtonVariant, ControlSize, MOTION_PRESS_MS, RADIUS_SHEET_TOUCH, RowTone, RowTrailing,
+    TOUCH_ROW_MIN_PT, TypeRole, apply_type_role, bind_escape_while, motion_ms,
+    provide_sheet_surface, touch_cell_pressed_bg, touch_hit_slop, touch_keyboard_bottom_pad,
+    touch_sheet_bg, ui_action_row, ui_col, ui_group_section, ui_group_text, ui_inset_group, ui_row,
+    ui_row_between, ui_touch_sheet_action, ui_touch_sheet_header, ui_value_row, ui_value_slot_row,
 };
 pub use zniff_ui::primitives::http_status_badge_label;
 use zniff_ui::primitives::uncull_nested_scroll;
 use zniff_ui::theme::{
     accent_blue, accent_blue_text, backdrop_scrim, bg_cell_pressed, bg_control, bg_grouped,
     bg_plain, border_divider, fg_muted, fg_on_accent, fg_primary, http_status_pill_palette,
-    separator_hairline,
+    separator_hairline, status_ok_fg,
 };
 
+use crate::host_bridge::MobileCaptureMode;
 use crate::session_store::MobileFlowRow;
-use crate::state::MobileAppState;
+use crate::state::{MobileAppState, MobileTab};
 use crate::toast_host::mobile_modal_toast_host;
 
 /// Formats status pill palette `(fg, bg)` from HTTP status or connection state.
@@ -445,4 +447,104 @@ pub(crate) fn tappable_kv_row(
         )
         .child(glyph_px(13.0, || Glyph::Copy, || color(fg_muted())))
         .into_element()
+}
+
+/// Native grouped card explaining that TSX Scripts and interactive Breakpoints execute
+/// via Desktop Bridge, reflecting live bridge state or offering a one-tap jump to `Sync`.
+pub(crate) fn desktop_bridge_guidance_section(
+    state: MobileAppState,
+    action_test_id: &'static str,
+    pop_detail: bool,
+) -> impl IntoElement {
+    let langs = ui_langs();
+    let mode_sig = state.capture_mode;
+    let paired_sig = state.paired;
+
+    let footer = ui_group_text(move || -> SharedString {
+        let lang = ui_lang(langs);
+        if mode_sig.get() == MobileCaptureMode::DesktopBridge {
+            t(
+                lang,
+                "当前流量经桌面桥接转发，TSX 脚本（Interceptor/Inspector/Action）与交互式断点均由桌面端执行。",
+                "Traffic forwards over Desktop Bridge; TSX Scripts (Interceptor/Inspector/Action) and interactive Breakpoints run on the paired desktop.",
+            )
+            .into()
+        } else {
+            t(
+                lang,
+                "移动端本地不执行 QuickJS TSX 脚本且不挂起阻塞断点；前往「协同」配对并开启桌面桥接模式即可使用。",
+                "Mobile does not run local QuickJS TSX scripts or blocking breakpoints. Pair and enable Desktop Bridge in Sync to use them.",
+            )
+            .into()
+        }
+    });
+
+    ui_group_section(
+        ui_group_text(tr("脚本与断点（桌面协同）", "Scripts & Breakpoints")),
+        footer,
+        dynamic(move || {
+            let bridged = mode_sig.get() == MobileCaptureMode::DesktopBridge;
+            let status_row = ui_value_slot_row(
+                tr("TSX 脚本与断点", "Scripts & Breakpoints"),
+                apply_type_role(
+                    text(move || -> SharedString {
+                        let lang = ui_lang(langs);
+                        if mode_sig.get() == MobileCaptureMode::DesktopBridge {
+                            t(lang, "桌面桥接已开启", "Bridge Active").into()
+                        } else {
+                            t(lang, "需桌面桥接", "Bridge Mode").into()
+                        }
+                    }),
+                    TypeRole::Body,
+                )
+                .flex_shrink_0()
+                .number_of_lines(1)
+                .text_color(move || {
+                    if mode_sig.get() == MobileCaptureMode::DesktopBridge {
+                        status_ok_fg()
+                    } else {
+                        fg_muted()
+                    }
+                }),
+            )
+            .into_element();
+
+            let mut rows = vec![status_row];
+            if bridged {
+                if let Some(peer_label) = paired_sig.with(|opt| {
+                    opt.as_ref().map(|p| {
+                        if p.desktop_name.trim().is_empty() {
+                            p.host.clone()
+                        } else {
+                            format!("{} ({})", p.desktop_name, p.host)
+                        }
+                    })
+                }) {
+                    rows.push(
+                        ui_value_row(tr("已连接桌面", "Paired Desktop"), peer_label).into_element(),
+                    );
+                }
+            } else {
+                let jump = state.clone();
+                rows.push(
+                    ui_action_row(
+                        tr("前往协同开启", "Open Sync"),
+                        RowTone::Accent,
+                        Some(Glyph::DeviceDesktop),
+                        RowTrailing::Chevron,
+                    )
+                    .test_id(action_test_id)
+                    .hit_slop(|| touch_hit_slop(TOUCH_ROW_MIN_PT, None))
+                    .on_press(move || {
+                        if pop_detail {
+                            jump.pop_detail_route();
+                        }
+                        jump.switch_tab(MobileTab::Sync);
+                    })
+                    .into_element(),
+                );
+            }
+            ui_inset_group(rows).into_element()
+        }),
+    )
 }

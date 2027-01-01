@@ -21,12 +21,13 @@ use zniff_ui::rule_badges::rule_badges_strip;
 
 pub use crate::detail_body_mobile::body_panel;
 use crate::state::{FlowDetailSnapshot, MobileAppState, MobileTab};
-use crate::ui_helpers::{empty_cell_row, tappable_kv_row};
+use crate::ui_helpers::{desktop_bridge_guidance_section, empty_cell_row, tappable_kv_row};
 
 pub fn overview_panel(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl IntoElement {
     let flow_sig = state.detail_flow;
     let d = state.detail_derived;
     let jump = state.clone();
+    let bridge_st = state.clone();
 
     ui_grouped_page_column()
         .child(overview_summary_group(state.clone(), flow_sig, langs))
@@ -46,6 +47,11 @@ pub fn overview_panel(state: MobileAppState, langs: Signal<Option<Lang>>) -> imp
             d.rule_hits,
             d.rule_hit_summary,
             d.graphql_op,
+        ))
+        .child(desktop_bridge_guidance_section(
+            bridge_st,
+            "detail-bridge-open-sync",
+            true,
         ))
 }
 

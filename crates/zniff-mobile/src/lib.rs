@@ -43,6 +43,8 @@ pub mod vpn_disclosure_sheet;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_bridge_guidance;
+#[cfg(test)]
 mod tests_ca_onboarding;
 #[cfg(test)]
 mod tests_detail_upgrades;

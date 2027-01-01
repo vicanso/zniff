@@ -26,7 +26,7 @@ use zniff_ui::theme::{accent_blue_text, fg_muted, status_err_fg, status_ok_fg};
 use crate::rule_group_sheet::{rule_examples_sheet_overlay, rule_group_sheet_overlay};
 use crate::state::MobileAppState;
 use crate::state_tls_bypass::tls_bypass_scope_status;
-use crate::ui_helpers::mobile_tab_scroll_body;
+use crate::ui_helpers::{desktop_bridge_guidance_section, mobile_tab_scroll_body};
 
 /// Pure-Rust rules workspace (`Rule Groups`, horizontal `Quick Insert`, `Rules` editor + sheets).
 pub fn rules_tab_view(state: MobileAppState) -> impl IntoElement {
@@ -46,6 +46,11 @@ pub fn rules_tab_view(state: MobileAppState) -> impl IntoElement {
                 .pt_2()
                 .child(rule_groups_section(state.clone(), langs))
                 .child(tls_scope_quick_section(state.clone(), langs))
+                .child(desktop_bridge_guidance_section(
+                    state.clone(),
+                    "rules-bridge-open-sync",
+                    false,
+                ))
                 .child(quick_insert_section(state.clone()))
                 .child(rule_editor_section(state.clone(), langs)),
         ))
