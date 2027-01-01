@@ -404,27 +404,71 @@ fn watch_rules_roundtrip_and_sanitize() {
         config.watch_rules = vec![
             WatchRule {
                 name: "  API 5xx ".into(),
-                filter: " status:5xx host:api.x.com ".into(),
+                filter: " status:5xx host:api.vicanso.dev ".into(),
                 enabled: true,
+                auto_pin: true,
+                auto_color: Some(" 红色 ".into()),
+                auto_comment: "  [oncall] ".into(),
+                webhook_url: " HTTP://127.0.0.1:9100/watch ".into(),
+            },
+            WatchRule {
+                name: "bad webhook + color".into(),
+                filter: "host:auth.vicanso.dev".into(),
+                enabled: true,
+                auto_pin: false,
+                auto_color: Some("teal".into()),
+                auto_comment: "keep".into(),
+                webhook_url: "https://remote.vicanso.dev/exfil".into(),
             },
             WatchRule {
                 name: "dup".into(),
-                filter: "STATUS:5XX HOST:API.X.COM".into(),
+                filter: "STATUS:5XX HOST:API.VICANSO.DEV".into(),
                 enabled: false,
+                ..Default::default()
             },
             WatchRule {
                 name: "empty".into(),
                 filter: "   ".into(),
                 enabled: true,
+                ..Default::default()
             },
         ];
     })
     .unwrap();
     let reloaded = load(dir.path());
-    assert_eq!(reloaded.watch_rules.len(), 1);
+    assert_eq!(reloaded.watch_rules.len(), 2);
     assert_eq!(reloaded.watch_rules[0].name, "API 5xx");
-    assert_eq!(reloaded.watch_rules[0].filter, "status:5xx host:api.x.com");
+    assert_eq!(
+        reloaded.watch_rules[0].filter,
+        "status:5xx host:api.vicanso.dev"
+    );
     assert!(reloaded.watch_rules[0].enabled);
+    assert!(reloaded.watch_rules[0].auto_pin);
+    assert_eq!(reloaded.watch_rules[0].auto_color.as_deref(), Some("red"));
+    assert_eq!(reloaded.watch_rules[0].auto_comment, "[oncall]");
+    assert_eq!(
+        reloaded.watch_rules[0].webhook_url,
+        "http://127.0.0.1:9100/watch"
+    );
+
+    assert_eq!(reloaded.watch_rules[1].auto_color, None);
+    assert_eq!(reloaded.watch_rules[1].auto_comment, "keep");
+    assert_eq!(reloaded.watch_rules[1].webhook_url, "");
+
+    // Legacy TOML entries lacking action fields deserialize with defaults enabled.
+    let legacy_dir = Scratch::new();
+    fs::write(
+        legacy_dir.path().join("config.toml"),
+        "[[watch_rules]]\nname = \"Legacy\"\nfilter = \"host:old.vicanso.dev\"\n",
+    )
+    .unwrap();
+    let legacy = load(legacy_dir.path());
+    assert_eq!(legacy.watch_rules.len(), 1);
+    assert!(legacy.watch_rules[0].enabled);
+    assert!(!legacy.watch_rules[0].auto_pin);
+    assert_eq!(legacy.watch_rules[0].auto_color, None);
+    assert!(legacy.watch_rules[0].auto_comment.is_empty());
+    assert!(legacy.watch_rules[0].webhook_url.is_empty());
 }
 
 #[test]

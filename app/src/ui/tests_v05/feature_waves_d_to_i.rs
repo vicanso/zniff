@@ -140,6 +140,7 @@ fn V05ComponentsHarness() -> impl IntoElement {
         name: "Errors".into(),
         filter: "status:5xx".into(),
         enabled: true,
+        ..Default::default()
     }]);
     let watch_eval = signal(crate::watch::WatchEvaluation {
         total_hits: 2,
@@ -152,6 +153,7 @@ fn V05ComponentsHarness() -> impl IntoElement {
             recent_ids: vec![flow_id],
         }],
         new_alerts: Vec::new(),
+        actions: Vec::new(),
     });
     let count_controls = controls.clone();
     view()

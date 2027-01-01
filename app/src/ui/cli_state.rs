@@ -208,6 +208,8 @@ pub(crate) struct ProfileSignals {
     pub(crate) shortcuts: ShortcutBindings,
     pub(crate) marker_modal_open: Signal<bool>,
     pub(crate) watch_open: Signal<bool>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) watch_rules: Signal<Vec<config::WatchRule>>,
     pub(crate) about_open: Signal<bool>,
     pub(crate) default_json_tree: Signal<bool>,
     pub(crate) show_tray: Signal<bool>,
@@ -287,6 +289,7 @@ impl ProfileSignals {
             shortcuts: ShortcutBindings::new(&saved.shortcuts),
             marker_modal_open: signal(false),
             watch_open: signal(false),
+            watch_rules: rt.watch_rules,
             about_open: rt.about_open,
             default_json_tree,
             show_tray: rt.show_tray,

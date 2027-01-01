@@ -177,6 +177,17 @@ impl Hub {
         ok
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn dispatch_watch_webhook(&self, url: &str, payload: serde_json::Value) {
+        if let Some(normalized) = crate::rules::parse_loopback_watch_webhook_url(url) {
+            post_op(json!({
+                "op": "watch_webhook",
+                "url": normalized,
+                "payload": payload,
+            }));
+        }
+    }
+
     pub fn resolve_break(&self, decision: BreakDecision) -> bool {
         let mut queue = self
             .paused_queue
@@ -531,6 +542,12 @@ pub fn sync_web_config_diff(before: &crate::config::Config, after: &crate::confi
         post_op(json!({
             "op": "set_relay_url",
             "text": after.relay_url,
+        }));
+    }
+    if before.watch_rules != after.watch_rules {
+        post_op(json!({
+            "op": "set_watch_rules",
+            "rules": after.watch_rules,
         }));
     }
 }

@@ -627,6 +627,15 @@ pub(crate) fn run_watch_evaluation(rt: &AppRuntime, generation: u64) {
             })
         })
     });
+    if !eval.actions.is_empty() {
+        let hub = &rt.controls.hub;
+        crate::watch::apply_watch_actions(hub, &eval.actions, |url, payload| {
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::webhook::spawn_watch_webhook(url.to_string(), payload);
+            #[cfg(target_arch = "wasm32")]
+            hub.dispatch_watch_webhook(url, payload);
+        });
+    }
     for alert in &eval.new_alerts {
         set_status(
             &rt.controls,

@@ -561,6 +561,7 @@ pub(in crate::ui) fn make_profiles() -> ProfileSignals {
         shortcuts: ShortcutBindings::default_only(),
         marker_modal_open: signal(false),
         watch_open: signal(false),
+        watch_rules: signal(Vec::new()),
         about_open: signal(false),
         default_json_tree: signal(false),
         show_tray: signal(true),

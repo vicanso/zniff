@@ -4,6 +4,7 @@
 //! direct TCP + HTTP/1.1 connection (bypassing the zniff proxy) with bounded
 //! payloads (`<= BODY_CAP`) and per-hook timeouts, failing open on errors.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -11,35 +12,71 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::{Method, Request};
 use hyper_util::rt::TokioIo;
+use rustls::RootCertStore;
+use rustls::pki_types::ServerName;
 use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
+use tokio_rustls::TlsConnector;
 
 use crate::proxy::{Hub, HubDesktopExt};
 pub use crate::proxy::{
     RequestHookMutation, RequestHookOutcome, ResponseHookMutation, SyntheticHookResponse,
     split_url_host_path,
 };
-use crate::rules::{HookSpec, HookTarget, parse_loopback_hook_url};
+use crate::rules::{
+    HookSpec, HookTarget, parse_loopback_hook_url, parse_loopback_watch_webhook_url,
+};
 use crate::script_runtime::{
     RequestInterceptorState, RequestLocation, ResponseInterceptorState, ResponseLocation,
     run_request_interceptors, run_response_interceptors,
 };
 use crate::session::{base64_decode, base64_encode, body_cap_mb};
 
+/// Direct-connect timeout for background Watch Alert webhook notifications.
+pub const WATCH_WEBHOOK_TIMEOUT: Duration = Duration::from_secs(2);
+
 struct LoopbackEndpoint {
     connect_host: String,
+    sni_host: String,
     port: u16,
     host_header: String,
     path_and_query: String,
+    use_tls: bool,
 }
 
-fn parse_endpoint(raw_url: &str) -> Result<LoopbackEndpoint> {
-    let normalized =
-        parse_loopback_hook_url(raw_url).context("hook URL must target loopback http:// host")?;
-    let rest = normalized
-        .strip_prefix("http://")
-        .context("hook URL must start with http://")?;
+fn watch_webhook_tls_connector() -> TlsConnector {
+    static CONNECTOR: OnceLock<TlsConnector> = OnceLock::new();
+    CONNECTOR
+        .get_or_init(|| {
+            zniff_core::tls_provider::install_default_crypto_provider();
+            let mut roots = RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let mut config = zniff_core::tls_provider::tls_client_config_builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+            TlsConnector::from(std::sync::Arc::new(config))
+        })
+        .clone()
+}
+
+fn parse_endpoint_with_schemes(raw_url: &str, allow_https: bool) -> Result<LoopbackEndpoint> {
+    let normalized = if allow_https {
+        parse_loopback_watch_webhook_url(raw_url)
+            .context("webhook URL must target loopback http(s):// host")?
+    } else {
+        parse_loopback_hook_url(raw_url).context("hook URL must target loopback http:// host")?
+    };
+    let (use_tls, rest) = if let Some(rest) = normalized.strip_prefix("https://") {
+        (true, rest)
+    } else if let Some(rest) = normalized.strip_prefix("http://") {
+        (false, rest)
+    } else {
+        anyhow::bail!("unsupported webhook scheme");
+    };
+    let default_port = if use_tls { 443 } else { 80 };
     let (authority, path_and_query) = match rest.find(['/', '?', '#']) {
         Some(idx) => {
             let p = &rest[idx..];
@@ -55,12 +92,12 @@ fn parse_endpoint(raw_url: &str) -> Result<LoopbackEndpoint> {
         }
         None => (rest, "/".to_string()),
     };
-    let (connect_host, port) = if let Some(after) = authority.strip_prefix("[::1]") {
+    let (connect_host, sni_host, port) = if let Some(after) = authority.strip_prefix("[::1]") {
         let port = match after.strip_prefix(':') {
             Some(p) => p.parse::<u16>().context("invalid hook port")?,
-            None => 80,
+            None => default_port,
         };
-        ("::1".to_string(), port)
+        ("::1".to_string(), "::1".to_string(), port)
     } else if let Some((host, port_str)) = authority.split_once(':') {
         let port = port_str.parse::<u16>().context("invalid hook port")?;
         let connect_host = if host.eq_ignore_ascii_case("localhost") {
@@ -68,21 +105,143 @@ fn parse_endpoint(raw_url: &str) -> Result<LoopbackEndpoint> {
         } else {
             host
         };
-        (connect_host.to_string(), port)
+        (connect_host.to_string(), host.to_string(), port)
     } else {
         let connect_host = if authority.eq_ignore_ascii_case("localhost") {
             "127.0.0.1"
         } else {
             authority
         };
-        (connect_host.to_string(), 80)
+        (
+            connect_host.to_string(),
+            authority.to_string(),
+            default_port,
+        )
     };
     Ok(LoopbackEndpoint {
         connect_host,
+        sni_host,
         port,
         host_header: authority.to_string(),
         path_and_query,
+        use_tls,
     })
+}
+
+fn parse_endpoint(raw_url: &str) -> Result<LoopbackEndpoint> {
+    parse_endpoint_with_schemes(raw_url, false)
+}
+
+async fn send_http1_json_post<S>(
+    stream: S,
+    endpoint: &LoopbackEndpoint,
+    body: Vec<u8>,
+    max_resp_bytes: usize,
+) -> Result<Vec<u8>>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .context("HTTP/1.1 handshake")?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(&endpoint.path_and_query)
+        .header("Host", &endpoint.host_header)
+        .header("Content-Type", "application/json")
+        .header("Content-Length", body.len().to_string())
+        .header("Connection", "close")
+        .body(Full::new(Bytes::from(body)))
+        .context("build hook request")?;
+    let resp = sender
+        .send_request(req)
+        .await
+        .context("send hook request")?;
+    let status = resp.status();
+    let collected = resp
+        .into_body()
+        .collect()
+        .await
+        .context("read hook response body")?
+        .to_bytes();
+    if !status.is_success() {
+        anyhow::bail!("HTTP {}", status.as_u16());
+    }
+    if collected.len() > max_resp_bytes {
+        anyhow::bail!("hook response exceeds size cap");
+    }
+    Ok(collected.to_vec())
+}
+
+async fn post_loopback_json_raw(
+    endpoint: &LoopbackEndpoint,
+    body: Vec<u8>,
+    limit: Duration,
+    max_resp_bytes: usize,
+) -> Result<Vec<u8>> {
+    timeout(limit, async {
+        let stream = TcpStream::connect((endpoint.connect_host.as_str(), endpoint.port))
+            .await
+            .with_context(|| format!("connect {}:{}", endpoint.connect_host, endpoint.port))?;
+        if endpoint.use_tls {
+            let server_name = ServerName::try_from(endpoint.sni_host.clone())
+                .map_err(|_| anyhow::anyhow!("invalid loopback TLS host: {}", endpoint.sni_host))?;
+            let tls = watch_webhook_tls_connector()
+                .connect(server_name, stream)
+                .await
+                .with_context(|| {
+                    format!("TLS handshake {}:{}", endpoint.sni_host, endpoint.port)
+                })?;
+            send_http1_json_post(tls, endpoint, body, max_resp_bytes).await
+        } else {
+            send_http1_json_post(stream, endpoint, body, max_resp_bytes).await
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("hook timed out after {} ms", limit.as_millis()))?
+}
+
+/// Dispatches a Watch Alert JSON notification directly to a loopback HTTP(S) webhook
+/// (bypassing any configured system or capture proxy) with a 2-second timeout.
+pub async fn post_watch_webhook_json(url: &str, payload: &Value) -> Result<()> {
+    let endpoint = parse_endpoint_with_schemes(url, true)?;
+    let bytes = serde_json::to_vec(payload).context("serialize watch webhook JSON")?;
+    let _ = post_loopback_json_raw(&endpoint, bytes, WATCH_WEBHOOK_TIMEOUT, 64 * 1024).await?;
+    Ok(())
+}
+
+/// Spawns a non-blocking Watch Alert webhook POST on the active Tokio runtime or a fresh
+/// background worker thread. Invalid or non-loopback URLs are rejected immediately.
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+pub fn spawn_watch_webhook(url: String, payload: Value) {
+    if parse_loopback_watch_webhook_url(&url).is_none() {
+        return;
+    }
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            if let Err(err) = post_watch_webhook_json(&url, &payload).await {
+                log::debug!("watch webhook {url}: {err:#}");
+            }
+        });
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("zniff-watch-hook".into())
+        .spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async move {
+                    if let Err(err) = post_watch_webhook_json(&url, &payload).await {
+                        log::debug!("watch webhook {url}: {err:#}");
+                    }
+                });
+            }
+        });
 }
 
 async fn post_hook_json(
@@ -92,46 +251,7 @@ async fn post_hook_json(
     body_cap: usize,
 ) -> Result<Option<Value>> {
     let endpoint = parse_endpoint(url)?;
-    let raw_resp = timeout(limit, async {
-        let stream = TcpStream::connect((endpoint.connect_host.as_str(), endpoint.port))
-            .await
-            .with_context(|| format!("connect {}:{}", endpoint.connect_host, endpoint.port))?;
-        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-            .await
-            .context("HTTP/1.1 handshake")?;
-        tokio::spawn(async move {
-            let _ = conn.await;
-        });
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri(&endpoint.path_and_query)
-            .header("Host", &endpoint.host_header)
-            .header("Content-Type", "application/json")
-            .header("Content-Length", body.len().to_string())
-            .header("Connection", "close")
-            .body(Full::new(Bytes::from(body)))
-            .context("build hook request")?;
-        let resp = sender
-            .send_request(req)
-            .await
-            .context("send hook request")?;
-        let status = resp.status();
-        let collected = resp
-            .into_body()
-            .collect()
-            .await
-            .context("read hook response body")?
-            .to_bytes();
-        if !status.is_success() {
-            anyhow::bail!("HTTP {}", status.as_u16());
-        }
-        if collected.len() > body_cap + 512 * 1024 {
-            anyhow::bail!("hook response exceeds size cap");
-        }
-        Ok::<Vec<u8>, anyhow::Error>(collected.to_vec())
-    })
-    .await
-    .map_err(|_| anyhow::anyhow!("hook timed out after {} ms", limit.as_millis()))??;
+    let raw_resp = post_loopback_json_raw(&endpoint, body, limit, body_cap + 512 * 1024).await?;
 
     let text = String::from_utf8(raw_resp).context("hook response is not UTF-8 JSON")?;
     if text.trim().is_empty() {
@@ -525,6 +645,127 @@ mod tests {
         assert_eq!(ep3.path_and_query, "/hook");
 
         assert!(parse_endpoint("http://api.vicanso.dev/hook").is_err());
+        assert!(parse_endpoint("https://127.0.0.1:8443/hook").is_err());
+    }
+
+    #[test]
+    fn parse_watch_endpoint_accepts_http_and_https_loopback_and_rejects_remote() {
+        let http_ep = parse_endpoint_with_schemes("http://127.0.0.1:9100/watch", true).unwrap();
+        assert!(!http_ep.use_tls);
+        assert_eq!(http_ep.port, 9100);
+        assert_eq!(http_ep.path_and_query, "/watch");
+
+        let https_ep =
+            parse_endpoint_with_schemes("HTTPS://localhost:8443/hook?src=watch", true).unwrap();
+        assert!(https_ep.use_tls);
+        assert_eq!(https_ep.connect_host, "127.0.0.1");
+        assert_eq!(https_ep.sni_host, "localhost");
+        assert_eq!(https_ep.port, 8443);
+        assert_eq!(https_ep.path_and_query, "/hook?src=watch");
+
+        let v6_ep = parse_endpoint_with_schemes("https://[::1]/cb", true).unwrap();
+        assert!(v6_ep.use_tls);
+        assert_eq!(v6_ep.connect_host, "::1");
+        assert_eq!(v6_ep.port, 443);
+
+        for bad in [
+            "",
+            "ftp://127.0.0.1/watch",
+            "https://api.vicanso.dev/watch",
+            "http://user:pass@127.0.0.1:9000/watch",
+            "http://127.0.0.1:0/watch",
+            "http://localhost/watch with space",
+        ] {
+            assert!(
+                parse_endpoint_with_schemes(bad, true).is_err(),
+                "expected reject for {bad}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn watch_webhook_posts_json_to_live_loopback_server_and_enforces_timeout() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(1);
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            loop {
+                let n = sock.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..pos]);
+                    let len = head
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    let body_start = pos + 4;
+                    if buf.len() >= body_start + len {
+                        let _ = tx.send(String::from_utf8_lossy(&buf).into_owned()).await;
+                        break;
+                    }
+                }
+            }
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+        });
+
+        let hook_url = format!("http://{addr}/watch-hook");
+        let payload = json!({
+            "event": "watch.match",
+            "rule": "Pay 5xx",
+            "flow_id": 42,
+            "method": "POST",
+            "url": "https://pay.vicanso.dev/v1/charge",
+            "status": 502,
+            "pinned": true,
+            "color": "red",
+            "comment": "[oncall]"
+        });
+        post_watch_webhook_json(&hook_url, &payload).await.unwrap();
+        let raw_req = rx.recv().await.unwrap();
+        assert!(raw_req.starts_with("POST /watch-hook HTTP/1.1\r\n"));
+        assert!(raw_req.contains("https://pay.vicanso.dev/v1/charge"));
+        assert!(raw_req.contains("\"status\":502"));
+        assert!(raw_req.contains("\"color\":\"red\""));
+
+        // Non-loopback host is rejected prior to dialing.
+        assert!(
+            post_watch_webhook_json("https://api.vicanso.dev/watch-hook", &payload)
+                .await
+                .is_err()
+        );
+
+        // Silent listener times out within WATCH_WEBHOOK_TIMEOUT (2s).
+        let stalled = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stalled_addr = stalled.local_addr().unwrap();
+        let _hold = tokio::spawn(async move {
+            let (_s, _) = stalled.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let started = std::time::Instant::now();
+        let err = post_watch_webhook_json(&format!("http://{stalled_addr}/slow"), &payload)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("timed out"), "{err:#}");
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 
     #[tokio::test]

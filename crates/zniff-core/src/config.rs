@@ -148,13 +148,17 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Maximum number of independent rule groups persisted in `config.toml`.
 pub const RULE_GROUP_CAP: usize = 32;
 
 /// Maximum number of saved watch alert rules persisted in `config.toml`.
 pub const WATCH_RULE_CAP: usize = 16;
 
-/// One saved filter expression monitored for live hits and toast alerts (E6).
+/// One saved filter expression monitored for live hits, toast alerts, and optional actions (E6).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchRule {
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -162,10 +166,59 @@ pub struct WatchRule {
     pub filter: String,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_pin: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_color: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub auto_comment: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub webhook_url: String,
+}
+
+impl Default for WatchRule {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            filter: String::new(),
+            enabled: true,
+            auto_pin: false,
+            auto_color: None,
+            auto_comment: String::new(),
+            webhook_url: String::new(),
+        }
+    }
+}
+
+impl WatchRule {
+    /// Parses and canonicalizes `auto_color` via [`crate::session::FlowColor::parse`].
+    pub fn resolved_auto_color(&self) -> Option<crate::session::FlowColor> {
+        self.auto_color
+            .as_deref()
+            .and_then(crate::session::FlowColor::parse)
+    }
+
+    /// Validates `webhook_url` as a loopback `http://` or `https://` target.
+    pub fn resolved_webhook_url(&self) -> Option<String> {
+        crate::rules::parse_loopback_watch_webhook_url(&self.webhook_url)
+    }
+
+    /// True when any automatic watch action is configured on this rule.
+    pub fn has_actions(&self) -> bool {
+        self.auto_pin
+            || self.resolved_auto_color().is_some()
+            || !self.auto_comment.trim().is_empty()
+            || self.resolved_webhook_url().is_some()
+    }
+}
+
+/// Returns true when `raw` is empty (no webhook) or a valid loopback `http(s)://` webhook URL.
+pub fn is_valid_watch_webhook_input(raw: &str) -> bool {
+    raw.trim().is_empty() || crate::rules::parse_loopback_watch_webhook_url(raw).is_some()
 }
 
 /// Trims watch rule fields, drops empty filters, deduplicates by filter case-insensitively,
-/// and caps the list at [`WATCH_RULE_CAP`].
+/// canonicalizes `auto_color`, enforces loopback-only `webhook_url`, and caps at [`WATCH_RULE_CAP`].
 pub fn sanitize_watch_rules(rules: Vec<WatchRule>) -> Vec<WatchRule> {
     let mut out: Vec<WatchRule> = Vec::new();
     for mut rule in rules {
@@ -174,6 +227,14 @@ pub fn sanitize_watch_rules(rules: Vec<WatchRule>) -> Vec<WatchRule> {
         if rule.filter.is_empty() {
             continue;
         }
+        rule.auto_color = rule
+            .auto_color
+            .as_deref()
+            .and_then(crate::session::FlowColor::parse)
+            .map(|c| c.as_str().to_string());
+        rule.auto_comment = rule.auto_comment.trim().to_string();
+        rule.webhook_url =
+            crate::rules::parse_loopback_watch_webhook_url(&rule.webhook_url).unwrap_or_default();
         if !out
             .iter()
             .any(|seen| seen.filter.eq_ignore_ascii_case(&rule.filter))

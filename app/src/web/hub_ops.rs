@@ -330,6 +330,52 @@ fn apply_sync_profiles(slot: &mut Slot, value: &Value, save_error: &mut Option<S
     });
 }
 
+fn apply_set_watch_rules(
+    slot: &mut Slot,
+    value: &Value,
+    save_error: &mut Option<String>,
+) -> std::result::Result<(), Box<Reply>> {
+    let Some(raw_rules) = value.get("rules") else {
+        return Err(Box::new(json_reply(
+            400,
+            "Bad Request",
+            &json!({"error": "need rules"}),
+        )));
+    };
+    let Ok(parsed) = serde_json::from_value::<Vec<crate::config::WatchRule>>(raw_rules.clone())
+    else {
+        return Err(Box::new(json_reply(
+            400,
+            "Bad Request",
+            &json!({"error": "invalid watch_rules"}),
+        )));
+    };
+    let cleaned = crate::config::sanitize_watch_rules(parsed);
+    slot.prefs.watch_rules = cleaned.clone();
+    *save_error = persist_slot_config(slot, |cfg| cfg.watch_rules = cleaned);
+    Ok(())
+}
+
+fn apply_watch_webhook(value: &Value) -> std::result::Result<(), Box<Reply>> {
+    let Some(raw_url) = value.get("url").and_then(Value::as_str) else {
+        return Err(Box::new(json_reply(
+            400,
+            "Bad Request",
+            &json!({"error": "need loopback url"}),
+        )));
+    };
+    let Some(normalized) = crate::rules::parse_loopback_watch_webhook_url(raw_url) else {
+        return Err(Box::new(json_reply(
+            400,
+            "Bad Request",
+            &json!({"error": "webhook URL must target loopback http(s):// host"}),
+        )));
+    };
+    let payload = value.get("payload").cloned().unwrap_or(Value::Null);
+    crate::webhook::spawn_watch_webhook(normalized, payload);
+    Ok(())
+}
+
 fn apply_profile_and_toggle_op(
     slot: &mut Slot,
     op: &str,
@@ -364,6 +410,16 @@ fn apply_profile_and_toggle_op(
             });
         }
         "sync_profiles" => apply_sync_profiles(slot, value, save_error),
+        "set_watch_rules" => {
+            if let Err(reply) = apply_set_watch_rules(slot, value, save_error) {
+                return Some(Err(reply));
+            }
+        }
+        "watch_webhook" => {
+            if let Err(reply) = apply_watch_webhook(value) {
+                return Some(Err(reply));
+            }
+        }
         "set_redact" => {
             if let Some(on) = json_flag(value) {
                 slot.prefs.redact_export = on;
@@ -622,6 +678,7 @@ fn sync_hub_op(slot: &mut Slot, op: &str, value: &Value) -> Reply {
             | "select_profile"
             | "delete_profile"
             | "sync_profiles"
+            | "set_watch_rules"
             | "set_redact"
             | "save_inline_mock"
             | "begin_mobile_pairing"
@@ -646,6 +703,7 @@ fn sync_hub_op(slot: &mut Slot, op: &str, value: &Value) -> Reply {
             | "select_profile"
             | "delete_profile"
             | "sync_profiles"
+            | "set_watch_rules"
             | "set_redact"
             | "set_rules_enabled"
             | "set_breaks_enabled"

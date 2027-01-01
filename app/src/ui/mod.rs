@@ -189,6 +189,7 @@ mod toolbar;
 #[cfg(not(target_arch = "wasm32"))]
 mod transparent_proxy_card;
 mod tray;
+mod watch_actions_ui;
 mod watch_popover;
 mod web_pagination;
 mod web_poll;
@@ -302,6 +303,7 @@ pub(crate) use self::toolbar::*;
 pub(crate) use self::transparent_proxy_card::*;
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
 pub(crate) use self::tray::*;
+use self::watch_actions_ui::*;
 pub(crate) use self::watch_popover::*;
 #[allow(unused_imports)]
 pub(crate) use self::web_pagination::*;

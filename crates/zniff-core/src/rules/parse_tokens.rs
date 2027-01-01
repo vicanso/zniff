@@ -441,13 +441,45 @@ pub(super) fn parse_delay(text: &str) -> Option<Duration> {
     Some(Duration::from_millis(ms.min(DELAY_CAP.as_millis() as u64)))
 }
 
-/// Validates and normalizes a local loopback HTTP webhook URL (`127.0.0.1`,
-/// `localhost`, or `[::1]`) so rules cannot accidentally exfiltrate traffic off-host.
-pub fn parse_loopback_hook_url(raw: &str) -> Option<String> {
+fn is_loopback_http_authority(authority: &str) -> bool {
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    if let Some(after_bracket) = authority.strip_prefix("[::1]") {
+        return after_bracket.is_empty()
+            || after_bracket
+                .strip_prefix(':')
+                .and_then(|p| p.parse::<u16>().ok())
+                .is_some_and(|p| p > 0);
+    }
+    if let Some((h, p)) = authority.split_once(':') {
+        let lower = h.to_ascii_lowercase();
+        (lower == "127.0.0.1" || lower == "localhost")
+            && p.parse::<u16>().ok().is_some_and(|port| port > 0)
+    } else {
+        let lower = authority.to_ascii_lowercase();
+        lower == "127.0.0.1" || lower == "localhost"
+    }
+}
+
+fn normalize_loopback_url_with_schemes(raw: &str, allow_https: bool) -> Option<String> {
     let trimmed = raw.trim();
-    let rest = trimmed
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let (scheme, rest) = if let Some(rest) = trimmed
         .strip_prefix("http://")
-        .or_else(|| trimmed.strip_prefix("HTTP://"))?;
+        .or_else(|| trimmed.strip_prefix("HTTP://"))
+    {
+        ("http://", rest)
+    } else if allow_https {
+        let rest = trimmed
+            .strip_prefix("https://")
+            .or_else(|| trimmed.strip_prefix("HTTPS://"))?;
+        ("https://", rest)
+    } else {
+        return None;
+    };
     if rest.is_empty() {
         return None;
     }
@@ -455,27 +487,22 @@ pub fn parse_loopback_hook_url(raw: &str) -> Option<String> {
         Some(idx) => (&rest[..idx], &rest[idx..]),
         None => (rest, "/"),
     };
-    if authority.is_empty() || authority.contains('@') {
+    if !is_loopback_http_authority(authority) {
         return None;
     }
-    let valid_host = if let Some(after_bracket) = authority.strip_prefix("[::1]") {
-        after_bracket.is_empty()
-            || after_bracket
-                .strip_prefix(':')
-                .and_then(|p| p.parse::<u16>().ok())
-                .is_some_and(|p| p > 0)
-    } else if let Some((h, p)) = authority.split_once(':') {
-        let lower = h.to_ascii_lowercase();
-        (lower == "127.0.0.1" || lower == "localhost")
-            && p.parse::<u16>().ok().is_some_and(|port| port > 0)
-    } else {
-        let lower = authority.to_ascii_lowercase();
-        lower == "127.0.0.1" || lower == "localhost"
-    };
-    if !valid_host {
-        return None;
-    }
-    Some(format!("http://{authority}{path_part}"))
+    Some(format!("{scheme}{authority}{path_part}"))
+}
+
+/// Validates and normalizes a local loopback HTTP webhook URL (`127.0.0.1`,
+/// `localhost`, or `[::1]`) so rules cannot accidentally exfiltrate traffic off-host.
+pub fn parse_loopback_hook_url(raw: &str) -> Option<String> {
+    normalize_loopback_url_with_schemes(raw, false)
+}
+
+/// Validates and normalizes a loopback HTTP or HTTPS webhook URL for Watch alert actions
+/// (`http(s)://127.0.0.1`, `localhost`, or `[::1]`).
+pub fn parse_loopback_watch_webhook_url(raw: &str) -> Option<String> {
+    normalize_loopback_url_with_schemes(raw, true)
 }
 
 pub fn parse_hook_target(raw: &str) -> Option<HookTarget> {

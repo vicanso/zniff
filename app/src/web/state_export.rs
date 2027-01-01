@@ -82,6 +82,8 @@ pub(super) struct PrefsBody {
     filter: String,
     saved_profiles: Vec<crate::config::SavedProfile>,
     profile_history: Vec<crate::config::SavedProfile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    watch_rules: Vec<crate::config::WatchRule>,
     redact_export: bool,
     redact_strict: bool,
     redact_fields: String,
@@ -234,6 +236,7 @@ pub(super) fn state_of(slot: &mut Slot) -> StateBody {
             filter: slot.prefs.filter.clone(),
             saved_profiles: slot.prefs.saved_profiles.clone(),
             profile_history: slot.prefs.profile_history.clone(),
+            watch_rules: slot.prefs.watch_rules.clone(),
             redact_export: slot.prefs.redact_export,
             redact_strict: slot.prefs.redact_strict,
             redact_fields: slot.prefs.redact_fields.clone(),

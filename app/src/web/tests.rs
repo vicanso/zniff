@@ -66,3 +66,6 @@ mod features;
 
 #[path = "tests_pagination.rs"]
 mod pagination;
+
+#[path = "tests_watch.rs"]
+mod watch;

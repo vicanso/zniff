@@ -33,6 +33,7 @@ pub(super) struct WebServerSyncState {
     pub(super) upstream: String,
     pub(super) filter: String,
     pub(super) relay_url: String,
+    pub(super) watch_rules: Vec<config::WatchRule>,
     pub(super) timeouts: config::ProxyTimeouts,
     pub(super) max_body_mb: u8,
 }
@@ -239,6 +240,9 @@ fn capture_server_sync(prefs: &serde_json::Value, prefs_rev: u64) -> WebServerSy
         upstream: str_or("upstream"),
         filter: str_or("filter"),
         relay_url: str_or("relay_url"),
+        watch_rules: json_typed::<Vec<config::WatchRule>>(prefs, "watch_rules")
+            .map(config::sanitize_watch_rules)
+            .unwrap_or_default(),
         timeouts: json_typed::<config::ProxyTimeouts>(prefs, "timeouts")
             .map(config::ProxyTimeouts::sanitized)
             .unwrap_or_default(),
@@ -339,6 +343,16 @@ fn sync_changed_server_prefs(
     ) {
         lock_set(&controls.relay_url, sync.relay_url.clone());
     }
+    if let Some(items) = json_typed::<Vec<config::WatchRule>>(prefs, "watch_rules") {
+        let clean = config::sanitize_watch_rules(items);
+        if clean != sync.watch_rules {
+            if ui.profiles.watch_rules.get_untracked() == sync.watch_rules {
+                ui.profiles.watch_rules.set(clean.clone());
+            }
+            cfg.watch_rules = clean.clone();
+            sync.watch_rules = clean;
+        }
+    }
     if let Some(next) =
         json_typed::<config::ProxyTimeouts>(prefs, "timeouts").map(config::ProxyTimeouts::sanitized)
         && next != sync.timeouts
@@ -429,6 +443,11 @@ fn seed_web_profiles_and_redaction(
         cfg.relay_url = url.to_string();
         profiles.relay_url.set(url.to_string());
         lock_set(&controls.relay_url, url.to_string());
+    }
+    if let Some(items) = json_typed::<Vec<config::WatchRule>>(prefs, "watch_rules") {
+        let clean = config::sanitize_watch_rules(items);
+        cfg.watch_rules = clean.clone();
+        profiles.watch_rules.set(clean);
     }
     if let Some(timeouts) =
         json_typed::<config::ProxyTimeouts>(prefs, "timeouts").map(config::ProxyTimeouts::sanitized)

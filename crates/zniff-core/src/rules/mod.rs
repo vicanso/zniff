@@ -59,8 +59,8 @@ pub use matcher::{
 pub use parse::{invalid_rule_lines, parse_rules, parse_single_rule};
 pub use parse_tokens::{
     THROTTLE_MAX_BPS, THROTTLE_MIN_BPS, UpstreamUrlSpec, parse_bandwidth_bps, parse_hook_target,
-    parse_loopback_hook_url, parse_throttle_tokens, parse_upstream_target, parse_upstream_url_spec,
-    quote_rule_token,
+    parse_loopback_hook_url, parse_loopback_watch_webhook_url, parse_throttle_tokens,
+    parse_upstream_target, parse_upstream_url_spec, quote_rule_token,
 };
 pub(crate) use parse_tokens::{
     has_subsequent_closing_quote, is_windows_path_start, next_rule_token,
