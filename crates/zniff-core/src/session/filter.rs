@@ -493,9 +493,24 @@ fn flow_matches_grpc_group(flow: &Flow, group: &[GrpcTerm]) -> bool {
     }
 }
 
-fn flow_matches_ops_group(ops: &[String], group: &[String]) -> bool {
-    !ops.is_empty()
-        && (group.is_empty() || group.iter().any(|pat| crate::rules::op_matches(pat, ops)))
+fn flow_matches_ops_group(
+    ops: &[String],
+    kinds: &[crate::graphql_inspect::GraphqlOpKind],
+    group: &[String],
+) -> bool {
+    let any_gql = !ops.is_empty() || !kinds.is_empty();
+    if !any_gql {
+        return false;
+    }
+    if group.is_empty() {
+        return true;
+    }
+    group.iter().any(|pat| {
+        if let Some(kind) = crate::graphql_inspect::GraphqlOpKind::parse(pat) {
+            return kinds.contains(&kind);
+        }
+        crate::rules::op_matches(pat, ops)
+    })
 }
 
 impl FlowStage {
@@ -793,16 +808,17 @@ impl FlowStage {
     fn matches_payload(&self, path: &str, req: &[u8], res: &[u8], messages: &[Message]) -> bool {
         if !self.pos.ops.is_empty() || !self.neg.ops.is_empty() {
             let ops = crate::present::graphql_operations(path, req);
+            let kinds = crate::graphql_inspect::graphql_operation_kinds(path, req);
             if !self
                 .pos
                 .ops
                 .iter()
-                .all(|group| flow_matches_ops_group(&ops, group))
+                .all(|group| flow_matches_ops_group(&ops, &kinds, group))
                 || self
                     .neg
                     .ops
                     .iter()
-                    .any(|group| flow_matches_ops_group(&ops, group))
+                    .any(|group| flow_matches_ops_group(&ops, &kinds, group))
             {
                 return false;
             }

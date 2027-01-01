@@ -35,6 +35,7 @@ mod diagnostics;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub use zniff_core::external_ca;
+pub use zniff_core::graphql_inspect;
 pub use zniff_core::har;
 #[cfg(not(target_arch = "wasm32"))]
 mod hook_bridge;

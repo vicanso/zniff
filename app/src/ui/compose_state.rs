@@ -313,6 +313,8 @@ pub(crate) fn clear_shown(shown: Shown) {
     shown.rules.set(String::new());
     shown.rule_hits.set(Vec::new());
     shown.gql_badge.set(String::new());
+    shown.graphql_info.set(None);
+    shown.graphql_folded.set(false);
     shown.status.set(None);
     shown.grpc_status.set(None);
     shown.grpc_message.set(String::new());

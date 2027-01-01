@@ -10,6 +10,7 @@ mod compose_multipart;
 mod detail_and_resize;
 mod feature_waves_a_to_c;
 mod feature_waves_d_to_i;
+mod graphql_inspector;
 mod inspect_cards_and_stamps;
 mod json_diff_ui;
 mod layout_host_and_tsx;

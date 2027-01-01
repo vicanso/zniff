@@ -642,6 +642,8 @@ pub(in crate::ui) fn make_shown(url: &str, status: Option<u16>, error: &str) -> 
         rules: signal(String::new()),
         rule_hits: signal(Vec::new()),
         gql_badge: signal(String::new()),
+        graphql_info: signal(None),
+        graphql_folded: signal(false),
         status: signal(status),
         grpc_status: signal(None),
         grpc_message: signal(String::new()),

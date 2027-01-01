@@ -215,6 +215,8 @@ fn init_shown(saved: &config::Config) -> Shown {
         rules: empty_s(),
         rule_hits: signal(Vec::new()),
         gql_badge: empty_s(),
+        graphql_info: signal(None),
+        graphql_folded: flag_f(),
         status: signal(None),
         grpc_status: signal(None),
         grpc_message: empty_s(),

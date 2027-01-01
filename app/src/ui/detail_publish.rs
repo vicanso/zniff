@@ -621,6 +621,10 @@ fn publish_detail_with_flows(
     sync_if_changed(shown.inspect_overview_cards, inspect_slots.overview);
     sync_if_changed(shown.inspect_req_cards, inspect_slots.request);
     sync_if_changed(shown.inspect_res_cards, inspect_slots.response);
+    sync_if_changed(
+        shown.graphql_info,
+        graphql_inspect::inspect_graphql_flow(&flow),
+    );
     publish_loading_and_diff(shown, &flow, base_state, lang);
     publish_bodies_and_images(shown, hub, id, &flow, lang);
     sync_ws_state(shown, flow.id, hub.is_ws_active(flow.id));

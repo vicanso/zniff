@@ -217,7 +217,7 @@ const PREFIX_SPECS: &[&str] = &[
     "type:|内容类型（json, html…）|Content-Type (json, html…)",
     "app:|来源应用或客户端 IP|Source app or client IP",
     "color:|标记颜色（red, orange, yellow, green, blue, purple, any）|Highlight color (red, orange, yellow, green, blue, purple, any)",
-    "op:|GraphQL 操作名|GraphQL operation name",
+    "op:|GraphQL 操作名或类型（query, mutation, subscription）|GraphQL operation name or kind (query, mutation, subscription)",
     "body:|请求/响应正文或 WS 消息|Request/response body or WS",
     "header:|请求/响应头（关键词或 name=val / name:val）|Header (keyword or name=val / name:val)",
     "note:|流量备注|Flow comment / note",
@@ -242,6 +242,7 @@ const STANDARD_GRPC_STATUSES: &[&str] = &[
     "ok", "err", "0", "1", "3", "4", "5", "7", "12", "13", "14", "16",
 ];
 const STANDARD_COLORS: &[&str] = &["red", "orange", "yellow", "green", "blue", "purple", "any"];
+const STANDARD_GRAPHQL_KINDS: &[&str] = &["query", "mutation", "subscription"];
 const STANDARD_METHODS: &[&str] = &[
     "GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD", "TCP", "TLS",
 ];
@@ -564,8 +565,8 @@ fn value_candidates(
             t(lang, "标记颜色", "Highlight color"),
         ),
         "op" | "gql" | "operation" => (
-            catalog.graphql_ops.clone(),
-            t(lang, "GraphQL 操作", "GraphQL op"),
+            merge_candidates(&catalog.graphql_ops, STANDARD_GRAPHQL_KINDS),
+            t(lang, "GraphQL 操作 / 类型", "GraphQL op / kind"),
         ),
         "mark" => (
             catalog.markers.clone(),
@@ -762,5 +763,38 @@ mod tests {
         ));
         assert!(format_filter_syntax_error(Lang::En, &bad[0]).contains("teal"));
         assert!(format_filter_syntax_error(Lang::Zh, &bad[0]).contains("teal"));
+    }
+
+    #[test]
+    fn graphql_kind_autocomplete_suggests_query_mutation_subscription_alongside_ops() {
+        let mut s = session::Session::default();
+        let f1 = s.open(session::FlowDraft {
+            protocol: session::Protocol::Http11,
+            method: "POST".into(),
+            host: "api.vicanso.dev".into(),
+            path: "/graphql".into(),
+            url: "https://api.vicanso.dev/graphql".into(),
+            request_headers: vec![("Content-Type".into(), "application/json".into())],
+        });
+        s.append_body(
+            f1,
+            session::Direction::Request,
+            br#"{"operationName":"CreateOrder","query":"mutation CreateOrder { ok }"}"#,
+        );
+        let flows: Vec<session::Flow> = s.iter().cloned().collect();
+        let facets = session::SessionFacets::from_flows(&flows);
+        let catalog = FilterSuggestionsCatalog::from_flows(&flows, &facets);
+
+        let mut_vals = suggest_filter_completions("gql:m", &catalog, Lang::En);
+        assert_eq!(mut_vals[0].insert_token, "gql:mutation");
+
+        let qry_vals = suggest_filter_completions("op:q", &catalog, Lang::Zh);
+        assert_eq!(qry_vals[0].insert_token, "op:query");
+
+        let sub_vals = suggest_filter_completions("operation:sub", &catalog, Lang::En);
+        assert_eq!(sub_vals[0].insert_token, "operation:subscription");
+
+        let name_vals = suggest_filter_completions("op:Create", &catalog, Lang::En);
+        assert_eq!(name_vals[0].insert_token, "op:CreateOrder");
     }
 }

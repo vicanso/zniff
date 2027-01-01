@@ -10,6 +10,8 @@ fn blank_shown() -> Shown {
         rules: signal(String::new()),
         rule_hits: signal(Vec::new()),
         gql_badge: signal(String::new()),
+        graphql_info: signal(None),
+        graphql_folded: signal(false),
         status: signal(None),
         grpc_status: signal(None),
         grpc_message: signal(String::new()),

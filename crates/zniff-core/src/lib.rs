@@ -19,6 +19,7 @@ pub mod decompress;
 pub mod direct_tcp;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod external_ca;
+pub mod graphql_inspect;
 pub mod grpc;
 pub mod har;
 pub mod har_replay;

@@ -59,9 +59,9 @@ pub(crate) use crate::proxy::{
 pub(crate) use crate::session::Direction;
 #[allow(unused_imports)]
 pub(crate) use crate::{
-    ai_context, allow_hosts, ca, clock, collections, config, copy_formats, i18n, icon,
-    import_charles, import_whistle, llm_stream, multipart_build, openapi, present, proxy, redact,
-    rules, session,
+    ai_context, allow_hosts, ca, clock, collections, config, copy_formats, graphql_inspect, i18n,
+    icon, import_charles, import_whistle, llm_stream, multipart_build, openapi, present, proxy,
+    redact, rules, session,
 };
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unused_imports)]

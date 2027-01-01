@@ -28,6 +28,7 @@ fn bundled_ui_production_sources() -> String {
         include_str!("../filter_diagnose.rs"),
         include_str!("../filter_panel.rs"),
         include_str!("../../../../crates/zniff-ui/src/filter_tokens.rs"),
+        include_str!("../../../../crates/zniff-ui/src/graphql_card.rs"),
         include_str!("../flow_cells.rs"),
         include_str!("../flow_table.rs"),
         include_str!("../footer_qr.rs"),

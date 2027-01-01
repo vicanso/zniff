@@ -1013,3 +1013,57 @@ fn filter_matches_grpc_status_aliases_negation_and_trailers() {
     assert_eq!(session.ids_matching("grpc:5|7"), vec![err_id]);
     assert_eq!(session.ids_matching("grpc: -grpc:0"), vec![err_id]);
 }
+
+#[test]
+fn graphql_kind_filtering_supports_query_mutation_subscription_without_breaking_op_names() {
+    let mut session = Session::default();
+    let make_gql = |session: &mut Session, body: &[u8]| -> u64 {
+        let id = session.open(FlowDraft {
+            protocol: Protocol::Http2,
+            method: "POST".into(),
+            host: "gql.vicanso.dev".into(),
+            path: "/graphql".into(),
+            url: "https://gql.vicanso.dev/graphql".into(),
+            request_headers: vec![("Content-Type".into(), "application/json".into())],
+        });
+        session.append_body(id, Direction::Request, body);
+        id
+    };
+    let q_anon = make_gql(&mut session, br#"{"query":"{ viewer { id } }"}"#);
+    let q_named = make_gql(
+        &mut session,
+        br#"{"operationName":"GetUser","query":"query GetUser { user { id } }"}"#,
+    );
+    let mut_id = make_gql(
+        &mut session,
+        br#"{"operationName":"CreateOrder","query":"mutation CreateOrder { createOrder { id } }"}"#,
+    );
+    let sub_id = make_gql(
+        &mut session,
+        br#"{"operationName":"WatchEvents","query":"subscription WatchEvents { events { id } }"}"#,
+    );
+    let rest_id = session.open(FlowDraft {
+        protocol: Protocol::Http11,
+        method: "GET".into(),
+        host: "api.vicanso.dev".into(),
+        path: "/v1/ping".into(),
+        url: "https://api.vicanso.dev/v1/ping".into(),
+        request_headers: Vec::new(),
+    });
+
+    assert_eq!(session.ids_matching("gql:query"), vec![q_anon, q_named]);
+    assert_eq!(session.ids_matching("op:query"), vec![q_anon, q_named]);
+    assert_eq!(session.ids_matching("gql:mutation"), vec![mut_id]);
+    assert_eq!(session.ids_matching("operation:subscription"), vec![sub_id]);
+    assert_eq!(
+        session.ids_matching("gql:mutation|subscription"),
+        vec![mut_id, sub_id]
+    );
+    assert_eq!(
+        session.ids_matching("gql: -gql:query"),
+        vec![mut_id, sub_id]
+    );
+    assert_eq!(session.ids_matching("gql:GetUser"), vec![q_named]);
+    assert_eq!(session.ids_matching("op:Create*"), vec![mut_id]);
+    assert_eq!(session.ids_matching("-gql:"), vec![rest_id]);
+}

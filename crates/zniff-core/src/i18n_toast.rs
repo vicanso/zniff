@@ -39,6 +39,7 @@ impl StatusMsg {
                 | Self::CopiedThinking
                 | Self::CopiedToolArgs
                 | Self::CopiedMarker
+                | Self::CopiedGraphqlSummary
                 | Self::CopiedEnv
                 | Self::CopiedMcpConfig(_)
                 | Self::CopiedFetch
@@ -199,6 +200,7 @@ impl StatusMsg {
             | Self::CopiedThinking
             | Self::CopiedToolArgs
             | Self::CopiedMarker
+            | Self::CopiedGraphqlSummary
             | Self::CopiedEnv
             | Self::CopiedMcpConfig(_)
             | Self::CopiedFetch

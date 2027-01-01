@@ -19,6 +19,8 @@ pub(crate) struct Shown {
     pub(crate) rules: Signal<String>,
     pub(crate) rule_hits: Signal<Vec<session::RuleHit>>,
     pub(crate) gql_badge: Signal<String>,
+    pub(crate) graphql_info: Signal<Option<graphql_inspect::GraphqlInspection>>,
+    pub(crate) graphql_folded: Signal<bool>,
     pub(crate) status: Signal<Option<u16>>,
     pub(crate) grpc_status: Signal<Option<i32>>,
     pub(crate) grpc_message: Signal<String>,
@@ -579,6 +581,20 @@ pub(crate) fn ready_detail(
             shown.inspect_overview_cards,
             inspect_ctx,
         ))
+        .child(when(move || shown.graphql_info.with(Option::is_some), {
+            let c_gql = controls.clone();
+            move || {
+                let c_copy = c_gql.clone();
+                zniff_ui::graphql_card::graphql_card_view(
+                    shown.graphql_info,
+                    shown.graphql_folded,
+                    move |text| {
+                        set_clipboard(text);
+                        set_status(&c_copy, StatusMsg::CopiedGraphqlSummary);
+                    },
+                )
+            }
+        }))
         .child(
             when(side_by_side, move || {
                 ui_row()

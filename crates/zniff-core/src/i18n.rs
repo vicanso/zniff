@@ -151,6 +151,7 @@ pub enum StatusMsg {
     CopiedThinking,
     CopiedToolArgs,
     CopiedMarker,
+    CopiedGraphqlSummary,
     EmptyResponse,
     SaveCancelled,
     SaveFailed(String),

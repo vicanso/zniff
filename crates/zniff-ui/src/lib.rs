@@ -14,6 +14,7 @@ pub mod detail_timing;
 pub mod filter_autocomplete;
 pub mod filter_tokens;
 pub mod font;
+pub mod graphql_card;
 pub mod icon;
 pub mod json_tree;
 pub mod kit;
@@ -64,7 +65,7 @@ pub(crate) mod prelude {
 
     #[allow(unused_imports)]
     pub(crate) use zniff_core::{
-        allow_hosts, config,
+        allow_hosts, config, graphql_inspect,
         i18n::{self, Lang, lang_from_tag, t},
         llm_stream, present, redact, rules, session,
     };

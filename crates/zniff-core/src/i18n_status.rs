@@ -216,6 +216,9 @@ impl StatusMsg {
             Self::CopiedThinking => t(lang, "已复制思考过程", "Copied thinking").into(),
             Self::CopiedToolArgs => t(lang, "已复制工具参数", "Copied tool arguments").into(),
             Self::CopiedMarker => t(lang, "已复制标记名称", "Copied marker label").into(),
+            Self::CopiedGraphqlSummary => {
+                t(lang, "已复制 GraphQL 摘要", "Copied GraphQL summary").into()
+            }
             Self::EmptyResponse => t(lang, "响应正文为空", "Response body is empty").into(),
             Self::SaveCancelled => t(lang, "已取消保存", "Save cancelled").into(),
             Self::SaveFailed(err) => format!(
