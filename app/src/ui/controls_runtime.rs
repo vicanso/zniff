@@ -14,10 +14,11 @@ struct ControlsSeed {
 }
 
 fn build_controls(hub: Arc<Hub>, seed: ControlsSeed) -> Arc<Controls> {
+    let commercial = license::is_commercial_build();
     #[cfg(not(target_arch = "wasm32"))]
     let pubkey = license::default_public_key();
     #[cfg(not(target_arch = "wasm32"))]
-    let initial_license = {
+    let initial_license = if commercial {
         let base = license::evaluate_license_with_pubkey(
             seed.saved.trial_started_at,
             &seed.saved.license_key,
@@ -31,9 +32,15 @@ fn build_controls(hub: Arc<Hub>, seed: ControlsSeed) -> Arc<Controls> {
             (Some(ver), Some(pub_at)) => base.with_release_check(ver, Some(pub_at)),
             _ => base,
         }
+    } else {
+        license::LicenseSummary::unrestricted()
     };
     #[cfg(target_arch = "wasm32")]
-    let initial_license = license::LicenseSummary::default();
+    let initial_license = if commercial {
+        license::LicenseSummary::default()
+    } else {
+        license::LicenseSummary::unrestricted()
+    };
 
     Arc::new(Controls {
         hub,
@@ -56,6 +63,7 @@ fn build_controls(hub: Arc<Hub>, seed: ControlsSeed) -> Arc<Controls> {
         relay_url: Mutex::new(seed.saved.relay_url),
         relay_token: Mutex::new(seed.saved.relay_token),
         update_mirror_url: Mutex::new(seed.saved.update_mirror_url),
+        commercial_enabled: Mutex::new(commercial),
         license: Mutex::new(initial_license),
         #[cfg(not(target_arch = "wasm32"))]
         trial_started_at: Mutex::new(seed.saved.trial_started_at),
@@ -248,6 +256,10 @@ fn sync_update_nudge(st: &mut UpdateState) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn refresh_license_maintenance(controls: &Controls) {
+    if !lock_bool(&controls.commercial_enabled) {
+        lock_set(&controls.license, license::LicenseSummary::unrestricted());
+        return;
+    }
     let nudge = updater::nudge();
     let published_at = updater::nudge_published_at();
     lock_with(&controls.license, |lic| {
@@ -319,6 +331,12 @@ pub(crate) fn require_pro_feature_opt(
     profiles: Option<ProfileSignals>,
     feature: license::ProFeature,
 ) -> bool {
+    let commercial = profiles
+        .map(|p| p.commercial_enabled.get_untracked())
+        .unwrap_or_else(|| lock_bool(&controls.commercial_enabled));
+    if !commercial {
+        return true;
+    }
     let summary = profiles
         .map(|p| p.license.get_untracked())
         .unwrap_or_else(|| lock_get(&controls.license));

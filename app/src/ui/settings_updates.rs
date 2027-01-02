@@ -43,7 +43,10 @@ pub(crate) fn settings_updates_tab(props: SettingsWindowProps) -> impl IntoEleme
         .gap_3()
         .flex_col()
         .child(version_card(props.profiles))
-        .child(maintenance_warning_banner(props.profiles.license));
+        .child(maintenance_warning_banner(
+            props.profiles.license,
+            props.profiles.commercial_enabled,
+        ));
     let root = desktop_child!(
         root,
         settings_card(
@@ -56,10 +59,16 @@ pub(crate) fn settings_updates_tab(props: SettingsWindowProps) -> impl IntoEleme
         .child(about_and_legal_card(controls))
 }
 
-fn maintenance_warning_banner(license_sig: Signal<license::LicenseSummary>) -> impl IntoElement {
+fn maintenance_warning_banner(
+    license_sig: Signal<license::LicenseSummary>,
+    commercial_enabled: Signal<bool>,
+) -> impl IntoElement {
     let langs = ui_langs();
     when(
-        move || license_sig.with(|s| s.maintenance_expired_for_version.is_some()),
+        move || {
+            commercial_enabled.get()
+                && license_sig.with(|s| s.maintenance_expired_for_version.is_some())
+        },
         move || {
             let text_rx = move || -> SharedString {
                 let ver = license_sig

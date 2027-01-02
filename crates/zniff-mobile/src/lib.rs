@@ -131,6 +131,7 @@ pub struct MobileLaunchConfig {
     pub app_filter_supported: Option<bool>,
     pub distribution_channel: Option<String>,
     pub license_pubkey: Option<[u8; 32]>,
+    pub commercial_enabled: bool,
 }
 
 impl Default for MobileLaunchConfig {
@@ -145,6 +146,7 @@ impl Default for MobileLaunchConfig {
             app_filter_supported: None,
             distribution_channel: None,
             license_pubkey: None,
+            commercial_enabled: zniff_core::license::is_commercial_build(),
         }
     }
 }
@@ -170,7 +172,8 @@ pub fn register_components(registry: &mut Registry) {
 pub fn mount_mobile_app_with(cfg: MobileLaunchConfig) -> impl IntoElement {
     ensure_highlighters_registered();
     provide_density(Some(Density::Touch));
-    let prefs = mobile_prefs::load_mobile_prefs(&cfg.ca_dir);
+    let prefs =
+        mobile_prefs::load_mobile_prefs_with_commercial(&cfg.ca_dir, cfg.commercial_enabled);
     let langs = signal(cfg.lang.or_else(|| prefs.parsed_lang()));
     provide_context(langs);
     provide_mono_font(false);
@@ -193,6 +196,7 @@ pub fn mount_mobile_app_with(cfg: MobileLaunchConfig) -> impl IntoElement {
         filter_catalog,
         prefs,
     );
+    state.pro.commercial_enabled.set(cfg.commercial_enabled);
     if let Some(ch) = cfg.distribution_channel {
         let norm = ch.trim().to_ascii_lowercase();
         if matches!(norm.as_str(), "play" | "github" | "ios") {
@@ -210,7 +214,7 @@ pub fn mount_mobile_app_with(cfg: MobileLaunchConfig) -> impl IntoElement {
     }
     provide_context(state.clone());
     state.sync_app_filter_on_init();
-    if state.is_play_channel() || !cfg!(test) {
+    if cfg.commercial_enabled && (state.is_play_channel() || !cfg!(test)) {
         state.sync_billing_on_init();
     }
 
@@ -225,7 +229,12 @@ pub fn mount_mobile_app_with(cfg: MobileLaunchConfig) -> impl IntoElement {
 /// Top-level NSH component entry point for iOS and Android shells.
 #[component]
 pub fn MobileApp() -> impl IntoElement {
-    let cfg = use_context::<MobileLaunchConfig>().unwrap_or_default();
+    let mut cfg = use_context::<MobileLaunchConfig>().unwrap_or_default();
+    if let Some(params) = use_context::<nsh_core::JsonValue>()
+        && let Some(flag) = params.get("commercial_enabled").and_then(|v| v.as_bool())
+    {
+        cfg.commercial_enabled = flag;
+    }
     mount_mobile_app_with(cfg)
 }
 

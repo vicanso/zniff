@@ -264,6 +264,13 @@ for marker in [
     assert marker in play_billing, f"play BillingBridge missing {marker}"
 assert "ZNIFF_DISTRIBUTION_CHANNEL" in main_act_kt, "MainActivity missing ZNIFF_DISTRIBUTION_CHANNEL"
 assert "refreshBillingOnResume()" in main_act_kt, "MainActivity missing refreshBillingOnResume()"
+host_disp_kt = pathlib.Path("android/app/src/main/java/dev/zniff/app/HostBridgeDispatcher.kt").read_text(encoding="utf-8")
+for label, src in [
+    ("android/app/build.gradle.kts", gradle_app),
+    ("MainActivity.kt", main_act_kt),
+    ("HostBridgeDispatcher.kt", host_disp_kt),
+]:
+    assert "COMMERCIAL_ENABLED" in src, f"{label} missing COMMERCIAL_ENABLED"
 print("  OK Play Billing v7 flavor isolation & BillingBridge parity")
 
 build_android = pathlib.Path("scripts/build-android.sh").read_text(encoding="utf-8")

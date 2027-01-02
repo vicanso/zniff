@@ -57,7 +57,12 @@ impl SettingsTab {
 }
 
 pub(crate) fn open_settings_tab(profiles: ProfileSignals, tab: SettingsTab) {
-    profiles.settings_tab.set(tab);
+    let resolved = if tab == SettingsTab::License && !profiles.commercial_enabled.get_untracked() {
+        SettingsTab::General
+    } else {
+        tab
+    };
+    profiles.settings_tab.set(resolved);
     profiles.settings_open.set(true);
 }
 
@@ -180,51 +185,29 @@ fn hydrate_settings_tab_state(
     }
 }
 
-pub(crate) fn settings_shell(props: SettingsWindowProps, is_modal: bool) -> impl IntoElement {
-    let tab = props.profiles.settings_tab;
-    let layout_ui = use_context::<LayoutUiState>();
-    let reverse_ui = use_context::<ReverseUiState>().unwrap_or_else(|| {
-        let state = init_reverse_ui_state();
-        provide_context(state);
-        state
-    });
-    hydrate_settings_tab_state(tab.get_untracked(), &props.controls, layout_ui, reverse_ui);
-    let content_scroll = element_ref();
-    effect(move || {
-        let _ = tab.get();
-        content_scroll.scroll_to_offset(px(0.0), false);
-    });
+fn resolve_visible_settings_tab(tab: SettingsTab, commercial_enabled: bool) -> SettingsTab {
+    if tab == SettingsTab::License && !commercial_enabled {
+        SettingsTab::General
+    } else {
+        tab
+    }
+}
+
+fn settings_header_bar(
+    tab: Signal<SettingsTab>,
+    commercial: Signal<bool>,
+    is_modal: bool,
+) -> AnyElement {
     let langs = ui_langs();
-    let sidebar_col = apply_macos_window_material(
-        view()
-            .w(px(196.0))
-            .h_full()
-            .flex_shrink_0()
-            .flex_col()
-            .border_r_1()
-            .border_r_color(border_subtle()),
-        nsh_core::MacOsBackdropMaterial::Sidebar,
-        bg_sidebar(),
-    )
-    .child(when(
-        move || !is_modal && desktop_has_left_window_controls(),
-        || nsh_base::title_bar().w_full().min_h(px(36.0)),
-    ))
-    .child(settings_sidebar(
-        tab,
-        props.controls.clone(),
-        layout_ui,
-        reverse_ui,
-    ));
     let header_title = apply_type_role(
         text(move || -> SharedString {
-            let (zh, en) = tab.get().label();
+            let (zh, en) = resolve_visible_settings_tab(tab.get(), commercial.get()).label();
             t(ui_lang(langs), zh, en).into()
         }),
         TypeRole::Title,
     )
     .text_color(fg_primary());
-    let header_bar = if is_modal {
+    if is_modal {
         view()
             .w_full()
             .min_h(px(40.0))
@@ -253,7 +236,55 @@ pub(crate) fn settings_shell(props: SettingsWindowProps, is_modal: bool) -> impl
                     .child(header_title),
             )
             .into_element()
-    };
+    }
+}
+
+pub(crate) fn settings_shell(props: SettingsWindowProps, is_modal: bool) -> impl IntoElement {
+    let tab = props.profiles.settings_tab;
+    let commercial = props.profiles.commercial_enabled;
+    let layout_ui = use_context::<LayoutUiState>();
+    let reverse_ui = use_context::<ReverseUiState>().unwrap_or_else(|| {
+        let state = init_reverse_ui_state();
+        provide_context(state);
+        state
+    });
+    let initial_tab = resolve_visible_settings_tab(tab.get_untracked(), commercial.get_untracked());
+    if tab.get_untracked() != initial_tab {
+        tab.set(initial_tab);
+    }
+    hydrate_settings_tab_state(initial_tab, &props.controls, layout_ui, reverse_ui);
+    let content_scroll = element_ref();
+    effect(move || {
+        let cur = tab.get();
+        if cur == SettingsTab::License && !commercial.get() {
+            tab.set(SettingsTab::General);
+            return;
+        }
+        content_scroll.scroll_to_offset(px(0.0), false);
+    });
+    let sidebar_col = apply_macos_window_material(
+        view()
+            .w(px(196.0))
+            .h_full()
+            .flex_shrink_0()
+            .flex_col()
+            .border_r_1()
+            .border_r_color(border_subtle()),
+        nsh_core::MacOsBackdropMaterial::Sidebar,
+        bg_sidebar(),
+    )
+    .child(when(
+        move || !is_modal && desktop_has_left_window_controls(),
+        || nsh_base::title_bar().w_full().min_h(px(36.0)),
+    ))
+    .child(settings_sidebar(
+        tab,
+        commercial,
+        props.controls.clone(),
+        layout_ui,
+        reverse_ui,
+    ));
+    let header_bar = settings_header_bar(tab, commercial, is_modal);
     view()
         .w_full()
         .h_full()
@@ -282,7 +313,11 @@ pub(crate) fn settings_shell(props: SettingsWindowProps, is_modal: bool) -> impl
                                     .flex_col()
                                     .child(dynamic(move || {
                                         let p = props.clone();
-                                        Some(match tab.get() {
+                                        let cur = resolve_visible_settings_tab(
+                                            tab.get(),
+                                            commercial.get(),
+                                        );
+                                        Some(match cur {
                                             SettingsTab::General => {
                                                 settings_general_tab(p).into_element()
                                             }
@@ -312,8 +347,70 @@ pub(crate) fn settings_shell(props: SettingsWindowProps, is_modal: bool) -> impl
         )
 }
 
+fn settings_tab_button(
+    item: SettingsTab,
+    item_ref: ElementRef,
+    active_tab: Signal<SettingsTab>,
+    controls: Arc<Controls>,
+    layout_ui: Option<LayoutUiState>,
+    reverse_ui: ReverseUiState,
+) -> impl IntoElement {
+    let (zh, en) = item.label();
+    let icon = item.glyph();
+    let active = move || active_tab.get() == item;
+    view().w_full().element_ref(&item_ref).child(
+        tab()
+            .selected(active)
+            .on_press(move |_: &()| {
+                hydrate_settings_tab_state(item, &controls, layout_ui, reverse_ui);
+                active_tab.set(item);
+            })
+            .w_full()
+            .h(move || scaled_px(ControlSize::Md.height()))
+            .px_2p5()
+            .gap_2()
+            .rounded(px(RADIUS_MD))
+            .flex_row()
+            .items_center()
+            .bg(AdaptiveColor::TRANSPARENT)
+            .hover(move |s| {
+                s.bg(move || {
+                    if active() {
+                        AdaptiveColor::TRANSPARENT
+                    } else {
+                        bg_control_hover()
+                    }
+                })
+            })
+            .active(|s| {
+                s.bg(bg_control_active()).scale(move || {
+                    if reduce_motion() {
+                        1.0_f32
+                    } else {
+                        PRESS_SCALE
+                    }
+                })
+            })
+            .transition()
+            .duration(move || motion_ms(MOTION_PRESS_MS))
+            .ease_out()
+            .focus_visible(apply_focus_ring)
+            .child(glyph_px(
+                14.0,
+                move || icon,
+                move || color(ui_pick(active(), accent_blue_text(), fg_secondary())),
+            ))
+            .child(
+                control_text(tr(zh, en))
+                    .flex_1()
+                    .text_color(move || ui_pick(active(), accent_blue_text(), fg_secondary())),
+            ),
+    )
+}
+
 fn settings_sidebar(
     active_tab: Signal<SettingsTab>,
+    commercial_enabled: Signal<bool>,
     controls: Arc<Controls>,
     layout_ui: Option<LayoutUiState>,
     reverse_ui: ReverseUiState,
@@ -324,7 +421,7 @@ fn settings_sidebar(
         .collect();
     let lookup = tab_refs.clone();
     let target_ref = move || {
-        let cur = active_tab.get();
+        let cur = resolve_visible_settings_tab(active_tab.get(), commercial_enabled.get());
         lookup
             .iter()
             .find(|(item, _)| *item == cur)
@@ -341,58 +438,26 @@ fn settings_sidebar(
         .flex_col()
         .child(ui_sliding_indicator(target_ref, SegmentedTone::Nav))
         .children(tab_refs.into_iter().map(move |(item, item_ref)| {
-            let (zh, en) = item.label();
-            let icon = item.glyph();
-            let active = move || active_tab.get() == item;
-            let press_controls = controls.clone();
-            view().w_full().element_ref(&item_ref).child(
-                tab()
-                    .selected(active)
-                    .on_press(move |_: &()| {
-                        hydrate_settings_tab_state(item, &press_controls, layout_ui, reverse_ui);
-                        active_tab.set(item);
-                    })
-                    .w_full()
-                    .h(move || scaled_px(ControlSize::Md.height()))
-                    .px_2p5()
-                    .gap_2()
-                    .rounded(px(RADIUS_MD))
-                    .flex_row()
-                    .items_center()
-                    .bg(AdaptiveColor::TRANSPARENT)
-                    .hover(move |s| {
-                        s.bg(move || {
-                            if active() {
-                                AdaptiveColor::TRANSPARENT
-                            } else {
-                                bg_control_hover()
-                            }
-                        })
-                    })
-                    .active(|s| {
-                        s.bg(bg_control_active()).scale(move || {
-                            if reduce_motion() {
-                                1.0_f32
-                            } else {
-                                PRESS_SCALE
-                            }
-                        })
-                    })
-                    .transition()
-                    .duration(move || motion_ms(MOTION_PRESS_MS))
-                    .ease_out()
-                    .focus_visible(apply_focus_ring)
-                    .child(glyph_px(
-                        14.0,
-                        move || icon,
-                        move || color(ui_pick(active(), accent_blue_text(), fg_secondary())),
-                    ))
-                    .child(
-                        control_text(tr(zh, en)).flex_1().text_color(move || {
-                            ui_pick(active(), accent_blue_text(), fg_secondary())
-                        }),
-                    ),
-            )
+            let c = controls.clone();
+            if item == SettingsTab::License {
+                when(
+                    move || commercial_enabled.get(),
+                    move || {
+                        settings_tab_button(
+                            item,
+                            item_ref,
+                            active_tab,
+                            c.clone(),
+                            layout_ui,
+                            reverse_ui,
+                        )
+                    },
+                )
+                .into_element()
+            } else {
+                settings_tab_button(item, item_ref, active_tab, c, layout_ui, reverse_ui)
+                    .into_element()
+            }
         }))
 }
 

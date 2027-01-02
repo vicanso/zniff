@@ -99,12 +99,19 @@ fn a1_filter_rules_and_preset_popovers_mount_independently_zh_en() {
 
 #[test]
 fn a2_settings_all_six_tabs_render_and_switch_cleanly_zh_en() {
+    thread_local! {
+        static TEST_COMMERCIAL: Cell<bool> = const { Cell::new(false) };
+    }
+
     #[component]
     fn SettingsHarness() -> impl IntoElement {
         let lang = TEST_LANG.with(Cell::get);
         provide_base_contexts(lang);
         let controls = make_controls("a2-settings");
         let profiles = make_profiles();
+        let commercial = TEST_COMMERCIAL.with(Cell::get);
+        *controls.commercial_enabled.lock().unwrap() = commercial;
+        profiles.commercial_enabled.set(commercial);
         let props = SettingsWindowProps {
             profiles,
             controls,
@@ -131,27 +138,28 @@ fn a2_settings_all_six_tabs_render_and_switch_cleanly_zh_en() {
             .child(settings_shell(props, false))
     }
 
+    let base_tabs: &[(SettingsTab, &str, &str)] = &[
+        (SettingsTab::General, "外观与语言", "Appearance & Language"),
+        (
+            SettingsTab::Certificate,
+            "HTTPS 根证书",
+            "HTTPS Root Certificate",
+        ),
+        (SettingsTab::Network, "监听地址", "Capture Listener"),
+        (SettingsTab::Security, "代理认证", "Proxy auth"),
+        (SettingsTab::Relay, "中继", "Relay"),
+        (SettingsTab::Updates, "版本", "Version"),
+    ];
+
     for lang in [Lang::Zh, Lang::En] {
         TEST_LANG.set(lang);
+
+        // Default free build hides the License tab while all 6 core tabs switch cleanly.
+        TEST_COMMERCIAL.set(false);
         let (mut core, mut tree) = mount::<SettingsHarness>(Size::new(px(740.0), px(540.0)));
-
-        // Every tab label must appear in the sidebar and mount cleanly when selected.
-        let expected_tab_content: &[(SettingsTab, &str, &str)] = &[
-            (SettingsTab::General, "外观与语言", "Appearance & Language"),
-            (
-                SettingsTab::Certificate,
-                "HTTPS 根证书",
-                "HTTPS Root Certificate",
-            ),
-            (SettingsTab::Network, "监听地址", "Capture Listener"),
-            (SettingsTab::Security, "代理认证", "Proxy auth"),
-            (SettingsTab::Relay, "中继", "Relay"),
-            (SettingsTab::Updates, "版本", "Version"),
-            (SettingsTab::License, "当前授权", "License Status"),
-        ];
         assert!(!tree.has_text(t(lang, "脚本勾子", "Script Hooks")));
-
-        for &(tab, zh_marker, en_marker) in expected_tab_content {
+        assert!(!tree.has_text(t(lang, "许可证", "License")));
+        for &(tab, zh_marker, en_marker) in base_tabs {
             let (zh_lbl, en_lbl) = tab.label();
             let lbl = t(lang, zh_lbl, en_lbl);
             assert!(
@@ -165,6 +173,13 @@ fn a2_settings_all_six_tabs_render_and_switch_cleanly_zh_en() {
                 tree.all_live_texts()
             );
         }
+
+        // Commercial mode reveals the 7th License tab cleanly.
+        TEST_COMMERCIAL.set(true);
+        let (mut c_core, mut c_tree) = mount::<SettingsHarness>(Size::new(px(740.0), px(540.0)));
+        let (zh_lic, en_lic) = SettingsTab::License.label();
+        assert!(c_tree.press_text(&mut c_core, t(lang, zh_lic, en_lic)));
+        assert!(c_tree.has_text_containing(t(lang, "当前授权", "License Status")));
     }
 }
 

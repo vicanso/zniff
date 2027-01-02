@@ -30,6 +30,7 @@ pub struct PlayBillingState {
 /// Signal group owning dual-channel distribution state (`play` vs `github` / `ios`).
 #[derive(Clone)]
 pub struct ProStateSignals {
+    pub commercial_enabled: Signal<bool>,
     pub distribution_channel: Signal<String>,
     pub trial_started_at: Signal<u64>,
     pub license_key: Signal<String>,
@@ -42,16 +43,25 @@ pub struct ProStateSignals {
 }
 
 impl ProStateSignals {
-    pub(crate) fn new(channel: String, trial_started_at: u64, license_key: String) -> Self {
+    pub(crate) fn new(
+        channel: String,
+        trial_started_at: u64,
+        license_key: String,
+        commercial_enabled: bool,
+    ) -> Self {
         let pubkey = default_public_key();
-        let key_arg = if channel == "play" {
-            ""
+        let summary = if commercial_enabled {
+            let key_arg = if channel == "play" {
+                ""
+            } else {
+                license_key.as_str()
+            };
+            evaluate_license_with_pubkey(trial_started_at, key_arg, clock_unix_secs(), &pubkey)
         } else {
-            license_key.as_str()
+            LicenseSummary::unrestricted()
         };
-        let summary =
-            evaluate_license_with_pubkey(trial_started_at, key_arg, clock_unix_secs(), &pubkey);
         Self {
+            commercial_enabled: signal(commercial_enabled),
             distribution_channel: signal(channel),
             trial_started_at: signal(trial_started_at),
             license_key: signal(license_key),
@@ -78,6 +88,10 @@ impl MobileAppState {
     }
 
     pub fn recompute_license_summary(&self) {
+        if !self.pro.commercial_enabled.get_untracked() {
+            self.pro.license_summary.set(LicenseSummary::unrestricted());
+            return;
+        }
         let channel = self.pro.distribution_channel.get_untracked();
         let trial = self.pro.trial_started_at.get_untracked();
         let key = self.pro.license_key.get_untracked();
@@ -110,6 +124,9 @@ impl MobileAppState {
     }
 
     pub fn sync_billing_on_init(&self) {
+        if !self.pro.commercial_enabled.get_untracked() {
+            return;
+        }
         let st = self.clone();
         self.root_owner.run(move || {
             spawn(async move {
@@ -229,12 +246,18 @@ impl MobileAppState {
     }
 
     pub fn allows_pro_feature(&self, feature: ProFeature) -> bool {
+        if !self.pro.commercial_enabled.get_untracked() {
+            return true;
+        }
         self.pro
             .license_summary
             .with_untracked(|s| s.allows(feature))
     }
 
     pub fn require_pro_feature(&self, feature: ProFeature) -> bool {
+        if !self.pro.commercial_enabled.get_untracked() {
+            return true;
+        }
         if self.allows_pro_feature(feature) {
             return true;
         }

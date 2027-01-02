@@ -7,7 +7,8 @@ use ring::signature::{Ed25519KeyPair, KeyPair};
 use zniff_core::config::ThemeMode;
 use zniff_core::i18n::{Lang, t};
 use zniff_core::license::{
-    LicenseClaims, LicensePlan, LicenseTier, ProFeature, clock_unix_secs, sign_test_token,
+    LicenseClaims, LicensePlan, LicenseTier, ProFeature, clock_unix_secs, is_commercial_build,
+    sign_test_token,
 };
 use zniff_core::ring_log::{RingLogConfig, RingLogSink};
 
@@ -91,6 +92,7 @@ fn play_channel_hides_offline_keys_handles_pending_and_unlocks_on_purchase_or_re
                 app_filter_supported: Some(true),
                 distribution_channel: Some("play".to_string()),
                 license_pubkey: Some(pubkey),
+                commercial_enabled: true,
             },
         );
         app.run_on_state(|st| st.switch_tab(MobileTab::Settings));
@@ -158,12 +160,19 @@ fn play_channel_hides_offline_keys_handles_pending_and_unlocks_on_purchase_or_re
 #[test]
 fn github_channel_fresh_trial_and_expired_gates_plus_offline_ed25519_unlock_and_free_core() {
     let dir_trial = UiTempDir::new("pro-trial");
-    let mut trial_app = MountedMobile::mount(
+    let mut trial_app = MountedMobile::mount_with_pro(
         &dir_trial,
         phone_env(Size {
             width: px(390.0),
             height: px(844.0),
         }),
+        Some(Lang::En),
+        ThemeMode::Light,
+        MockHostBridge::new(),
+        ProMountOpts {
+            commercial_enabled: true,
+            ..Default::default()
+        },
     );
     trial_app.run_on_state(|st| {
         st.switch_tab(MobileTab::Settings);
@@ -252,6 +261,7 @@ fn github_channel_fresh_trial_and_expired_gates_plus_offline_ed25519_unlock_and_
                 app_filter_supported: Some(true),
                 distribution_channel: Some("github".to_string()),
                 license_pubkey: Some(pubkey),
+                commercial_enabled: true,
             },
         );
 
@@ -349,5 +359,148 @@ fn github_channel_fresh_trial_and_expired_gates_plus_offline_ed25519_unlock_and_
         assert!(app.tree.has_text(t(lang, "基础免费版", "Free Edition")));
         assert!(!app.tree.has_text("mobile@vicanso.dev"));
         assert!(load_mobile_prefs(&ca_dir).license_key.is_empty());
+    }
+}
+
+#[test]
+fn default_free_mode_hides_pro_ui_skips_billing_and_keeps_all_features_unrestricted() {
+    if !is_commercial_build() {
+        let fresh_dir = UiTempDir::new("pro-free-fresh");
+        let mut fresh_app = MountedMobile::mount(
+            &fresh_dir,
+            phone_env(Size {
+                width: px(390.0),
+                height: px(844.0),
+            }),
+        );
+        assert_eq!(
+            load_mobile_prefs(&fresh_dir.0.join("ca")).trial_started_at,
+            0
+        );
+        fresh_app.run_on_state(|st| {
+            assert_eq!(
+                st.pro.license_summary.get_untracked().tier,
+                LicenseTier::ProLicensed
+            );
+        });
+    }
+    let free_helper_dir = UiTempDir::new("pro-free-helper");
+    assert_eq!(
+        crate::mobile_prefs::load_mobile_prefs_with_commercial(
+            &free_helper_dir.0.join("ca"),
+            false
+        )
+        .trial_started_at,
+        0
+    );
+
+    let (_, pubkey) = ephemeral_test_kp();
+    for channel in ["play", "github"] {
+        for lang in [Lang::En, Lang::Zh] {
+            let dir = UiTempDir::new(&format!("pro-free-{channel}"));
+            let ca_dir = dir.0.join("ca");
+            save_mobile_prefs(
+                &ca_dir,
+                &MobilePrefs {
+                    trial_started_at: 1,
+                    paired: Some(PairedDesktop {
+                        desktop_id: "desk-1".into(),
+                        desktop_name: "Mac Studio".into(),
+                        host: "127.0.0.1".into(),
+                        control_port: 8080,
+                        base_url: "http://127.0.0.1:8080".into(),
+                        proxy_port: 8877,
+                        device_id: "dev-1".into(),
+                        device_token: "tok-1".into(),
+                        ca_fingerprint: String::new(),
+                        mode: MobileCaptureMode::LocalMitm,
+                        candidate_hosts: vec!["127.0.0.1".into()],
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect("save prefs");
+
+            let mock = MockHostBridge::new();
+            mock.push_reply(Ok(serde_json::json!({
+                "supported": true,
+                "full_list": channel == "github",
+                "apps": [],
+                "selected_packages": []
+            })));
+            let mut app = MountedMobile::mount_with_pro(
+                &dir,
+                phone_env(Size {
+                    width: px(390.0),
+                    height: px(844.0),
+                }),
+                Some(lang),
+                ThemeMode::Light,
+                mock,
+                ProMountOpts {
+                    app_filter_supported: Some(true),
+                    distribution_channel: Some(channel.to_string()),
+                    license_pubkey: Some(pubkey),
+                    commercial_enabled: false,
+                },
+            );
+
+            assert!(
+                !app.mock
+                    .take_commands()
+                    .iter()
+                    .any(|c| matches!(c, HostCommand::BillingStatus))
+            );
+
+            app.run_on_state(|st| st.switch_tab(MobileTab::Settings));
+            for id in [
+                "mobile-license-key-input",
+                "mobile-license-activate",
+                "mobile-pro-buy-link",
+                "mobile-play-buy-yearly",
+                "mobile-play-buy-lifetime",
+                "mobile-play-restore",
+            ] {
+                assert!(!app.tree.has_test_id(id), "unexpected test_id {id}");
+            }
+            assert!(!app.tree.has_text_containing("ZNIFF1"));
+            assert!(!app.tree.has_text(t(lang, "基础免费版", "Free Edition")));
+            assert!(!app.tree.has_text(t(lang, "Pro 已激活", "Pro Active")));
+
+            app.run_on_state(|st| {
+                assert_eq!(
+                    st.pro.license_summary.get_untracked().tier,
+                    LicenseTier::ProLicensed
+                );
+                for feat in [
+                    ProFeature::RulesAndMock,
+                    ProFeature::Breakpoints,
+                    ProFeature::Scripts,
+                    ProFeature::TransparentProxy,
+                    ProFeature::AdvancedExport,
+                    ProFeature::McpServer,
+                    ProFeature::DesktopBridge,
+                ] {
+                    assert!(st.allows_pro_feature(feat));
+                    assert!(st.require_pro_feature(feat));
+                }
+
+                st.switch_tab(MobileTab::Rules);
+                st.open_new_rule_group();
+                assert!(st.rule_group_sheet.open.get_untracked());
+                assert_eq!(st.active_tab.get_untracked(), MobileTab::Rules);
+
+                st.open_app_filter_sheet();
+                assert!(st.app_filter.open.get_untracked());
+
+                st.switch_tab(MobileTab::Sync);
+                st.switch_capture_mode(MobileCaptureMode::DesktopBridge);
+                assert_eq!(
+                    st.capture_mode.get_untracked(),
+                    MobileCaptureMode::DesktopBridge
+                );
+                assert_eq!(st.active_tab.get_untracked(), MobileTab::Sync);
+            });
+        }
     }
 }

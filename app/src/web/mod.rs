@@ -238,7 +238,7 @@ impl Drop for WebServer {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(in crate::web) struct WebPrefs {
     pub(in crate::web) config_dir: Option<PathBuf>,
     pub(in crate::web) dev_mode: bool,
@@ -255,12 +255,39 @@ pub(in crate::web) struct WebPrefs {
     pub(in crate::web) trial_started_at: u64,
     pub(in crate::web) license_key: String,
     pub(in crate::web) license_pubkey: [u8; 32],
+    pub(in crate::web) commercial_enabled: bool,
     /// `user:pass` every console request must send as HTTP Basic. Empty: open.
     pub(in crate::web) web_auth: String,
     /// Normalized URL path prefix (empty or `/...`).
     pub(in crate::web) web_prefix: String,
     /// Refuse to start capture (`--web --relay --no-capture`).
     pub(in crate::web) no_capture: bool,
+}
+
+impl Default for WebPrefs {
+    fn default() -> Self {
+        Self {
+            config_dir: None,
+            dev_mode: false,
+            active_profile: String::new(),
+            filter: String::new(),
+            saved_profiles: Vec::new(),
+            profile_history: Vec::new(),
+            watch_rules: Vec::new(),
+            redact_export: false,
+            redact_strict: false,
+            redact_fields: String::new(),
+            relay_url: String::new(),
+            update_mirror_url: String::new(),
+            trial_started_at: 0,
+            license_key: String::new(),
+            license_pubkey: [0u8; 32],
+            commercial_enabled: crate::license::is_commercial_build(),
+            web_auth: String::new(),
+            web_prefix: String::new(),
+            no_capture: false,
+        }
+    }
 }
 
 impl WebPrefs {
@@ -285,6 +312,7 @@ impl WebPrefs {
             trial_started_at: loaded.trial_started_at,
             license_key: loaded.license_key.clone(),
             license_pubkey: crate::license::default_public_key(),
+            commercial_enabled: crate::license::is_commercial_build(),
             web_auth: String::new(),
             web_prefix: String::new(),
             no_capture: false,
@@ -294,6 +322,12 @@ impl WebPrefs {
     #[cfg(test)]
     pub(in crate::web) fn with_license_pubkey(mut self, pubkey: [u8; 32]) -> Self {
         self.license_pubkey = pubkey;
+        self
+    }
+
+    #[cfg(test)]
+    pub(in crate::web) fn with_commercial_enabled(mut self, enabled: bool) -> Self {
+        self.commercial_enabled = enabled;
         self
     }
 }

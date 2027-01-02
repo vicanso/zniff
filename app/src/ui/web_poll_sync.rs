@@ -169,6 +169,10 @@ pub(super) fn apply_web_state_snapshot(
     let rev_num = json_u64(value, "session_rev")?;
     let prefs_rev = json_u64(value, "prefs_rev").unwrap_or(0);
     controls.hub.apply_state(value);
+    if let Some(commercial) = json_bool(value, "commercial_enabled") {
+        set_bool(&controls.commercial_enabled, commercial);
+        set_sig_if_diff(ui.profiles.commercial_enabled, commercial);
+    }
     if let Some(lic_val) = value.get("license")
         && let Ok(summary) = serde_json::from_value::<license::LicenseSummary>(lic_val.clone())
     {

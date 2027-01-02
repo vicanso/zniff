@@ -42,6 +42,7 @@ pub(super) struct LanAddrBody {
 pub(super) struct StateBody {
     #[serde(flatten)]
     pub(super) runtime: StateRuntime,
+    pub(super) commercial_enabled: bool,
     pub(super) license: crate::license::LicenseSummary,
     pub(super) prefs: PrefsBody,
 }
@@ -218,14 +219,20 @@ pub(super) fn state_of(slot: &mut Slot) -> StateBody {
         .clone()
         .unwrap_or_else(|| slot.hub.ca.dir().to_path_buf());
     let script_summaries = crate::script_store::list_script_summaries(&scripts_dir_root, &scripts);
-    StateBody {
-        runtime: state_runtime(slot),
-        license: crate::license::evaluate_license_with_pubkey(
+    let license = if slot.prefs.commercial_enabled {
+        crate::license::evaluate_license_with_pubkey(
             slot.prefs.trial_started_at,
             &slot.prefs.license_key,
             crate::license::clock_unix_secs(),
             &slot.prefs.license_pubkey,
-        ),
+        )
+    } else {
+        crate::license::LicenseSummary::unrestricted()
+    };
+    StateBody {
+        runtime: state_runtime(slot),
+        commercial_enabled: slot.prefs.commercial_enabled,
+        license,
         prefs: PrefsBody {
             bypass: slot.hub.bypass_text(),
             rules: slot.hub.rules_text(),

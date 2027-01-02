@@ -14,6 +14,7 @@ use super::*;
 
 thread_local! {
     static TEST_LANG: Cell<Lang> = const { Cell::new(Lang::En) };
+    static TEST_COMMERCIAL: Cell<bool> = const { Cell::new(true) };
     static TEST_EXPIRED: Cell<bool> = const { Cell::new(true) };
     static TEST_PUBKEY: Cell<[u8; 32]> = const { Cell::new(license::DEFAULT_PUBLIC_KEY) };
     static TEST_MAINTENANCE_VER: RefCell<Option<String>> = const { RefCell::new(None) };
@@ -31,16 +32,23 @@ fn ephemeral_test_keypair() -> (Ed25519KeyPair, [u8; 32]) {
 fn make_license_test_state(tag: &str) -> (Arc<Controls>, ProfileSignals) {
     let controls = make_controls(tag);
     let profiles = make_profiles();
+    let commercial = TEST_COMMERCIAL.with(Cell::get);
     let pubkey = TEST_PUBKEY.with(Cell::get);
     let trial_started = if TEST_EXPIRED.with(Cell::get) { 1 } else { 0 };
+    *controls.commercial_enabled.lock().unwrap() = commercial;
+    profiles.commercial_enabled.set(commercial);
     *controls.license_pubkey.lock().unwrap() = pubkey;
     *controls.trial_started_at.lock().unwrap() = trial_started;
-    let mut summary = license::evaluate_license_with_pubkey(
-        trial_started,
-        "",
-        license::clock_unix_secs(),
-        &pubkey,
-    );
+    let mut summary = if commercial {
+        license::evaluate_license_with_pubkey(
+            trial_started,
+            "",
+            license::clock_unix_secs(),
+            &pubkey,
+        )
+    } else {
+        license::LicenseSummary::unrestricted()
+    };
     if let Some(ver) = TEST_MAINTENANCE_VER.with(|v| v.borrow().clone()) {
         summary.tier = license::LicenseTier::ProLicensed;
         summary.updates_until = Some(1_700_000_000);
@@ -125,6 +133,7 @@ fn RulesGateHarness() -> impl IntoElement {
     let c_scripts = controls.clone();
     let c_pcap = controls.clone();
     let c_openapi = controls.clone();
+    let c_all = controls.clone();
     view()
         .w(px(720.0))
         .h(px(720.0))
@@ -150,6 +159,32 @@ fn RulesGateHarness() -> impl IntoElement {
                             export_openapi_file(c_openapi.clone(), Some(profiles), "", false)
                         })
                         .child("GATE_EXPORT_OPENAPI"),
+                )
+                .child(
+                    button()
+                        .on_press(move |_: &()| {
+                            for feature in [
+                                license::ProFeature::RulesAndMock,
+                                license::ProFeature::Breakpoints,
+                                license::ProFeature::Scripts,
+                                license::ProFeature::TransparentProxy,
+                                license::ProFeature::AdvancedExport,
+                                license::ProFeature::McpServer,
+                                license::ProFeature::DesktopBridge,
+                            ] {
+                                assert!(
+                                    require_pro_feature(&c_all, profiles, feature),
+                                    "expected {feature:?} unrestricted via require_pro_feature"
+                                );
+                                assert!(
+                                    require_pro_feature_opt(&c_all, None, feature),
+                                    "expected {feature:?} unrestricted via require_pro_feature_opt"
+                                );
+                            }
+                            assert!(!profiles.settings_open.get_untracked());
+                            assert!(matches!(*c_all.status.lock().unwrap(), StatusMsg::Idle));
+                        })
+                        .child("GATE_CHECK_ALL_PRO"),
                 ),
         )
         .child(text(move || {
@@ -167,6 +202,7 @@ fn RulesGateHarness() -> impl IntoElement {
 #[test]
 fn license_expired_trial_rejects_bad_key_and_gates_pro_features() {
     let _guard = lock_shared_data_dir();
+    TEST_COMMERCIAL.set(true);
     TEST_EXPIRED.set(true);
     TEST_PUBKEY.set(license::DEFAULT_PUBLIC_KEY);
     TEST_MAINTENANCE_VER.with(|v| *v.borrow_mut() = None);
@@ -240,6 +276,7 @@ fn license_expired_trial_rejects_bad_key_and_gates_pro_features() {
 #[test]
 fn license_ephemeral_activation_unlocks_pro_and_requires_two_click_deactivate() {
     let _guard = lock_shared_data_dir();
+    TEST_COMMERCIAL.set(true);
     let (kp, pubkey) = ephemeral_test_keypair();
     let _pubkey_guard = license::override_test_public_key(pubkey);
     TEST_EXPIRED.set(true);
@@ -311,6 +348,7 @@ fn license_ephemeral_activation_unlocks_pro_and_requires_two_click_deactivate() 
 #[test]
 fn updates_tab_displays_maintenance_warning_when_release_exceeds_updates_until() {
     let _guard = lock_shared_data_dir();
+    TEST_COMMERCIAL.set(true);
     TEST_EXPIRED.set(true);
     TEST_PUBKEY.set(license::DEFAULT_PUBLIC_KEY);
     TEST_MAINTENANCE_VER.with(|v| *v.borrow_mut() = Some("9.9.9".into()));
@@ -324,4 +362,55 @@ fn updates_tab_displays_maintenance_warning_when_release_exceeds_updates_until()
     }
 
     TEST_MAINTENANCE_VER.with(|v| *v.borrow_mut() = None);
+}
+
+#[test]
+fn default_free_mode_unlocks_all_pro_features_hides_license_tab_and_skips_trial() {
+    let _guard = lock_shared_data_dir();
+    let fresh_dir = std::env::temp_dir().join(format!("zniff-free-cfg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&fresh_dir);
+    let loaded = config::load_mode(&fresh_dir, false);
+    if !license::is_commercial_build() {
+        assert_eq!(loaded.trial_started_at, 0);
+    }
+    let _ = std::fs::remove_dir_all(&fresh_dir);
+
+    TEST_COMMERCIAL.set(false);
+    TEST_EXPIRED.set(true);
+    TEST_PUBKEY.set(license::DEFAULT_PUBLIC_KEY);
+    TEST_MAINTENANCE_VER.with(|v| *v.borrow_mut() = Some("9.9.9".into()));
+
+    for lang in [Lang::Zh, Lang::En] {
+        TEST_LANG.set(lang);
+        let (mut r_core, mut r_tree) =
+            mount_reduced::<RulesGateHarness>(Size::new(px(720.0), px(720.0)));
+        assert!(r_tree.press_text(&mut r_core, "GATE_CHECK_ALL_PRO"));
+
+        let controls = LAST_CONTROLS.with(|c| c.borrow().clone()).unwrap();
+        assert!(require_pro_feature_opt(
+            &controls,
+            None,
+            license::ProFeature::McpServer
+        ));
+        assert!(matches!(*controls.status.lock().unwrap(), StatusMsg::Idle));
+
+        assert!(r_tree.press_text(&mut r_core, t(lang, "启用", "Enabled")));
+        assert!(r_tree.press_text(&mut r_core, t(lang, "断点", "Breaks")));
+        assert!(r_tree.press_text(&mut r_core, "GATE_OPEN_SCRIPTS"));
+        assert!(
+            r_tree.has_text("RULES=true|BREAKS=true|SETTINGS=false|TAB=General|SCRIPTS=true"),
+            "{:?}",
+            r_tree.all_live_texts()
+        );
+
+        let (mut s_core, mut s_tree) =
+            mount_reduced::<LicenseSettingsHarness>(Size::new(px(740.0), px(640.0)));
+        assert!(!s_tree.has_text(t(lang, "许可证", "License")));
+        assert!(s_tree.has_text_containing(t(lang, "外观与语言", "Appearance & Language")));
+        assert!(s_tree.press_text(&mut s_core, t(lang, "更新", "Updates")));
+        assert!(!s_tree.has_text_containing("9.9.9"));
+    }
+
+    TEST_MAINTENANCE_VER.with(|v| *v.borrow_mut() = None);
+    TEST_COMMERCIAL.set(true);
 }

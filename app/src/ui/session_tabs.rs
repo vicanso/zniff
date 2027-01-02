@@ -1063,7 +1063,12 @@ mod tests {
             relay_url: Mutex::new(String::new()),
             relay_token: Mutex::new(String::new()),
             update_mirror_url: Mutex::new(String::new()),
-            license: Mutex::new(license::LicenseSummary::default()),
+            commercial_enabled: Mutex::new(license::is_commercial_build()),
+            license: Mutex::new(if license::is_commercial_build() {
+                license::LicenseSummary::default()
+            } else {
+                license::LicenseSummary::unrestricted()
+            }),
             #[cfg(not(target_arch = "wasm32"))]
             trial_started_at: Mutex::new(0),
             #[cfg(not(target_arch = "wasm32"))]

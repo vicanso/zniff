@@ -393,6 +393,9 @@ pub(super) fn normalize_for(mut config: Config, dev: bool) -> Config {
 }
 
 fn ensure_trial_started(config: &mut Config) -> bool {
+    if !crate::license::is_commercial_build() {
+        return false;
+    }
     if config.trial_started_at == 0 {
         config.trial_started_at = crate::license::clock_unix_secs().max(1);
         true

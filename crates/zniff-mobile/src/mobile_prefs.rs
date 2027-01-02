@@ -213,13 +213,18 @@ pub fn mobile_prefs_path(ca_dir: &Path) -> PathBuf {
 
 /// Loads persisted preferences from `ca_dir/mobile-prefs.json`, returning sanitized defaults if absent.
 pub fn load_mobile_prefs(ca_dir: &Path) -> MobilePrefs {
+    load_mobile_prefs_with_commercial(ca_dir, zniff_core::license::is_commercial_build())
+}
+
+/// Loads persisted preferences and only initializes `trial_started_at` when `commercial_enabled` is `true`.
+pub fn load_mobile_prefs_with_commercial(ca_dir: &Path, commercial_enabled: bool) -> MobilePrefs {
     let path = mobile_prefs_path(ca_dir);
     let mut prefs = std::fs::read(&path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<MobilePrefs>(&bytes).ok())
         .map(MobilePrefs::sanitized)
         .unwrap_or_default();
-    if prefs.trial_started_at == 0 {
+    if commercial_enabled && prefs.trial_started_at == 0 {
         prefs.trial_started_at = zniff_core::license::clock_unix_secs().max(1);
         let _ = save_mobile_prefs(ca_dir, &prefs);
     }

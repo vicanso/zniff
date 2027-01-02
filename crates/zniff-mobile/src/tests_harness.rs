@@ -840,11 +840,23 @@ pub(crate) struct MountedMobile {
     pub(crate) mock: Arc<MockHostBridge>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct ProMountOpts {
     pub(crate) app_filter_supported: Option<bool>,
     pub(crate) distribution_channel: Option<String>,
     pub(crate) license_pubkey: Option<[u8; 32]>,
+    pub(crate) commercial_enabled: bool,
+}
+
+impl Default for ProMountOpts {
+    fn default() -> Self {
+        Self {
+            app_filter_supported: None,
+            distribution_channel: None,
+            license_pubkey: None,
+            commercial_enabled: zniff_core::license::is_commercial_build(),
+        }
+    }
 }
 
 impl MountedMobile {
@@ -910,6 +922,7 @@ impl MountedMobile {
             app_filter_supported: opts.app_filter_supported,
             distribution_channel: opts.distribution_channel,
             license_pubkey: opts.license_pubkey,
+            commercial_enabled: opts.commercial_enabled,
         };
         PENDING_TEST_HARNESS.with(|cell| {
             *cell.borrow_mut() = Some(PendingTestHarness {

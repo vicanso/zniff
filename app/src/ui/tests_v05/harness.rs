@@ -498,7 +498,12 @@ pub(in crate::ui) fn make_controls_at(tag: &str, listen: &str, port: u16) -> Arc
         relay_url: Mutex::new(String::new()),
         relay_token: Mutex::new(String::new()),
         update_mirror_url: Mutex::new(String::new()),
-        license: Mutex::new(license::LicenseSummary::default()),
+        commercial_enabled: Mutex::new(license::is_commercial_build()),
+        license: Mutex::new(if license::is_commercial_build() {
+            license::LicenseSummary::default()
+        } else {
+            license::LicenseSummary::unrestricted()
+        }),
         trial_started_at: Mutex::new(0),
         license_pubkey: Mutex::new(license::default_public_key()),
         relay_push: Mutex::new(None),
@@ -548,7 +553,12 @@ pub(in crate::ui) fn make_profiles() -> ProfileSignals {
         relay_url: signal(String::new()),
         relay_accept: signal(false),
         update_mirror_url: signal(String::new()),
-        license: signal(license::LicenseSummary::default()),
+        commercial_enabled: signal(license::is_commercial_build()),
+        license: signal(if license::is_commercial_build() {
+            license::LicenseSummary::default()
+        } else {
+            license::LicenseSummary::unrestricted()
+        }),
         list_width: signal(660.0),
         list_height: signal(320.0),
         sidebar_width: signal(SIDEBAR_WIDTH_DEFAULT),

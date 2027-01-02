@@ -16,6 +16,12 @@ use crate::clock;
 /// Length of the built-in full-featured Pro trial (`14` days).
 pub const TRIAL_DURATION_SECS: u64 = 14 * 86_400;
 
+/// Returns `true` only when `ZNIFF_COMMERCIAL` was explicitly enabled at build time.
+pub fn is_commercial_build() -> bool {
+    option_env!("ZNIFF_COMMERCIAL")
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes" | "YES"))
+}
+
 /// Prefix of offline-signed `zniff` Ed25519 license keys (`ZNIFF1.<payload_b64url>.<sig_b64url>`).
 pub const LICENSE_PREFIX: &str = "ZNIFF1.";
 
@@ -167,6 +173,19 @@ impl Default for LicenseSummary {
 }
 
 impl LicenseSummary {
+    /// Unrestricted Pro-equivalent summary used when commercial licensing is disabled.
+    pub fn unrestricted() -> Self {
+        Self {
+            tier: LicenseTier::ProLicensed,
+            trial_days_left: 0,
+            trial_expires_at: 0,
+            claims: None,
+            maintenance_expired_for_version: None,
+            updates_until: None,
+            invalid_error: None,
+        }
+    }
+
     /// Core HTTP(S)/WS capture, filters, details, CA, replay, and HAR are always Free.
     /// Pro features remain unlocked throughout the 14-day trial and with an active license.
     pub fn allows(&self, _feature: ProFeature) -> bool {
@@ -189,6 +208,11 @@ impl LicenseSummary {
             .map(|_| version.to_string());
         self
     }
+}
+
+/// Returns an unrestricted [`LicenseSummary`] for default non-commercial builds.
+pub fn unrestricted_summary() -> LicenseSummary {
+    LicenseSummary::unrestricted()
 }
 
 /// Evaluates trial + Ed25519 license state using [`default_public_key`].
@@ -532,6 +556,36 @@ mod tests {
             older_maint.maintenance_expired_for_version.as_deref(),
             Some("v1.2.0")
         );
+    }
+
+    #[test]
+    fn default_build_is_non_commercial_and_unrestricted_allows_all_pro_features() {
+        let expected_commercial = option_env!("ZNIFF_COMMERCIAL")
+            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes" | "YES"));
+        assert_eq!(is_commercial_build(), expected_commercial);
+        if option_env!("ZNIFF_COMMERCIAL").is_none() {
+            assert!(!is_commercial_build());
+        }
+        let summary = unrestricted_summary();
+        assert_eq!(summary, LicenseSummary::unrestricted());
+        assert_eq!(summary.tier, LicenseTier::ProLicensed);
+        assert_eq!(summary.trial_days_left, 0);
+        assert_eq!(summary.trial_expires_at, 0);
+        assert!(summary.claims.is_none());
+        assert!(summary.maintenance_expired_for_version.is_none());
+        assert!(summary.updates_until.is_none());
+        assert!(summary.invalid_error.is_none());
+        for feature in [
+            ProFeature::RulesAndMock,
+            ProFeature::Breakpoints,
+            ProFeature::Scripts,
+            ProFeature::TransparentProxy,
+            ProFeature::McpServer,
+            ProFeature::AdvancedExport,
+            ProFeature::DesktopBridge,
+        ] {
+            assert!(summary.allows(feature), "expected {feature:?} unlocked");
+        }
     }
 
     #[test]

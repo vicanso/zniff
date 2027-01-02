@@ -1078,7 +1078,9 @@ async fn web_license_activate_deactivate_and_state_roundtrip() {
     let hub = Arc::new(new_desktop_hub(ca).unwrap());
     let mut initial_cfg = crate::config::Config::default_for(false);
     initial_cfg.trial_started_at = 1; // Expired trial -> Free Edition
-    let prefs = WebPrefs::from_loaded(&initial_cfg, dir.clone(), false).with_license_pubkey(pubkey);
+    let prefs = WebPrefs::from_loaded(&initial_cfg, dir.clone(), false)
+        .with_license_pubkey(pubkey)
+        .with_commercial_enabled(true);
     let server = WebServer::start_with_prefs(
         "127.0.0.1:0".parse().unwrap(),
         hub,
@@ -1096,6 +1098,7 @@ async fn web_license_activate_deactivate_and_state_roundtrip() {
     )
     .await;
     let state0: Value = serde_json::from_str(body_of(&raw_initial)).unwrap();
+    assert_eq!(state0["commercial_enabled"], true);
     assert_eq!(state0["license"]["tier"], "Free");
     assert_eq!(state0["license"]["trial_days_left"], 0);
 
@@ -1151,6 +1154,43 @@ async fn web_license_activate_deactivate_and_state_roundtrip() {
     let deact_json: Value = serde_json::from_str(body_of(&raw_deact)).unwrap();
     assert_eq!(deact_json["license"]["tier"], "Free");
     assert_eq!(crate::config::load_mode(&dir, false).license_key, "");
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn web_default_free_mode_returns_unrestricted_license_even_with_expired_trial() {
+    let dir = std::env::temp_dir().join(format!("zniff-web-free-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(new_desktop_hub(ca).unwrap());
+    let mut initial_cfg = crate::config::Config::default_for(false);
+    initial_cfg.trial_started_at = 1;
+    let prefs =
+        WebPrefs::from_loaded(&initial_cfg, dir.clone(), false).with_commercial_enabled(false);
+    let server = WebServer::start_with_prefs(
+        "127.0.0.1:0".parse().unwrap(),
+        hub,
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        reserve_port(),
+        None,
+        prefs,
+    )
+    .unwrap();
+    let web = server.addr();
+
+    let (status, raw_state) = exchange(
+        web,
+        "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let state: Value = serde_json::from_str(body_of(&raw_state)).unwrap();
+    assert_eq!(state["commercial_enabled"], false);
+    assert_eq!(state["license"]["tier"], "ProLicensed");
+    assert_eq!(state["license"]["trial_days_left"], 0);
+    assert!(state["license"]["claims"].is_null());
 
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);

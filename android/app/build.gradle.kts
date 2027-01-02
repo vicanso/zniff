@@ -35,6 +35,11 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.10.0"
+        val commercialEnabled =
+            ((findProperty("zniff.commercial") as String?) ?: System.getenv("ZNIFF_COMMERCIAL"))
+                ?.trim()
+                ?.lowercase() in setOf("1", "true", "yes")
+        buildConfigField("boolean", "COMMERCIAL_ENABLED", commercialEnabled.toString())
         (findProperty("zniff.versionName") as String?)?.trim()?.takeIf { it.isNotEmpty() }?.let {
             versionName = it
         }

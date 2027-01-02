@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
                     "flavor" to BuildConfig.DISTRIBUTION_CHANNEL,
                     "allow_full_package_query" to BuildConfig.ALLOW_FULL_PACKAGE_QUERY,
                     "allow_root_ca_helper" to BuildConfig.ALLOW_ROOT_CA_HELPER,
+                    "commercial_enabled" to BuildConfig.COMMERCIAL_ENABLED,
                 ),
             )
         }
@@ -65,7 +66,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         dispatcher?.refreshCaTrustOnResume()
-        dispatcher?.refreshBillingOnResume()
+        if (BuildConfig.COMMERCIAL_ENABLED) {
+            dispatcher?.refreshBillingOnResume()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

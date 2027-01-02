@@ -74,6 +74,7 @@ pub(crate) struct Controls {
     pub(crate) relay_url: Mutex<String>,
     pub(crate) relay_token: Mutex<String>,
     pub(crate) update_mirror_url: Mutex<String>,
+    pub(crate) commercial_enabled: Mutex<bool>,
     pub(crate) license: Mutex<license::LicenseSummary>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) trial_started_at: Mutex<u64>,
@@ -199,6 +200,7 @@ pub(crate) struct ProfileSignals {
     pub(crate) relay_url: Signal<String>,
     pub(crate) relay_accept: Signal<bool>,
     pub(crate) update_mirror_url: Signal<String>,
+    pub(crate) commercial_enabled: Signal<bool>,
     pub(crate) license: Signal<license::LicenseSummary>,
     pub(crate) list_width: Signal<f32>,
     pub(crate) list_height: Signal<f32>,
@@ -285,6 +287,7 @@ impl ProfileSignals {
             relay_url: signal(saved.relay_url.clone()),
             relay_accept: signal(saved.relay_accept),
             update_mirror_url: signal(saved.update_mirror_url.clone()),
+            commercial_enabled: signal(lock_bool(&rt.controls.commercial_enabled)),
             license: signal(lock_get(&rt.controls.license)),
             list_width: signal(saved.list_width as f32),
             list_height: signal(saved.list_height as f32),

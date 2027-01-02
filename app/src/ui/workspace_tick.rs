@@ -205,6 +205,10 @@ fn tick_controls_and_ca(rt: &AppRuntime, ws: Ws, sync: &mut TickSync, pane_px: &
     }
     sync_val(ws.share_id, controls.hub.share_id().unwrap_or_default());
     sync_locked_val(&controls.update_state, ws.update_state);
+    sync_eq(
+        ws.profiles.commercial_enabled,
+        lock_bool(&controls.commercial_enabled),
+    );
     sync_locked_val(&controls.license, ws.profiles.license);
     #[cfg(not(target_arch = "wasm32"))]
     if clock::elapsed(rt.update_probe_at.get()) >= Duration::from_secs(3600) {

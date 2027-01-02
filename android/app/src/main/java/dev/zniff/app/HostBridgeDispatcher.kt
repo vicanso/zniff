@@ -192,9 +192,11 @@ class HostBridgeDispatcher(
         }
         nshView.handle(CMD_BILLING_RESTORE) { _, reply -> handleBillingRestore(reply) }
 
-        BillingBridge.initialize(activity) { snap ->
-            if (!released && !activity.isDestroyed) {
-                sendEvent(EVENT_BILLING_UPDATED, snap)
+        if (BuildConfig.COMMERCIAL_ENABLED) {
+            BillingBridge.initialize(activity) { snap ->
+                if (!released && !activity.isDestroyed) {
+                    sendEvent(EVENT_BILLING_UPDATED, snap)
+                }
             }
         }
     }

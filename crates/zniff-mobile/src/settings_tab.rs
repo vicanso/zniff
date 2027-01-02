@@ -34,6 +34,8 @@ use crate::ui_helpers::mobile_tab_scroll_body;
 pub fn settings_tab_view(state: MobileAppState) -> impl IntoElement {
     let langs = ui_langs();
     let split_state = state.clone();
+    let col_state = state.clone();
+    let commercial_sig = state.pro.commercial_enabled;
 
     view()
         .flex_1()
@@ -42,12 +44,21 @@ pub fn settings_tab_view(state: MobileAppState) -> impl IntoElement {
         .flex_col()
         .child(mobile_tab_scroll_body(
             move || split_state.is_tablet_split(),
-            ui_grouped_page_column()
-                .child(settings_pro_section(state.clone(), langs))
-                .child(settings_ca_section(state.clone(), langs))
-                .child(capture_engine_section(state.clone(), langs))
-                .child(session_section(state.clone(), langs))
-                .child(appearance_section(state.clone(), langs)),
+            dynamic(move || {
+                let commercial = commercial_sig.get();
+                let st = col_state.clone();
+                untracked(move || {
+                    let mut col = ui_grouped_page_column();
+                    if commercial {
+                        col = col.child(settings_pro_section(st.clone(), langs));
+                    }
+                    col.child(settings_ca_section(st.clone(), langs))
+                        .child(capture_engine_section(st.clone(), langs))
+                        .child(session_section(st.clone(), langs))
+                        .child(appearance_section(st, langs))
+                        .into_element()
+                })
+            }),
         ))
         .child(p12_sheet_overlay(state))
 }

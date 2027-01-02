@@ -340,6 +340,7 @@ impl MobileAppState {
             crate::default_distribution_channel(),
             prefs.trial_started_at,
             prefs.license_key.clone(),
+            zniff_core::license::is_commercial_build(),
         );
 
         Self {

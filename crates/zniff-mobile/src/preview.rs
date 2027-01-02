@@ -465,6 +465,7 @@ pub fn mount_preview_mobile_app() -> impl IntoElement {
         app_filter_supported: None,
         distribution_channel: None,
         license_pubkey: None,
+        commercial_enabled: zniff_core::license::is_commercial_build(),
     });
 
     if let Some(state) = use_context::<MobileAppState>() {
