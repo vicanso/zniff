@@ -15,7 +15,9 @@
     <application
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Zniff"
         android:usesCleartextTraffic="true">
@@ -68,6 +70,17 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Local HTTP/HTTPS packet capture VPN for developer network inspection" />
+        </service>
+
+        <service
+            android:name=".ZniffTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_zniff_vpn"
+            android:label="@string/qs_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
         </service>
 
         <!-- Distinct authority (.fileprovider) avoids collision with NSH internal FilesProvider (.files). -->

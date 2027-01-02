@@ -14,4 +14,8 @@
     <string name="ca_install_title">zniff CA</string>
     <string name="share_har_chooser">分享 HAR 抓包文件</string>
     <string name="share_p12_chooser">导出 zniff CA（.p12）</string>
+    <string name="qs_tile_label">zniff 抓包</string>
+    <string name="qs_tile_subtitle_on">本地抓包中</string>
+    <string name="qs_tile_subtitle_bridge">桌面桥接中</string>
+    <string name="qs_tile_subtitle_off">已停止</string>
 </resources>

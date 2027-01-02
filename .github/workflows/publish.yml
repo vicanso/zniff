@@ -4,7 +4,8 @@ name: Publish
 # app/nsh.json), and the tag must match it (v0.1.0 for version 0.1.0).
 # Desktop apps are packaged with `nsh package` (`zniff-macos-universal.dmg` +
 # `.tar.gz`, `zniff-linux-*.tar.gz`, `zniff-windows-*.zip`); signed Android
-# `github` flavor APKs (`zniff-android-*.apk`) and standalone Linux headless
+# `github` flavor APKs (`zniff-android-*.apk`), Google Play `play` flavor AAB
+# (`zniff-android-play.aab`), and standalone Linux headless
 # CLI binaries (`--no-default-features` for `--web`, `--relay`, `--mcp`) ship
 # alongside them as `zniff-cli-linux-*`.
 # The same tag publishes `vicanso/zniff-web:<version>` and, for a stable
@@ -643,6 +644,8 @@ jobs:
           PY
           )"
           echo "Android release versionName=${app_version} versionCode=${version_code}"
+          echo "ZNIFF_ANDROID_VERSION_NAME=${app_version}" >> "$GITHUB_ENV"
+          echo "ZNIFF_ANDROID_VERSION_CODE=${version_code}" >> "$GITHUB_ENV"
           export ANDROID_KEYSTORE_FILE="${RUNNER_TEMP}/zniff-release.jks"
           ./scripts/build-android.sh \
             --flavor github \
@@ -701,7 +704,57 @@ jobs:
             "$apksigner" verify --verbose "$dest"
           done
 
-      - name: Upload zniff Android APKs (tag)
+      - name: Build, verify & stage signed Google Play AAB (release)
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export ANDROID_KEYSTORE_FILE="${RUNNER_TEMP}/zniff-release.jks"
+          ./scripts/build-android.sh \
+            --flavor play \
+            --abi arm64-v8a,armeabi-v7a,x86_64 \
+            --format aab \
+            --release \
+            --nsh-aar "${RUNNER_TEMP}/nsh-android/out/nsh-embed-android/nsh.aar" \
+            --version-name "$ZNIFF_ANDROID_VERSION_NAME" \
+            --version-code "$ZNIFF_ANDROID_VERSION_CODE"
+
+          src="android/app/build/outputs/bundle/playRelease/app-play-release.aab"
+          if [ ! -f "$src" ]; then
+            echo "Missing expected Google Play AAB: $src" >&2
+            exit 1
+          fi
+          stage_dir="${RUNNER_TEMP}/zniff-android-stage"
+          mkdir -p "$stage_dir"
+          dest="${stage_dir}/${APP_NAME}-android-play.aab"
+          cp "$src" "$dest"
+
+          python3 - "$dest" <<'PY'
+          import sys
+          import zipfile
+
+          aab_path = sys.argv[1]
+          expected_abis = ["arm64-v8a", "armeabi-v7a", "x86_64"]
+          with zipfile.ZipFile(aab_path, "r") as zf:
+              names = set(zf.namelist())
+          for abi in expected_abis:
+              for lib in ("libnsh.so", "libzniff_tun.so"):
+                  entry = f"base/lib/{abi}/{lib}"
+                  assert entry in names, f"{aab_path} missing {entry}"
+          sig_entries = [
+              n for n in names
+              if n.startswith("META-INF/") and n.endswith((".RSA", ".DSA", ".EC", ".SF"))
+          ]
+          assert sig_entries, f"{aab_path} missing META-INF/ signature entry"
+          print(f"Verified Play AAB native libs ({expected_abis}) and signatures: {sorted(sig_entries)}")
+          PY
+          verify_out="$(LC_ALL=C jarsigner -verify "$dest")"
+          echo "$verify_out"
+          printf '%s\n' "$verify_out" | grep -q "jar verified"
+
+      - name: Upload zniff Android packages (tag)
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

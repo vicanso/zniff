@@ -139,7 +139,7 @@ for field in required_wire_fields:
 print(f"  OK Wire Fields: {len(required_wire_fields)} verified")
 PY
 
-echo "==> [4/4] Checking flavor manifests & FlavorCapabilities parity"
+echo "==> [4/5] Checking flavor manifests & FlavorCapabilities parity"
 python3 - <<'PY'
 import pathlib
 import re
@@ -239,6 +239,161 @@ for marker in ["max-page-size=16384", "--pack-dyn-relocs=android"]:
     assert marker in tun_build_text, f"Missing '{marker}' in crates/zniff-tun/build.rs"
 
 print("  OK zniff-android-runner & zniff-tun Android build contracts")
+PY
+
+echo "==> [5/5] Checking adaptive icon, Quick Settings tile, localization parity & Play AAB CI"
+python3 - <<'PY'
+import pathlib
+import re
+import xml.etree.ElementTree as ET
+
+ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+
+# 1. Adaptive launcher icon drawables & mipmap-anydpi-v26 XMLs
+res_dir = pathlib.Path("android/app/src/main/res")
+for rel in [
+    "drawable/ic_launcher_background.xml",
+    "drawable/ic_launcher_foreground.xml",
+    "drawable/ic_launcher_monochrome.xml",
+    "mipmap-anydpi-v26/ic_launcher.xml",
+    "mipmap-anydpi-v26/ic_launcher_round.xml",
+]:
+    assert (res_dir / rel).is_file(), f"Missing launcher icon resource: res/{rel}"
+
+for vec_rel in [
+    "drawable/ic_launcher_background.xml",
+    "drawable/ic_launcher_foreground.xml",
+    "drawable/ic_launcher_monochrome.xml",
+]:
+    root = ET.parse(res_dir / vec_rel).getroot()
+    assert root.tag == "vector", f"{vec_rel}: root tag must be <vector>"
+    assert root.attrib.get(f"{ANDROID_NS}width") == "108dp", f"{vec_rel}: width must be 108dp"
+    assert root.attrib.get(f"{ANDROID_NS}height") == "108dp", f"{vec_rel}: height must be 108dp"
+    assert root.attrib.get(f"{ANDROID_NS}viewportWidth") == "108", f"{vec_rel}: viewportWidth must be 108"
+    assert root.attrib.get(f"{ANDROID_NS}viewportHeight") == "108", f"{vec_rel}: viewportHeight must be 108"
+
+mono_root = ET.parse(res_dir / "drawable/ic_launcher_monochrome.xml").getroot()
+mono_colors = set()
+for p in mono_root.findall("path"):
+    for attr in ("fillColor", "strokeColor"):
+        val = p.attrib.get(f"{ANDROID_NS}{attr}")
+        if val:
+            mono_colors.add(val)
+assert len(mono_colors) == 1, f"ic_launcher_monochrome.xml must be single-color, found {mono_colors}"
+
+for mip_rel in ["mipmap-anydpi-v26/ic_launcher.xml", "mipmap-anydpi-v26/ic_launcher_round.xml"]:
+    root = ET.parse(res_dir / mip_rel).getroot()
+    assert root.tag == "adaptive-icon", f"{mip_rel}: root tag must be <adaptive-icon>"
+    bg = root.find("background")
+    fg = root.find("foreground")
+    mono = root.find("monochrome")
+    assert bg is not None and bg.attrib.get(f"{ANDROID_NS}drawable") == "@drawable/ic_launcher_background", (
+        f"{mip_rel}: missing @drawable/ic_launcher_background"
+    )
+    assert fg is not None and fg.attrib.get(f"{ANDROID_NS}drawable") == "@drawable/ic_launcher_foreground", (
+        f"{mip_rel}: missing @drawable/ic_launcher_foreground"
+    )
+    assert mono is not None and mono.attrib.get(f"{ANDROID_NS}drawable") == "@drawable/ic_launcher_monochrome", (
+        f"{mip_rel}: missing @drawable/ic_launcher_monochrome"
+    )
+print("  OK Adaptive launcher icon XMLs")
+
+# 2. Manifest application icons + ZniffTileService registration
+manifest_root = ET.parse("android/app/src/main/AndroidManifest.xml").getroot()
+app_el = manifest_root.find("application")
+assert app_el is not None, "AndroidManifest.xml missing <application>"
+assert app_el.attrib.get(f"{ANDROID_NS}icon") == "@mipmap/ic_launcher", (
+    "AndroidManifest.xml <application> missing android:icon=\"@mipmap/ic_launcher\""
+)
+assert app_el.attrib.get(f"{ANDROID_NS}roundIcon") == "@mipmap/ic_launcher_round", (
+    "AndroidManifest.xml <application> missing android:roundIcon=\"@mipmap/ic_launcher_round\""
+)
+
+tile_services = [
+    s for s in app_el.findall("service")
+    if s.attrib.get(f"{ANDROID_NS}name") == ".ZniffTileService"
+]
+assert len(tile_services) == 1, "AndroidManifest.xml must declare .ZniffTileService exactly once"
+tile_svc = tile_services[0]
+assert tile_svc.attrib.get(f"{ANDROID_NS}exported") == "true", ".ZniffTileService must be exported=true"
+assert tile_svc.attrib.get(f"{ANDROID_NS}icon") == "@drawable/ic_zniff_vpn", ".ZniffTileService icon mismatch"
+assert tile_svc.attrib.get(f"{ANDROID_NS}label") == "@string/qs_tile_label", ".ZniffTileService label mismatch"
+assert tile_svc.attrib.get(f"{ANDROID_NS}permission") == "android.permission.BIND_QUICK_SETTINGS_TILE", (
+    ".ZniffTileService missing BIND_QUICK_SETTINGS_TILE permission"
+)
+qs_actions = [
+    act.attrib.get(f"{ANDROID_NS}name")
+    for flt in tile_svc.findall("intent-filter")
+    for act in flt.findall("action")
+]
+assert "android.service.quicksettings.action.QS_TILE" in qs_actions, (
+    ".ZniffTileService missing android.service.quicksettings.action.QS_TILE intent-filter"
+)
+print("  OK AndroidManifest.xml launcher icon & .ZniffTileService")
+
+# 3. ZniffTileService.kt implementation checks
+tile_kt = pathlib.Path("android/app/src/main/java/dev/zniff/app/ZniffTileService.kt").read_text(encoding="utf-8")
+for marker in [
+    "package dev.zniff.app",
+    "class ZniffTileService : TileService(), ZniffVpnService.VpnEventListener",
+    "override fun onStartListening()",
+    "override fun onStopListening()",
+    "override fun onClick()",
+    "override fun onVpnStateChanged(",
+    "override fun onRingUpdated(",
+    "override fun onBridgeDisconnected(",
+    "ZniffVpnService.addListener(this)",
+    "ZniffVpnService.removeListener(this)",
+    "ZniffVpnService.currentSnapshot()",
+    "ZniffVpnService.ACTION_STOP",
+    "Tile.STATE_ACTIVE",
+    "Tile.STATE_INACTIVE",
+    "Build.VERSION_CODES.Q",
+    "tile.subtitle",
+    "tile.updateTile()",
+    "Build.VERSION_CODES.UPSIDE_DOWN_CAKE",
+    "PendingIntent.getActivity(",
+    "PendingIntent.FLAG_IMMUTABLE",
+    "PendingIntent.FLAG_UPDATE_CURRENT",
+    "Intent.FLAG_ACTIVITY_NEW_TASK",
+    "Intent.FLAG_ACTIVITY_SINGLE_TOP",
+    "Intent.FLAG_ACTIVITY_CLEAR_TOP",
+    "startActivityAndCollapse(",
+]:
+    assert marker in tile_kt, f"ZniffTileService.kt missing required marker: {marker}"
+print("  OK ZniffTileService.kt contracts")
+
+# 4. Localization parity: values/strings.xml == values-zh/strings.xml
+def load_string_keys(path: pathlib.Path) -> set[str]:
+    root = ET.parse(path).getroot()
+    keys = [el.attrib["name"] for el in root.findall("string")]
+    assert len(keys) == len(set(keys)), f"Duplicate string keys in {path}"
+    for el in root.findall("string"):
+        assert (el.text or "").strip(), f"Empty string value for {el.attrib['name']} in {path}"
+    return set(keys)
+
+en_keys = load_string_keys(res_dir / "values/strings.xml")
+zh_keys = load_string_keys(res_dir / "values-zh/strings.xml")
+assert en_keys == zh_keys, f"strings.xml key mismatch: en-zh={en_keys - zh_keys}, zh-en={zh_keys - en_keys}"
+for req_key in ["qs_tile_label", "qs_tile_subtitle_on", "qs_tile_subtitle_bridge", "qs_tile_subtitle_off"]:
+    assert req_key in en_keys, f"Missing required string key: {req_key}"
+print(f"  OK strings.xml localization parity ({len(en_keys)} keys)")
+
+# 5. CI Google Play .aab build & verification in .github/workflows/publish.yml
+publish_yml = pathlib.Path(".github/workflows/publish.yml").read_text(encoding="utf-8")
+for marker in [
+    "--flavor play",
+    "--format aab",
+    "android/app/build/outputs/bundle/playRelease/app-play-release.aab",
+    "base/lib/",
+    "libnsh.so",
+    "libzniff_tun.so",
+    "META-INF/",
+    "jarsigner -verify",
+    "${APP_NAME}-android-play.aab",
+]:
+    assert marker in publish_yml, f".github/workflows/publish.yml missing Play AAB marker: {marker}"
+print("  OK .github/workflows/publish.yml Play AAB build & verification")
 PY
 
 echo "ALL ANDROID SHELL CHECKS PASSED"

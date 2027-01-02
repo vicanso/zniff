@@ -14,4 +14,8 @@
     <string name="ca_install_title">zniff CA</string>
     <string name="share_har_chooser">Share HAR Capture / 分享 HAR 抓包文件</string>
     <string name="share_p12_chooser">Export zniff CA (.p12) / 导出 zniff CA (.p12)</string>
+    <string name="qs_tile_label">zniff Capture</string>
+    <string name="qs_tile_subtitle_on">Local Capture</string>
+    <string name="qs_tile_subtitle_bridge">Desktop Bridge</string>
+    <string name="qs_tile_subtitle_off">Off</string>
 </resources>
