@@ -1,3 +1,62 @@
+## [0.10.0] - 2027-01-02
+
+### 🚀 Features
+
+- *(web)* Add streaming wasm loading progress bar
+- *(ui)* Disable spellcheck and autocorrect on technical inputs by default
+- *(ui)* Adopt NSH 0.12 Bold, Italic, and Operator editor tokens
+- *(mobile)* Support close_on_select on mobile overflow menu entries
+- *(ui)* Use NSH 0.12 EditorLineNumbers for clean filtered code bodies
+- *(ui)* Adopt nsh_base::toolbar for detail and script action bars
+- *(grpc)* Capture HTTP trailers and grpc-status, add grpc: filter and frame splitter
+- *(proxy)* Add per-host upstream routing rule with HTTP, SOCKS5, and direct override
+- *(proxy)* Support NTLMv2 upstream HTTP proxy authentication
+- *(proxy)* Support inbound SOCKS5 proxy connections on capture port
+- *(session)* Make max body capture and rewrite cap configurable up to 16 MB
+- *(ws)* Add live WebSocket frame injection, resend, and ws-replace rule
+- *(session)* Add manual session save and restore with full metadata roundtrip
+- *(rules)* Add replay-har server replay rule for offline HAR auto-responder
+- *(compose)* Support multipart/form-data builder, file attachments, and curl -F
+- *(ui)* Add row color highlight tags, color: filter, and HAR/MCP support
+- *(diff)* Add structural JSON path diff mode alongside line diff
+- *(graphql)* Add query AST/variables inspector and introspection schema summary
+- *(web)* Add cursor pagination to browse older flows beyond 2000 limit
+- *(watch)* Add auto-pin, auto-color, tag comment, and loopback webhook actions
+- *(export)* Add SSLKEYLOGFILE TLS key logging and pure-Rust PCAP export
+- *(connect)* Add Docker container snippets in Connect Hub
+- *(connect)* Add JVM PKCS12 truststore builder and expanded runtime CA env snippets
+- *(windows)* Add Windows per-process capture backend, helper crate, and app launcher
+- *(mobile,docs)* Add Desktop Bridge guidance for scripts/breakpoints and finalize docs
+
+### 🐛 Bug Fixes
+
+- *(ci)* Resolve Linux unused import and Windows lint/launcher test failures
+- *(build)* Link non-bundled static zstd on macOS/Linux for nsh 0.12 dev-dylib
+- *(updater)* Stage Windows updates on target volume, validate PE header, and fix relaunch (#35)
+- *(ui,ci)* Resolve zoomed column spacing, Catalyst back nav, effect writes, and Windows helper packaging
+- *(share,ui)* Add safe-area insets to share page and normalize zh punctuation
+
+### 📚 Documentation
+
+- Sync v0.9.0 baseline, folded_cards persistence, and roadmap status
+
+### 🚜 Refactor
+
+- *(ui)* Replace manual editor height estimation with native min_rows/max_rows
+- *(ui)* Move split layout switcher from toolbar into More menu
+- *(core)* Split session.rs into cohesive submodules under 1200 lines
+- *(core)* Modularize present.rs, rules.rs, and oversized core files
+- *(app)* Modularize share, web, config, relay, and oversized app files
+
+### 🧪 Testing
+
+- Split monolithic proxy, rules, sync, and UI test suites by domain
+
+### ⚙️ Miscellaneous Tasks
+
+- *(changelog)* Add cliff.toml and fix blank lines between release sections
+- *(nsh)* Upgrade nsh to 0.12.0 and quickjs-jit to 0.15.5
+
 ## [0.9.0] - 2026-12-28
 
 ### 🚀 Features
