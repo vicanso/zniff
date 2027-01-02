@@ -523,6 +523,9 @@ pub struct Config {
     /// Optional NSS `SSLKEYLOGFILE` destination for dumping TLS session secrets.
     /// Belongs to this machine; omitted from saved profiles.
     pub ssl_keylog_path: String,
+    /// Optional custom release-mirror base URL used before falling back to GitHub Releases.
+    #[serde(default)]
+    pub update_mirror_url: String,
     /// Active external root CA provider id (`"whistle"`, `"mitmproxy"`, `"mkcert"`, `"proxyman"`),
     /// or empty when using zniff's own built-in root CA.
     pub external_ca: String,
@@ -620,6 +623,7 @@ impl Default for Config {
             proxy_auth: String::new(),
             allow_hosts: String::new(),
             ssl_keylog_path: String::new(),
+            update_mirror_url: String::new(),
             external_ca: String::new(),
             tp_capture_all: false,
             tp_targets: String::new(),

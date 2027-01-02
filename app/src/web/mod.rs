@@ -251,6 +251,7 @@ pub(in crate::web) struct WebPrefs {
     pub(in crate::web) redact_strict: bool,
     pub(in crate::web) redact_fields: String,
     pub(in crate::web) relay_url: String,
+    pub(in crate::web) update_mirror_url: String,
     /// `user:pass` every console request must send as HTTP Basic. Empty: open.
     pub(in crate::web) web_auth: String,
     /// Normalized URL path prefix (empty or `/...`).
@@ -277,6 +278,7 @@ impl WebPrefs {
             redact_strict: loaded.redact_strict,
             redact_fields: loaded.redact_fields.clone(),
             relay_url: loaded.relay_url.clone(),
+            update_mirror_url: loaded.update_mirror_url.clone(),
             web_auth: String::new(),
             web_prefix: String::new(),
             no_capture: false,

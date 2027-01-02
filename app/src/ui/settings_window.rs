@@ -646,47 +646,6 @@ pub(crate) fn settings_layout_row(
     .px_2p5()
 }
 
-fn settings_updates_tab(props: SettingsWindowProps) -> impl IntoElement {
-    let profiles = props.profiles;
-    let version_card = settings_card(
-        "当前版本",
-        "Version",
-        view()
-            .w_full()
-            .px_2p5()
-            .py_1()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .child(
-                mono(format!("zniff v{}", env!("CARGO_PKG_VERSION")))
-                    .text_size(px(TEXT_MD))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg_primary()),
-            )
-            .child(ui_pill_button(
-                tr("关于 zniff", "About zniff"),
-                || false,
-                move || {
-                    profiles.about_open.set(true);
-                    #[cfg(not(target_arch = "wasm32"))]
-                    nsh_core::element::desktop::main_window().focus();
-                    #[cfg(target_arch = "wasm32")]
-                    profiles.settings_open.set(false);
-                },
-            )),
-    );
-    let root = view().w_full().gap_3().flex_col().child(version_card);
-    desktop_child!(
-        root,
-        settings_card(
-            "软件更新",
-            "Software Update",
-            update_menu_section(None, props.update_state, props.controls),
-        )
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

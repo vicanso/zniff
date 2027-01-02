@@ -75,6 +75,7 @@ pub enum PrefName {
     MaxBodySize,
     Onboarding,
     Shortcuts,
+    UpdateMirror,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

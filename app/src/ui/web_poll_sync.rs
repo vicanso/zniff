@@ -33,6 +33,7 @@ pub(super) struct WebServerSyncState {
     pub(super) upstream: String,
     pub(super) filter: String,
     pub(super) relay_url: String,
+    pub(super) update_mirror_url: String,
     pub(super) watch_rules: Vec<config::WatchRule>,
     pub(super) timeouts: config::ProxyTimeouts,
     pub(super) max_body_mb: u8,
@@ -145,6 +146,7 @@ fn apply_live_prefs_snapshot(
     sync_bool_sig(prefs, "allow_hosts_locked", ui.profiles.allow_hosts_locked);
     sync_str_sig(prefs, "ssl_keylog_path", ui.profiles.ssl_keylog_path);
     sync_bool_sig(prefs, "ssl_keylog_locked", ui.profiles.ssl_keylog_locked);
+    sync_str_sig(prefs, "update_mirror_url", ui.profiles.update_mirror_url);
     let cfg_err = json_str(prefs, "config_error")
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -242,6 +244,7 @@ fn capture_server_sync(prefs: &serde_json::Value, prefs_rev: u64) -> WebServerSy
         upstream: str_or("upstream"),
         filter: str_or("filter"),
         relay_url: str_or("relay_url"),
+        update_mirror_url: str_or("update_mirror_url"),
         watch_rules: json_typed::<Vec<config::WatchRule>>(prefs, "watch_rules")
             .map(config::sanitize_watch_rules)
             .unwrap_or_default(),
@@ -344,6 +347,15 @@ fn sync_changed_server_prefs(
         &mut cfg.relay_url,
     ) {
         lock_set(&controls.relay_url, sync.relay_url.clone());
+    }
+    if pull_str_pref(
+        prefs,
+        "update_mirror_url",
+        ui.profiles.update_mirror_url,
+        &mut sync.update_mirror_url,
+        &mut cfg.update_mirror_url,
+    ) {
+        lock_set(&controls.update_mirror_url, sync.update_mirror_url.clone());
     }
     if let Some(items) = json_typed::<Vec<config::WatchRule>>(prefs, "watch_rules") {
         let clean = config::sanitize_watch_rules(items);
@@ -450,6 +462,11 @@ fn seed_web_profiles_and_redaction(
         cfg.relay_url = url.to_string();
         profiles.relay_url.set(url.to_string());
         lock_set(&controls.relay_url, url.to_string());
+    }
+    if let Some(mirror) = json_str(prefs, "update_mirror_url") {
+        cfg.update_mirror_url = mirror.to_string();
+        profiles.update_mirror_url.set(mirror.to_string());
+        lock_set(&controls.update_mirror_url, mirror.to_string());
     }
     if let Some(items) = json_typed::<Vec<config::WatchRule>>(prefs, "watch_rules") {
         let clean = config::sanitize_watch_rules(items);

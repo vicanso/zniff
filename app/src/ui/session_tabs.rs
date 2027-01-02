@@ -1062,6 +1062,7 @@ mod tests {
             redact_fields: Mutex::new(String::new()),
             relay_url: Mutex::new(String::new()),
             relay_token: Mutex::new(String::new()),
+            update_mirror_url: Mutex::new(String::new()),
             #[cfg(not(target_arch = "wasm32"))]
             relay_push: Mutex::new(None),
             #[cfg(not(target_arch = "wasm32"))]

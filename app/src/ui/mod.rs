@@ -184,6 +184,7 @@ mod seq_swimlane;
 mod session_actions;
 mod session_tabs;
 mod settings_tabs;
+mod settings_updates;
 mod settings_window;
 mod shortcut_bindings;
 mod shortcuts_modal;
@@ -303,6 +304,7 @@ pub(crate) use self::seq_swimlane::*;
 pub(crate) use self::session_actions::*;
 pub(crate) use self::session_tabs::*;
 pub(crate) use self::settings_tabs::*;
+pub(crate) use self::settings_updates::*;
 pub(crate) use self::settings_window::*;
 pub(crate) use self::shortcut_bindings::*;
 pub(crate) use self::shortcuts_modal::*;
@@ -331,5 +333,7 @@ mod tests_apple_design;
 mod tests_nsh011;
 #[cfg(test)]
 mod tests_nsh012;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests_updates_polish;
 #[cfg(test)]
 mod tests_v05;

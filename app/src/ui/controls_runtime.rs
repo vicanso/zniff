@@ -34,6 +34,7 @@ fn build_controls(hub: Arc<Hub>, seed: ControlsSeed) -> Arc<Controls> {
         redact_fields: Mutex::new(seed.saved.redact_fields),
         relay_url: Mutex::new(seed.saved.relay_url),
         relay_token: Mutex::new(seed.saved.relay_token),
+        update_mirror_url: Mutex::new(seed.saved.update_mirror_url),
         #[cfg(not(target_arch = "wasm32"))]
         relay_push: Mutex::new(None),
         #[cfg(not(target_arch = "wasm32"))]

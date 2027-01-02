@@ -990,3 +990,75 @@ async fn web_updates_ssl_keylog_path_and_enforces_lock() {
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn web_updates_mirror_url_validates_exposes_state_and_clears() {
+    let dir = std::env::temp_dir().join(format!("zniff-web-mirror-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(new_desktop_hub(ca).unwrap());
+    let initial_cfg = crate::config::Config::default_for(false);
+    let prefs = WebPrefs::from_loaded(&initial_cfg, dir.clone(), false);
+    let server = WebServer::start_with_prefs(
+        "127.0.0.1:0".parse().unwrap(),
+        hub,
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        reserve_port(),
+        None,
+        prefs,
+    )
+    .unwrap();
+    let web = server.addr();
+
+    // Invalid http:// remote mirror returns 400 and leaves prefs empty.
+    let (status_bad, _) = post(
+        web,
+        "/api/hub",
+        &json!({"op": "set_update_mirror", "text": "http://remote.vicanso.dev"}).to_string(),
+    )
+    .await;
+    assert_eq!(status_bad, 400);
+
+    // Valid https:// mirror normalizes trailing slash, updates /api/state, and persists to config.
+    let (status_ok, raw_ok) = post(
+        web,
+        "/api/hub",
+        &json!({"op": "set_update_mirror", "text": "https://mirror.vicanso.dev/releases/"})
+            .to_string(),
+    )
+    .await;
+    assert_eq!(status_ok, 200);
+    let ok_json: Value = serde_json::from_str(body_of(&raw_ok)).unwrap();
+    assert_eq!(
+        ok_json["prefs"]["update_mirror_url"],
+        "https://mirror.vicanso.dev/releases"
+    );
+
+    let (_, raw_state) = exchange(
+        web,
+        "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    let state_json: Value = serde_json::from_str(body_of(&raw_state)).unwrap();
+    assert_eq!(
+        state_json["prefs"]["update_mirror_url"],
+        "https://mirror.vicanso.dev/releases"
+    );
+    assert_eq!(
+        crate::config::load_mode(&dir, false).update_mirror_url,
+        "https://mirror.vicanso.dev/releases"
+    );
+
+    // Empty clears persisted mirror cleanly.
+    let (status_clear, _) = post(
+        web,
+        "/api/hub",
+        &json!({"op": "set_update_mirror", "text": ""}).to_string(),
+    )
+    .await;
+    assert_eq!(status_clear, 200);
+    assert_eq!(crate::config::load_mode(&dir, false).update_mirror_url, "");
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}

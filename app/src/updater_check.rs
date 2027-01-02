@@ -1,16 +1,25 @@
 use super::*;
 
-/// Ask GitHub Releases for the latest release plus any intermediate release
-/// notes between `version()` and the latest release.
+/// Ask configured release mirror (falling back to GitHub Releases) for the latest release
+/// plus any intermediate release notes between `version()` and the latest release.
 /// Blocking — call on a background thread.
 pub fn check_with_skipped() -> UpdateCheck {
-    let (latest_ver, latest_notes) = match check_latest() {
-        UpdateCheck::Newer { version, notes } => (version, notes),
-        other => return other,
-    };
-    let github = format!("{LIST_URL}?per_page={HISTORY_PAGE}");
-    let list = fetch_text(&github, Some("application/vnd.github+json"));
-    let notes = match list {
+    let mirror = effective_mirror_url();
+    check_with_skipped_using(mirror.as_deref(), LATEST_URL, LIST_URL)
+}
+
+pub(crate) fn check_with_skipped_using(
+    mirror: Option<&str>,
+    fallback_latest: &str,
+    fallback_list: &str,
+) -> UpdateCheck {
+    let (latest_ver, latest_notes, from_mirror) =
+        match check_latest_with_bases(mirror, fallback_latest) {
+            (UpdateCheck::Newer { version, notes }, from_mirror) => (version, notes, from_mirror),
+            (other, _) => return other,
+        };
+    let list_body = fetch_release_list(mirror.filter(|_| from_mirror), fallback_list);
+    let notes = match list_body {
         Ok(list) => notes_through(&list, version(), &latest_ver, &latest_notes),
         Err(err) => {
             log::warn!("release list unavailable ({err}); showing latest notes only");
@@ -23,23 +32,67 @@ pub fn check_with_skipped() -> UpdateCheck {
     }
 }
 
-fn check_latest() -> UpdateCheck {
-    let body = match fetch_text(LATEST_URL, Some("application/vnd.github+json")) {
-        Ok(body) => body,
-        Err(err) => return UpdateCheck::Failed(err),
-    };
-    let Some(tag) = json_str_field(&body, "tag_name") else {
-        return UpdateCheck::Failed("no tag_name in response".into());
+fn check_latest_with_bases(mirror: Option<&str>, fallback_latest: &str) -> (UpdateCheck, bool) {
+    if let Some(m) = mirror.map(str::trim).filter(|s| !s.is_empty()) {
+        let base = m.trim_end_matches('/');
+        for url in [
+            format!("{base}/latest.json"),
+            format!("{base}/releases/latest"),
+        ] {
+            match parse_latest_release(&url) {
+                Ok(res) => return (res, true),
+                Err(err) => log::warn!("mirror update check failed at {url}: {err}"),
+            }
+        }
+    }
+    match parse_latest_release(fallback_latest) {
+        Ok(res) => (res, false),
+        Err(err) => (UpdateCheck::Failed(err), false),
+    }
+}
+
+fn parse_latest_release(url: &str) -> Result<UpdateCheck, String> {
+    let body = fetch_text(url, Some("application/vnd.github+json"))?;
+    let Some(tag) = json_str_field(&body, "tag_name").filter(|t| !t.trim().is_empty()) else {
+        return Err("no tag_name in response".into());
     };
     let notes = release_body(&body);
-    if is_newer(&tag, version()) {
+    Ok(if is_newer(&tag, version()) {
         UpdateCheck::Newer {
             version: tag,
             notes,
         }
     } else {
         UpdateCheck::UpToDate
+    })
+}
+
+fn fetch_release_list(mirror: Option<&str>, fallback_list: &str) -> Result<String, String> {
+    if let Some(m) = mirror.map(str::trim).filter(|s| !s.is_empty()) {
+        let base = m.trim_end_matches('/');
+        for url in [
+            format!("{base}/releases.json"),
+            format!("{base}/releases?per_page={HISTORY_PAGE}"),
+        ] {
+            if let Ok(list) = fetch_json_array(&url) {
+                return Ok(list);
+            }
+        }
     }
+    let sep = if fallback_list.contains('?') {
+        '&'
+    } else {
+        '?'
+    };
+    fetch_json_array(&format!("{fallback_list}{sep}per_page={HISTORY_PAGE}"))
+}
+
+fn fetch_json_array(url: &str) -> Result<String, String> {
+    let body = fetch_text(url, Some("application/vnd.github+json"))?;
+    if !body.trim_start().starts_with('[') {
+        return Err("release list is not a JSON array".into());
+    }
+    Ok(body)
 }
 
 fn release_body(release: &str) -> String {

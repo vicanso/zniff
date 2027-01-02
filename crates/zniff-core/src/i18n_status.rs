@@ -923,6 +923,11 @@ fn pref_unsaved_text(name: PrefName, err: &str, lang: Lang) -> String {
             "快捷键配置没有记住:",
             "Keyboard shortcut preferences were not saved:",
         ),
+        PrefName::UpdateMirror => t(
+            lang,
+            "更新镜像源设置没有记住:",
+            "Update mirror preference was not saved:",
+        ),
     };
     let err = localize_error(lang, err);
     format!("{label} {err}")

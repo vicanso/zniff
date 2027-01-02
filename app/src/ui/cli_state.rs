@@ -73,6 +73,7 @@ pub(crate) struct Controls {
     pub(crate) redact_fields: Mutex<String>,
     pub(crate) relay_url: Mutex<String>,
     pub(crate) relay_token: Mutex<String>,
+    pub(crate) update_mirror_url: Mutex<String>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) relay_push: Mutex<Option<relay::PushHandle>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -190,6 +191,7 @@ pub(crate) struct ProfileSignals {
     pub(crate) ssl_keylog_locked: Signal<bool>,
     pub(crate) relay_url: Signal<String>,
     pub(crate) relay_accept: Signal<bool>,
+    pub(crate) update_mirror_url: Signal<String>,
     pub(crate) list_width: Signal<f32>,
     pub(crate) list_height: Signal<f32>,
     pub(crate) sidebar_width: Signal<f32>,
@@ -274,6 +276,7 @@ impl ProfileSignals {
             ssl_keylog_locked: signal(keylog_rt.locked),
             relay_url: signal(saved.relay_url.clone()),
             relay_accept: signal(saved.relay_accept),
+            update_mirror_url: signal(saved.update_mirror_url.clone()),
             list_width: signal(saved.list_width as f32),
             list_height: signal(saved.list_height as f32),
             sidebar_width: signal(config::clamp_sidebar_width(saved.sidebar_width) as f32),

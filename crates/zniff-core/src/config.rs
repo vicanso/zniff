@@ -56,6 +56,112 @@ pub fn resolve_proxy_auth(cli: Option<&str>, env: Option<&str>, saved: &str) -> 
 pub const ALLOW_HOSTS_ENV: &str = "ZNIFF_ALLOW_HOSTS";
 pub const STRICT_ALLOW_HOSTS_ENV: &str = "ZNIFF_STRICT_ALLOW_HOSTS";
 pub const SSL_KEYLOG_ENV: &str = "ZNIFF_SSLKEYLOGFILE";
+pub const UPDATE_MIRROR_ENV: &str = "ZNIFF_UPDATE_MIRROR";
+
+fn is_loopback_mirror_host(host: &str) -> bool {
+    host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost") || host == "::1"
+}
+
+fn extract_mirror_host(authority: &str) -> std::result::Result<String, String> {
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((host, after_close)) = after_open.split_once(']') else {
+            return Err("invalid bracketed host in update mirror URL".into());
+        };
+        if host.is_empty() {
+            return Err("empty host in update mirror URL".into());
+        }
+        if !after_close.is_empty() {
+            let port_str = after_close
+                .strip_prefix(':')
+                .ok_or_else(|| "invalid authority in update mirror URL".to_string())?;
+            let port: u16 = port_str
+                .parse()
+                .map_err(|_| "invalid port in update mirror URL".to_string())?;
+            if port == 0 {
+                return Err("port must be non-zero in update mirror URL".into());
+            }
+        }
+        return Ok(host.to_string());
+    }
+    if let Some((host, port_str)) = authority.rsplit_once(':') {
+        if host.is_empty() || host.contains(':') {
+            return Err("invalid host in update mirror URL".into());
+        }
+        let port: u16 = port_str
+            .parse()
+            .map_err(|_| "invalid port in update mirror URL".to_string())?;
+        if port == 0 {
+            return Err("port must be non-zero in update mirror URL".into());
+        }
+        return Ok(host.to_string());
+    }
+    Ok(authority.to_string())
+}
+
+/// Validates and normalizes an optional release-mirror base URL.
+///
+/// Accepts `https://...` with a non-empty host, or `http://` strictly for local loopback
+/// (`127.0.0.1`, `localhost`, `[::1]`) testing. Empty/whitespace clears the mirror (`Ok("")`).
+pub fn normalize_update_mirror_url(raw: &str) -> std::result::Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("update mirror URL cannot contain whitespace".into());
+    }
+    if trimmed.contains('?') || trimmed.contains('#') {
+        return Err("update mirror URL cannot contain query parameters or fragments".into());
+    }
+    let (scheme, is_https, rest) =
+        if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
+            ("https", true, &trimmed[8..])
+        } else if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+            ("http", false, &trimmed[7..])
+        } else {
+            return Err("update mirror URL must start with https://".into());
+        };
+    let (authority, tail) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], rest[idx..].trim_end_matches('/')),
+        None => (rest, ""),
+    };
+    if authority.is_empty() || authority.contains('@') {
+        return Err("update mirror URL must include a valid host".into());
+    }
+    let host = extract_mirror_host(authority)?;
+    if !is_https && !is_loopback_mirror_host(&host) {
+        return Err(
+            "update mirror URL must use https:// (http:// is allowed only for loopback)".into(),
+        );
+    }
+    Ok(format!("{scheme}://{authority}{tail}"))
+}
+
+/// Resolves effective update mirror URL honoring valid non-empty env override over saved config.
+pub fn resolve_update_mirror_url(env: Option<&str>, saved: &str) -> Option<String> {
+    if let Some(candidate) = env.map(str::trim).filter(|s| !s.is_empty())
+        && let Ok(normalized) = normalize_update_mirror_url(candidate)
+        && !normalized.is_empty()
+    {
+        return Some(normalized);
+    }
+    normalize_update_mirror_url(saved)
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Returns the effective updater mirror base URL (`ZNIFF_UPDATE_MIRROR` when valid > `saved`).
+pub fn effective_update_mirror_url(saved: &str) -> Option<String> {
+    let env = std::env::var(UPDATE_MIRROR_ENV).ok();
+    resolve_update_mirror_url(env.as_deref(), saved)
+}
+
+#[cfg(target_arch = "wasm32")]
+/// Returns the effective updater mirror base URL from saved config (`wasm32`).
+pub fn effective_update_mirror_url(saved: &str) -> Option<String> {
+    resolve_update_mirror_url(None, saved)
+}
 
 static SSL_KEYLOG_OVERRIDE: Mutex<Option<String>> = Mutex::new(None);
 
@@ -680,4 +786,48 @@ pub fn is_default_max_body_mb(mb: &u8) -> bool {
 /// Converts a configured MiB ceiling (`1..=16`) into byte count (`1 MB..=16 MB`).
 pub fn max_body_cap_bytes(mb: u8) -> usize {
     (usize::from(clamp_max_body_mb(mb))) * 1024 * 1024
+}
+
+#[cfg(test)]
+mod mirror_url_tests {
+    use super::*;
+
+    #[test]
+    fn normalize_and_resolve_update_mirror_url() {
+        assert_eq!(normalize_update_mirror_url("  /  ").unwrap(), "");
+        assert_eq!(
+            normalize_update_mirror_url(" HTTPS://mirror.vicanso.dev/releases/ ").unwrap(),
+            "https://mirror.vicanso.dev/releases"
+        );
+        assert_eq!(
+            normalize_update_mirror_url("http://127.0.0.1:8080/mirror/").unwrap(),
+            "http://127.0.0.1:8080/mirror"
+        );
+        assert_eq!(
+            normalize_update_mirror_url("http://localhost:9000").unwrap(),
+            "http://localhost:9000"
+        );
+        assert_eq!(
+            normalize_update_mirror_url("http://[::1]:8080/").unwrap(),
+            "http://[::1]:8080"
+        );
+        assert!(normalize_update_mirror_url("http://remote.vicanso.dev").is_err());
+        assert!(normalize_update_mirror_url("https://").is_err());
+        assert!(normalize_update_mirror_url("ftp://mirror.vicanso.dev").is_err());
+        assert!(normalize_update_mirror_url("https://mirror.vicanso.dev?q=1").is_err());
+
+        assert_eq!(
+            resolve_update_mirror_url(Some("https://env.vicanso.dev/"), "https://cfg.vicanso.dev")
+                .as_deref(),
+            Some("https://env.vicanso.dev")
+        );
+        assert_eq!(
+            resolve_update_mirror_url(
+                Some("http://remote.vicanso.dev"),
+                "https://cfg.vicanso.dev/"
+            )
+            .as_deref(),
+            Some("https://cfg.vicanso.dev")
+        );
+    }
 }

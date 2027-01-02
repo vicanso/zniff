@@ -72,6 +72,7 @@ pub use install::{install, relaunch, sweep_installer_mounts};
 
 const LATEST_URL: &str = "https://api.github.com/repos/vicanso/zniff/releases/latest";
 const LIST_URL: &str = "https://api.github.com/repos/vicanso/zniff/releases";
+const DOWNLOAD_BASE_URL: &str = "https://github.com/vicanso/zniff/releases/download";
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 const REACH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -101,8 +102,18 @@ pub fn asset_name() -> Option<&'static str> {
     asset_name_for(env::consts::OS, env::consts::ARCH)
 }
 
+fn release_download_url_from(base: &str, tag: &str, name: &str) -> String {
+    format!("{}/{tag}/{name}", base.trim_end_matches('/'))
+}
+
+#[cfg(test)]
 fn release_download_url(tag: &str, name: &str) -> String {
-    format!("https://github.com/vicanso/zniff/releases/download/{tag}/{name}")
+    release_download_url_from(DOWNLOAD_BASE_URL, tag, name)
+}
+
+fn effective_mirror_url() -> Option<String> {
+    let cfg = config::load_mode(&ca::data_dir(), config::is_dev_mode());
+    config::effective_update_mirror_url(&cfg.update_mirror_url)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -323,7 +334,10 @@ fn configured_upstream_proxy() -> Option<(String, u16, Option<String>)> {
 }
 
 async fn open_tcp_to(host: &str, port: u16) -> Result<TcpStream, String> {
-    if let Some((proxy_host, proxy_port, proxy_auth)) = configured_upstream_proxy() {
+    let is_loopback =
+        host == "127.0.0.1" || host == "::1" || host.eq_ignore_ascii_case("localhost");
+    if !is_loopback && let Some((proxy_host, proxy_port, proxy_auth)) = configured_upstream_proxy()
+    {
         let proxy_label = if proxy_host.contains(':') {
             format!("[{proxy_host}]:{proxy_port}")
         } else {
@@ -557,7 +571,11 @@ fn fetch_asset_bytes_from_url(
         match fetch_bytes_blocking(url, None, REACH_TIMEOUT, DOWNLOAD_TIMEOUT, &mut on_progress) {
             Ok(bytes) => return Ok(bytes),
             Err(err) => {
+                let not_found = err.starts_with("HTTP 404 ");
                 last_err = err;
+                if not_found {
+                    break;
+                }
                 if attempt < DOWNLOAD_RETRIES {
                     std::thread::sleep(Duration::from_millis(300 * attempt as u64));
                 }
@@ -567,18 +585,10 @@ fn fetch_asset_bytes_from_url(
     Err(last_err)
 }
 
-fn fetch_asset_bytes(
-    tag: &str,
-    name: &str,
-    on_progress: impl FnMut(u64, u64),
-) -> Result<Vec<u8>, String> {
-    let github_url = release_download_url(tag, name);
-    fetch_asset_bytes_from_url(&github_url, on_progress)
-}
-
 /// Download `tag`'s release asset for this platform/arch and verify its SHA-256
-/// against `SHA256SUMS`. Blocking — run on a background thread.
-pub fn download(tag: &str, mut on_progress: impl FnMut(u64, u64)) -> Result<PathBuf, String> {
+/// against `SHA256SUMS`. Tries the configured release mirror before falling back to GitHub.
+/// Blocking — run on a background thread.
+pub fn download(tag: &str, on_progress: impl FnMut(u64, u64)) -> Result<PathBuf, String> {
     let Some(asset) = asset_name() else {
         return Err(format!(
             "no release build for {}/{}",
@@ -586,18 +596,63 @@ pub fn download(tag: &str, mut on_progress: impl FnMut(u64, u64)) -> Result<Path
             env::consts::ARCH
         ));
     };
-    let bytes = fetch_asset_bytes(tag, asset, &mut on_progress)?;
-    let path = env::temp_dir().join(format!("{tag}-{asset}"));
+    let mirror = effective_mirror_url();
+    download_using(
+        tag,
+        asset,
+        &env::temp_dir(),
+        mirror.as_deref(),
+        DOWNLOAD_BASE_URL,
+        on_progress,
+    )
+}
+
+pub(crate) fn download_using(
+    tag: &str,
+    asset: &str,
+    dest_dir: &Path,
+    mirror: Option<&str>,
+    fallback_download_base: &str,
+    mut on_progress: impl FnMut(u64, u64),
+) -> Result<PathBuf, String> {
+    let (bytes, active_base) =
+        download_asset_with_fallback(tag, asset, mirror, fallback_download_base, &mut on_progress)?;
+    fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
+    let path = dest_dir.join(format!("{tag}-{asset}"));
     fs::write(&path, &bytes).map_err(|e| e.to_string())?;
 
-    let checksums = fetch_checksums_text(tag);
+    let checksums = fetch_checksums_from_base(&active_base, tag);
     verify_downloaded_asset(&path, asset, checksums.as_deref())?;
-
     Ok(path)
 }
 
-fn fetch_checksums_text(tag: &str) -> Option<String> {
-    let bytes = fetch_asset_bytes(tag, CHECKSUMS_NAME, |_, _| {}).ok()?;
+fn download_asset_with_fallback(
+    tag: &str,
+    asset: &str,
+    mirror: Option<&str>,
+    fallback_download_base: &str,
+    on_progress: &mut impl FnMut(u64, u64),
+) -> Result<(Vec<u8>, String), String> {
+    if let Some(m) = mirror.map(str::trim).filter(|s| !s.is_empty()) {
+        let mirror_base = format!("{}/download", m.trim_end_matches('/'));
+        let mirror_url = release_download_url_from(&mirror_base, tag, asset);
+        match fetch_asset_bytes_from_url(&mirror_url, &mut *on_progress) {
+            Ok(bytes) => return Ok((bytes, mirror_base)),
+            Err(err) => {
+                log::warn!(
+                    "update mirror asset download failed ({err}); falling back to GitHub Releases"
+                );
+            }
+        }
+    }
+    let fallback_url = release_download_url_from(fallback_download_base, tag, asset);
+    let bytes = fetch_asset_bytes_from_url(&fallback_url, on_progress)?;
+    Ok((bytes, fallback_download_base.to_string()))
+}
+
+fn fetch_checksums_from_base(base: &str, tag: &str) -> Option<String> {
+    let url = release_download_url_from(base, tag, CHECKSUMS_NAME);
+    let bytes = fetch_asset_bytes_from_url(&url, |_, _| {}).ok()?;
     String::from_utf8(bytes).ok()
 }
 
@@ -663,6 +718,10 @@ fn file_sha256(path: &Path) -> Option<String> {
 #[cfg(test)]
 #[path = "updater_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "updater_mirror_tests.rs"]
+mod mirror_tests;
 
 #[cfg(test)]
 #[path = "updater_windows_tests.rs"]

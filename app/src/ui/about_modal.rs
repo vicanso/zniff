@@ -156,7 +156,7 @@ pub(crate) fn format_system_info_text(lang: Lang) -> String {
         .join("\n")
 }
 
-fn open_about_link(controls: Arc<Controls>, url: &'static str) {
+pub(crate) fn open_about_link(controls: Arc<Controls>, url: &'static str) {
     spawn(async move {
         if !open_url(url).await {
             set_clipboard(url);

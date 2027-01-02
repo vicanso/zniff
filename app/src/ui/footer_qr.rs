@@ -108,6 +108,7 @@ fn footer_listen_status(
     config_broken: Signal<Option<String>>,
     config_broken_dismissed: Signal<bool>,
 ) -> impl IntoElement {
+    let langs = ui_langs();
     ui_row()
         .flex_1()
         .gap_2()
@@ -128,9 +129,25 @@ fn footer_listen_status(
             when(
                 move || listen.get().is_empty(),
                 move || {
-                    ui_muted_xs(tr("监听尚未开始", "Not listening"))
-                        .number_of_lines(1)
-                        .text_overflow(EllipsizeMode::Tail)
+                    view()
+                        .min_w(px(0.0))
+                        .flex_shrink_1()
+                        .tooltip(ui_tooltip(tr("监听尚未开始", "Not listening")))
+                        .child(
+                            ui_muted_xs(move || -> SharedString {
+                                let narrow = window().width.0 < SIDEBAR_AUTO_COLLAPSE_PX;
+                                let lang = ui_lang(langs);
+                                match (narrow, lang) {
+                                    (true, Lang::Zh) => "未监听",
+                                    (true, Lang::En) => "Idle",
+                                    (false, Lang::Zh) => "监听尚未开始",
+                                    (false, Lang::En) => "Not listening",
+                                }
+                                .into()
+                            })
+                            .number_of_lines(1)
+                            .text_overflow(EllipsizeMode::Tail),
+                        )
                 },
             )
             .otherwise(move || {

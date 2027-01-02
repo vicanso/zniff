@@ -220,6 +220,21 @@ fn apply_config_hub_op(
             slot.prefs.relay_url = text.clone();
             *save_error = persist_slot_config(slot, |cfg| cfg.relay_url = text);
         }
+        "set_update_mirror" => {
+            let raw = json_text(value);
+            let normalized = match crate::config::normalize_update_mirror_url(&raw) {
+                Ok(v) => v,
+                Err(err) => {
+                    return Some(Err(Box::new(json_reply(
+                        400,
+                        "Bad Request",
+                        &json!({"error": err}),
+                    ))));
+                }
+            };
+            slot.prefs.update_mirror_url = normalized.clone();
+            *save_error = persist_slot_config(slot, |cfg| cfg.update_mirror_url = normalized);
+        }
         "set_filter" => {
             let text = json_text(value);
             slot.prefs.filter = text.clone();
@@ -301,6 +316,7 @@ fn apply_reset_broken_config(slot: &Slot) -> Option<Reply> {
     current.show_tunnel_failures = slot.hub.tunnel_failures_shown();
     current.relay_accept = slot.hub.relay_accepts();
     current.relay_url = slot.prefs.relay_url.clone();
+    current.update_mirror_url = slot.prefs.update_mirror_url.clone();
     current.active_profile = slot.prefs.active_profile.clone();
     current.filter = slot.prefs.filter.clone();
     current.saved_profiles = slot.prefs.saved_profiles.clone();
@@ -701,6 +717,7 @@ fn sync_hub_op(slot: &mut Slot, op: &str, value: &Value) -> Reply {
             | "set_relay_accept"
             | "set_relay_token"
             | "set_relay_url"
+            | "set_update_mirror"
             | "set_filter"
             | "set_active_profile"
             | "select_profile"
@@ -727,6 +744,7 @@ fn sync_hub_op(slot: &mut Slot, op: &str, value: &Value) -> Reply {
             | "set_ssl_keylog_path"
             | "set_relay_token"
             | "set_relay_url"
+            | "set_update_mirror"
             | "set_filter"
             | "set_active_profile"
             | "select_profile"

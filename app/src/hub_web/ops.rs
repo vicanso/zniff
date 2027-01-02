@@ -585,6 +585,12 @@ pub fn sync_web_config_diff(before: &crate::config::Config, after: &crate::confi
             "text": after.relay_url,
         }));
     }
+    if before.update_mirror_url != after.update_mirror_url {
+        post_op(json!({
+            "op": "set_update_mirror",
+            "text": after.update_mirror_url,
+        }));
+    }
     if before.watch_rules != after.watch_rules {
         post_op(json!({
             "op": "set_watch_rules",
