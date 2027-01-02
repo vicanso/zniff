@@ -132,6 +132,12 @@ pub struct CaInstallPayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaProbePlatformPayload {
+    #[serde(default)]
+    pub sha256_fingerprint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaImportP12Payload {
     #[serde(default)]
     pub password: String,
@@ -183,6 +189,8 @@ pub enum HostCommand {
     VpnSetAllowedApps(VpnAllowedAppsPayload),
     #[serde(rename = "ca.install")]
     CaInstall(CaInstallPayload),
+    #[serde(rename = "ca.probe_platform")]
+    CaProbePlatform(CaProbePlatformPayload),
     #[serde(rename = "ca.import_p12")]
     CaImportP12(CaImportP12Payload),
     #[serde(rename = "ca.export_p12")]
@@ -208,6 +216,7 @@ impl HostCommand {
             Self::VpnListApps => "vpn.list_apps",
             Self::VpnSetAllowedApps(_) => "vpn.set_allowed_apps",
             Self::CaInstall(_) => "ca.install",
+            Self::CaProbePlatform(_) => "ca.probe_platform",
             Self::CaImportP12(_) => "ca.import_p12",
             Self::CaExportP12(_) => "ca.export_p12",
             Self::SyncScanQr => "sync.scan_qr",

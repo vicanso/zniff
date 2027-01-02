@@ -25,6 +25,7 @@ object CaTrustHelper {
     data class TrustProbeResult(
         val trusted: Boolean,
         val detail: String,
+        val scope: String = "none",
     )
 
     fun createKeyChainInstallIntent(
@@ -47,7 +48,11 @@ object CaTrustHelper {
         val targetFp = expectedSha256?.takeIf { it.isNotBlank() }
             ?: readLocalCaFingerprint(caDir)
         if (targetFp.isNullOrBlank()) {
-            return TrustProbeResult(trusted = false, detail = "Local zniff CA not initialized")
+            return TrustProbeResult(
+                trusted = false,
+                detail = "Local zniff CA not initialized",
+                scope = "none",
+            )
         }
 
         return runCatching {
@@ -66,21 +71,25 @@ object CaTrustHelper {
                     sha256Fingerprint(cert.encoded).equals(targetFp, ignoreCase = true)
                 }
                 if (matched) {
-                    val scope = if (alias.startsWith("system:")) "system CA store" else "user CA store"
+                    val scope = if (alias.startsWith("system:")) "system" else "user"
+                    val storeName = if (scope == "system") "system CA store" else "user CA store"
                     return TrustProbeResult(
                         trusted = true,
-                        detail = "Installed in Android $scope ($alias)",
+                        detail = "Installed in Android $storeName ($alias)",
+                        scope = scope,
                     )
                 }
             }
             TrustProbeResult(
                 trusted = false,
                 detail = "Not installed in AndroidCAStore; install via KeyChain or tap Verify HTTPS",
+                scope = "none",
             )
         }.getOrElse { err ->
             TrustProbeResult(
                 trusted = false,
                 detail = "AndroidCAStore probe failed: ${err.message ?: err.javaClass.simpleName}",
+                scope = "none",
             )
         }
     }

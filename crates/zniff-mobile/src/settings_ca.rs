@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use nsh_core::prelude::*;
-use zniff_core::i18n::Lang;
+use zniff_core::i18n::{Lang, t};
 use zniff_ui::appearance::scaled_px;
 use zniff_ui::context::{set_clipboard, tr, ui_lang};
 use zniff_ui::font::mono;
@@ -22,27 +22,72 @@ use zniff_ui::theme::{
     accent_blue_text, bg_cell_pressed, fg_muted, fg_primary, status_ok_fg, status_warn_fg,
 };
 
-use crate::ca_manager::{CaStatusKind, TlsProbeState, run_tls_probe, trust_guidance_in};
+use crate::ca_manager::{CaStatusKind, TlsProbeState, trust_guidance_in};
 use crate::state::MobileAppState;
 use crate::state_tls_bypass::tls_bypass_scope_status;
 
 /// Renders the grouped `HTTPS Certificate` settings section.
 pub fn settings_ca_section(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl IntoElement {
+    let guide_supported = state.ca_guide.supported;
+    let dyn_state = state;
+    let footer = move || {
+        let kind_is_ios = !guide_supported.get();
+        SharedString::from(trust_guidance_in(kind_is_ios, ui_lang(langs)))
+    };
+
+    ui_group_section(
+        ui_group_text(tr("HTTPS 证书", "HTTPS Certificate")),
+        Some(footer.into_reactive()),
+        dynamic(move || {
+            let show_android_guide = guide_supported.get();
+            let st = dyn_state.clone();
+            untracked(move || ca_section_group(st, langs, show_android_guide).into_element())
+        }),
+    )
+}
+
+fn ca_section_group(
+    state: MobileAppState,
+    langs: Signal<Option<Lang>>,
+    show_android_guide: bool,
+) -> impl IntoElement {
     let ca_sig = state.ca_state;
-    let install_state = state.clone();
-    let probe_state = state.clone();
-    let p12_state = state.clone();
-    let reload_state = state.clone();
+    let mut rows = vec![
+        ca_status_row(ca_sig, langs).into_element(),
+        ui_value_row_mono(tr("证书名称", "CA Name"), move || {
+            SharedString::from(ca_sig.with(|c| c.ca_name.clone()))
+        })
+        .into_element(),
+        ca_fingerprint_row(state.clone(), ca_sig, langs).into_element(),
+        ca_probe_row(ca_sig, langs).into_element(),
+        ca_tls_scope_row(&state, langs).into_element(),
+        ca_install_row(state.clone(), langs, show_android_guide).into_element(),
+        ca_verify_row(state.clone()).into_element(),
+    ];
+    if show_android_guide {
+        let guide_st = state.clone();
+        rows.push(
+            ui_action_row(
+                tr("Android 证书配置指南", "Android CA Setup Guide"),
+                RowTone::Default,
+                None,
+                RowTrailing::Chevron,
+            )
+            .test_id("ca-android-guide")
+            .on_press(move || guide_st.open_android_ca_guide_sheet())
+            .into_element(),
+        );
+    }
+    rows.push(ca_p12_row(state.clone()).into_element());
+    rows.push(ca_reload_row(state).into_element());
+    ui_inset_group(rows)
+}
 
-    let status_row = ca_status_row(ca_sig, langs);
-
-    let name_row = ui_value_row_mono(tr("证书名称", "CA Name"), move || {
-        SharedString::from(ca_sig.with(|c| c.ca_name.clone()))
-    });
-
-    let fp_row = ca_fingerprint_row(state, ca_sig, langs);
-
-    let probe_row = ui_value_row_mono(tr("本地 TLS 探针", "TLS Probe"), move || {
+fn ca_probe_row(
+    ca_sig: Signal<crate::ca_manager::CaStateSnapshot>,
+    langs: Signal<Option<Lang>>,
+) -> View {
+    ui_value_row_mono(tr("本地 TLS 探针", "TLS Probe"), move || {
         let lang = ui_lang(langs);
         ca_sig.with(|c| match &c.tls_probe {
             TlsProbeState::Idle => SharedString::from("https://zniff.local/probe"),
@@ -53,90 +98,63 @@ pub fn settings_ca_section(state: MobileAppState, langs: Signal<Option<Lang>>) -
             TlsProbeState::Trusted(ok) => SharedString::from(ok.clone()),
             TlsProbeState::Untrusted(err) => SharedString::from(err.clone()),
         })
-    });
+    })
+}
 
-    let install_row = ui_action_row(
-        tr("安装描述文件", "Install CA Profile"),
+fn ca_install_row(
+    state: MobileAppState,
+    langs: Signal<Option<Lang>>,
+    is_android: bool,
+) -> nsh_base::ButtonElement {
+    let (zh, en) = if is_android {
+        ("安装根证书", "Install CA Certificate")
+    } else {
+        ("安装描述文件", "Install CA Profile")
+    };
+    ui_action_row(
+        move || SharedString::from(t(ui_lang(langs), zh, en)),
         RowTone::Accent,
         None,
         RowTrailing::None,
     )
-    .on_press(move || {
-        install_state.install_ca_profile();
-    });
+    .test_id("ca-install-profile")
+    .on_press(move || state.install_ca_profile())
+}
 
-    let probing_check: Rc<dyn Fn() -> bool> =
-        Rc::new(move || ca_sig.with(|c| matches!(c.tls_probe, TlsProbeState::Probing)));
-    let verify_row = ui_action_row(
+fn ca_verify_row(state: MobileAppState) -> nsh_base::ButtonElement {
+    let ca_sig = state.ca_state;
+    let probing_guide = state.ca_guide.probing;
+    let probing_check: Rc<dyn Fn() -> bool> = Rc::new(move || {
+        ca_sig.with(|c| matches!(c.tls_probe, TlsProbeState::Probing)) || probing_guide.get()
+    });
+    ui_action_row(
         tr("验证 HTTPS", "Verify HTTPS"),
         RowTone::Accent,
         None,
         RowTrailing::Busy(probing_check),
     )
-    .on_press(move || {
-        let st = probe_state.clone();
-        if !st.capturing.get_untracked() {
-            st.verify_https_offline();
-            return;
-        }
-        st.ca_state
-            .update(|ca| ca.tls_probe = TlsProbeState::Probing);
-        let owner = st.root_owner;
-        owner.run(move || {
-            spawn(async move {
-                let res = run_tls_probe(None).await;
-                let trusted = matches!(res, TlsProbeState::Trusted(_));
-                st.ca_state.update(|ca| {
-                    ca.tls_probe = res.clone();
-                    if trusted {
-                        ca.os_trusted = true;
-                        ca.trust_status = CaStatusKind::Trusted;
-                    }
-                });
-            });
-        });
-    });
+    .test_id("ca-verify-https")
+    .on_press(move || state.verify_https_ca())
+}
 
-    let p12_row = ui_action_row(
+fn ca_p12_row(state: MobileAppState) -> nsh_base::ButtonElement {
+    ui_action_row(
         tr("导入 / 导出 .p12", "Import / Export .p12"),
         RowTone::Accent,
         None,
         RowTrailing::None,
     )
-    .on_press(move || p12_state.p12_sheet_open.set(true));
+    .on_press(move || state.p12_sheet_open.set(true))
+}
 
-    let tls_scope_row = ca_tls_scope_row(&reload_state, langs);
-
-    let reload_row = ui_action_row(
+fn ca_reload_row(state: MobileAppState) -> nsh_base::ButtonElement {
+    ui_action_row(
         tr("重新载入证书", "Reload CA"),
         RowTone::Accent,
         None,
         RowTrailing::None,
     )
-    .on_press(move || {
-        reload_state.reload_ca_preserving_trust();
-    });
-
-    let footer = move || {
-        let kind_is_ios = matches!(os(), nsh_core::platform::Os::Ios);
-        SharedString::from(trust_guidance_in(kind_is_ios, ui_lang(langs)))
-    };
-
-    ui_group_section(
-        ui_group_text(tr("HTTPS 证书", "HTTPS Certificate")),
-        Some(footer.into_reactive()),
-        ui_inset_group(vec![
-            status_row.into_element(),
-            name_row.into_element(),
-            fp_row.into_element(),
-            probe_row.into_element(),
-            tls_scope_row.into_element(),
-            install_row.into_element(),
-            verify_row.into_element(),
-            p12_row.into_element(),
-            reload_row.into_element(),
-        ]),
-    )
+    .on_press(move || state.reload_ca_preserving_trust())
 }
 
 fn ca_tls_scope_row(

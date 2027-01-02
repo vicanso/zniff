@@ -182,6 +182,9 @@ impl PreviewHostBridge {
                     "needs_restart": false,
                 }));
             }
+            HostCommand::CaProbePlatform(_) => {
+                return Ok(serde_json::json!({ "handled": false }));
+            }
             HostCommand::VpnReloadRules(_)
             | HostCommand::CaImportP12(_)
             | HostCommand::CaExportP12(_)

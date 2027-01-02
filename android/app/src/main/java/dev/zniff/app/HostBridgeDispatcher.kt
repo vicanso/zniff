@@ -159,7 +159,7 @@ class HostBridgeDispatcher(
             }
         }
 
-    /** Registers all 12 `HostCommand` handlers and subscribes to [ZniffVpnService] events. */
+    /** Registers all 15 `HostCommand` handlers and subscribes to [ZniffVpnService] events. */
     fun register() {
         ZniffVpnService.addListener(this)
 
@@ -175,6 +175,9 @@ class HostBridgeDispatcher(
         }
 
         nshView.handle(CMD_CA_INSTALL) { data, reply -> handleCaInstall(asMap(data), reply) }
+        nshView.handle(CMD_CA_PROBE_PLATFORM) { data, reply ->
+            handleCaProbePlatform(asMap(data), reply)
+        }
         nshView.handle(CMD_CA_IMPORT_P12) { data, reply -> handleCaImportP12(asMap(data), reply) }
         nshView.handle(CMD_CA_EXPORT_P12) { data, reply -> handleCaExportP12(asMap(data), reply) }
 
@@ -462,6 +465,54 @@ class HostBridgeDispatcher(
         )
     }
 
+    private fun handleCaProbePlatform(payload: Map<String, Any?>, reply: NshHostReply) {
+        if (released || activity.isDestroyed) {
+            reply.reject("Host bridge released")
+            return
+        }
+        val sha = payload.string("sha256_fingerprint").trim().ifEmpty { null }
+        runCatching {
+            caProbeExecutor.execute {
+                if (released || activity.isDestroyed) {
+                    activity.runOnUiThread { reply.reject("Host bridge released") }
+                    return@execute
+                }
+                val outcome = runCatching {
+                    val probe = CaTrustHelper.probeAndroidCaStore(caDir, sha)
+                    val helperInfo = FlavorCapabilities.systemCaHelperInfo(activity)
+                    probe to helperInfo
+                }
+                if (released || activity.isDestroyed) return@execute
+                activity.runOnUiThread {
+                    if (released || activity.isDestroyed) {
+                        reply.reject("Host bridge released")
+                        return@runOnUiThread
+                    }
+                    outcome.onSuccess { (probe, helperInfo) ->
+                        sendEvent(
+                            EVENT_CA_TRUST_CHANGED,
+                            linkedMapOf("trusted" to probe.trusted, "detail" to probe.detail),
+                        )
+                        reply.resolve(
+                            linkedMapOf<String, Any?>(
+                                "handled" to true,
+                                "trusted" to probe.trusted,
+                                "scope" to probe.scope,
+                                "detail" to probe.detail,
+                                "allow_root_ca_helper" to FlavorCapabilities.SUPPORTS_ROOT_CA_HELPER,
+                                "helper_info" to helperInfo,
+                            ),
+                        )
+                    }.onFailure { err ->
+                        reply.reject(err.message ?: "Failed to probe AndroidCAStore")
+                    }
+                }
+            }
+        }.onFailure {
+            reply.reject("Host bridge released")
+        }
+    }
+
     private fun handleCaInstall(payload: Map<String, Any?>, reply: NshHostReply) {
         runCatching {
             val caName = payload.string("ca_name", activity.getString(R.string.ca_install_title))
@@ -641,6 +692,7 @@ class HostBridgeDispatcher(
         const val CMD_VPN_LIST_APPS = "vpn.list_apps"
         const val CMD_VPN_SET_ALLOWED_APPS = "vpn.set_allowed_apps"
         const val CMD_CA_INSTALL = "ca.install"
+        const val CMD_CA_PROBE_PLATFORM = "ca.probe_platform"
         const val CMD_CA_IMPORT_P12 = "ca.import_p12"
         const val CMD_CA_EXPORT_P12 = "ca.export_p12"
         const val CMD_SYNC_SCAN_QR = "sync.scan_qr"

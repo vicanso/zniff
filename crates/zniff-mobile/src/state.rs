@@ -22,6 +22,7 @@ use zniff_ui::filter_autocomplete::FilterSuggestionsCatalog;
 use zniff_ui::json_tree::JsonBody;
 use zniff_ui::primitives::HeaderLine;
 
+use crate::android_ca_guide_sheet::AndroidCaGuideSignals;
 use crate::ca_manager::{CaStateSnapshot, load_ca_snapshot};
 use crate::host_bridge::{
     BridgeRuleGroup, DiscoveredDesktop, HostBridge, HostCommand, HostEvent, MdnsDiscoverPayload,
@@ -253,6 +254,7 @@ pub struct MobileAppState {
     pub redact_export: Signal<bool>,
 
     pub ca_state: Signal<CaStateSnapshot>,
+    pub ca_guide: AndroidCaGuideSignals,
     pub p12_sheet_open: Signal<bool>,
     pub p12_password: Signal<String>,
     pub p12_paste_b64: Signal<String>,
@@ -330,6 +332,8 @@ impl MobileAppState {
             computed(move || rules_text.with(|a| applied_rules_text.with(|b| a != b)));
         let app_filter =
             AppFilterSheetSignals::new(!matches!(try_os(), Some(nsh_core::platform::Os::Ios)));
+        let ca_guide =
+            AndroidCaGuideSignals::new(matches!(try_os(), Some(nsh_core::platform::Os::Android)));
 
         Self {
             ring_dir,
@@ -398,6 +402,7 @@ impl MobileAppState {
             auto_push_flows: signal(prefs.auto_push_flows),
             redact_export: signal(prefs.redact_export),
             ca_state: signal(ca_state),
+            ca_guide,
             p12_sheet_open: signal(false),
             p12_password: signal(String::new()),
             p12_paste_b64: signal(String::new()),
@@ -539,6 +544,7 @@ impl MobileAppState {
             || self.pending_menu_sheet.with(Option::is_some)
             || self.vpn_disclosure_open.get()
             || self.ca_guard_open.get()
+            || self.ca_guide.open.get()
             || self.app_filter.open.get()
             || self.bypass_sheet_open.get()
             || self.quick_rule.open.get()
@@ -561,6 +567,7 @@ impl MobileAppState {
         self.close_pin_pair_sheet();
         self.cancel_vpn_disclosure();
         self.cancel_ca_guard();
+        self.close_android_ca_guide_sheet();
         self.close_app_filter_sheet();
         self.cancel_tls_bypass_sheet();
         if self.active_tab.get_untracked() != next {
@@ -954,6 +961,10 @@ impl MobileAppState {
         }
         if self.ca_guard_open.get_untracked() {
             self.cancel_ca_guard();
+            return true;
+        }
+        if self.ca_guide.open.get_untracked() {
+            self.close_android_ca_guide_sheet();
             return true;
         }
         if self.app_filter.open.get_untracked() {

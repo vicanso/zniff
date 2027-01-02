@@ -102,7 +102,7 @@ mdns_kt = pathlib.Path("android/app/src/main/java/dev/zniff/app/MdnsDiscoveryHel
 method_block = re.search(r'pub\s+fn\s+method\(&self\).*?match\s+self\s*\{(.*?)\n\s*\}', host_rs, flags=re.S)
 assert method_block, "Could not locate HostCommand::method(&self) in host_bridge.rs"
 cmd_methods = re.findall(r'Self::\w+(?:\(_\))?\s*=>\s*"([^"]+)"', method_block.group(1))
-assert len(cmd_methods) == 14, f"Expected 14 HostCommand methods in host_bridge.rs, got {len(cmd_methods)}"
+assert len(cmd_methods) == 15, f"Expected 15 HostCommand methods in host_bridge.rs, got {len(cmd_methods)}"
 for cmd in cmd_methods:
     m_const = re.search(rf'const\s+val\s+(CMD_\w+)\s*=\s*"{re.escape(cmd)}"', disp_kt)
     assert m_const, f"Missing HostCommand constant for '{cmd}' in HostBridgeDispatcher.kt"
@@ -135,12 +135,19 @@ required_wire_fields = [
     "epoch", "rev", "trusted", "detail", "uri", "peers", "id", "name", "host", "port", "pair_uri", "reason",
     "supported", "full_list", "apps", "selected_packages", "package_name",
     "display_name", "is_system", "packages", "needs_restart",
+    "handled", "scope", "allow_root_ca_helper", "helper_info",
 ]
 for field in required_wire_fields:
     assert f'"{field}"' in combined_kt, f"Wire contract field '\"{field}\"' missing in Kotlin host bridge"
+ca_helper_kt = pathlib.Path("android/app/src/main/java/dev/zniff/app/CaTrustHelper.kt").read_text(encoding="utf-8")
+assert "val scope: String = \"none\"" in ca_helper_kt, "TrustProbeResult must expose scope: String"
+for scope_val in ('"system"', '"user"', '"none"'):
+    assert scope_val in ca_helper_kt, f"CaTrustHelper.kt missing TrustProbeResult scope {scope_val}"
 for helper_call in (
     "FlavorCapabilities.listCapturableApps",
     "FlavorCapabilities.setSelectedAllowedPackages",
+    "CaTrustHelper.probeAndroidCaStore",
+    "FlavorCapabilities.systemCaHelperInfo",
 ):
     assert helper_call in disp_kt, f"HostBridgeDispatcher.kt must call {helper_call}"
 print(f"  OK Wire Fields: {len(required_wire_fields)} verified")

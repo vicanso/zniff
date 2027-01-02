@@ -101,6 +101,11 @@ pub(crate) struct ObservedSnapshot {
     pub(crate) app_filter_search: String,
     pub(crate) app_filter_pkg_input: String,
     pub(crate) app_filter_pkg_error: Option<String>,
+    pub(crate) ca_guide_supported: bool,
+    pub(crate) ca_guide_open: bool,
+    pub(crate) ca_guide_allow_root_helper: bool,
+    pub(crate) ca_guide_scope: Option<String>,
+    pub(crate) ca_guide_helper_info: String,
 }
 
 struct PendingTestHarness {
@@ -798,6 +803,11 @@ fn TestMobileRoot() -> impl IntoElement {
             app_filter_search: st_effect.app_filter.search_query.get(),
             app_filter_pkg_input: st_effect.app_filter.package_input.get(),
             app_filter_pkg_error: st_effect.app_filter.package_error.get(),
+            ca_guide_supported: st_effect.ca_guide.supported.get(),
+            ca_guide_open: st_effect.ca_guide.open.get(),
+            ca_guide_allow_root_helper: st_effect.ca_guide.allow_root_ca_helper.get(),
+            ca_guide_scope: st_effect.ca_guide.trust_scope.get(),
+            ca_guide_helper_info: st_effect.ca_guide.helper_info.get(),
         };
         *obs_effect.lock().expect("obs lock") = snap;
     });

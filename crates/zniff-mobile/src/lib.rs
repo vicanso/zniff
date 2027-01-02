@@ -1,5 +1,6 @@
 //! Cross-platform iOS / Android NSH UI shell reusing `zniff-ui` and `zniff-core`.
 
+pub mod android_ca_guide_sheet;
 pub mod app_filter_sheet;
 pub mod ca_manager;
 pub mod ca_onboarding;
@@ -44,6 +45,8 @@ pub mod vpn_disclosure_sheet;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_android_ca;
 #[cfg(test)]
 mod tests_app_filter;
 #[cfg(test)]
@@ -169,6 +172,7 @@ pub fn mount_mobile_app_with(cfg: MobileLaunchConfig) -> impl IntoElement {
     );
     if let Some(supported) = cfg.app_filter_supported {
         state.app_filter.supported.set(supported);
+        state.ca_guide.supported.set(supported);
     }
     provide_context(state.clone());
     state.sync_app_filter_on_init();

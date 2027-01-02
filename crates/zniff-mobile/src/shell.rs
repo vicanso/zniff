@@ -24,6 +24,7 @@ use zniff_ui::kit::{
 };
 use zniff_ui::theme::{bg_chrome, bg_grouped, bg_plain, fg_muted, fg_primary, separator_hairline};
 
+use crate::android_ca_guide_sheet::android_ca_guide_sheet_overlay;
 use crate::app_filter_sheet::app_filter_sheet_overlay;
 use crate::ca_onboarding::ca_guard_sheet_overlay;
 use crate::capture_tab::capture_tab_view;
@@ -53,6 +54,7 @@ pub fn mobile_root_shell(state: MobileAppState) -> impl IntoElement {
     let layout_state = state.clone();
     let disclosure_state = state.clone();
     let guard_state = state.clone();
+    let ca_guide_state = state.clone();
     let app_filter_state = state.clone();
     let bypass_state = state.clone();
     let quick_rule_state = state.clone();
@@ -95,6 +97,7 @@ pub fn mobile_root_shell(state: MobileAppState) -> impl IntoElement {
         }))
         .child(vpn_disclosure_sheet_overlay(disclosure_state))
         .child(ca_guard_sheet_overlay(guard_state))
+        .child(android_ca_guide_sheet_overlay(ca_guide_state))
         .child(app_filter_sheet_overlay(app_filter_state))
         .child(tls_bypass_sheet_overlay(bypass_state))
         .child(quick_rule_sheet_overlay(quick_rule_state))

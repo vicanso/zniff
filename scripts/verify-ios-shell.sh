@@ -32,7 +32,7 @@ cmd_block = re.search(r"pub enum HostCommand \{(.*?)\n\}", host_bridge_rs, re.S)
 rust_cmds = sorted(re.findall(r'#\[serde\(rename = "([^"]+)"\)\]', cmd_block))
 swift_cmds = sorted(re.findall(r'case \w+ = "([^"]+)"', dispatcher_swift.split("enum HostBridgeEvent")[0]))
 assert rust_cmds == swift_cmds, f"HostCommand mismatch: rust={rust_cmds} swift={swift_cmds}"
-assert len(rust_cmds) == 14, f"Expected 14 HostCommands, got {len(rust_cmds)}"
+assert len(rust_cmds) == 15, f"Expected 15 HostCommands, got {len(rust_cmds)}"
 
 event_block = re.search(r"pub enum HostEvent \{(.*?)\n\}", host_bridge_rs, re.S).group(1)
 rust_events = sorted(re.findall(r'#\[serde\(rename = "([^"]+)"\)\]', event_block))
@@ -70,7 +70,7 @@ expected_bridge_fields = [
     "password", "p12_base64", "filename", "timeout_ms", "har_json",
     "active", "bytes_in", "bytes_out", "uptime_secs", "memory_pressure", "error",
     "epoch", "rev", "trusted", "detail", "uri", "peers", "reason",
-    "supported", "full_list", "apps", "selected_packages", "needs_restart",
+    "supported", "full_list", "apps", "selected_packages", "needs_restart", "handled",
 ]
 for field in expected_bridge_fields:
     assert f'"{field}"' in all_swift, f"Missing wire field '{field}' across ios/ Swift sources"

@@ -14,6 +14,7 @@ enum HostBridgeCommand: String, CaseIterable {
     case vpnListApps = "vpn.list_apps"
     case vpnSetAllowedApps = "vpn.set_allowed_apps"
     case caInstall = "ca.install"
+    case caProbePlatform = "ca.probe_platform"
     case caImportP12 = "ca.import_p12"
     case caExportP12 = "ca.export_p12"
     case syncScanQr = "sync.scan_qr"
@@ -100,7 +101,7 @@ final class HostBridgeDispatcher {
         switch command {
         case .vpnStart, .vpnStop, .vpnStatus, .vpnSetMode, .vpnReloadRules, .vpnClearRing, .vpnListApps, .vpnSetAllowedApps:
             dispatchVpnCommand(command, payload: payload, reply: reply)
-        case .caInstall, .caImportP12, .caExportP12:
+        case .caInstall, .caProbePlatform, .caImportP12, .caExportP12:
             dispatchCaCommand(command, payload: payload, reply: reply)
         case .syncScanQr, .syncMdnsDiscover, .shareExportHar:
             dispatchSyncAndShareCommand(command, payload: payload, reply: reply)
@@ -193,6 +194,8 @@ final class HostBridgeDispatcher {
         switch command {
         case .caInstall:
             handleCaInstall(payload, reply: reply)
+        case .caProbePlatform:
+            reply.resolve(["handled": false])
         case .caImportP12:
             handleCaImportP12(payload, reply: reply)
         case .caExportP12:

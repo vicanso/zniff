@@ -1,14 +1,17 @@
 //! Onboarding VPN disclosure, 3-step CA setup, untrusted start guard, offline trust verification,
 //! `.p12` reload, and sample/HAR import state transitions for `MobileAppState`.
 
-use zniff_core::i18n::Lang;
+use nsh_core::{JsonValue, prelude::*};
+use zniff_core::i18n::{Lang, t};
 use zniff_core::{rules, sample_har};
 
 use crate::ca_manager::{
     CaStateSnapshot, CaStatusKind, TlsProbeState, build_install_command, load_ca_snapshot,
+    run_tls_probe,
 };
 use crate::host_bridge::{
-    BridgeRuleGroup, HostCommand, MobileCaptureMode, MobileDnsMode, VpnStartPayload,
+    BridgeRuleGroup, CaProbePlatformPayload, HostCommand, MobileCaptureMode, MobileDnsMode,
+    VpnStartPayload,
 };
 use crate::state::{MobileAppState, MobileTab};
 use crate::state_tls_bypass::effective_mobile_bypass_text;
@@ -67,6 +70,145 @@ impl MobileAppState {
     /// Switches directly to the Settings tab to review CA installation & trust instructions.
     pub fn open_ca_settings_guide(&self) {
         self.switch_tab(MobileTab::Settings);
+    }
+
+    /// Opens the Android CA Setup Guide sheet and triggers a silent `AndroidCAStore` refresh.
+    pub fn open_android_ca_guide_sheet(&self) {
+        self.ca_guide.open.set(true);
+        self.probe_android_ca_store(false);
+    }
+
+    /// Dismisses the Android CA Setup Guide sheet cleanly.
+    pub fn close_android_ca_guide_sheet(&self) {
+        self.ca_guide.open.set(false);
+    }
+
+    /// Runs `HostCommand::CaProbePlatform` (`AndroidCAStore`) first; if unhandled (`iOS`/mock),
+    /// falls back to `https://zniff.local/probe` when capturing or offline guidance when idle.
+    pub fn verify_https_ca(&self) {
+        if self.ca_guide.probing.get_untracked()
+            || self
+                .ca_state
+                .with_untracked(|c| matches!(c.tls_probe, TlsProbeState::Probing))
+        {
+            return;
+        }
+        self.ca_guide.probing.set(true);
+        self.ca_state
+            .update(|ca| ca.tls_probe = TlsProbeState::Probing);
+        let st = self.clone();
+        let sha256_fingerprint = self
+            .ca_state
+            .with_untracked(|c| c.fingerprint_sha256.clone());
+        self.root_owner.run(move || {
+            spawn(async move {
+                let cmd =
+                    HostCommand::CaProbePlatform(CaProbePlatformPayload { sha256_fingerprint });
+                let res = st.host.call(cmd).await;
+                st.ca_guide.probing.set(false);
+                if let Ok(reply) = res
+                    && reply.get("handled").and_then(JsonValue::as_bool) == Some(true)
+                {
+                    st.apply_platform_ca_probe_reply(&reply, true);
+                    return;
+                }
+                if !st.capturing.get_untracked() {
+                    st.verify_https_offline();
+                    return;
+                }
+                let probe = run_tls_probe(None).await;
+                let trusted = matches!(probe, TlsProbeState::Trusted(_));
+                st.ca_state.update(|ca| {
+                    ca.tls_probe = probe.clone();
+                    if trusted {
+                        ca.os_trusted = true;
+                        ca.trust_status = CaStatusKind::Trusted;
+                    }
+                });
+            });
+        });
+    }
+
+    /// Queries native platform CA store (`AndroidCAStore`) via `CaProbePlatform` without local probe.
+    pub fn probe_android_ca_store(&self, notify_toast: bool) {
+        if self.ca_guide.probing.get_untracked() {
+            return;
+        }
+        self.ca_guide.probing.set(true);
+        let st = self.clone();
+        let sha256_fingerprint = self
+            .ca_state
+            .with_untracked(|c| c.fingerprint_sha256.clone());
+        self.root_owner.run(move || {
+            spawn(async move {
+                let cmd =
+                    HostCommand::CaProbePlatform(CaProbePlatformPayload { sha256_fingerprint });
+                let res = st.host.call(cmd).await;
+                st.ca_guide.probing.set(false);
+                if let Ok(reply) = res
+                    && reply.get("handled").and_then(JsonValue::as_bool) == Some(true)
+                {
+                    st.apply_platform_ca_probe_reply(&reply, notify_toast);
+                }
+            });
+        });
+    }
+
+    fn apply_platform_ca_probe_reply(&self, reply: &JsonValue, notify_toast: bool) {
+        let lang = self.lang();
+        let trusted = reply
+            .get("trusted")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false);
+        let scope = reply
+            .get("scope")
+            .and_then(JsonValue::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(if trusted { "user" } else { "none" })
+            .to_string();
+        let detail = reply
+            .get("detail")
+            .and_then(JsonValue::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if let Some(allow) = reply
+            .get("allow_root_ca_helper")
+            .and_then(JsonValue::as_bool)
+        {
+            self.ca_guide.allow_root_ca_helper.set(allow);
+        }
+        if let Some(info) = reply.get("helper_info").and_then(JsonValue::as_str) {
+            self.ca_guide.helper_info.set(info.to_string());
+        }
+        self.ca_guide.trust_scope.set(Some(scope.clone()));
+        let probe_msg = if trusted {
+            android_trusted_scope_label(&scope, lang).to_string()
+        } else if !detail.is_empty() {
+            detail.to_string()
+        } else {
+            t(
+                lang,
+                "未在 AndroidCAStore 中检测到 zniff CA",
+                "zniff CA not found in AndroidCAStore",
+            )
+            .to_string()
+        };
+        self.ca_state.update(|ca| {
+            ca.os_trusted = trusted;
+            if trusted {
+                ca.trust_status = CaStatusKind::Trusted;
+                ca.tls_probe = TlsProbeState::Trusted(probe_msg.clone());
+                ca.last_error = None;
+            } else {
+                ca.trust_status = CaStatusKind::NotInstalled;
+                ca.tls_probe = TlsProbeState::Untrusted(probe_msg.clone());
+                ca.last_error = Some(probe_msg.clone());
+            }
+        });
+        if notify_toast {
+            self.notify_raw(probe_msg, false);
+        }
     }
 
     /// Dispatches the OS root CA profile/KeyChain installer command and shows confirmation.
@@ -335,6 +477,16 @@ impl MobileAppState {
                 false,
             );
         }
+    }
+}
+
+/// Returns localized Android CA store label matching `CaTrustHelper.TrustProbeResult.scope`.
+pub fn android_trusted_scope_label(scope: &str, lang: Lang) -> &'static str {
+    match (scope, lang) {
+        ("system", Lang::Zh) => "Android 系统证书库（System CA）",
+        ("system", Lang::En) => "Android System CA Store",
+        (_, Lang::Zh) => "Android 用户证书库（User CA）",
+        (_, Lang::En) => "Android User CA Store",
     }
 }
 
