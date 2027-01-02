@@ -434,7 +434,7 @@ fn reverse_port_and_lan_row(state: ReverseUiState) -> impl IntoElement {
                     }),
                 )
                 .child(view().flex_1().min_w(px(180.0)).child(ui_switch_row(
-                    tr("允许外部访问 (0.0.0.0)", "Allow external access (0.0.0.0)"),
+                    tr("允许外部访问（0.0.0.0）", "Allow external access (0.0.0.0)"),
                     move || state.draft_listen_all.get(),
                     move |next| {
                         state.draft_listen_all.set(next);

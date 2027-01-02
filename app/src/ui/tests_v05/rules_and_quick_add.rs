@@ -948,7 +948,7 @@ fn upstream_quick_rule_ui_roundtrip_and_grouped_menu() {
         let host_ph = t(lang, "域名（*）", "Host (*)");
         let from_ph = t(
             lang,
-            "目标代理或直连: http://127.0.0.1:8888 / socks5h://... / direct",
+            "目标代理或直连：http://127.0.0.1:8888 / socks5h://… / direct",
             "Target proxy or direct: http://127.0.0.1:8888 / socks5h://... / direct",
         );
 

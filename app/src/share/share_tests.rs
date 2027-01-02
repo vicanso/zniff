@@ -502,6 +502,8 @@ fn share_spilled_and_evicted_bodies_serialize_cleanly() {
 fn share_page_html_has_parity_controls_and_strict_sandbox_iframe() {
     let html_zh = export_html(&[], "", &RedactOptions::default(), true);
     assert!(html_zh.contains("lang=\"zh-CN\""));
+    assert!(html_zh.contains("viewport-fit=cover"));
+    assert!(html_zh.contains("safe-area-inset"));
     assert!(html_zh.contains("--fg-muted: #98989d"));
     assert!(html_zh.contains("--fg-muted: #6e6e73"));
     assert!(html_zh.contains("backdrop-filter: blur(20px) saturate(180%)"));

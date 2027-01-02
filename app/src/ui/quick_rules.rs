@@ -47,7 +47,7 @@ const QUICK_FROM_PH: [&str; 19] = [
     "状态码（默认 403）: 403 / 404 / 503|Status (default 403): 403 / 404 / 503",
     "目标 IP 或主机: 127.0.0.1 / ::1|Target IP or host: 127.0.0.1 / ::1",
     "本机回环 URL: http://127.0.0.1:9000/webhook|Loopback URL: http://127.0.0.1:9000/webhook",
-    "目标代理或直连: http://127.0.0.1:8888 / socks5h://... / direct|Target proxy or direct: http://127.0.0.1:8888 / socks5h://... / direct",
+    "目标代理或直连：http://127.0.0.1:8888 / socks5h://… / direct|Target proxy or direct: http://127.0.0.1:8888 / socks5h://... / direct",
     "",
     "HAR 会话文件路径: /path/to/session.har|HAR session file path: /path/to/session.har",
 ];
