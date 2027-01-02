@@ -42,7 +42,8 @@ pub(crate) fn settings_updates_tab(props: SettingsWindowProps) -> impl IntoEleme
         .w_full()
         .gap_3()
         .flex_col()
-        .child(version_card(props.profiles));
+        .child(version_card(props.profiles))
+        .child(maintenance_warning_banner(props.profiles.license));
     let root = desktop_child!(
         root,
         settings_card(
@@ -53,6 +54,42 @@ pub(crate) fn settings_updates_tab(props: SettingsWindowProps) -> impl IntoEleme
     );
     root.child(update_mirror_card(mirror_sig, controls.clone()))
         .child(about_and_legal_card(controls))
+}
+
+fn maintenance_warning_banner(license_sig: Signal<license::LicenseSummary>) -> impl IntoElement {
+    let langs = ui_langs();
+    when(
+        move || license_sig.with(|s| s.maintenance_expired_for_version.is_some()),
+        move || {
+            let text_rx = move || -> SharedString {
+                let ver = license_sig
+                    .with(|s| s.maintenance_expired_for_version.clone())
+                    .unwrap_or_default();
+                match ui_lang(langs) {
+                    Lang::Zh => format!(
+                        "当前许可证的更新维护期早于 v{ver} 发布日期；请先续期更新或购买新许可证后再升级，当前版本与已激活授权仍可正常使用。"
+                    ),
+                    Lang::En => format!(
+                        "Your license update maintenance expired before v{ver} was released. Renew maintenance before upgrading; your current version remains active."
+                    ),
+                }
+                .into()
+            };
+            view()
+                .test_id("settings-updates-maintenance-banner")
+                .w_full()
+                .p_2p5()
+                .rounded(px(RADIUS_MD))
+                .border_1()
+                .border_color(status_warn_fg())
+                .bg(status_warn_bg())
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(glyph_px(13.0, || Glyph::Alert, || color(status_warn_fg())))
+                .child(ui_xs(text_rx).flex_1().text_color(status_warn_fg()))
+        },
+    )
 }
 
 fn version_card(profiles: ProfileSignals) -> impl IntoElement {

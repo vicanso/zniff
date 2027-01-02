@@ -148,9 +148,12 @@ pub(super) fn load_mode_ext_with_cache(
     }
     match read_config(dir, dev) {
         Read::Ready {
-            config,
-            migrated_active,
+            mut config,
+            mut migrated_active,
         } => {
+            if ensure_trial_started(&mut config) {
+                migrated_active = true;
+            }
             if migrated_active {
                 let _ = store_unlocked(dir, dev, &config);
             } else if let Some((Some(modified), len)) = config_stamp(&path) {
@@ -167,14 +170,16 @@ pub(super) fn load_mode_ext_with_cache(
         }
         Read::Missing if dev => {
             cache_invalidate(&path);
-            let config = Config::default_for(true);
+            let mut config = Config::default_for(true);
+            ensure_trial_started(&mut config);
             let _ = store_unlocked(dir, true, &config);
             set_load_error(dir, dev, None);
             (config, None)
         }
         Read::Missing => {
             cache_invalidate(&path);
-            let config = migrate_legacy(dir);
+            let mut config = migrate_legacy(dir);
+            ensure_trial_started(&mut config);
             if store_unlocked(dir, false, &config).is_ok() {
                 remove_legacy(dir);
             }
@@ -257,6 +262,7 @@ pub(super) fn update_mode_with_cache(
             }
         }
     };
+    ensure_trial_started(&mut config);
     change(&mut config);
     config = normalize_for(config, dev);
     store_unlocked(dir, dev, &config)?;
@@ -367,6 +373,7 @@ pub(super) fn normalize_for(mut config: Config, dev: bool) -> Config {
     config.update_mirror_url =
         normalize_update_mirror_url(&config.update_mirror_url).unwrap_or_default();
     config.external_ca = normalize_external_ca(&config.external_ca);
+    config.license_key = config.license_key.trim().to_string();
     clamp_saved_filters(&mut config.saved_filters);
     clamp_saved_rules(&mut config.saved_rules);
     migrate_saved_profiles(&mut config);
@@ -383,6 +390,15 @@ pub(super) fn normalize_for(mut config: Config, dev: bool) -> Config {
             .unwrap_or_default()
     };
     config
+}
+
+fn ensure_trial_started(config: &mut Config) -> bool {
+    if config.trial_started_at == 0 {
+        config.trial_started_at = crate::license::clock_unix_secs().max(1);
+        true
+    } else {
+        false
+    }
 }
 
 fn migrate_saved_profiles(config: &mut Config) {

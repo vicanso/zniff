@@ -72,6 +72,7 @@ mod ios_guide;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod jvm_trust;
 mod lan_addrs;
+pub use zniff_core::license;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod launcher;

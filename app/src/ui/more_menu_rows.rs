@@ -213,6 +213,7 @@ pub(crate) fn menu_export_row(
     filter: Signal<String>,
 ) -> impl IntoElement {
     let langs = ui_langs();
+    let profiles = use_context::<ProfileSignals>();
     let (pcap_ctrl, html_ctrl, save_ctrl) = (controls.clone(), controls.clone(), controls);
     ui_menu_inline_row(Glyph::Download, tr("导出", "Export"))
         .child(when(
@@ -228,7 +229,7 @@ pub(crate) fn menu_export_row(
             pills_row()
                 .child(ui_action_pill(open, "HAR", export_har))
                 .child(ui_action_pill(open, "PCAP", move || {
-                    export_pcap_file(pcap_ctrl.clone(), &filter.get());
+                    export_pcap_file(pcap_ctrl.clone(), profiles, &filter.get());
                 }))
                 .child(ui_action_pill(open, "HTML", move || {
                     export_html_file(html_ctrl.clone(), &filter.get(), ui_lang(langs) == Lang::Zh);
@@ -253,19 +254,21 @@ pub(crate) fn menu_openapi_row(
     controls: Arc<Controls>,
     filter: Signal<String>,
 ) -> impl IntoElement {
+    let profiles = use_context::<ProfileSignals>();
     let pills =
         [("JSON", false), ("YAML", true)]
             .into_iter()
             .fold(pills_row(), |row, (lbl, yaml)| {
                 let ctrl = controls.clone();
                 row.child(ui_action_pill(open, lbl, move || {
-                    export_openapi_file(ctrl.clone(), &filter.get(), yaml)
+                    export_openapi_file(ctrl.clone(), profiles, &filter.get(), yaml)
                 }))
             });
     let pills = desktop_child!(
         pills,
         ui_action_pill(open, tr("复制", "Copy"), move || copy_openapi_yaml(
             &controls,
+            profiles,
             &filter.get()
         ))
     );

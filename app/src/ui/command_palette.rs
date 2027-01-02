@@ -512,7 +512,7 @@ fn dispatch_desktop_command(id: &str, ctx: &PaletteCtx) -> bool {
         "toggle_adb" => toggle_adb_action(c),
         "copy_env" => copy_proxy_env(&c),
         "copy_mcp" => copy_mcp_config(&c),
-        "copy_openapi_yaml" => copy_openapi_yaml(&c, &ctx.filter.get()),
+        "copy_openapi_yaml" => copy_openapi_yaml(&c, Some(ctx.profiles), &ctx.filter.get()),
         "export_mock_dir" => export_mock_dir(c, &ctx.filter.get(), ctx.profiles.rules),
         #[cfg(not(target_arch = "wasm32"))]
         "open_session" => open_session_file(c),
@@ -572,12 +572,15 @@ fn dispatch_general_command(id: &str, ctx: &PaletteCtx) {
         ),
         "save_session" => save_session_file(c),
         "export_har" => export_har_file(c, &ctx.filter.get()),
-        "export_pcap" => export_pcap_file(c, &ctx.filter.get()),
+        "export_pcap" => export_pcap_file(c, Some(ctx.profiles), &ctx.filter.get()),
         "export_diagnostics" => export_diagnostics_file(c),
         "export_html" => export_html_file(c, &ctx.filter.get(), ui_lang(ctx.langs) == Lang::Zh),
-        "export_openapi_json" | "export_openapi_yaml" => {
-            export_openapi_file(c, &ctx.filter.get(), id.ends_with("yaml"))
-        }
+        "export_openapi_json" | "export_openapi_yaml" => export_openapi_file(
+            c,
+            Some(ctx.profiles),
+            &ctx.filter.get(),
+            id.ends_with("yaml"),
+        ),
         "sequence_diagram" => begin_sequence_diagram(
             &c,
             ctx.rows,
@@ -605,6 +608,7 @@ fn dispatch_general_command(id: &str, ctx: &PaletteCtx) {
             } else if let Some(sid) = other.strip_prefix("run_script:") {
                 launch_run_script(
                     c,
+                    Some(ctx.profiles),
                     sid.to_string(),
                     ctx.filter.get_untracked(),
                     ctx.selected.get_untracked(),

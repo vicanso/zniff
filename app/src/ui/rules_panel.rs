@@ -357,9 +357,17 @@ fn hub_pref_switch(
     en: &'static str,
     controls: Arc<Controls>,
     pref: PrefName,
+    gate: Option<(ProfileSignals, license::ProFeature)>,
     apply: impl Fn(&Controls, &mut config::Config, bool) + 'static,
 ) -> impl IntoElement {
     mini_toggle_switch(sig, zh, en, move |on| {
+        if on
+            && let Some((profiles, feature)) = gate
+            && !require_pro_feature(&controls, profiles, feature)
+        {
+            sig.set(false);
+            return;
+        }
         ui_save_pref(&controls, pref, |cfg| apply(&controls, cfg, on));
     })
 }
@@ -423,6 +431,7 @@ fn rules_panel_top_bar(
                     "Enabled",
                     rules_c,
                     PrefName::Rules,
+                    Some((profiles, license::ProFeature::RulesAndMock)),
                     |c, cfg, on| {
                         c.hub.set_rules_enabled(on);
                         cfg.rules_enabled = on;
@@ -434,6 +443,7 @@ fn rules_panel_top_bar(
                     "Breaks",
                     breaks_c,
                     PrefName::Rules,
+                    Some((profiles, license::ProFeature::Breakpoints)),
                     |c, cfg, on| {
                         c.hub.set_breaks_enabled(on);
                         cfg.breaks_enabled = on;
@@ -706,6 +716,7 @@ fn proxy_tunnels_card(show_tunnels: Signal<bool>, controls: Arc<Controls>) -> im
             "On",
             controls,
             PrefName::Tunnel,
+            None,
             |c, cfg, on| {
                 c.hub.set_show_tunnel_failures(on);
                 cfg.show_tunnel_failures = on;

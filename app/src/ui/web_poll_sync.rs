@@ -169,6 +169,12 @@ pub(super) fn apply_web_state_snapshot(
     let rev_num = json_u64(value, "session_rev")?;
     let prefs_rev = json_u64(value, "prefs_rev").unwrap_or(0);
     controls.hub.apply_state(value);
+    if let Some(lic_val) = value.get("license")
+        && let Ok(summary) = serde_json::from_value::<license::LicenseSummary>(lic_val.clone())
+    {
+        lock_set(&controls.license, summary.clone());
+        set_sig_if_diff(ui.profiles.license, summary);
+    }
     if state.seeded {
         apply_port_and_lan(controls, ui, value, true);
     }

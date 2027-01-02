@@ -592,6 +592,7 @@ fn record_outcome_persists_and_clears_multiline_notes() {
             latest: Some("v0.3.0".into()),
             ignored: None,
             notes: None,
+            published_at: None,
         },
     );
     assert!(auto_check_due_in(&dir, now + Duration::from_secs(60)));

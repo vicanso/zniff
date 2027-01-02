@@ -324,6 +324,9 @@ pub(crate) fn open_scripts_window(
     state: Option<ScriptsUiState>,
     controls: &Controls,
 ) {
+    if !require_pro_feature(controls, profiles, license::ProFeature::Scripts) {
+        return;
+    }
     profiles.scripts_open.set(true);
     if let Some(st) = state {
         refresh_scripts_state(st, controls);
@@ -771,10 +774,14 @@ pub(crate) fn reset_script_circuit_action(
 /// Executes an `Action` script's `onAction(ctx)` export asynchronously and queues `pending_action_run`.
 pub(crate) fn launch_run_script(
     controls: Arc<Controls>,
+    profiles: Option<ProfileSignals>,
     script_id: String,
     filter: String,
     selected_id: Option<u64>,
 ) {
+    if !require_pro_feature_opt(&controls, profiles, license::ProFeature::Scripts) {
+        return;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     std::thread::spawn(move || {
         let res = crate::script_runtime::eval_action_script_blocking(

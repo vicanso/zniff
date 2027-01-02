@@ -374,6 +374,7 @@ fn update_pill_tooltip_shows_release_notes_and_truncates_cleanly() {
         nudge: Some("v0.2.0".into()),
         ignored: None,
         notes: Some("- Fix download\n- Auto restart".into()),
+        published_at: None,
         last_check: None,
     };
     let zh = super::format_update_tooltip(&with_notes, Lang::Zh);
@@ -385,6 +386,7 @@ fn update_pill_tooltip_shows_release_notes_and_truncates_cleanly() {
         nudge: Some("v0.2.0".into()),
         ignored: None,
         notes: None,
+        published_at: None,
         last_check: None,
     };
     assert_eq!(

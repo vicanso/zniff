@@ -354,7 +354,14 @@ fn save_exported_bytes(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn export_pcap_file(controls: Arc<Controls>, filter: &str) {
+pub(crate) fn export_pcap_file(
+    controls: Arc<Controls>,
+    profiles: Option<ProfileSignals>,
+    filter: &str,
+) {
+    if !require_pro_feature_opt(&controls, profiles, license::ProFeature::AdvancedExport) {
+        return;
+    }
     let redact = redact_options(&controls);
     let flows = matched_hydrated_flows(&controls, filter);
     let bytes = pcap::export_pcap_with_redact(&flows, &redact);
@@ -547,7 +554,14 @@ fn web_export_download(controls: Arc<Controls>, rel: String, exported_name: &'st
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn export_pcap_file(controls: Arc<Controls>, filter: &str) {
+pub(crate) fn export_pcap_file(
+    controls: Arc<Controls>,
+    profiles: Option<ProfileSignals>,
+    filter: &str,
+) {
+    if !require_pro_feature_opt(&controls, profiles, license::ProFeature::AdvancedExport) {
+        return;
+    }
     let rel = format!("api/export.pcap?{}", export_filter_query(&controls, filter));
     web_export_download(controls, rel, "zniff.pcap");
 }
@@ -611,7 +625,15 @@ pub(crate) fn export_html_file(controls: Arc<Controls>, filter: &str, zh: bool) 
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn export_openapi_file(controls: Arc<Controls>, filter: &str, yaml: bool) {
+pub(crate) fn export_openapi_file(
+    controls: Arc<Controls>,
+    profiles: Option<ProfileSignals>,
+    filter: &str,
+    yaml: bool,
+) {
+    if !require_pro_feature_opt(&controls, profiles, license::ProFeature::AdvancedExport) {
+        return;
+    }
     let (suffix, label, exts): (&str, &str, &[&str]) = if yaml {
         ("openapi.yaml", "OpenAPI YAML", &["yaml", "yml"])
     } else {
@@ -628,7 +650,15 @@ pub(crate) fn export_openapi_file(controls: Arc<Controls>, filter: &str, yaml: b
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn export_openapi_file(controls: Arc<Controls>, filter: &str, yaml: bool) {
+pub(crate) fn export_openapi_file(
+    controls: Arc<Controls>,
+    profiles: Option<ProfileSignals>,
+    filter: &str,
+    yaml: bool,
+) {
+    if !require_pro_feature_opt(&controls, profiles, license::ProFeature::AdvancedExport) {
+        return;
+    }
     let (endpoint, name) = if yaml {
         ("api/export.openapi.yaml", "zniff.openapi.yaml")
     } else {
@@ -669,7 +699,14 @@ pub(crate) fn export_collection_file(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn copy_openapi_yaml(controls: &Controls, filter: &str) {
+pub(crate) fn copy_openapi_yaml(
+    controls: &Controls,
+    profiles: Option<ProfileSignals>,
+    filter: &str,
+) {
+    if !require_pro_feature_opt(controls, profiles, license::ProFeature::AdvancedExport) {
+        return;
+    }
     let flows = matched_hydrated_flows(controls, filter);
     let redact = redact_options(controls);
     let doc = openapi::build_openapi_value(&flows, &redact);

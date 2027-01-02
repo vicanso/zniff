@@ -44,9 +44,16 @@ fn tp_subtitle_color(st: &TransparentProxyStatus, no_targets: bool, prompt: bool
 }
 
 /// Single state-transition gateway for toggling Transparent Proxy / Linux eBPF.
-fn handle_tp_toggle_press(controls: &Arc<Controls>, state: TpCardState) {
+fn handle_tp_toggle_press(
+    controls: &Arc<Controls>,
+    profiles: Option<ProfileSignals>,
+    state: TpCardState,
+) {
     let st = state.tp_status.get_untracked();
     if !st.is_on_or_starting() {
+        if !require_pro_feature_opt(controls, profiles, license::ProFeature::TransparentProxy) {
+            return;
+        }
         if !st.in_applications {
             state.expanded.set(true);
             toggle_transparent_proxy(controls.clone());
@@ -74,6 +81,7 @@ pub(crate) fn transparent_proxy_card(
     tp_apps: Signal<Vec<RunningApp>>,
     open_popover: Signal<bool>,
 ) -> impl IntoElement {
+    let profiles = use_context::<ProfileSignals>();
     let saved = saved_config();
     let state = TpCardState {
         tp_status,
@@ -102,7 +110,7 @@ pub(crate) fn transparent_proxy_card(
         .bg(bg_code())
         .overflow_hidden()
         .content(tp_expanded_body(controls.clone(), state))
-        .child(tp_header_row(controls, state, open_popover))
+        .child(tp_header_row(controls, profiles, state, open_popover))
         .child(tp_inline_notice(state))
 }
 
@@ -157,6 +165,7 @@ fn tp_header_title_block(state: TpCardState) -> impl IntoElement {
 
 fn tp_header_row(
     controls: Arc<Controls>,
+    profiles: Option<ProfileSignals>,
     state: TpCardState,
     open_popover: Signal<bool>,
 ) -> impl IntoElement {
@@ -199,7 +208,7 @@ fn tp_header_row(
                     move || state.tp_status.with(|st| st.is_on_or_starting()),
                     move || {
                         let _ = open_popover;
-                        handle_tp_toggle_press(&controls, state);
+                        handle_tp_toggle_press(&controls, profiles, state);
                     },
                 ))
                 .child(ui_rotating_chevron(

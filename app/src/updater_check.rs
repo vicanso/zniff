@@ -1,22 +1,34 @@
 use super::*;
 
 /// Ask configured release mirror (falling back to GitHub Releases) for the latest release
-/// plus any intermediate release notes between `version()` and the latest release.
+/// plus any intermediate release notes between `version()` and the latest release,
+/// also returning the latest release's `published_at` timestamp.
 /// Blocking — call on a background thread.
-pub fn check_with_skipped() -> UpdateCheck {
+pub fn check_with_skipped_meta() -> (UpdateCheck, Option<String>) {
     let mirror = effective_mirror_url();
-    check_with_skipped_using(mirror.as_deref(), LATEST_URL, LIST_URL)
+    check_with_skipped_using_meta(mirror.as_deref(), LATEST_URL, LIST_URL)
 }
 
+#[cfg(test)]
 pub(crate) fn check_with_skipped_using(
     mirror: Option<&str>,
     fallback_latest: &str,
     fallback_list: &str,
 ) -> UpdateCheck {
-    let (latest_ver, latest_notes, from_mirror) =
+    check_with_skipped_using_meta(mirror, fallback_latest, fallback_list).0
+}
+
+fn check_with_skipped_using_meta(
+    mirror: Option<&str>,
+    fallback_latest: &str,
+    fallback_list: &str,
+) -> (UpdateCheck, Option<String>) {
+    let (latest_ver, latest_notes, from_mirror, published_at) =
         match check_latest_with_bases(mirror, fallback_latest) {
-            (UpdateCheck::Newer { version, notes }, from_mirror) => (version, notes, from_mirror),
-            (other, _) => return other,
+            (UpdateCheck::Newer { version, notes }, from_mirror, published_at) => {
+                (version, notes, from_mirror, published_at)
+            }
+            (other, _, published_at) => return (other, published_at),
         };
     let list_body = fetch_release_list(mirror.filter(|_| from_mirror), fallback_list);
     let notes = match list_body {
@@ -26,13 +38,19 @@ pub(crate) fn check_with_skipped_using(
             latest_notes
         }
     };
-    UpdateCheck::Newer {
-        version: latest_ver,
-        notes,
-    }
+    (
+        UpdateCheck::Newer {
+            version: latest_ver,
+            notes,
+        },
+        published_at,
+    )
 }
 
-fn check_latest_with_bases(mirror: Option<&str>, fallback_latest: &str) -> (UpdateCheck, bool) {
+fn check_latest_with_bases(
+    mirror: Option<&str>,
+    fallback_latest: &str,
+) -> (UpdateCheck, bool, Option<String>) {
     if let Some(m) = mirror.map(str::trim).filter(|s| !s.is_empty()) {
         let base = m.trim_end_matches('/');
         for url in [
@@ -40,31 +58,35 @@ fn check_latest_with_bases(mirror: Option<&str>, fallback_latest: &str) -> (Upda
             format!("{base}/releases/latest"),
         ] {
             match parse_latest_release(&url) {
-                Ok(res) => return (res, true),
+                Ok((res, pub_at)) => return (res, true, pub_at),
                 Err(err) => log::warn!("mirror update check failed at {url}: {err}"),
             }
         }
     }
     match parse_latest_release(fallback_latest) {
-        Ok(res) => (res, false),
-        Err(err) => (UpdateCheck::Failed(err), false),
+        Ok((res, pub_at)) => (res, false, pub_at),
+        Err(err) => (UpdateCheck::Failed(err), false, None),
     }
 }
 
-fn parse_latest_release(url: &str) -> Result<UpdateCheck, String> {
+fn parse_latest_release(url: &str) -> Result<(UpdateCheck, Option<String>), String> {
     let body = fetch_text(url, Some("application/vnd.github+json"))?;
     let Some(tag) = json_str_field(&body, "tag_name").filter(|t| !t.trim().is_empty()) else {
         return Err("no tag_name in response".into());
     };
     let notes = release_body(&body);
-    Ok(if is_newer(&tag, version()) {
+    let published_at = json_str_field(&body, "published_at")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let check = if is_newer(&tag, version()) {
         UpdateCheck::Newer {
             version: tag,
             notes,
         }
     } else {
         UpdateCheck::UpToDate
-    })
+    };
+    Ok((check, published_at))
 }
 
 fn fetch_release_list(mirror: Option<&str>, fallback_list: &str) -> Result<String, String> {
@@ -242,6 +264,7 @@ pub(super) struct CheckFile {
     pub(super) latest: Option<String>,
     pub(super) ignored: Option<String>,
     pub(super) notes: Option<String>,
+    pub(super) published_at: Option<String>,
 }
 
 fn read_check_in(dir: &Path) -> CheckFile {
@@ -261,6 +284,7 @@ fn read_check_in(dir: &Path) -> CheckFile {
         latest: get("latest"),
         ignored: get("ignored"),
         notes: get("notes"),
+        published_at: get("published_at"),
     }
 }
 
@@ -278,6 +302,9 @@ pub(super) fn write_check_in(dir: &Path, file: &CheckFile) {
     }
     if let Some(v) = &file.notes {
         table.insert("notes".into(), toml::Value::String(v.clone()));
+    }
+    if let Some(v) = &file.published_at {
+        table.insert("published_at".into(), toml::Value::String(v.clone()));
     }
     let out = toml::to_string(&table)
         .unwrap_or_else(|_| format!("checked_unix = {}\n", file.checked_unix));
@@ -299,11 +326,25 @@ pub(super) fn auto_check_due_in(dir: &Path, now: SystemTime) -> bool {
         .map_or(true, |age| age >= AUTO_CHECK_EVERY)
 }
 
-pub fn record_outcome(now: SystemTime, outcome: &UpdateCheck) {
-    record_outcome_in(&ca::data_dir(), now, outcome);
+pub fn record_outcome_with_meta(
+    now: SystemTime,
+    outcome: &UpdateCheck,
+    published_at: Option<&str>,
+) {
+    record_outcome_in_with_meta(&ca::data_dir(), now, outcome, published_at);
 }
 
+#[cfg(test)]
 pub(super) fn record_outcome_in(dir: &Path, now: SystemTime, outcome: &UpdateCheck) {
+    record_outcome_in_with_meta(dir, now, outcome, None);
+}
+
+fn record_outcome_in_with_meta(
+    dir: &Path,
+    now: SystemTime,
+    outcome: &UpdateCheck,
+    published_at: Option<&str>,
+) {
     let mut file = read_check_in(dir);
     file.checked_unix = now
         .duration_since(UNIX_EPOCH)
@@ -313,10 +354,15 @@ pub(super) fn record_outcome_in(dir: &Path, now: SystemTime, outcome: &UpdateChe
         UpdateCheck::Newer { version, notes } => {
             file.latest = Some(version.clone());
             file.notes = Some(notes.trim().to_string());
+            file.published_at = published_at
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
         }
         UpdateCheck::UpToDate => {
             file.latest = None;
             file.notes = None;
+            file.published_at = None;
         }
         UpdateCheck::Failed(_) => {}
     }
@@ -367,6 +413,15 @@ pub(super) fn nudge_in(dir: &Path, current: &str) -> Option<String> {
 
 pub fn nudge_notes() -> Option<String> {
     nudge_notes_in(&ca::data_dir(), version())
+}
+
+pub fn nudge_published_at() -> Option<String> {
+    let file = read_check_in(&ca::data_dir());
+    let latest = file.latest?;
+    if file.ignored.as_deref() == Some(latest.as_str()) || !is_newer(&latest, version()) {
+        return None;
+    }
+    file.published_at.filter(|s| !s.trim().is_empty())
 }
 
 pub(super) fn nudge_notes_in(dir: &Path, current: &str) -> Option<String> {

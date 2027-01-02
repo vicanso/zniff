@@ -61,8 +61,8 @@ mod zip_extract;
 
 #[allow(unused_imports)]
 pub use check::{
-    auto_check_due, check_with_skipped, ignore, ignored, is_newer, nudge, nudge_notes,
-    record_outcome, unignore,
+    auto_check_due, check_with_skipped_meta, ignore, ignored, is_newer, nudge, nudge_notes,
+    nudge_published_at, record_outcome_with_meta, unignore,
 };
 #[cfg(target_os = "macos")]
 #[allow(unused_imports)]

@@ -60,8 +60,8 @@ pub(crate) use crate::session::Direction;
 #[allow(unused_imports)]
 pub(crate) use crate::{
     ai_context, allow_hosts, ca, clock, collections, config, copy_formats, graphql_inspect, i18n,
-    icon, import_charles, import_whistle, llm_stream, multipart_build, openapi, pcap, present,
-    proxy, redact, rules, session, tls_keylog,
+    icon, import_charles, import_whistle, license, llm_stream, multipart_build, openapi, pcap,
+    present, proxy, redact, rules, session, tls_keylog,
 };
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(unused_imports)]
@@ -183,6 +183,7 @@ mod seq_panel;
 mod seq_swimlane;
 mod session_actions;
 mod session_tabs;
+mod settings_license;
 mod settings_tabs;
 mod settings_updates;
 mod settings_window;
@@ -303,6 +304,7 @@ pub(crate) use self::seq_panel::*;
 pub(crate) use self::seq_swimlane::*;
 pub(crate) use self::session_actions::*;
 pub(crate) use self::session_tabs::*;
+pub(crate) use self::settings_license::*;
 pub(crate) use self::settings_tabs::*;
 pub(crate) use self::settings_updates::*;
 pub(crate) use self::settings_window::*;
@@ -329,6 +331,8 @@ pub(crate) use self::workspace_tick::install_workspace_tick;
 mod tests;
 #[cfg(test)]
 mod tests_apple_design;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests_license;
 #[cfg(test)]
 mod tests_nsh011;
 #[cfg(test)]

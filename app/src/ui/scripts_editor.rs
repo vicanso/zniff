@@ -24,6 +24,7 @@ fn selected_script_entry(state: ScriptsUiState) -> Option<ScriptEntry> {
 }
 
 fn editor_run_action_btn(ctx: &ScriptsEditorCtx) -> impl IntoElement {
+    let profiles = use_context::<ProfileSignals>();
     let (state, controls_run, filter_sig, selected_flow_sig) = (
         ctx.state,
         ctx.controls.clone(),
@@ -57,6 +58,7 @@ fn editor_run_action_btn(ctx: &ScriptsEditorCtx) -> impl IntoElement {
                         if let Some(id) = state.editing_original_id.get_untracked() {
                             launch_run_script(
                                 rc.clone(),
+                                profiles,
                                 id,
                                 filter_sig.get_untracked(),
                                 selected_flow_sig.get_untracked(),

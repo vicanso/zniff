@@ -76,6 +76,7 @@ pub enum PrefName {
     Onboarding,
     Shortcuts,
     UpdateMirror,
+    License,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -351,6 +352,10 @@ pub enum StatusMsg {
         summary: String,
     },
     ScriptActionFailed(String),
+    ProFeatureRequiresLicense(crate::license::ProFeature),
+    LicenseActivated,
+    LicenseDeactivated,
+    LicenseInvalid(String),
 }
 
 pub fn ws_kind(lang: Lang, kind: &str) -> String {

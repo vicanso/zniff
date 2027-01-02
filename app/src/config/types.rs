@@ -526,6 +526,12 @@ pub struct Config {
     /// Optional custom release-mirror base URL used before falling back to GitHub Releases.
     #[serde(default)]
     pub update_mirror_url: String,
+    /// Unix epoch seconds when the local 14-day Pro trial started (`0` = uninitialized).
+    #[serde(default)]
+    pub trial_started_at: u64,
+    /// Optional offline Ed25519 `ZNIFF1...` license token.
+    #[serde(default)]
+    pub license_key: String,
     /// Active external root CA provider id (`"whistle"`, `"mitmproxy"`, `"mkcert"`, `"proxyman"`),
     /// or empty when using zniff's own built-in root CA.
     pub external_ca: String,
@@ -624,6 +630,8 @@ impl Default for Config {
             allow_hosts: String::new(),
             ssl_keylog_path: String::new(),
             update_mirror_url: String::new(),
+            trial_started_at: 0,
+            license_key: String::new(),
             external_ca: String::new(),
             tp_capture_all: false,
             tp_targets: String::new(),

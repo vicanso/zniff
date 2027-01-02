@@ -235,6 +235,37 @@ fn apply_config_hub_op(
             slot.prefs.update_mirror_url = normalized.clone();
             *save_error = persist_slot_config(slot, |cfg| cfg.update_mirror_url = normalized);
         }
+        "activate_license" => {
+            let raw = value
+                .get("license_key")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| json_text(value));
+            let trimmed = raw.trim().to_string();
+            let summary = crate::license::evaluate_license_with_pubkey(
+                slot.prefs.trial_started_at,
+                &trimmed,
+                crate::license::clock_unix_secs(),
+                &slot.prefs.license_pubkey,
+            );
+            if summary.tier != crate::license::LicenseTier::ProLicensed {
+                let err = summary
+                    .invalid_error
+                    .clone()
+                    .unwrap_or_else(|| "Invalid license key".to_string());
+                return Some(Err(Box::new(json_reply(
+                    400,
+                    "Bad Request",
+                    &json!({"error": err, "license": summary}),
+                ))));
+            }
+            slot.prefs.license_key = trimmed.clone();
+            *save_error = persist_slot_config(slot, |cfg| cfg.license_key = trimmed);
+        }
+        "deactivate_license" => {
+            slot.prefs.license_key.clear();
+            *save_error = persist_slot_config(slot, |cfg| cfg.license_key.clear());
+        }
         "set_filter" => {
             let text = json_text(value);
             slot.prefs.filter = text.clone();
@@ -317,6 +348,8 @@ fn apply_reset_broken_config(slot: &Slot) -> Option<Reply> {
     current.relay_accept = slot.hub.relay_accepts();
     current.relay_url = slot.prefs.relay_url.clone();
     current.update_mirror_url = slot.prefs.update_mirror_url.clone();
+    current.trial_started_at = slot.prefs.trial_started_at;
+    current.license_key = slot.prefs.license_key.clone();
     current.active_profile = slot.prefs.active_profile.clone();
     current.filter = slot.prefs.filter.clone();
     current.saved_profiles = slot.prefs.saved_profiles.clone();
@@ -718,6 +751,8 @@ fn sync_hub_op(slot: &mut Slot, op: &str, value: &Value) -> Reply {
             | "set_relay_token"
             | "set_relay_url"
             | "set_update_mirror"
+            | "activate_license"
+            | "deactivate_license"
             | "set_filter"
             | "set_active_profile"
             | "select_profile"
@@ -745,6 +780,8 @@ fn sync_hub_op(slot: &mut Slot, op: &str, value: &Value) -> Reply {
             | "set_relay_token"
             | "set_relay_url"
             | "set_update_mirror"
+            | "activate_license"
+            | "deactivate_license"
             | "set_filter"
             | "set_active_profile"
             | "select_profile"

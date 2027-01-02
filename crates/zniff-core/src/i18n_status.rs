@@ -848,6 +848,29 @@ impl StatusMsg {
                 Lang::Zh => format!("脚本执行失败: {err}"),
                 Lang::En => format!("Script failed: {err}"),
             },
+            Self::ProFeatureRequiresLicense(feature) => match lang {
+                Lang::Zh => format!(
+                    "14 天试用已结束，{}需要 zniff Pro 许可证，已打开「许可证」设置。",
+                    feature.label_zh()
+                ),
+                Lang::En => format!(
+                    "14-day Pro trial ended — {} requires zniff Pro (opened License settings).",
+                    feature.label_en()
+                ),
+            },
+            Self::LicenseActivated => {
+                t(lang, "已激活 zniff Pro 许可证", "zniff Pro license activated").into()
+            }
+            Self::LicenseDeactivated => t(
+                lang,
+                "已从此设备移除许可证",
+                "License removed from this device",
+            )
+            .into(),
+            Self::LicenseInvalid(err) => match lang {
+                Lang::Zh => format!("许可证无效: {err}"),
+                Lang::En => format!("Invalid license: {err}"),
+            },
             _ => String::new(),
         }
     }
@@ -927,6 +950,11 @@ fn pref_unsaved_text(name: PrefName, err: &str, lang: Lang) -> String {
             lang,
             "更新镜像源设置没有记住:",
             "Update mirror preference was not saved:",
+        ),
+        PrefName::License => t(
+            lang,
+            "许可证设置没有记住:",
+            "License preferences were not saved:",
         ),
     };
     let err = localize_error(lang, err);

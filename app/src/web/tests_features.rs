@@ -1062,3 +1062,96 @@ async fn web_updates_mirror_url_validates_exposes_state_and_clears() {
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn web_license_activate_deactivate_and_state_roundtrip() {
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    let rng = ring::rand::SystemRandom::new();
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+    let kp = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+    let pubkey: [u8; 32] = kp.public_key().as_ref().try_into().unwrap();
+
+    let dir = std::env::temp_dir().join(format!("zniff-web-license-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ca = Arc::new(Ca::open(&dir).unwrap());
+    let hub = Arc::new(new_desktop_hub(ca).unwrap());
+    let mut initial_cfg = crate::config::Config::default_for(false);
+    initial_cfg.trial_started_at = 1; // Expired trial -> Free Edition
+    let prefs = WebPrefs::from_loaded(&initial_cfg, dir.clone(), false).with_license_pubkey(pubkey);
+    let server = WebServer::start_with_prefs(
+        "127.0.0.1:0".parse().unwrap(),
+        hub,
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        reserve_port(),
+        None,
+        prefs,
+    )
+    .unwrap();
+    let web = server.addr();
+
+    let (_, raw_initial) = exchange(
+        web,
+        "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    let state0: Value = serde_json::from_str(body_of(&raw_initial)).unwrap();
+    assert_eq!(state0["license"]["tier"], "Free");
+    assert_eq!(state0["license"]["trial_days_left"], 0);
+
+    // Invalid key returns 400 and keeps Free tier.
+    let (bad_status, _) = post(
+        web,
+        "/api/hub",
+        &json!({"op": "activate_license", "text": "ZNIFF1.invalid.sig"}).to_string(),
+    )
+    .await;
+    assert_eq!(bad_status, 400);
+
+    // Valid ephemeral Ed25519 token activates ProLicensed, exposes claims, and persists to disk.
+    let now = crate::license::clock_unix_secs();
+    let claims = crate::license::LicenseClaims {
+        license_id: "LIC-WEB-VICANSO".into(),
+        email: "web@vicanso.dev".into(),
+        plan: crate::license::LicensePlan::ProLifetime,
+        issued_at: now.saturating_sub(60),
+        expires_at: None,
+        updates_until: Some(now.saturating_add(365 * 86_400)),
+        seats: 2,
+    };
+    let token = crate::license::sign_test_token(&claims, &kp);
+    let (ok_status, raw_ok) = post(
+        web,
+        "/api/hub",
+        &json!({"op": "activate_license", "text": token}).to_string(),
+    )
+    .await;
+    assert_eq!(ok_status, 200);
+    let ok_json: Value = serde_json::from_str(body_of(&raw_ok)).unwrap();
+    assert_eq!(ok_json["license"]["tier"], "ProLicensed");
+    assert_eq!(ok_json["license"]["claims"]["email"], "web@vicanso.dev");
+    assert_eq!(crate::config::load_mode(&dir, false).license_key, token);
+
+    let (_, raw_state1) = exchange(
+        web,
+        "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    let state1: Value = serde_json::from_str(body_of(&raw_state1)).unwrap();
+    assert_eq!(state1["license"]["tier"], "ProLicensed");
+
+    // Deactivation clears persisted key and reverts to Free.
+    let (deact_status, raw_deact) = post(
+        web,
+        "/api/hub",
+        &json!({"op": "deactivate_license"}).to_string(),
+    )
+    .await;
+    assert_eq!(deact_status, 200);
+    let deact_json: Value = serde_json::from_str(body_of(&raw_deact)).unwrap();
+    assert_eq!(deact_json["license"]["tier"], "Free");
+    assert_eq!(crate::config::load_mode(&dir, false).license_key, "");
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}

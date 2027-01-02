@@ -147,6 +147,7 @@ fn a2_settings_all_six_tabs_render_and_switch_cleanly_zh_en() {
             (SettingsTab::Security, "代理认证", "Proxy auth"),
             (SettingsTab::Relay, "中继", "Relay"),
             (SettingsTab::Updates, "版本", "Version"),
+            (SettingsTab::License, "当前授权", "License Status"),
         ];
         assert!(!tree.has_text(t(lang, "脚本勾子", "Script Hooks")));
 

@@ -252,6 +252,9 @@ pub(in crate::web) struct WebPrefs {
     pub(in crate::web) redact_fields: String,
     pub(in crate::web) relay_url: String,
     pub(in crate::web) update_mirror_url: String,
+    pub(in crate::web) trial_started_at: u64,
+    pub(in crate::web) license_key: String,
+    pub(in crate::web) license_pubkey: [u8; 32],
     /// `user:pass` every console request must send as HTTP Basic. Empty: open.
     pub(in crate::web) web_auth: String,
     /// Normalized URL path prefix (empty or `/...`).
@@ -279,10 +282,19 @@ impl WebPrefs {
             redact_fields: loaded.redact_fields.clone(),
             relay_url: loaded.relay_url.clone(),
             update_mirror_url: loaded.update_mirror_url.clone(),
+            trial_started_at: loaded.trial_started_at,
+            license_key: loaded.license_key.clone(),
+            license_pubkey: crate::license::default_public_key(),
             web_auth: String::new(),
             web_prefix: String::new(),
             no_capture: false,
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::web) fn with_license_pubkey(mut self, pubkey: [u8; 32]) -> Self {
+        self.license_pubkey = pubkey;
+        self
     }
 }
 

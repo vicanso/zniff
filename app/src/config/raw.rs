@@ -17,6 +17,10 @@ use super::types::{
 };
 use crate::config_shortcuts::sanitize_shortcuts;
 
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct RawConfig {
     #[serde(default)]
@@ -169,6 +173,10 @@ pub(super) struct RawConfig {
     pub(super) ssl_keylog_path: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(super) update_mirror_url: String,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(super) trial_started_at: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) license_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) external_ca: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -477,6 +485,8 @@ impl From<RawConfig> for Config {
             ssl_keylog_path: raw.ssl_keylog_path,
             update_mirror_url: normalize_update_mirror_url(&raw.update_mirror_url)
                 .unwrap_or_default(),
+            trial_started_at: raw.trial_started_at,
+            license_key: raw.license_key.trim().to_string(),
             external_ca: normalize_external_ca(raw.external_ca.as_deref().unwrap_or("")),
             tp_capture_all: raw.tp_capture_all,
             tp_targets: raw.tp_targets,
@@ -562,6 +572,8 @@ impl From<Config> for RawConfig {
             ssl_keylog_path: config.ssl_keylog_path,
             update_mirror_url: normalize_update_mirror_url(&config.update_mirror_url)
                 .unwrap_or_default(),
+            trial_started_at: config.trial_started_at,
+            license_key: config.license_key.trim().to_string(),
             external_ca: {
                 let norm = normalize_external_ca(&config.external_ca);
                 (!norm.is_empty()).then_some(norm)

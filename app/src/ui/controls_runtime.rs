@@ -14,6 +14,27 @@ struct ControlsSeed {
 }
 
 fn build_controls(hub: Arc<Hub>, seed: ControlsSeed) -> Arc<Controls> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let pubkey = license::default_public_key();
+    #[cfg(not(target_arch = "wasm32"))]
+    let initial_license = {
+        let base = license::evaluate_license_with_pubkey(
+            seed.saved.trial_started_at,
+            &seed.saved.license_key,
+            license::clock_unix_secs(),
+            &pubkey,
+        );
+        match (
+            seed.update_state.nudge.as_deref(),
+            seed.update_state.published_at.as_deref(),
+        ) {
+            (Some(ver), Some(pub_at)) => base.with_release_check(ver, Some(pub_at)),
+            _ => base,
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    let initial_license = license::LicenseSummary::default();
+
     Arc::new(Controls {
         hub,
         capture: Mutex::new(None),
@@ -35,6 +56,11 @@ fn build_controls(hub: Arc<Hub>, seed: ControlsSeed) -> Arc<Controls> {
         relay_url: Mutex::new(seed.saved.relay_url),
         relay_token: Mutex::new(seed.saved.relay_token),
         update_mirror_url: Mutex::new(seed.saved.update_mirror_url),
+        license: Mutex::new(initial_license),
+        #[cfg(not(target_arch = "wasm32"))]
+        trial_started_at: Mutex::new(seed.saved.trial_started_at),
+        #[cfg(not(target_arch = "wasm32"))]
+        license_pubkey: Mutex::new(pubkey),
         #[cfg(not(target_arch = "wasm32"))]
         relay_push: Mutex::new(None),
         #[cfg(not(target_arch = "wasm32"))]
@@ -217,6 +243,20 @@ fn sync_update_nudge(st: &mut UpdateState) {
     st.nudge = updater::nudge();
     st.ignored = updater::ignored();
     st.notes = updater::nudge_notes();
+    st.published_at = updater::nudge_published_at();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn refresh_license_maintenance(controls: &Controls) {
+    let nudge = updater::nudge();
+    let published_at = updater::nudge_published_at();
+    lock_with(&controls.license, |lic| {
+        if let (Some(ver), Some(pub_at)) = (nudge.as_deref(), published_at.as_deref()) {
+            *lic = lic.clone().with_release_check(ver, Some(pub_at));
+        } else {
+            lic.maintenance_expired_for_version = None;
+        }
+    });
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -225,9 +265,10 @@ pub(crate) fn auto_check_update(controls: Arc<Controls>) {
         return;
     }
     std::thread::spawn(move || {
-        let outcome = updater::check_with_skipped();
-        updater::record_outcome(clock::now(), &outcome);
+        let (outcome, published_at) = updater::check_with_skipped_meta();
+        updater::record_outcome_with_meta(clock::now(), &outcome, published_at.as_deref());
         with_update_state(&controls, sync_update_nudge);
+        refresh_license_maintenance(&controls);
     });
 }
 
@@ -246,8 +287,8 @@ pub(crate) fn check_update_manual(controls: Arc<Controls>) {
     }
     set_status(&controls, StatusMsg::UpdateChecking);
     std::thread::spawn(move || {
-        let outcome = updater::check_with_skipped();
-        updater::record_outcome(clock::now(), &outcome);
+        let (outcome, published_at) = updater::check_with_skipped_meta();
+        updater::record_outcome_with_meta(clock::now(), &outcome, published_at.as_deref());
         let check_notice = match &outcome {
             updater::UpdateCheck::UpToDate => {
                 let ver = updater::version().to_string();
@@ -269,6 +310,175 @@ pub(crate) fn check_update_manual(controls: Arc<Controls>) {
             sync_update_nudge(st);
             st.last_check = Some(check_notice);
         });
+        refresh_license_maintenance(&controls);
+    });
+}
+
+pub(crate) fn require_pro_feature_opt(
+    controls: &Controls,
+    profiles: Option<ProfileSignals>,
+    feature: license::ProFeature,
+) -> bool {
+    let summary = profiles
+        .map(|p| p.license.get_untracked())
+        .unwrap_or_else(|| lock_get(&controls.license));
+    if summary.allows(feature) {
+        return true;
+    }
+    set_status(controls, StatusMsg::ProFeatureRequiresLicense(feature));
+    if let Some(p) = profiles {
+        open_settings_tab(p, SettingsTab::License);
+    }
+    false
+}
+
+pub(crate) fn require_pro_feature(
+    controls: &Controls,
+    profiles: ProfileSignals,
+    feature: license::ProFeature,
+) -> bool {
+    require_pro_feature_opt(controls, Some(profiles), feature)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn activate_license_native(
+    controls: &Controls,
+    profiles: ProfileSignals,
+    raw_key: &str,
+) -> std::result::Result<license::LicenseSummary, String> {
+    let trimmed = raw_key.trim().to_string();
+    let trial_started_at = lock_get(&controls.trial_started_at);
+    let pubkey = lock_get(&controls.license_pubkey);
+    let evaluated = license::evaluate_license_with_pubkey(
+        trial_started_at,
+        &trimmed,
+        license::clock_unix_secs(),
+        &pubkey,
+    );
+    if evaluated.tier != license::LicenseTier::ProLicensed {
+        let err = evaluated
+            .invalid_error
+            .clone()
+            .unwrap_or_else(|| "Invalid license key".to_string());
+        return Err(err);
+    }
+    let summary = match (updater::nudge(), updater::nudge_published_at()) {
+        (Some(ver), Some(pub_at)) => evaluated.with_release_check(&ver, Some(&pub_at)),
+        _ => evaluated,
+    };
+    lock_set(&controls.license, summary.clone());
+    profiles.license.set(summary.clone());
+    save_config_or_notify(controls, PrefName::License, move |cfg| {
+        cfg.license_key = trimmed;
+    });
+    set_status(controls, StatusMsg::LicenseActivated);
+    Ok(summary)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn deactivate_license_native(controls: &Controls, profiles: ProfileSignals) {
+    let trial_started_at = lock_get(&controls.trial_started_at);
+    let pubkey = lock_get(&controls.license_pubkey);
+    let next = license::evaluate_license_with_pubkey(
+        trial_started_at,
+        "",
+        license::clock_unix_secs(),
+        &pubkey,
+    );
+    lock_set(&controls.license, next.clone());
+    profiles.license.set(next);
+    save_config_or_notify(controls, PrefName::License, |cfg| {
+        cfg.license_key.clear();
+    });
+    set_status(controls, StatusMsg::LicenseDeactivated);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn activate_license_web(
+    controls: Arc<Controls>,
+    profiles: ProfileSignals,
+    raw_key: String,
+    err_sig: Signal<Option<String>>,
+    draft_sig: Signal<String>,
+    busy_sig: Signal<bool>,
+) {
+    let trimmed = raw_key.trim().to_string();
+    if trimmed.is_empty() {
+        return;
+    }
+    busy_sig.set(true);
+    err_sig.set(None);
+    spawn(async move {
+        let Ok(body) = serde_json::to_vec(&serde_json::json!({
+            "op": "activate_license",
+            "text": trimmed,
+        })) else {
+            busy_sig.set(false);
+            return;
+        };
+        let req = nsh_core::prelude::HttpRequest::post("api/hub", body)
+            .header("content-type", "application/json");
+        match nsh_core::prelude::fetch(req).await {
+            Ok(resp) if resp.ok() => {
+                let text = resp.text();
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+                    && let Some(lic_val) = val.get("license")
+                    && let Ok(summary) =
+                        serde_json::from_value::<license::LicenseSummary>(lic_val.clone())
+                {
+                    lock_set(&controls.license, summary.clone());
+                    profiles.license.set(summary);
+                }
+                draft_sig.set(String::new());
+                err_sig.set(None);
+                set_status(&controls, StatusMsg::LicenseActivated);
+            }
+            Ok(resp) => {
+                let text = resp.text();
+                let msg = serde_json::from_str::<serde_json::Value>(&text)
+                    .ok()
+                    .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+                    .unwrap_or_else(|| format!("HTTP {}", resp.head.status));
+                err_sig.set(Some(msg));
+            }
+            Err(err) => {
+                err_sig.set(Some(format!("{err:?}")));
+            }
+        }
+        busy_sig.set(false);
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn deactivate_license_web(
+    controls: Arc<Controls>,
+    profiles: ProfileSignals,
+    busy_sig: Signal<bool>,
+) {
+    busy_sig.set(true);
+    spawn(async move {
+        let Ok(body) = serde_json::to_vec(&serde_json::json!({ "op": "deactivate_license" }))
+        else {
+            busy_sig.set(false);
+            return;
+        };
+        let req = nsh_core::prelude::HttpRequest::post("api/hub", body)
+            .header("content-type", "application/json");
+        if let Ok(resp) = nsh_core::prelude::fetch(req).await
+            && resp.ok()
+        {
+            let text = resp.text();
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+                && let Some(lic_val) = val.get("license")
+                && let Ok(summary) =
+                    serde_json::from_value::<license::LicenseSummary>(lic_val.clone())
+            {
+                lock_set(&controls.license, summary.clone());
+                profiles.license.set(summary);
+            }
+            set_status(&controls, StatusMsg::LicenseDeactivated);
+        }
+        busy_sig.set(false);
     });
 }
 

@@ -341,6 +341,7 @@ mod tests {
             relay_view_auth: "viewer:viewpass".into(),
             upstream_proxy: "http://u:p@corp-proxy:3128".into(),
             rules: "# comment\napi.example.com header req Authorization: Bearer secret123".into(),
+            license_key: "ZNIFF1.secret_license_payload.secret_sig".into(),
             bypass_hosts: "internal.corp\n# comment\n*.local".into(),
             allow_hosts: "api.example.com".into(),
             ..Config::default()
@@ -355,6 +356,7 @@ mod tests {
             "tok_live_999999",
             "viewpass",
             "secret123",
+            "ZNIFF1.secret_license_payload.secret_sig",
             "u:p@",
             "internal.corp",
         ] {
