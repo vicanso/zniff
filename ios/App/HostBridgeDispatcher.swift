@@ -11,6 +11,8 @@ enum HostBridgeCommand: String, CaseIterable {
     case vpnSetMode = "vpn.set_mode"
     case vpnReloadRules = "vpn.reload_rules"
     case vpnClearRing = "vpn.clear_ring"
+    case vpnListApps = "vpn.list_apps"
+    case vpnSetAllowedApps = "vpn.set_allowed_apps"
     case caInstall = "ca.install"
     case caImportP12 = "ca.import_p12"
     case caExportP12 = "ca.export_p12"
@@ -96,7 +98,7 @@ final class HostBridgeDispatcher {
     func dispatch(command: HostBridgeCommand, rawPayload: Any?, reply: HostReplyProtocol) {
         let payload = (rawPayload as? [String: Any]) ?? [:]
         switch command {
-        case .vpnStart, .vpnStop, .vpnStatus, .vpnSetMode, .vpnReloadRules, .vpnClearRing:
+        case .vpnStart, .vpnStop, .vpnStatus, .vpnSetMode, .vpnReloadRules, .vpnClearRing, .vpnListApps, .vpnSetAllowedApps:
             dispatchVpnCommand(command, payload: payload, reply: reply)
         case .caInstall, .caImportP12, .caExportP12:
             dispatchCaCommand(command, payload: payload, reply: reply)
@@ -174,6 +176,14 @@ final class HostBridgeDispatcher {
             tunnelManager.clearRing(ringDir: payload["ring_dir"] as? String) {
                 Self.complete(reply, with: $0)
             }
+        case .vpnListApps, .vpnSetAllowedApps:
+            reply.resolve([
+                "supported": false,
+                "full_list": false,
+                "apps": [[String: Any]](),
+                "selected_packages": [String](),
+                "needs_restart": false,
+            ])
         default:
             break
         }

@@ -32,6 +32,7 @@ use crate::mobile_prefs::{MobilePrefs, RuleGroupSheetSignals, load_mobile_prefs}
 use crate::pin_pair_sheet::PinPairSheetSignals;
 use crate::replay::{ReplayDraft, ReplayOutcome};
 use crate::session_store::{MobileFlowRow, MobileSessionStore};
+use crate::state_app_filter::AppFilterSheetSignals;
 use crate::state_quick_rule::QuickRuleSheetSignals;
 use crate::state_tls_bypass::TlsBypassSheetSignals;
 use crate::sync_client::{IncrementalFlowPusher, PairedDesktop, SkippedRuleWarning};
@@ -240,6 +241,7 @@ pub struct MobileAppState {
     pub system_pinning_bypass: Signal<bool>,
     pub bypass_sheet_open: Signal<bool>,
     pub bypass_sheet: TlsBypassSheetSignals,
+    pub app_filter: AppFilterSheetSignals,
 
     pub pair_input: Signal<String>,
     pub paired: Signal<Option<PairedDesktop>>,
@@ -326,6 +328,8 @@ impl MobileAppState {
         let applied_rules_text = signal(applied_rules);
         let rules_dirty =
             computed(move || rules_text.with(|a| applied_rules_text.with(|b| a != b)));
+        let app_filter =
+            AppFilterSheetSignals::new(!matches!(try_os(), Some(nsh_core::platform::Os::Ios)));
 
         Self {
             ring_dir,
@@ -384,6 +388,7 @@ impl MobileAppState {
             system_pinning_bypass: signal(prefs.system_pinning_bypass),
             bypass_sheet_open: signal(false),
             bypass_sheet,
+            app_filter,
             pair_input: signal(String::new()),
             paired: signal(prefs.paired.clone()),
             pin_pair_sheet: PinPairSheetSignals::new(),
@@ -534,6 +539,7 @@ impl MobileAppState {
             || self.pending_menu_sheet.with(Option::is_some)
             || self.vpn_disclosure_open.get()
             || self.ca_guard_open.get()
+            || self.app_filter.open.get()
             || self.bypass_sheet_open.get()
             || self.quick_rule.open.get()
             || self.pin_pair_sheet.open.get()
@@ -555,6 +561,7 @@ impl MobileAppState {
         self.close_pin_pair_sheet();
         self.cancel_vpn_disclosure();
         self.cancel_ca_guard();
+        self.close_app_filter_sheet();
         self.cancel_tls_bypass_sheet();
         if self.active_tab.get_untracked() != next {
             self.active_tab.set(next);
@@ -947,6 +954,10 @@ impl MobileAppState {
         }
         if self.ca_guard_open.get_untracked() {
             self.cancel_ca_guard();
+            return true;
+        }
+        if self.app_filter.open.get_untracked() {
+            self.close_app_filter_sheet();
             return true;
         }
         if self.bypass_sheet_open.get_untracked() {

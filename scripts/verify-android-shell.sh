@@ -102,7 +102,7 @@ mdns_kt = pathlib.Path("android/app/src/main/java/dev/zniff/app/MdnsDiscoveryHel
 method_block = re.search(r'pub\s+fn\s+method\(&self\).*?match\s+self\s*\{(.*?)\n\s*\}', host_rs, flags=re.S)
 assert method_block, "Could not locate HostCommand::method(&self) in host_bridge.rs"
 cmd_methods = re.findall(r'Self::\w+(?:\(_\))?\s*=>\s*"([^"]+)"', method_block.group(1))
-assert len(cmd_methods) == 12, f"Expected 12 HostCommand methods in host_bridge.rs, got {len(cmd_methods)}"
+assert len(cmd_methods) == 14, f"Expected 14 HostCommand methods in host_bridge.rs, got {len(cmd_methods)}"
 for cmd in cmd_methods:
     m_const = re.search(rf'const\s+val\s+(CMD_\w+)\s*=\s*"{re.escape(cmd)}"', disp_kt)
     assert m_const, f"Missing HostCommand constant for '{cmd}' in HostBridgeDispatcher.kt"
@@ -133,9 +133,16 @@ required_wire_fields = [
     "sha256_fingerprint", "password", "p12_base64", "filename", "timeout_ms", "har_json",
     "active", "mode", "bytes_in", "bytes_out", "uptime_secs", "memory_pressure", "error",
     "epoch", "rev", "trusted", "detail", "uri", "peers", "id", "name", "host", "port", "pair_uri", "reason",
+    "supported", "full_list", "apps", "selected_packages", "package_name",
+    "display_name", "is_system", "packages", "needs_restart",
 ]
 for field in required_wire_fields:
     assert f'"{field}"' in combined_kt, f"Wire contract field '\"{field}\"' missing in Kotlin host bridge"
+for helper_call in (
+    "FlavorCapabilities.listCapturableApps",
+    "FlavorCapabilities.setSelectedAllowedPackages",
+):
+    assert helper_call in disp_kt, f"HostBridgeDispatcher.kt must call {helper_call}"
 print(f"  OK Wire Fields: {len(required_wire_fields)} verified")
 PY
 

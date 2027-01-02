@@ -110,6 +110,18 @@ pub struct VpnClearRingPayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VpnAllowedAppsPayload {
+    pub packages: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapturableAppEntry {
+    pub package_name: String,
+    pub display_name: String,
+    pub is_system: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaInstallPayload {
     pub ca_name: String,
     pub pem: String,
@@ -165,6 +177,10 @@ pub enum HostCommand {
     VpnReloadRules(VpnReloadRulesPayload),
     #[serde(rename = "vpn.clear_ring")]
     VpnClearRing(VpnClearRingPayload),
+    #[serde(rename = "vpn.list_apps")]
+    VpnListApps,
+    #[serde(rename = "vpn.set_allowed_apps")]
+    VpnSetAllowedApps(VpnAllowedAppsPayload),
     #[serde(rename = "ca.install")]
     CaInstall(CaInstallPayload),
     #[serde(rename = "ca.import_p12")]
@@ -189,6 +205,8 @@ impl HostCommand {
             Self::VpnSetMode(_) => "vpn.set_mode",
             Self::VpnReloadRules(_) => "vpn.reload_rules",
             Self::VpnClearRing(_) => "vpn.clear_ring",
+            Self::VpnListApps => "vpn.list_apps",
+            Self::VpnSetAllowedApps(_) => "vpn.set_allowed_apps",
             Self::CaInstall(_) => "ca.install",
             Self::CaImportP12(_) => "ca.import_p12",
             Self::CaExportP12(_) => "ca.export_p12",

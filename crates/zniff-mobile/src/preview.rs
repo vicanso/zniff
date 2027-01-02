@@ -173,6 +173,15 @@ impl PreviewHostBridge {
                     }],
                 });
             }
+            HostCommand::VpnListApps | HostCommand::VpnSetAllowedApps(_) => {
+                return Ok(serde_json::json!({
+                    "supported": false,
+                    "full_list": false,
+                    "apps": [],
+                    "selected_packages": [],
+                    "needs_restart": false,
+                }));
+            }
             HostCommand::VpnReloadRules(_)
             | HostCommand::CaImportP12(_)
             | HostCommand::CaExportP12(_)
@@ -438,6 +447,7 @@ pub fn mount_preview_mobile_app() -> impl IntoElement {
         lang,
         theme_mode,
         host: bridge.clone(),
+        app_filter_supported: None,
     });
 
     if let Some(state) = use_context::<MobileAppState>() {

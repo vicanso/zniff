@@ -26,6 +26,7 @@ use crate::host_bridge::MobileDnsMode;
 use crate::settings_ca::settings_ca_section;
 use crate::settings_p12::p12_sheet_overlay;
 use crate::state::{MobileAppState, PendingMenuSheet};
+use crate::state_app_filter::app_filter_summary_label;
 use crate::ui_helpers::mobile_tab_scroll_body;
 
 /// Settings root view composed of grouped sections and `.p12` bottom sheet.
@@ -50,10 +51,34 @@ pub fn settings_tab_view(state: MobileAppState) -> impl IntoElement {
 }
 
 fn capture_engine_section(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl IntoElement {
-    let quic_sig = state.block_quic;
-    let quic_state = state.clone();
+    let filter_supported = state.app_filter.supported;
+    let dyn_state = state;
 
-    let dns_cell = ui_col()
+    ui_group_section(
+        ui_group_text(tr("抓包网络引擎", "Capture Engine")),
+        ui_group_text(tr(
+            "调整后在下一次开启抓包时生效；内存超过 50 MB 阈值时将自动切换高开销流为直通。",
+            "Changes apply on the next capture start; flows step down to passthrough under 50 MB memory guard.",
+        )),
+        dynamic(move || {
+            let show_target_apps = filter_supported.get();
+            let st = dyn_state.clone();
+            untracked(move || {
+                let mut rows = vec![
+                    capture_dns_cell(st.clone(), langs).into_element(),
+                    capture_block_quic_row(st.clone()).into_element(),
+                ];
+                if show_target_apps {
+                    rows.push(capture_target_apps_row(st, langs).into_element());
+                }
+                ui_inset_group(rows).into_element()
+            })
+        }),
+    )
+}
+
+fn capture_dns_cell(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl IntoElement {
+    ui_col()
         .w_full()
         .px_4()
         .py_3()
@@ -62,9 +87,12 @@ fn capture_engine_section(state: MobileAppState, langs: Signal<Option<Lang>>) ->
             apply_type_role(text(tr("DNS 解析模式", "DNS Mode")), TypeRole::Body)
                 .text_color(fg_primary()),
         )
-        .child(dns_mode_segmented_control(state, langs));
+        .child(dns_mode_segmented_control(state, langs))
+}
 
-    let block_quic_row = ui_switch_row_subtitle(
+fn capture_block_quic_row(state: MobileAppState) -> impl IntoElement {
+    let quic_sig = state.block_quic;
+    ui_switch_row_subtitle(
         tr("阻止 QUIC (HTTP/3)", "Block QUIC (Force HTTPS)"),
         tr(
             "拦截 UDP:443 促使其回退 HTTPS over TCP，防止漏抓 HTTP/3",
@@ -72,16 +100,39 @@ fn capture_engine_section(state: MobileAppState, langs: Signal<Option<Lang>>) ->
         ),
         false,
         move || quic_sig.get(),
-        move |next| quic_state.set_block_quic(next),
-    );
+        move |next| state.set_block_quic(next),
+    )
+}
 
-    ui_group_section(
-        ui_group_text(tr("抓包网络引擎", "Capture Engine")),
-        ui_group_text(tr(
-            "调整后在下一次开启抓包时生效；内存超过 50 MB 阈值时将自动切换高开销流为直通。",
-            "Changes apply on the next capture start; flows step down to passthrough under 50 MB memory guard.",
-        )),
-        ui_inset_group(vec![dns_cell.into_element(), block_quic_row.into_element()]),
+fn capture_target_apps_row(state: MobileAppState, langs: Signal<Option<Lang>>) -> impl IntoElement {
+    let selected_sig = state.app_filter.selected_packages;
+    let open_state = state;
+    ui_action_row(
+        tr("目标应用分流", "Target Apps"),
+        RowTone::Default,
+        None,
+        RowTrailing::None,
+    )
+    .test_id("settings-target-apps")
+    .on_press(move || open_state.open_app_filter_sheet())
+    .child(
+        ui_row()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1p5()
+            .child(
+                apply_type_role(
+                    text(move || {
+                        let count = selected_sig.with(Vec::len);
+                        SharedString::from(app_filter_summary_label(count, ui_lang(langs)))
+                    }),
+                    TypeRole::Body,
+                )
+                .tabular_nums()
+                .number_of_lines(1)
+                .text_color(fg_muted()),
+            )
+            .child(glyph_px(14.0, || Glyph::ChevronRight, || color(fg_muted()))),
     )
 }
 

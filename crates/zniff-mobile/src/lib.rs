@@ -1,5 +1,6 @@
 //! Cross-platform iOS / Android NSH UI shell reusing `zniff-ui` and `zniff-core`.
 
+pub mod app_filter_sheet;
 pub mod ca_manager;
 pub mod ca_onboarding;
 pub mod capture_tab;
@@ -27,6 +28,7 @@ pub mod settings_p12;
 pub mod settings_tab;
 pub mod shell;
 pub mod state;
+pub mod state_app_filter;
 mod state_detail;
 mod state_flow_actions;
 mod state_onboarding;
@@ -42,6 +44,8 @@ pub mod vpn_disclosure_sheet;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_app_filter;
 #[cfg(test)]
 mod tests_bridge_guidance;
 #[cfg(test)]
@@ -102,6 +106,7 @@ pub struct MobileLaunchConfig {
     pub lang: Option<Lang>,
     pub theme_mode: ThemeMode,
     pub host: Arc<dyn HostBridge>,
+    pub app_filter_supported: Option<bool>,
 }
 
 impl Default for MobileLaunchConfig {
@@ -113,6 +118,7 @@ impl Default for MobileLaunchConfig {
             lang: None,
             theme_mode: ThemeMode::System,
             host: NshHostBridge::new(),
+            app_filter_supported: None,
         }
     }
 }
@@ -161,7 +167,11 @@ pub fn mount_mobile_app_with(cfg: MobileLaunchConfig) -> impl IntoElement {
         filter_catalog,
         prefs,
     );
+    if let Some(supported) = cfg.app_filter_supported {
+        state.app_filter.supported.set(supported);
+    }
     provide_context(state.clone());
+    state.sync_app_filter_on_init();
 
     let event_state = state.clone();
     NshHostBridge::subscribe_events(move |ev| {

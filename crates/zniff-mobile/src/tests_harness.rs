@@ -92,6 +92,15 @@ pub(crate) struct ObservedSnapshot {
     pub(crate) quick_rule_match_path_too: bool,
     pub(crate) quick_rule_preview: Option<String>,
     pub(crate) applied_rules_text: String,
+    pub(crate) app_filter_supported: bool,
+    pub(crate) app_filter_full_list: bool,
+    pub(crate) app_filter_open: bool,
+    pub(crate) app_filter_hide_system: bool,
+    pub(crate) app_filter_selected: Vec<String>,
+    pub(crate) app_filter_draft: Vec<String>,
+    pub(crate) app_filter_search: String,
+    pub(crate) app_filter_pkg_input: String,
+    pub(crate) app_filter_pkg_error: Option<String>,
 }
 
 struct PendingTestHarness {
@@ -780,6 +789,15 @@ fn TestMobileRoot() -> impl IntoElement {
             quick_rule_match_path_too: st_effect.quick_rule.match_path_too.get(),
             quick_rule_preview: st_effect.generated_quick_rule_line(),
             applied_rules_text: st_effect.applied_rules_text.get(),
+            app_filter_supported: st_effect.app_filter.supported.get(),
+            app_filter_full_list: st_effect.app_filter.full_list.get(),
+            app_filter_open: st_effect.app_filter.open.get(),
+            app_filter_hide_system: st_effect.app_filter.hide_system.get(),
+            app_filter_selected: st_effect.app_filter.selected_packages.get(),
+            app_filter_draft: st_effect.app_filter.draft_packages.get(),
+            app_filter_search: st_effect.app_filter.search_query.get(),
+            app_filter_pkg_input: st_effect.app_filter.package_input.get(),
+            app_filter_pkg_error: st_effect.app_filter.package_error.get(),
         };
         *obs_effect.lock().expect("obs lock") = snap;
     });
@@ -814,20 +832,35 @@ pub(crate) struct MountedMobile {
 
 impl MountedMobile {
     pub(crate) fn mount(dir: &UiTempDir, env: nsh_core::element::Environment) -> Self {
-        Self::mount_with_config(dir, env, Some(Lang::En), ThemeMode::Light)
+        Self::mount_with_host(
+            dir,
+            env,
+            Some(Lang::En),
+            ThemeMode::Light,
+            MockHostBridge::new(),
+            None,
+        )
     }
 
     pub(crate) fn mount_restored(dir: &UiTempDir, env: nsh_core::element::Environment) -> Self {
-        Self::mount_with_config(dir, env, None, ThemeMode::System)
+        Self::mount_with_host(
+            dir,
+            env,
+            None,
+            ThemeMode::System,
+            MockHostBridge::new(),
+            None,
+        )
     }
 
-    fn mount_with_config(
+    pub(crate) fn mount_with_host(
         dir: &UiTempDir,
         env: nsh_core::element::Environment,
         lang: Option<Lang>,
         theme_mode: ThemeMode,
+        mock: Arc<MockHostBridge>,
+        app_filter_supported: Option<bool>,
     ) -> Self {
-        let mock = MockHostBridge::new();
         let queue = Rc::new(RefCell::new(VecDeque::new()));
         let obs = Arc::new(Mutex::new(ObservedSnapshot::default()));
         let cfg = MobileLaunchConfig {
@@ -836,6 +869,7 @@ impl MountedMobile {
             lang,
             theme_mode,
             host: mock.clone(),
+            app_filter_supported,
         };
         PENDING_TEST_HARNESS.with(|cell| {
             *cell.borrow_mut() = Some(PendingTestHarness {

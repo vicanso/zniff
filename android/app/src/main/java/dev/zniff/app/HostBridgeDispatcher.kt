@@ -169,6 +169,10 @@ class HostBridgeDispatcher(
         nshView.handle(CMD_VPN_SET_MODE) { data, reply -> handleVpnSetMode(asMap(data), reply) }
         nshView.handle(CMD_VPN_RELOAD_RULES) { data, reply -> handleVpnReloadRules(asMap(data), reply) }
         nshView.handle(CMD_VPN_CLEAR_RING) { data, reply -> handleVpnClearRing(asMap(data), reply) }
+        nshView.handle(CMD_VPN_LIST_APPS) { _, reply -> handleVpnListApps(reply) }
+        nshView.handle(CMD_VPN_SET_ALLOWED_APPS) { data, reply ->
+            handleVpnSetAllowedApps(asMap(data), reply)
+        }
 
         nshView.handle(CMD_CA_INSTALL) { data, reply -> handleCaInstall(asMap(data), reply) }
         nshView.handle(CMD_CA_IMPORT_P12) { data, reply -> handleCaImportP12(asMap(data), reply) }
@@ -397,6 +401,67 @@ class HostBridgeDispatcher(
         reply.resolve(mapOf("ok" to true))
     }
 
+    private fun handleVpnListApps(reply: NshHostReply) {
+        if (released || activity.isDestroyed) {
+            reply.reject("Host bridge released")
+            return
+        }
+        runCatching {
+            caProbeExecutor.execute {
+                if (released || activity.isDestroyed) {
+                    activity.runOnUiThread { reply.reject("Host bridge released") }
+                    return@execute
+                }
+                val outcome = runCatching {
+                    val apps = FlavorCapabilities.listCapturableApps(activity).map { entry ->
+                        linkedMapOf<String, Any?>(
+                            "package_name" to entry.packageName,
+                            "display_name" to entry.displayName,
+                            "is_system" to entry.isSystemApp,
+                        )
+                    }
+                    val selected = FlavorCapabilities.selectedAllowedPackages(activity)
+                    linkedMapOf<String, Any?>(
+                        "supported" to true,
+                        "full_list" to FlavorCapabilities.SUPPORTS_FULL_APP_LIST,
+                        "apps" to apps,
+                        "selected_packages" to selected,
+                    )
+                }
+                if (released || activity.isDestroyed) return@execute
+                activity.runOnUiThread {
+                    if (released || activity.isDestroyed) {
+                        reply.reject("Host bridge released")
+                        return@runOnUiThread
+                    }
+                    outcome.onSuccess { payload ->
+                        reply.resolve(payload)
+                    }.onFailure { err ->
+                        reply.reject(err.message ?: "Failed to list capturable apps")
+                    }
+                }
+            }
+        }.onFailure {
+            reply.reject("Host bridge released")
+        }
+    }
+
+    private fun handleVpnSetAllowedApps(payload: Map<String, Any?>, reply: NshHostReply) {
+        val rawList = payload["packages"] as? List<*>
+        val pkgs = rawList
+            ?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+            ?: emptyList()
+        FlavorCapabilities.setSelectedAllowedPackages(activity, pkgs)
+        val updated = FlavorCapabilities.selectedAllowedPackages(activity)
+        reply.resolve(
+            linkedMapOf(
+                "ok" to true,
+                "selected_packages" to updated,
+                "needs_restart" to ZniffVpnService.currentSnapshot().active,
+            ),
+        )
+    }
+
     private fun handleCaInstall(payload: Map<String, Any?>, reply: NshHostReply) {
         runCatching {
             val caName = payload.string("ca_name", activity.getString(R.string.ca_install_title))
@@ -573,6 +638,8 @@ class HostBridgeDispatcher(
         const val CMD_VPN_SET_MODE = "vpn.set_mode"
         const val CMD_VPN_RELOAD_RULES = "vpn.reload_rules"
         const val CMD_VPN_CLEAR_RING = "vpn.clear_ring"
+        const val CMD_VPN_LIST_APPS = "vpn.list_apps"
+        const val CMD_VPN_SET_ALLOWED_APPS = "vpn.set_allowed_apps"
         const val CMD_CA_INSTALL = "ca.install"
         const val CMD_CA_IMPORT_P12 = "ca.import_p12"
         const val CMD_CA_EXPORT_P12 = "ca.export_p12"
