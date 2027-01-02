@@ -98,11 +98,13 @@ host_rs = pathlib.Path("crates/zniff-mobile/src/host_bridge.rs").read_text(encod
 disp_kt = pathlib.Path("android/app/src/main/java/dev/zniff/app/HostBridgeDispatcher.kt").read_text(encoding="utf-8")
 vpn_kt = pathlib.Path("android/app/src/main/java/dev/zniff/app/ZniffVpnService.kt").read_text(encoding="utf-8")
 mdns_kt = pathlib.Path("android/app/src/main/java/dev/zniff/app/MdnsDiscoveryHelper.kt").read_text(encoding="utf-8")
+play_billing_kt = pathlib.Path("android/app/src/play/java/dev/zniff/app/BillingBridge.kt").read_text(encoding="utf-8")
+gh_billing_kt = pathlib.Path("android/app/src/github/java/dev/zniff/app/BillingBridge.kt").read_text(encoding="utf-8")
 
 method_block = re.search(r'pub\s+fn\s+method\(&self\).*?match\s+self\s*\{(.*?)\n\s*\}', host_rs, flags=re.S)
 assert method_block, "Could not locate HostCommand::method(&self) in host_bridge.rs"
 cmd_methods = re.findall(r'Self::\w+(?:\(_\))?\s*=>\s*"([^"]+)"', method_block.group(1))
-assert len(cmd_methods) == 15, f"Expected 15 HostCommand methods in host_bridge.rs, got {len(cmd_methods)}"
+assert len(cmd_methods) == 18, f"Expected 18 HostCommand methods in host_bridge.rs, got {len(cmd_methods)}"
 for cmd in cmd_methods:
     m_const = re.search(rf'const\s+val\s+(CMD_\w+)\s*=\s*"{re.escape(cmd)}"', disp_kt)
     assert m_const, f"Missing HostCommand constant for '{cmd}' in HostBridgeDispatcher.kt"
@@ -115,7 +117,7 @@ for cmd in cmd_methods:
 channels_block = re.search(r'pub\s+const\s+fn\s+channel_names\(\).*?&\[(.*?)\]', host_rs, flags=re.S)
 assert channels_block, "Could not locate HostEvent::channel_names() in host_bridge.rs"
 event_names = re.findall(r'"([^"]+)"', channels_block.group(1))
-assert len(event_names) == 7, f"Expected 7 HostEvent channels, got {len(event_names)}"
+assert len(event_names) == 8, f"Expected 8 HostEvent channels, got {len(event_names)}"
 for ev in event_names:
     m_const = re.search(rf'const\s+val\s+(EVENT_\w+)\s*=\s*"{re.escape(ev)}"', disp_kt)
     assert m_const, f"Missing HostEvent constant for '{ev}' in HostBridgeDispatcher.kt"
@@ -126,7 +128,7 @@ for ev in event_names:
     print(f"  OK HostEvent: {ev} -> {const_name}")
 
 # Check key payload field contracts across Kotlin handlers
-combined_kt = "\n".join([disp_kt, vpn_kt, mdns_kt, bridge_kt])
+combined_kt = "\n".join([disp_kt, vpn_kt, mdns_kt, bridge_kt, play_billing_kt, gh_billing_kt])
 required_wire_fields = [
     "ring_dir", "ca_dir", "allow_hosts", "rules_text", "bypass_text", "dns_mode", "drop_quic_on_fakedns", "bridge",
     "endpoint_url", "device_token", "groups", "ca_name", "pem", "cert_der_base64",
@@ -136,6 +138,7 @@ required_wire_fields = [
     "supported", "full_list", "apps", "selected_packages", "package_name",
     "display_name", "is_system", "packages", "needs_restart",
     "handled", "scope", "allow_root_ca_helper", "helper_info",
+    "product_id", "channel", "billing_supported", "formatted_price_yearly", "formatted_price_lifetime",
 ]
 for field in required_wire_fields:
     assert f'"{field}"' in combined_kt, f"Wire contract field '\"{field}\"' missing in Kotlin host bridge"
@@ -221,6 +224,47 @@ for sym in [
     assert f"fun {sym}(" in gh_cap, f"Missing {sym} in github FlavorCapabilities"
 
 print("  OK Flavor manifests, permissions, ABIs, and FlavorCapabilities parity")
+
+# Play Billing v7 flavor isolation & BillingBridge parity
+assert '"playImplementation"("com.android.billingclient:billing-ktx:7.1.1")' in gradle_app, (
+    'app/build.gradle.kts must declare "playImplementation"("com.android.billingclient:billing-ktx:7.1.1")'
+)
+billing_lines = [line for line in gradle_app.splitlines() if "billingclient" in line.lower()]
+assert billing_lines and all('"playImplementation"' in line for line in billing_lines), (
+    f'billingclient dependency MUST be scoped strictly to "playImplementation": {billing_lines}'
+)
+assert not any("githubImplementation" in line for line in billing_lines), (
+    "github flavor must not pull com.android.billingclient"
+)
+
+play_billing = pathlib.Path("android/app/src/play/java/dev/zniff/app/BillingBridge.kt").read_text(encoding="utf-8")
+gh_billing = pathlib.Path("android/app/src/github/java/dev/zniff/app/BillingBridge.kt").read_text(encoding="utf-8")
+main_act_kt = pathlib.Path("android/app/src/main/java/dev/zniff/app/MainActivity.kt").read_text(encoding="utf-8")
+assert "com.android.billingclient" not in gh_billing, "github BillingBridge must not import Play Billing"
+assert "com.google.android.gms" not in gh_billing, "github BillingBridge must have zero GMS imports"
+for sig in [
+    "fun statusSnapshot(context: Context): Map<String, Any?>",
+    "fun initialize(activity: ComponentActivity, onUpdated: (Map<String, Any?>) -> Unit)",
+    "fun launchPurchase(",
+    "fun restorePurchases(",
+    "fun release()",
+]:
+    assert sig in play_billing, f"play BillingBridge missing {sig}"
+    assert sig in gh_billing, f"github BillingBridge missing {sig}"
+for marker in [
+    "PendingPurchasesParams.newBuilder()",
+    ".enableOneTimeProducts()",
+    ".build()",
+    "AcknowledgePurchaseParams",
+    "Purchase.PurchaseState.PURCHASED",
+    "queryPurchasesAsync",
+    "zniff_pro_yearly",
+    "zniff_pro_lifetime",
+]:
+    assert marker in play_billing, f"play BillingBridge missing {marker}"
+assert "ZNIFF_DISTRIBUTION_CHANNEL" in main_act_kt, "MainActivity missing ZNIFF_DISTRIBUTION_CHANNEL"
+assert "refreshBillingOnResume()" in main_act_kt, "MainActivity missing refreshBillingOnResume()"
+print("  OK Play Billing v7 flavor isolation & BillingBridge parity")
 
 build_android = pathlib.Path("scripts/build-android.sh").read_text(encoding="utf-8")
 assert 'name = "zniff_android_runner"' in build_android, (

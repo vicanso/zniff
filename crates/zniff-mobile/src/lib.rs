@@ -26,6 +26,7 @@ pub mod rules_tab;
 pub mod session_store;
 pub mod settings_ca;
 pub mod settings_p12;
+pub mod settings_pro;
 pub mod settings_tab;
 pub mod shell;
 pub mod state;
@@ -33,6 +34,7 @@ pub mod state_app_filter;
 mod state_detail;
 mod state_flow_actions;
 mod state_onboarding;
+pub mod state_pro;
 pub mod state_quick_rule;
 mod state_timers;
 pub mod state_tls_bypass;
@@ -70,6 +72,8 @@ mod tests_perf;
 #[cfg(test)]
 mod tests_prefs;
 #[cfg(test)]
+mod tests_pro_billing;
+#[cfg(test)]
 mod tests_quick_rule;
 #[cfg(test)]
 mod tests_replay_ui;
@@ -101,6 +105,21 @@ use crate::host_bridge::{HostBridge, NshHostBridge};
 use crate::shell::mobile_root_shell;
 use crate::state::MobileAppState;
 
+/// Resolves active mobile distribution channel (`"play"`, `"github"`, or `"ios"`).
+pub fn default_distribution_channel() -> String {
+    if let Ok(ch) = std::env::var("ZNIFF_DISTRIBUTION_CHANNEL") {
+        let norm = ch.trim().to_ascii_lowercase();
+        if matches!(norm.as_str(), "play" | "github" | "ios") {
+            return norm;
+        }
+    }
+    if matches!(try_os(), Some(nsh_core::platform::Os::Ios)) {
+        "ios".to_string()
+    } else {
+        "github".to_string()
+    }
+}
+
 /// Root component configuration passed by iOS/Android hosts or headless test harnesses.
 #[derive(Clone)]
 pub struct MobileLaunchConfig {
@@ -110,6 +129,8 @@ pub struct MobileLaunchConfig {
     pub theme_mode: ThemeMode,
     pub host: Arc<dyn HostBridge>,
     pub app_filter_supported: Option<bool>,
+    pub distribution_channel: Option<String>,
+    pub license_pubkey: Option<[u8; 32]>,
 }
 
 impl Default for MobileLaunchConfig {
@@ -122,6 +143,8 @@ impl Default for MobileLaunchConfig {
             theme_mode: ThemeMode::System,
             host: NshHostBridge::new(),
             app_filter_supported: None,
+            distribution_channel: None,
+            license_pubkey: None,
         }
     }
 }
@@ -170,12 +193,26 @@ pub fn mount_mobile_app_with(cfg: MobileLaunchConfig) -> impl IntoElement {
         filter_catalog,
         prefs,
     );
+    if let Some(ch) = cfg.distribution_channel {
+        let norm = ch.trim().to_ascii_lowercase();
+        if matches!(norm.as_str(), "play" | "github" | "ios") {
+            state.pro.distribution_channel.set(norm);
+        }
+    }
+    if let Some(pubkey) = cfg.license_pubkey {
+        state.set_license_pubkey(pubkey);
+    } else {
+        state.recompute_license_summary();
+    }
     if let Some(supported) = cfg.app_filter_supported {
         state.app_filter.supported.set(supported);
         state.ca_guide.supported.set(supported);
     }
     provide_context(state.clone());
     state.sync_app_filter_on_init();
+    if state.is_play_channel() || !cfg!(test) {
+        state.sync_billing_on_init();
+    }
 
     let event_state = state.clone();
     NshHostBridge::subscribe_events(move |ev| {

@@ -513,6 +513,7 @@ pub fn ui_badge(label: impl IntoReactive<SharedString>, tone: BadgeTone) -> View
         .bg(bg)
         .child(
             text(label)
+                .tabular_nums()
                 .number_of_lines(1)
                 .text_size(move || scaled_px(TEXT_XS))
                 .font_weight(UI_WEIGHT_MEDIUM)

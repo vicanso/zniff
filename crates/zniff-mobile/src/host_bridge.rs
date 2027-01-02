@@ -167,6 +167,27 @@ pub struct ShareExportHarPayload {
     pub har_json: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BillingPurchasePayload {
+    pub product_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BillingSnapshotPayload {
+    #[serde(default)]
+    pub channel: String,
+    #[serde(default)]
+    pub billing_supported: bool,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub product_id: String,
+    #[serde(default)]
+    pub formatted_price_yearly: String,
+    #[serde(default)]
+    pub formatted_price_lifetime: String,
+}
+
 /// Strongly-typed commands sent from `zniff-mobile` to the iOS / Android host shell.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd", content = "payload")]
@@ -201,6 +222,12 @@ pub enum HostCommand {
     SyncMdnsDiscover(MdnsDiscoverPayload),
     #[serde(rename = "share.export_har")]
     ShareExportHar(ShareExportHarPayload),
+    #[serde(rename = "billing.status")]
+    BillingStatus,
+    #[serde(rename = "billing.purchase")]
+    BillingPurchase(BillingPurchasePayload),
+    #[serde(rename = "billing.restore")]
+    BillingRestore,
 }
 
 impl HostCommand {
@@ -222,6 +249,9 @@ impl HostCommand {
             Self::SyncScanQr => "sync.scan_qr",
             Self::SyncMdnsDiscover(_) => "sync.mdns_discover",
             Self::ShareExportHar(_) => "share.export_har",
+            Self::BillingStatus => "billing.status",
+            Self::BillingPurchase(_) => "billing.purchase",
+            Self::BillingRestore => "billing.restore",
         }
     }
 
@@ -277,6 +307,20 @@ pub enum HostEvent {
     BridgeDisconnected { reason: String },
     #[serde(rename = "share.har_imported")]
     HarImported { filename: String, har_json: String },
+    #[serde(rename = "billing.updated")]
+    BillingUpdated {
+        channel: String,
+        #[serde(default)]
+        billing_supported: bool,
+        #[serde(default)]
+        active: bool,
+        #[serde(default)]
+        product_id: String,
+        #[serde(default)]
+        formatted_price_yearly: String,
+        #[serde(default)]
+        formatted_price_lifetime: String,
+    },
 }
 
 impl HostEvent {
@@ -298,6 +342,7 @@ impl HostEvent {
             "sync.mdns_discovered",
             "sync.bridge_disconnected",
             "share.har_imported",
+            "billing.updated",
         ]
     }
 }

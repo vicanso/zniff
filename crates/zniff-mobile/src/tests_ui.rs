@@ -256,8 +256,10 @@ fn shared_zniff_ui_detail_widgets_sync_qr_and_settings_ca_install_render() {
         "zniff://pair?v=1&hosts=127.0.0.1&port=8877&token=abc"
     );
 
-    // Settings tab displays zniff CA, shared theme segmented control, Language action sheet, and CaInstall action.
+    // Settings tab displays zniff Pro, zniff CA, shared theme segmented control, Language action sheet, and CaInstall action.
     assert!(app.tree.press_text(&mut app.core, "Settings"));
+    app.core.set_content_culling(false);
+    app.tree.pump(&mut app.core);
     assert!(app.tree.has_text("HTTPS Certificate"));
     assert!(app.tree.press_text(&mut app.core, "Dark"));
     assert_eq!(app.snap().theme_mode, zniff_core::config::ThemeMode::Dark);

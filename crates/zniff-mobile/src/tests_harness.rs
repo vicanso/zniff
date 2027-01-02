@@ -840,6 +840,13 @@ pub(crate) struct MountedMobile {
     pub(crate) mock: Arc<MockHostBridge>,
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct ProMountOpts {
+    pub(crate) app_filter_supported: Option<bool>,
+    pub(crate) distribution_channel: Option<String>,
+    pub(crate) license_pubkey: Option<[u8; 32]>,
+}
+
 impl MountedMobile {
     pub(crate) fn mount(dir: &UiTempDir, env: nsh_core::element::Environment) -> Self {
         Self::mount_with_host(
@@ -871,6 +878,27 @@ impl MountedMobile {
         mock: Arc<MockHostBridge>,
         app_filter_supported: Option<bool>,
     ) -> Self {
+        Self::mount_with_pro(
+            dir,
+            env,
+            lang,
+            theme_mode,
+            mock,
+            ProMountOpts {
+                app_filter_supported,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub(crate) fn mount_with_pro(
+        dir: &UiTempDir,
+        env: nsh_core::element::Environment,
+        lang: Option<Lang>,
+        theme_mode: ThemeMode,
+        mock: Arc<MockHostBridge>,
+        opts: ProMountOpts,
+    ) -> Self {
         let queue = Rc::new(RefCell::new(VecDeque::new()));
         let obs = Arc::new(Mutex::new(ObservedSnapshot::default()));
         let cfg = MobileLaunchConfig {
@@ -879,7 +907,9 @@ impl MountedMobile {
             lang,
             theme_mode,
             host: mock.clone(),
-            app_filter_supported,
+            app_filter_supported: opts.app_filter_supported,
+            distribution_channel: opts.distribution_channel,
+            license_pubkey: opts.license_pubkey,
         };
         PENDING_TEST_HARNESS.with(|cell| {
             *cell.borrow_mut() = Some(PendingTestHarness {

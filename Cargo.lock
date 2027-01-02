@@ -4107,6 +4107,7 @@ version = "0.10.0"
 dependencies = [
  "nsh-base",
  "nsh-core",
+ "ring",
  "serde",
  "serde_json",
  "tokio",

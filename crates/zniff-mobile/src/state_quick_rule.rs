@@ -119,6 +119,9 @@ impl MobileAppState {
     /// Opens the 1-tap rule builder sheet pre-seeded from `flow_id`, resetting incompatible prior drafts.
     pub fn open_quick_rule_for_flow(&self, flow_id: u64) {
         self.pending_menu_sheet.set(None);
+        if !self.require_pro_feature(zniff_core::license::ProFeature::RulesAndMock) {
+            return;
+        }
         let Some(flow) = self.store.borrow().flow_meta_detail(flow_id) else {
             return;
         };
@@ -180,6 +183,9 @@ impl MobileAppState {
 
     /// Appends the validated generated rule to `rules_text`, persists prefs, and hot-reloads VPN.
     pub fn apply_quick_rule_sheet(&self) {
+        if !self.require_pro_feature(zniff_core::license::ProFeature::RulesAndMock) {
+            return;
+        }
         let Some(line) = build_quick_rule_line(&self.quick_rule.snapshot_untracked()) else {
             self.notify(
                 "请填写完整且合法的规则参数",

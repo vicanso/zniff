@@ -159,7 +159,7 @@ class HostBridgeDispatcher(
             }
         }
 
-    /** Registers all 15 `HostCommand` handlers and subscribes to [ZniffVpnService] events. */
+    /** Registers all 18 `HostCommand` handlers and subscribes to [ZniffVpnService] and [BillingBridge]. */
     fun register() {
         ZniffVpnService.addListener(this)
 
@@ -185,6 +185,18 @@ class HostBridgeDispatcher(
         nshView.handle(CMD_SYNC_MDNS_DISCOVER) { data, reply -> handleMdnsDiscover(asMap(data), reply) }
 
         nshView.handle(CMD_SHARE_EXPORT_HAR) { data, reply -> handleShareExportHar(asMap(data), reply) }
+
+        nshView.handle(CMD_BILLING_STATUS) { _, reply -> handleBillingStatus(reply) }
+        nshView.handle(CMD_BILLING_PURCHASE) { data, reply ->
+            handleBillingPurchase(asMap(data), reply)
+        }
+        nshView.handle(CMD_BILLING_RESTORE) { _, reply -> handleBillingRestore(reply) }
+
+        BillingBridge.initialize(activity) { snap ->
+            if (!released && !activity.isDestroyed) {
+                sendEvent(EVENT_BILLING_UPDATED, snap)
+            }
+        }
     }
 
     fun emitQrUri(uri: String) {
@@ -282,9 +294,19 @@ class HostBridgeDispatcher(
         }
     }
 
+    fun refreshBillingOnResume() {
+        if (released || activity.isDestroyed) return
+        BillingBridge.initialize(activity) { snap ->
+            if (!released && !activity.isDestroyed) {
+                sendEvent(EVENT_BILLING_UPDATED, snap)
+            }
+        }
+    }
+
     fun release() {
         released = true
         ZniffVpnService.removeListener(this)
+        BillingBridge.release()
         mdnsHelper.shutdown()
         caProbeExecutor.shutdownNow()
     }
@@ -640,6 +662,39 @@ class HostBridgeDispatcher(
         }
     }
 
+    private fun handleBillingStatus(reply: NshHostReply) {
+        reply.resolve(BillingBridge.statusSnapshot(activity))
+    }
+
+    private fun handleBillingPurchase(payload: Map<String, Any?>, reply: NshHostReply) {
+        val productId = payload.string("product_id")
+        if (productId.isBlank()) {
+            reply.reject("Missing product_id")
+            return
+        }
+        BillingBridge.launchPurchase(activity, productId) { res ->
+            if (released || activity.isDestroyed) return@launchPurchase
+            res.onSuccess { snap ->
+                sendEvent(EVENT_BILLING_UPDATED, snap)
+                reply.resolve(snap)
+            }.onFailure { err ->
+                reply.reject(err.message ?: "Google Play purchase failed")
+            }
+        }
+    }
+
+    private fun handleBillingRestore(reply: NshHostReply) {
+        BillingBridge.restorePurchases(activity) { res ->
+            if (released || activity.isDestroyed) return@restorePurchases
+            res.onSuccess { snap ->
+                sendEvent(EVENT_BILLING_UPDATED, snap)
+                reply.resolve(snap)
+            }.onFailure { err ->
+                reply.reject(err.message ?: "Restore purchases failed")
+            }
+        }
+    }
+
     private fun shareFileViaIntent(file: File, mimeType: String, chooserTitle: String) {
         val authority = "${activity.packageName}.fileprovider"
         val uri = FileProvider.getUriForFile(activity, authority, file)
@@ -698,6 +753,9 @@ class HostBridgeDispatcher(
         const val CMD_SYNC_SCAN_QR = "sync.scan_qr"
         const val CMD_SYNC_MDNS_DISCOVER = "sync.mdns_discover"
         const val CMD_SHARE_EXPORT_HAR = "share.export_har"
+        const val CMD_BILLING_STATUS = "billing.status"
+        const val CMD_BILLING_PURCHASE = "billing.purchase"
+        const val CMD_BILLING_RESTORE = "billing.restore"
 
         // HostEvent channels (`crates/zniff-mobile/src/host_bridge.rs`)
         const val EVENT_VPN_STATE_CHANGED = "vpn.state_changed"
@@ -707,5 +765,6 @@ class HostBridgeDispatcher(
         const val EVENT_SYNC_MDNS_DISCOVERED = "sync.mdns_discovered"
         const val EVENT_SYNC_BRIDGE_DISCONNECTED = "sync.bridge_disconnected"
         const val EVENT_SHARE_HAR_IMPORTED = "share.har_imported"
+        const val EVENT_BILLING_UPDATED = "billing.updated"
     }
 }

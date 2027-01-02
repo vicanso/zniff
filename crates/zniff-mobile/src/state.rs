@@ -34,6 +34,7 @@ use crate::pin_pair_sheet::PinPairSheetSignals;
 use crate::replay::{ReplayDraft, ReplayOutcome};
 use crate::session_store::{MobileFlowRow, MobileSessionStore};
 use crate::state_app_filter::AppFilterSheetSignals;
+use crate::state_pro::ProStateSignals;
 use crate::state_quick_rule::QuickRuleSheetSignals;
 use crate::state_tls_bypass::TlsBypassSheetSignals;
 use crate::sync_client::{IncrementalFlowPusher, PairedDesktop, SkippedRuleWarning};
@@ -255,6 +256,7 @@ pub struct MobileAppState {
 
     pub ca_state: Signal<CaStateSnapshot>,
     pub ca_guide: AndroidCaGuideSignals,
+    pub pro: ProStateSignals,
     pub p12_sheet_open: Signal<bool>,
     pub p12_password: Signal<String>,
     pub p12_paste_b64: Signal<String>,
@@ -334,6 +336,11 @@ impl MobileAppState {
             AppFilterSheetSignals::new(!matches!(try_os(), Some(nsh_core::platform::Os::Ios)));
         let ca_guide =
             AndroidCaGuideSignals::new(matches!(try_os(), Some(nsh_core::platform::Os::Android)));
+        let pro = ProStateSignals::new(
+            crate::default_distribution_channel(),
+            prefs.trial_started_at,
+            prefs.license_key.clone(),
+        );
 
         Self {
             ring_dir,
@@ -403,6 +410,7 @@ impl MobileAppState {
             redact_export: signal(prefs.redact_export),
             ca_state: signal(ca_state),
             ca_guide,
+            pro,
             p12_sheet_open: signal(false),
             p12_password: signal(String::new()),
             p12_paste_b64: signal(String::new()),
@@ -719,6 +727,11 @@ impl MobileAppState {
     }
 
     pub fn switch_capture_mode(&self, next: MobileCaptureMode) {
+        if next == MobileCaptureMode::DesktopBridge
+            && !self.require_pro_feature(zniff_core::license::ProFeature::DesktopBridge)
+        {
+            return;
+        }
         let bridge = if next == MobileCaptureMode::DesktopBridge {
             let target = self
                 .paired
@@ -818,6 +831,9 @@ impl MobileAppState {
     }
 
     pub fn reload_rules_on_vpn(&self) {
+        if !self.require_pro_feature(zniff_core::license::ProFeature::RulesAndMock) {
+            return;
+        }
         if self.sync_rules_to_vpn() == 0 {
             self.notify("已应用规则", "Rules applied", false);
         } else {
@@ -911,6 +927,23 @@ impl MobileAppState {
             }
             HostEvent::HarImported { filename, har_json } => {
                 self.import_external_har(&filename, &har_json);
+            }
+            HostEvent::BillingUpdated {
+                channel,
+                billing_supported,
+                active,
+                product_id,
+                formatted_price_yearly,
+                formatted_price_lifetime,
+            } => {
+                self.apply_billing_snapshot(&crate::host_bridge::BillingSnapshotPayload {
+                    channel,
+                    billing_supported,
+                    active,
+                    product_id,
+                    formatted_price_yearly,
+                    formatted_price_lifetime,
+                });
             }
         }
     }

@@ -20,6 +20,9 @@ enum HostBridgeCommand: String, CaseIterable {
     case syncScanQr = "sync.scan_qr"
     case syncMdnsDiscover = "sync.mdns_discover"
     case shareExportHar = "share.export_har"
+    case billingStatus = "billing.status"
+    case billingPurchase = "billing.purchase"
+    case billingRestore = "billing.restore"
 }
 
 /// All `HostEvent` channels defined in `crates/zniff-mobile/src/host_bridge.rs`.
@@ -31,6 +34,7 @@ enum HostBridgeEvent: String, CaseIterable {
     case mdnsDiscovered = "sync.mdns_discovered"
     case bridgeDisconnected = "sync.bridge_disconnected"
     case harImported = "share.har_imported"
+    case billingUpdated = "billing.updated"
 }
 
 /// 1:1 native dispatcher handling every command and emitting every event in `host_bridge.rs`.
@@ -105,6 +109,8 @@ final class HostBridgeDispatcher {
             dispatchCaCommand(command, payload: payload, reply: reply)
         case .syncScanQr, .syncMdnsDiscover, .shareExportHar:
             dispatchSyncAndShareCommand(command, payload: payload, reply: reply)
+        case .billingStatus, .billingPurchase, .billingRestore:
+            dispatchBillingCommand(command, reply: reply)
         }
     }
 
@@ -237,6 +243,22 @@ final class HostBridgeDispatcher {
             shareBridge.exportHAR(filename: filename, harJSON: harJSON, from: topPresenter()) {
                 Self.complete(reply, with: $0)
             }
+        default:
+            break
+        }
+    }
+
+    private func dispatchBillingCommand(_ command: HostBridgeCommand, reply: HostReplyProtocol) {
+        switch command {
+        case .billingStatus, .billingPurchase, .billingRestore:
+            reply.resolve([
+                "channel": "ios",
+                "billing_supported": false,
+                "active": false,
+                "product_id": "",
+                "formatted_price_yearly": "",
+                "formatted_price_lifetime": "",
+            ])
         default:
             break
         }

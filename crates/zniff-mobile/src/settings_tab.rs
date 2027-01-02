@@ -25,6 +25,7 @@ use crate::header_actions::{MobileMenuEntry, confirm_destructive};
 use crate::host_bridge::MobileDnsMode;
 use crate::settings_ca::settings_ca_section;
 use crate::settings_p12::p12_sheet_overlay;
+use crate::settings_pro::settings_pro_section;
 use crate::state::{MobileAppState, PendingMenuSheet};
 use crate::state_app_filter::app_filter_summary_label;
 use crate::ui_helpers::mobile_tab_scroll_body;
@@ -42,6 +43,7 @@ pub fn settings_tab_view(state: MobileAppState) -> impl IntoElement {
         .child(mobile_tab_scroll_body(
             move || split_state.is_tablet_split(),
             ui_grouped_page_column()
+                .child(settings_pro_section(state.clone(), langs))
                 .child(settings_ca_section(state.clone(), langs))
                 .child(capture_engine_section(state.clone(), langs))
                 .child(session_section(state.clone(), langs))

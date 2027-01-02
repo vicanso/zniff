@@ -18,3 +18,4 @@ tokio.workspace = true
 
 [dev-dependencies]
 zniff-core = { workspace = true, features = ["test-isolation"] }
+ring.workspace = true

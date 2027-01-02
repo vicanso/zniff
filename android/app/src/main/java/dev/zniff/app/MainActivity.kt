@@ -31,8 +31,9 @@ class MainActivity : ComponentActivity() {
         // Inject sandbox path before NshView starts `zniff-mobile` (`MobileLaunchConfig::default`).
         runCatching {
             Os.setenv("ZNIFF_DATA_DIR", zniffDataDir.absolutePath, true)
+            Os.setenv("ZNIFF_DISTRIBUTION_CHANNEL", BuildConfig.DISTRIBUTION_CHANNEL, true)
         }.onFailure { err ->
-            Log.w(TAG, "Failed to export ZNIFF_DATA_DIR: ${err.message}")
+            Log.w(TAG, "Failed to export startup env vars: ${err.message}")
         }
 
         val view = NshView(this).apply {
@@ -64,6 +65,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         dispatcher?.refreshCaTrustOnResume()
+        dispatcher?.refreshBillingOnResume()
     }
 
     override fun onNewIntent(intent: Intent) {

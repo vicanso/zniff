@@ -144,4 +144,7 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("com.google.zxing:core:3.5.3")
+
+    // Scoped strictly to Google Play flavor (`github` keeps zero GMS dependencies).
+    "playImplementation"("com.android.billingclient:billing-ktx:7.1.1")
 }

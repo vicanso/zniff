@@ -108,6 +108,9 @@ impl MobileAppState {
     }
 
     pub fn open_app_filter_sheet(&self) {
+        if !self.require_pro_feature(zniff_core::license::ProFeature::TransparentProxy) {
+            return;
+        }
         self.reset_app_filter_transients();
         self.app_filter.open.set(true);
         self.fetch_capturable_apps(true);
@@ -152,6 +155,9 @@ impl MobileAppState {
     }
 
     pub fn save_app_filter_sheet(&self) {
+        if !self.require_pro_feature(zniff_core::license::ProFeature::TransparentProxy) {
+            return;
+        }
         let af = self.app_filter;
         if af.saving.get_untracked() {
             return;

@@ -32,13 +32,13 @@ cmd_block = re.search(r"pub enum HostCommand \{(.*?)\n\}", host_bridge_rs, re.S)
 rust_cmds = sorted(re.findall(r'#\[serde\(rename = "([^"]+)"\)\]', cmd_block))
 swift_cmds = sorted(re.findall(r'case \w+ = "([^"]+)"', dispatcher_swift.split("enum HostBridgeEvent")[0]))
 assert rust_cmds == swift_cmds, f"HostCommand mismatch: rust={rust_cmds} swift={swift_cmds}"
-assert len(rust_cmds) == 15, f"Expected 15 HostCommands, got {len(rust_cmds)}"
+assert len(rust_cmds) == 18, f"Expected 18 HostCommands, got {len(rust_cmds)}"
 
 event_block = re.search(r"pub enum HostEvent \{(.*?)\n\}", host_bridge_rs, re.S).group(1)
 rust_events = sorted(re.findall(r'#\[serde\(rename = "([^"]+)"\)\]', event_block))
 swift_events = sorted(re.findall(r'case \w+ = "([^"]+)"', dispatcher_swift.split("enum HostBridgeEvent")[1].split("/// 1:1 native")[0]))
 assert rust_events == swift_events, f"HostEvent mismatch: rust={rust_events} swift={swift_events}"
-assert len(rust_events) == 7, f"Expected 7 HostEvents, got {len(rust_events)}"
+assert len(rust_events) == 8, f"Expected 8 HostEvents, got {len(rust_events)}"
 
 # 2. Verify all required C-ABI symbols from zniff_tun.h are referenced in PacketTunnelProvider.swift.
 expected_c_syms = [
@@ -71,6 +71,7 @@ expected_bridge_fields = [
     "active", "bytes_in", "bytes_out", "uptime_secs", "memory_pressure", "error",
     "epoch", "rev", "trusted", "detail", "uri", "peers", "reason",
     "supported", "full_list", "apps", "selected_packages", "needs_restart", "handled",
+    "channel", "billing_supported", "product_id", "formatted_price_yearly", "formatted_price_lifetime",
 ]
 for field in expected_bridge_fields:
     assert f'"{field}"' in all_swift, f"Missing wire field '{field}' across ios/ Swift sources"

@@ -173,6 +173,11 @@ fn host_bridge_command_and_event_json_roundtrip() {
             filename: "capture.har".into(),
             har_json: "{}".into(),
         }),
+        HostCommand::BillingStatus,
+        HostCommand::BillingPurchase(crate::host_bridge::BillingPurchasePayload {
+            product_id: "zniff_pro_yearly".into(),
+        }),
+        HostCommand::BillingRestore,
     ];
 
     let mock = MockHostBridge::new();
@@ -207,6 +212,19 @@ fn host_bridge_command_and_event_json_roundtrip() {
     let har_decoded = HostEvent::from_channel("share.har_imported", &har_val["payload"])
         .expect("decode har event");
     assert_eq!(har_decoded, har_ev);
+
+    let bill_ev = HostEvent::BillingUpdated {
+        channel: "play".into(),
+        billing_supported: true,
+        active: true,
+        product_id: "zniff_pro_lifetime".into(),
+        formatted_price_yearly: "$19.99".into(),
+        formatted_price_lifetime: "$49.99".into(),
+    };
+    let bill_val = serde_json::to_value(&bill_ev).expect("serialize billing event");
+    let bill_decoded = HostEvent::from_channel("billing.updated", &bill_val["payload"])
+        .expect("decode billing event");
+    assert_eq!(bill_decoded, bill_ev);
 }
 
 #[test]

@@ -77,6 +77,10 @@ pub struct MobilePrefs {
     pub vpn_disclosure_accepted: bool,
     #[serde(default = "default_true")]
     pub redact_export: bool,
+    #[serde(default)]
+    pub trial_started_at: u64,
+    #[serde(default)]
+    pub license_key: String,
 }
 
 impl Default for MobilePrefs {
@@ -103,6 +107,8 @@ impl Default for MobilePrefs {
             auto_push_flows: true,
             vpn_disclosure_accepted: false,
             redact_export: true,
+            trial_started_at: 0,
+            license_key: String::new(),
         }
     }
 }
@@ -151,6 +157,7 @@ impl MobilePrefs {
         }
         self.allow_hosts_text = self.allow_hosts_text.trim().to_string();
         self.bypass_hosts_text = self.bypass_hosts_text.trim().to_string();
+        self.license_key = self.license_key.trim().to_string();
         self.paired = self.paired.take().and_then(|mut p| {
             p.host = p.host.trim().to_string();
             if p.host.is_empty() || p.control_port == 0 || p.device_token.trim().is_empty() {
@@ -207,12 +214,16 @@ pub fn mobile_prefs_path(ca_dir: &Path) -> PathBuf {
 /// Loads persisted preferences from `ca_dir/mobile-prefs.json`, returning sanitized defaults if absent.
 pub fn load_mobile_prefs(ca_dir: &Path) -> MobilePrefs {
     let path = mobile_prefs_path(ca_dir);
-    let Ok(bytes) = std::fs::read(&path) else {
-        return MobilePrefs::default();
-    };
-    serde_json::from_slice::<MobilePrefs>(&bytes)
+    let mut prefs = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<MobilePrefs>(&bytes).ok())
         .map(MobilePrefs::sanitized)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if prefs.trial_started_at == 0 {
+        prefs.trial_started_at = zniff_core::license::clock_unix_secs().max(1);
+        let _ = save_mobile_prefs(ca_dir, &prefs);
+    }
+    prefs
 }
 
 /// Atomically persists preferences to `ca_dir/mobile-prefs.json` using write-then-rename.
@@ -301,6 +312,8 @@ impl MobileAppState {
             auto_push_flows: self.auto_push_flows.get_untracked(),
             vpn_disclosure_accepted: self.vpn_disclosure_accepted.get_untracked(),
             redact_export: self.redact_export.get_untracked(),
+            trial_started_at: self.pro.trial_started_at.get_untracked(),
+            license_key: self.pro.license_key.get_untracked(),
         }
         .sanitized()
     }
@@ -336,6 +349,9 @@ impl MobileAppState {
 
     /// Appends one rule template line to `rules_text` and persists immediately.
     pub fn append_rule_snippet(&self, rule_line: &str) {
+        if !self.require_pro_feature(zniff_core::license::ProFeature::RulesAndMock) {
+            return;
+        }
         self.rules_text.update(|txt| {
             if !txt.trim_end().is_empty() {
                 txt.push('\n');
@@ -420,6 +436,9 @@ impl MobileAppState {
 
     /// Toggles the enabled switch on `rule_groups[idx]` and immediately syncs to the VPN.
     pub fn toggle_rule_group_at(&self, idx: usize, enabled: bool) {
+        if enabled && !self.require_pro_feature(zniff_core::license::ProFeature::RulesAndMock) {
+            return;
+        }
         let mut changed = false;
         self.rule_groups.update(|gs| {
             if let Some(g) = gs.get_mut(idx)
@@ -436,6 +455,9 @@ impl MobileAppState {
 
     /// Opens the Rule Group modal pre-filled from the scratch workspace editor.
     pub fn open_save_workspace_as_group(&self) {
+        if !self.require_pro_feature(zniff_core::license::ProFeature::RulesAndMock) {
+            return;
+        }
         let trimmed = self.rules_text.get_untracked().trim().to_string();
         if trimmed.is_empty() {
             return;
@@ -451,6 +473,9 @@ impl MobileAppState {
 
     /// Opens a blank Rule Group modal to create a new reusable group.
     pub fn open_new_rule_group(&self) {
+        if !self.require_pro_feature(zniff_core::license::ProFeature::RulesAndMock) {
+            return;
+        }
         self.rule_group_sheet.editing_original_name.set(None);
         self.rule_group_sheet.name_draft.set(String::new());
         self.rule_group_sheet.rules_draft.set(String::new());
@@ -488,6 +513,9 @@ impl MobileAppState {
 
     /// Validates and saves the Rule Group modal (`Create` / `Save Workspace as Group` / `Edit`).
     pub fn commit_rule_group_sheet(&self) {
+        if !self.require_pro_feature(zniff_core::license::ProFeature::RulesAndMock) {
+            return;
+        }
         let name = self
             .rule_group_sheet
             .name_draft

@@ -185,6 +185,18 @@ impl PreviewHostBridge {
             HostCommand::CaProbePlatform(_) => {
                 return Ok(serde_json::json!({ "handled": false }));
             }
+            HostCommand::BillingStatus
+            | HostCommand::BillingPurchase(_)
+            | HostCommand::BillingRestore => {
+                return Ok(serde_json::json!({
+                    "channel": crate::default_distribution_channel(),
+                    "billing_supported": false,
+                    "active": false,
+                    "product_id": "",
+                    "formatted_price_yearly": "",
+                    "formatted_price_lifetime": "",
+                }));
+            }
             HostCommand::VpnReloadRules(_)
             | HostCommand::CaImportP12(_)
             | HostCommand::CaExportP12(_)
@@ -451,6 +463,8 @@ pub fn mount_preview_mobile_app() -> impl IntoElement {
         theme_mode,
         host: bridge.clone(),
         app_filter_supported: None,
+        distribution_channel: None,
+        license_pubkey: None,
     });
 
     if let Some(state) = use_context::<MobileAppState>() {
