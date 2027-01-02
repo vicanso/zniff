@@ -85,6 +85,51 @@ fn default_1200_split_layout_fits_elapsed_column_without_clipping() {
     );
 }
 
+#[test]
+fn zoomed_split_layout_scales_metric_columns_and_fits_elapsed_without_collision() {
+    let shown = ListColumns::from_config(&config::Config::default());
+    let width_of = |cols: &[DataTableColumn], key: &str| {
+        cols.iter()
+            .find(|c| !c.hidden && c.key.as_ref() == key)
+            .and_then(|c| c.width)
+            .map(|p| p.0)
+            .unwrap_or(0.0)
+    };
+
+    let cols_120 = flow_table_columns_for_layout_scaled(shown, &HashMap::new(), false, 660.0, 1.2);
+    assert_eq!(width_of(&cols_120, "gap"), 72.0);
+    assert_eq!(width_of(&cols_120, "elapsed"), 65.0);
+    let total_120: f32 = ["id", "method", "path", "status", "gap", "elapsed"]
+        .into_iter()
+        .map(|k| width_of(&cols_120, k))
+        .sum();
+    assert!(
+        total_120 <= 660.0 - 8.0,
+        "120% zoomed 1280px split columns ({total_120}px) must fit within 660px pane"
+    );
+
+    let list_w_1200 = clamp_list_px_for_layout(
+        config::LIST_WIDTH_DEFAULT as f32,
+        1200.0,
+        config::LayoutMode::Split,
+        config::SIDEBAR_WIDTH_DEFAULT as f32,
+    );
+    let cols_120_1200 =
+        flow_table_columns_for_layout_scaled(shown, &HashMap::new(), false, list_w_1200, 1.2);
+    let total_120_1200: f32 = ["id", "method", "path", "status", "gap", "elapsed"]
+        .into_iter()
+        .map(|k| width_of(&cols_120_1200, k))
+        .sum();
+    assert!(
+        total_120_1200 <= list_w_1200 - 8.0,
+        "120% zoomed 1200px split columns ({total_120_1200}px) must fit within {list_w_1200}px pane"
+    );
+
+    let cols_150 = flow_table_columns_for_layout_scaled(shown, &HashMap::new(), false, 660.0, 1.5);
+    assert_eq!(width_of(&cols_150, "gap"), 90.0);
+    assert_eq!(width_of(&cols_150, "elapsed"), 81.0);
+}
+
 #[component]
 fn A11yControlsHarness() -> impl IntoElement {
     let lang = TEST_LANG.with(Cell::get);

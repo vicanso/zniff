@@ -564,24 +564,6 @@ pub(crate) fn save_session_file(controls: Arc<Controls>) {
     spawn_web_open(controls, rel, StatusMsg::Saved("zniff-session.har".into()));
 }
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn open_session_file(controls: Arc<Controls>) {
-    let lang = use_context::<Signal<Option<Lang>>>()
-        .map(ui_lang)
-        .unwrap_or(Lang::En);
-    set_status(
-        &controls,
-        StatusMsg::ImportFailed(
-            t(
-                lang,
-                "网页控制台暂不支持本地文件选择器，请使用桌面端「打开会话…」或通过 /api 导入 HAR",
-                "Local session file picker is only available in the desktop app",
-            )
-            .to_string(),
-        ),
-    );
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 fn save_matched_export(
     controls: Arc<Controls>,

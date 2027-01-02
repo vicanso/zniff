@@ -417,8 +417,28 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $outDir = Join-Path $env:RUNNER_TEMP 'zniff-app-out'
           $stageDir = Join-Path $env:RUNNER_TEMP 'zniff-app-stage'
-          Remove-Item -Recurse -Force $outDir, $stageDir -ErrorAction SilentlyContinue
+          $zipWork = Join-Path $env:RUNNER_TEMP 'zniff-win-zip'
+          Remove-Item -Recurse -Force $outDir, $stageDir, $zipWork -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Path $outDir, $stageDir | Out-Null
+
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
+          $env:RUSTFLAGS = "--remap-path-prefix=$($env:GITHUB_WORKSPACE)=. --remap-path-prefix=$cargoHome=/cargo --remap-path-prefix=$rustupHome=/rustup $($env:RUSTFLAGS)".Trim()
+
+          & cargo build --manifest-path '..\windows\transparent-proxy\Cargo.toml' --release --locked
+          if ($LASTEXITCODE -ne 0) {
+            throw "Building zniff-win-helper failed with exit code $LASTEXITCODE"
+          }
+          $helperExe = Join-Path $env:CARGO_TARGET_DIR 'release\zniff-win-helper.exe'
+          if (-not (Test-Path $helperExe)) {
+            $helperFile = Get-ChildItem -Path $env:CARGO_TARGET_DIR -Recurse -File -Filter 'zniff-win-helper.exe' |
+              Where-Object { $_.FullName -match '[\\/]release[\\/]' } |
+              Select-Object -First 1
+            if ($helperFile) { $helperExe = $helperFile.FullName }
+          }
+          if (-not (Test-Path $helperExe)) {
+            throw "Missing built zniff-win-helper.exe under $env:CARGO_TARGET_DIR"
+          }
 
           $cargoVer = (Select-String -Path '..\Cargo.toml' -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           $appVersion = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME -replace '^v', '' } else { $cargoVer }
@@ -436,7 +456,75 @@ jobs:
             Get-ChildItem -Path $outDir | Format-Table Name, Length
             throw 'Expected a .zip package from nsh package --target windows'
           }
-          Copy-Item $zip.FullName (Join-Path $stageDir "$($env:APP_NAME)-windows-$($env:TARGET_ARCH).zip")
+          New-Item -ItemType Directory -Path $zipWork | Out-Null
+          Expand-Archive -Path $zip.FullName -DestinationPath $zipWork -Force
+          $zipAppExe = Get-ChildItem -Path $zipWork -Recurse -File -Filter "$($env:APP_NAME).exe" | Select-Object -First 1
+          if (-not $zipAppExe) {
+            throw "Expected $($env:APP_NAME).exe inside $($zip.Name)"
+          }
+          Copy-Item $helperExe (Join-Path $zipAppExe.DirectoryName 'zniff-win-helper.exe') -Force
+
+          $destZip = Join-Path $stageDir "$($env:APP_NAME)-windows-$($env:TARGET_ARCH).zip"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory(
+            $zipWork,
+            $destZip,
+            [System.IO.Compression.CompressionLevel]::Optimal,
+            $false
+          )
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($destZip)
+          try {
+            $entryNames = @($archive.Entries | ForEach-Object { $_.FullName })
+            if (-not ($entryNames | Where-Object { $_ -match "(^|[\\/])$($env:APP_NAME)\.exe$" })) {
+              throw "Verification failed: $($env:APP_NAME).exe missing in $destZip"
+            }
+            if (-not ($entryNames | Where-Object { $_ -match '(^|[\\/])zniff-win-helper\.exe$' })) {
+              throw "Verification failed: zniff-win-helper.exe missing in $destZip"
+            }
+          } finally {
+            $archive.Dispose()
+          }
+          Remove-Item -Recurse -Force $zipWork -ErrorAction SilentlyContinue
+
+          foreach ($outAppExe in Get-ChildItem -Path $outDir -Recurse -File -Filter "$($env:APP_NAME).exe") {
+            Copy-Item $helperExe (Join-Path $outAppExe.DirectoryName 'zniff-win-helper.exe') -Force
+          }
+          Copy-Item $helperExe (Join-Path $outDir 'zniff-win-helper.exe') -Force
+
+          $iss = Get-ChildItem -Path $outDir -File -Filter '*.iss' | Select-Object -First 1
+          $isccCmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          $isccPath = if ($isccCmd) {
+            $isccCmd.Source
+          } else {
+            @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if ($iss -and $isccPath) {
+            $issText = Get-Content -Path $iss.FullName -Raw
+            if ($issText -notmatch 'zniff-win-helper\.exe') {
+              $issText = [regex]::Replace(
+                $issText,
+                '(?m)^(\[Files\]\r?\n)',
+                "`$1Source: `"$helperExe`"; DestDir: `"{app}`"; Flags: ignoreversion`r`n",
+                1
+              )
+              if ($issText -match '(?m)^\[UninstallDelete\]') {
+                $issText = [regex]::Replace(
+                  $issText,
+                  '(?m)^(\[UninstallDelete\]\r?\n)',
+                  "`$1Type: files; Name: `"{app}\zniff-win-helper.exe`"`r`n",
+                  1
+                )
+              }
+              Set-Content -Path $iss.FullName -Value $issText -Encoding utf8
+            }
+            & $isccPath /Q $iss.FullName
+            if ($LASTEXITCODE -ne 0) {
+              throw "ISCC.exe failed to rebuild installer with zniff-win-helper.exe (exit $LASTEXITCODE)"
+            }
+          }
 
           $setup = Get-ChildItem -Path $outDir -File -Filter '*-setup.exe' | Select-Object -First 1
           if ($setup) {

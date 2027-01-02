@@ -72,6 +72,7 @@ pub(crate) const SHORTCUT_SECTIONS: &[ShortcutSection] = &[
                 zh: "保存当前会话（HAR 1.2 无损元数据）",
                 en: "Save current session (lossless HAR 1.2)",
             },
+            #[cfg(not(target_arch = "wasm32"))]
             ShortcutEntry {
                 action: Some(ShortcutAction::OpenSession),
                 keys: &["mod+o"],
@@ -381,7 +382,11 @@ fn shortcut_editor_cell(
                 .accessibility_label(tr_opt("恢复默认快捷键", "Reset shortcut to default"))
                 .tooltip(label_tip("恢复默认", "Reset shortcut"))
                 .on_press(move || bindings.reset_shortcut(c.as_ref(), action))
-                .child(text("↺").text_size(px(TEXT_XS)).text_color(fg_muted()))
+                .child(
+                    text("↺")
+                        .text_size(move || scaled_px(TEXT_XS))
+                        .text_color(fg_muted()),
+                )
         }))
 }
 

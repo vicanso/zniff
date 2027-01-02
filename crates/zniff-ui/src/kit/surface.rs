@@ -571,6 +571,11 @@ pub fn popover_dismiss_context() -> Option<PopoverDismiss> {
 /// Connects a popover's `open` signal to the outside-input dismiss bus and clears any previously
 /// focused workspace input when opening so clicking back into that input triggers `on_focus_in`.
 pub fn bind_popover_dismiss(open: Signal<bool>) {
+    bind_popover_dismiss_with(open, || {});
+}
+
+/// Like [`bind_popover_dismiss`], invoking `on_dismiss` when Escape dismisses the popover.
+pub fn bind_popover_dismiss_with(open: Signal<bool>, on_dismiss: impl Fn() + Clone + 'static) {
     let was_open = Cell::new(open.get_untracked());
     effect(move || {
         let now = open.get();
@@ -592,7 +597,10 @@ pub fn bind_popover_dismiss(open: Signal<bool>) {
     bind_escape_while(
         move || open.get(),
         nsh_core::keymap::When::Always,
-        move || open.set(false),
+        move || {
+            on_dismiss();
+            open.set(false);
+        },
     );
 }
 

@@ -522,10 +522,7 @@ fn compose_editable_target(ctx: ComposeCtx) -> impl IntoElement {
             view().flex_1().min_w(px(0.0)).child(
                 compose_input_on(
                     compose.url,
-                    tr(
-                        "https://example.com/path，或粘贴 curl",
-                        "https://example.com/path, or paste curl",
-                    ),
+                    tr("https://… 或粘贴 curl", "https://… or paste curl"),
                     30.0,
                     false,
                     move |text| {

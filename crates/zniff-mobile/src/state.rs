@@ -262,6 +262,7 @@ pub struct MobileAppState {
     pub(crate) toast_manager: Rc<RefCell<ToastManager<u64, (String, bool)>>>,
     pub(crate) mdns_deadline: Rc<RefCell<Option<Instant>>>,
     pub(crate) root_owner: Owner,
+    pub alert_open: Signal<bool>,
     active_alert_closer: Rc<RefCell<Option<DialogCloser>>>,
     pub(crate) prefs_dirty_deadline: Rc<Cell<Option<Instant>>>,
     pub(crate) auto_push_in_flight: Rc<Cell<bool>>,
@@ -402,6 +403,7 @@ impl MobileAppState {
             toast_manager: Rc::new(RefCell::new(ToastManager::new(ToastMotion::sonner()))),
             mdns_deadline: Rc::new(RefCell::new(None)),
             root_owner: Owner::current(),
+            alert_open: signal(false),
             active_alert_closer: Rc::new(RefCell::new(None)),
             prefs_dirty_deadline: Rc::new(Cell::new(None)),
             auto_push_in_flight: Rc::new(Cell::new(false)),
@@ -522,7 +524,24 @@ impl MobileAppState {
 
     /// Tracks the active native alert closer so hardware Back can dismiss it cleanly.
     pub fn set_active_alert_closer(&self, closer: Option<DialogCloser>) {
+        self.alert_open.set(closer.is_some());
         *self.active_alert_closer.borrow_mut() = closer;
+    }
+
+    /// Returns `true` while an in-app overlay, sheet, or alert needs `BackPress` interception.
+    pub fn has_custom_back_overlay(&self) -> bool {
+        self.alert_open.get()
+            || self.pending_menu_sheet.with(Option::is_some)
+            || self.vpn_disclosure_open.get()
+            || self.ca_guard_open.get()
+            || self.bypass_sheet_open.get()
+            || self.quick_rule.open.get()
+            || self.pin_pair_sheet.open.get()
+            || self.p12_sheet_open.get()
+            || self.rule_group_sheet.examples_open.get()
+            || self.rule_group_sheet.open.get()
+            || self.replay_open.get()
+            || self.filter_sheet_open.get()
     }
 
     /// Switches primary tabs and closes transient overlays.

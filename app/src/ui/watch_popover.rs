@@ -88,9 +88,14 @@ fn add_watch_rule(
 
 pub(crate) fn watch_popover(props: WatchPopoverProps) -> impl IntoElement {
     let (open, eval) = (props.open, props.eval);
-    ui_popover(open, Placement::Top, Align::End)
-        .trigger(watch_trigger(open, eval))
-        .child(watch_panel(props))
+    let edit = WatchEditState::new(open);
+    ui_popover_with(open, Placement::Top, Align::End, move |next| {
+        if !next {
+            close_watch_action_editor(edit);
+        }
+    })
+    .trigger(watch_trigger(open, eval))
+    .child(watch_panel(props, edit))
 }
 
 fn watch_trigger_label(lang: Lang, hits: usize, active: usize) -> SharedString {
@@ -140,22 +145,12 @@ fn watch_trigger(
         )
 }
 
-fn watch_panel(props: WatchPopoverProps) -> impl IntoElement {
+fn watch_panel(props: WatchPopoverProps, edit: WatchEditState) -> impl IntoElement {
     let (draft_filter, draft_name) = (signal(String::new()), signal(String::new()));
     let draft_actions_open = signal(false);
     let draft_actions = WatchActionDraftSignals::new();
-    let edit = WatchEditState::new();
-    let (open, rules, effective_filter, controls_save_cur) = (
-        props.open,
-        props.rules,
-        props.effective_filter,
-        props.controls.clone(),
-    );
-    effect(move || {
-        if !open.get() {
-            close_watch_action_editor(edit);
-        }
-    });
+    let (rules, effective_filter, controls_save_cur) =
+        (props.rules, props.effective_filter, props.controls.clone());
     let ctx = WatchNavCtx {
         rules,
         eval: props.eval,
@@ -375,6 +370,7 @@ fn jump_to_watch_rule(ctx: &WatchNavCtx, filter: String, latest_id: Option<u64>)
     } else if switched_live {
         ctx.selected.set(None);
     }
+    close_watch_action_editor(ctx.edit);
     ctx.open.set(false);
 }
 
@@ -507,10 +503,13 @@ fn watch_rule_row_header(
         .child(
             ui_timed_confirm_danger_button(ControlSize::Xs, "×", tr("删?", "Del?"), move || {
                 let target_filter = item.with_untracked(|(_, r)| r.filter.clone());
-                if delete_ctx.edit.editing_filter.with_untracked(|cur| {
-                    cur.as_deref()
-                        .is_some_and(|f| f.eq_ignore_ascii_case(&target_filter))
-                }) {
+                if delete_ctx
+                    .edit
+                    .editing_filter
+                    .get_untracked()
+                    .as_deref()
+                    .is_some_and(|f| f.eq_ignore_ascii_case(&target_filter))
+                {
                     close_watch_action_editor(delete_ctx.edit);
                 }
                 let mut next = delete_ctx.rules.get_untracked();

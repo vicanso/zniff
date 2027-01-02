@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use nsh_core::element::{LinkedSignal, linked_signal};
 
 #[derive(Clone, Copy)]
 pub(super) struct WatchActionDraftSignals {
@@ -54,14 +55,17 @@ impl WatchActionDraftSignals {
 
 #[derive(Clone, Copy)]
 pub(super) struct WatchEditState {
-    pub(super) editing_filter: Signal<Option<String>>,
+    pub(super) editing_filter: LinkedSignal<Option<String>>,
     pub(super) draft: WatchActionDraftSignals,
 }
 
 impl WatchEditState {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(open: Signal<bool>) -> Self {
         Self {
-            editing_filter: signal(None),
+            editing_filter: linked_signal(move || {
+                let _ = open.get();
+                None
+            }),
             draft: WatchActionDraftSignals::new(),
         }
     }
@@ -73,10 +77,11 @@ pub(super) fn close_watch_action_editor(edit: WatchEditState) {
 }
 
 pub(super) fn toggle_watch_action_editor(edit: WatchEditState, rule: &config::WatchRule) {
-    let same = edit.editing_filter.with_untracked(|cur| {
-        cur.as_deref()
-            .is_some_and(|f| f.eq_ignore_ascii_case(&rule.filter))
-    });
+    let same = edit
+        .editing_filter
+        .get_untracked()
+        .as_deref()
+        .is_some_and(|f| f.eq_ignore_ascii_case(&rule.filter));
     if same {
         close_watch_action_editor(edit);
         return;

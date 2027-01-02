@@ -375,7 +375,7 @@ fn list_filter_box(
                         .on_press(move || list_filter.set(String::new()))
                         .child(
                             control_text("×")
-                                .text_size(px(TEXT_MD))
+                                .text_size(move || scaled_px(TEXT_MD))
                                 .text_color(fg_secondary()),
                         ),
                 )

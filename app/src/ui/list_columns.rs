@@ -394,10 +394,37 @@ pub(crate) fn flow_table_columns(
     flow_table_columns_for_layout(shown, widths, false, 0.0)
 }
 
-fn col_limit_max(col: ListColumn) -> u32 {
-    config::column_width_limit(col.key())
+/// Columns whose content is compact/numeric/badge metrics that scale linearly when zoomed.
+pub(crate) fn is_zoom_scaled_column(col: ListColumn) -> bool {
+    !matches!(col, ListColumn::Path | ListColumn::Host)
+}
+
+fn normalize_metric_scale(text_scale: f32) -> f32 {
+    if text_scale.is_finite() {
+        text_scale.clamp(1.0, 1.6)
+    } else {
+        1.0
+    }
+}
+
+fn col_limit_max(col: ListColumn, metric_scale: f32) -> u32 {
+    let raw = config::column_width_limit(col.key())
         .expect("known column")
-        .max
+        .max;
+    if is_zoom_scaled_column(col) && metric_scale > 1.0 {
+        (raw as f32 * metric_scale).round() as u32
+    } else {
+        raw
+    }
+}
+
+fn scale_metric_width(col: ListColumn, base: u32, metric_scale: f32) -> u32 {
+    let limit = config::column_width_limit(col.key()).expect("known column");
+    if !is_zoom_scaled_column(col) || metric_scale <= 1.0 {
+        return base;
+    }
+    let scaled_max = col_limit_max(col, metric_scale);
+    ((base as f32 * metric_scale).round() as u32).clamp(limit.min, scaled_max)
 }
 
 fn flex_column_floor(col: ListColumn, min_floor: u32) -> u32 {
@@ -488,6 +515,7 @@ fn expand_top_bottom_columns(
     resolved: &mut [u32],
     widths: &HashMap<String, u32>,
     available_w: f32,
+    metric_scale: f32,
 ) {
     let total: u32 = resolved.iter().sum();
     let target = (available_w - 16.0).max(0.0) as u32;
@@ -502,7 +530,7 @@ fn expand_top_bottom_columns(
         if !matches!(col, ListColumn::Path | ListColumn::Host) || widths.contains_key(col.key()) {
             continue;
         }
-        let room = col_limit_max(*col).saturating_sub(resolved[idx]);
+        let room = col_limit_max(*col, metric_scale).saturating_sub(resolved[idx]);
         let add = (flex_share.saturating_sub(flex_used)).min(room);
         resolved[idx] += add;
         flex_used += add;
@@ -524,7 +552,7 @@ fn expand_top_bottom_columns(
             if extra == 0 {
                 break;
             }
-            let room = col_limit_max(visible[idx]).saturating_sub(resolved[idx]);
+            let room = col_limit_max(visible[idx], metric_scale).saturating_sub(resolved[idx]);
             let add = cap.min(room).min(extra);
             resolved[idx] += add;
             extra -= add;
@@ -532,14 +560,19 @@ fn expand_top_bottom_columns(
     }
 }
 
-fn build_data_table_column(col: ListColumn, width: u32, hidden: bool) -> DataTableColumn {
+fn build_data_table_column(
+    col: ListColumn,
+    width: u32,
+    hidden: bool,
+    metric_scale: f32,
+) -> DataTableColumn {
     let key = col.key();
     let limit = config::column_width_limit(key).expect("known column");
     let mut column = DataTableColumn::default();
     column.key = key.into();
     column.width = Some(px(width as f32));
     column.min_width = Some(px(limit.min as f32));
-    column.max_width = Some(px(limit.max as f32));
+    column.max_width = Some(px(col_limit_max(col, metric_scale) as f32));
     column.fixed = ColumnFixed::from(col.is_fixed());
     column.resizable = Some(true);
     column.movable = Some(true);
@@ -548,16 +581,31 @@ fn build_data_table_column(col: ListColumn, width: u32, hidden: bool) -> DataTab
     column
 }
 
+#[cfg(test)]
 pub(crate) fn flow_table_columns_for_layout(
     shown: ListColumns,
     widths: &HashMap<String, u32>,
     top_bottom: bool,
     available_w: f32,
 ) -> Vec<DataTableColumn> {
+    flow_table_columns_for_layout_scaled(shown, widths, top_bottom, available_w, 1.0)
+}
+
+/// Resolves flow-table columns with compact/numeric column widths scaled by `text_scale` (`>= 1.0`)
+/// so magnified table typography (`scaled_px(12.0)`) never collides with neighboring cells.
+pub(crate) fn flow_table_columns_for_layout_scaled(
+    shown: ListColumns,
+    widths: &HashMap<String, u32>,
+    top_bottom: bool,
+    available_w: f32,
+    text_scale: f32,
+) -> Vec<DataTableColumn> {
+    let metric_scale = normalize_metric_scale(text_scale);
     let default_width = |col: ListColumn| -> u32 {
         let key = col.key();
         let limit = config::column_width_limit(key).expect("known column");
-        widths.get(key).copied().unwrap_or(limit.default)
+        let base = widths.get(key).copied().unwrap_or(limit.default);
+        scale_metric_width(col, base, metric_scale)
     };
     let visible: Vec<ListColumn> = shown
         .order
@@ -567,7 +615,7 @@ pub(crate) fn flow_table_columns_for_layout(
     let mut resolved: Vec<u32> = visible.iter().copied().map(default_width).collect();
     if available_w.is_finite() && available_w > 0.0 {
         if top_bottom {
-            expand_top_bottom_columns(&visible, &mut resolved, widths, available_w);
+            expand_top_bottom_columns(&visible, &mut resolved, widths, available_w, metric_scale);
         } else {
             shrink_split_core_columns(&visible, &mut resolved, widths, available_w);
         }
@@ -579,9 +627,9 @@ pub(crate) fn flow_table_columns_for_layout(
         .map(|col| {
             if shown.on(col) {
                 let width = vis_iter.next().expect("visible width present");
-                build_data_table_column(col, width, false)
+                build_data_table_column(col, width, false, metric_scale)
             } else {
-                build_data_table_column(col, default_width(col), true)
+                build_data_table_column(col, default_width(col), true, metric_scale)
             }
         })
         .collect()

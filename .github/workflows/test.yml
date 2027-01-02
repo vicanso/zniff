@@ -129,6 +129,14 @@ jobs:
           RUSTFLAGS="-D warnings" cargo check -p zniff-core -p zniff-ui --lib --target wasm32-unknown-unknown
       - name: test
         run: cargo test --workspace
+      - name: test windows transparent-proxy helper
+        if: startsWith(matrix.name, 'windows')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo fmt --manifest-path windows/transparent-proxy/Cargo.toml --all -- --check
+          cargo clippy --manifest-path windows/transparent-proxy/Cargo.toml --locked --all-targets -- -D warnings
+          cargo test --manifest-path windows/transparent-proxy/Cargo.toml --locked
       - name: check crates dependency isolation
         if: matrix.name == 'linux' || matrix.name == 'macos'
         shell: bash

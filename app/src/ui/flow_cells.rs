@@ -125,7 +125,7 @@ pub(crate) fn flow_header(
     let is_sorted = move || column.is_some_and(|col| sort.get().is_some_and(|s| s.column == col));
     let mut row = button()
         .w_full()
-        .h(px(28.0))
+        .h(move || scaled_px(28.0))
         .min_w(px(0.0))
         .pl(move || column_header_pad_left(column, columns.get()))
         .pr(move || column_pad_right(column, align_right, columns.get()))

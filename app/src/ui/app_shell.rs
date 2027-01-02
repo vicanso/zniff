@@ -577,31 +577,24 @@ fn bind_global_shortcuts(rt: &AppRuntime, ws: Ws) {
     };
     let toggle = |sig: Signal<bool>| sig.set(!sig.get());
     let zoom = config::UI_ZOOM_STEP as i16;
-    let [
-        c1,
-        c1b,
-        c2,
-        c3,
-        c3b,
-        c4,
-        c4b,
-        c_save,
-        c_save_b,
-        c_open,
-        c_open_b,
-    ] = std::array::from_fn(|_| rt.controls.clone());
+    let [c1, c1b, c2, c3, c3b, c4, c4b, c_save, c_save_b] =
+        std::array::from_fn(|_| rt.controls.clone());
     bind_slot(
         sc,
         ShortcutAction::SaveSession,
         || on_key_with("mod+s", ak(), move |_| save_session_file(c_save.clone())),
         move || save_session_file(c_save_b.clone()),
     );
-    bind_slot(
-        sc,
-        ShortcutAction::OpenSession,
-        || on_key_with("mod+o", ak(), move |_| open_session_file(c_open.clone())),
-        move || open_session_file(c_open_b.clone()),
-    );
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (c_open, c_open_b) = (rt.controls.clone(), rt.controls.clone());
+        bind_slot(
+            sc,
+            ShortcutAction::OpenSession,
+            || on_key_with("mod+o", ak(), move |_| open_session_file(c_open.clone())),
+            move || open_session_file(c_open_b.clone()),
+        );
+    }
     bind_slot(
         sc,
         ShortcutAction::OpenSettings,

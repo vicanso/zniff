@@ -183,12 +183,12 @@ fn step_proxy_listening(input: &ChecklistInput, lang: Lang) -> ChecklistStep {
             },
         )
     };
-    make_step(
-        ChecklistStepId::ProxyListening,
-        status,
-        t(lang, "代理已监听", "Proxy listening"),
-        hint,
-    )
+    let title = if input.running {
+        t(lang, "代理已监听", "Proxy listening")
+    } else {
+        t(lang, "启动代理监听", "Start proxy listener")
+    };
+    make_step(ChecklistStepId::ProxyListening, status, title, hint)
 }
 
 fn step_root_ca_trusted(input: &ChecklistInput, lang: Lang) -> ChecklistStep {
@@ -657,8 +657,13 @@ mod tests {
 
     #[test]
     fn checklist_initial_stopped_and_untrusted() {
+        let steps_zh = compute_onboarding_checklist(&base_input(), Lang::Zh);
+        assert_eq!(steps_zh[0].status, StepStatus::ActionRequired);
+        assert_eq!(steps_zh[0].title, "启动代理监听");
+
         let steps = compute_onboarding_checklist(&base_input(), Lang::En);
         assert_eq!(steps[0].status, StepStatus::ActionRequired);
+        assert_eq!(steps[0].title, "Start proxy listener");
         assert_eq!(steps[1].status, StepStatus::Info);
         assert_eq!(steps[2].status, StepStatus::Waiting);
         assert_eq!(steps[3].status, StepStatus::Waiting);
@@ -676,6 +681,7 @@ mod tests {
         input.listen_addr = "127.0.0.1:8877".into();
         let steps = compute_onboarding_checklist(&input, Lang::Zh);
         assert_eq!(steps[0].status, StepStatus::Done);
+        assert_eq!(steps[0].title, "代理已监听");
         assert!(steps[0].hint.contains("127.0.0.1:8877"));
         assert_eq!(steps[1].status, StepStatus::Info);
         assert_eq!(completed_checklist_count(&steps), 1);
@@ -684,6 +690,7 @@ mod tests {
         // Even when host CA is trusted, Step 2 stays Info and does not count as Done.
         input.ca_trusted = true;
         let steps = compute_onboarding_checklist(&input, Lang::En);
+        assert_eq!(steps[0].title, "Proxy listening");
         assert_eq!(steps[1].status, StepStatus::Info);
         assert_eq!(completed_checklist_count(&steps), 1);
         assert!(steps[1].hint.contains("/zniff"));

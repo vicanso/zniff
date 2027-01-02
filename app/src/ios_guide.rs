@@ -18,7 +18,7 @@ pub const IOS_CHECKLIST_STYLE: &str = r#"  .checklist { list-style: none; margin
   .probe-status { font-size: 0.85rem; color: var(--muted); flex: 1; min-width: 12rem; }
   .probe-status.ok { color: var(--ok-fg); }
   .probe-status.fail { color: var(--err-fg); }
-  .probe-btn { min-height: 40px; border: 1px solid var(--btn-bg); background: var(--btn-bg); color: #fff; border-radius: 9px; padding: 0.5rem 0.95rem; font-size: 0.85rem; font-weight: 600; cursor: pointer; touch-action: manipulation; transition: transform 100ms cubic-bezier(0.22, 1, 0.36, 1), opacity 100ms ease; }
+  .probe-btn { min-height: 44px; border: 1px solid var(--btn-bg); background: var(--btn-bg); color: #fff; border-radius: 9px; padding: 0.5rem 0.95rem; font-size: 0.85rem; font-weight: 600; cursor: pointer; touch-action: manipulation; transition: transform 100ms cubic-bezier(0.22, 1, 0.36, 1), opacity 100ms ease; }
   .probe-btn:active { transform: scale(0.97); opacity: 0.88; }
   @media (prefers-color-scheme: dark) {
     .checklist li.done .step-icon { color: #141416; }

@@ -1,4 +1,5 @@
 use super::*;
+use nsh_core::element::{LinkedSignal, linked_signal};
 
 pub fn filter_catalog_context() -> Signal<FilterSuggestionsCatalog> {
     use_context::<Signal<FilterSuggestionsCatalog>>()
@@ -59,8 +60,8 @@ pub fn filter_syntax_error_inline(value: Signal<String>) -> impl IntoElement {
 #[derive(Clone, Copy)]
 struct AssistCtx {
     value: Signal<String>,
-    open: Signal<bool>,
-    selected_idx: Signal<Option<usize>>,
+    open: LinkedSignal<bool>,
+    selected_idx: LinkedSignal<Option<usize>>,
     focus_ref: ElementRef,
 }
 
@@ -147,8 +148,14 @@ pub fn filter_assist_input(
     let anchor = element_ref();
     let ctx = AssistCtx {
         value,
-        open: signal(false),
-        selected_idx: signal(None),
+        open: linked_signal(move || {
+            let _ = value.get();
+            false
+        }),
+        selected_idx: linked_signal(move || {
+            let _ = value.get();
+            None
+        }),
         focus_ref,
     };
     let has_error = computed(move || !validate_filter_syntax(&value.get()).is_empty());

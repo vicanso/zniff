@@ -132,7 +132,7 @@ fn timing_tls_and_peer_pills(timing: Signal<present::TimingBreakdown>) -> impl I
                 .tooltip(
                     ui_tooltip_box(
                         mono(move || timing.with(|tb| tb.client_cert.clone()))
-                            .text_size(px(TEXT_SM))
+                            .text_size(move || scaled_px(TEXT_SM))
                             .text_color(fg_primary()),
                     )
                     .disabled(|| current_density().is_touch()),

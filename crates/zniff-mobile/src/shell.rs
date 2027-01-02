@@ -45,8 +45,8 @@ use crate::vpn_disclosure_sheet::vpn_disclosure_sheet_overlay;
 /// Adaptive root view choosing between Phone Tab+NavStack (`< 768pt` or `SizeClass::Compact`)
 /// and Tablet SplitView Master-Detail (`>= 768pt`).
 pub fn mobile_root_shell(state: MobileAppState) -> impl IntoElement {
-    let back_state = state.clone();
-    on_back_press(move || back_state.handle_back_action());
+    let back_guard_state = state.clone();
+    let back_press_state = state.clone();
 
     let bg_state = state.clone();
     let layout_state = state.clone();
@@ -76,6 +76,14 @@ pub fn mobile_root_shell(state: MobileAppState) -> impl IntoElement {
                 layout_state.refresh_detail_if_dirty();
             }
         })
+        .child(when(
+            move || back_guard_state.has_custom_back_overlay(),
+            move || {
+                let s = back_press_state.clone();
+                on_back_press(move || s.handle_back_action());
+                view().absolute().size(px(0.0))
+            },
+        ))
         .child(dynamic(move || {
             if state.is_tablet_split() {
                 tablet_split_shell(state.clone()).into_element()
@@ -221,6 +229,7 @@ fn phone_navigation_shell(state: MobileAppState) -> impl IntoElement {
                     MobileRoute::FlowDetail(flow_id) => phone_detail_page(st.clone(), flow_id),
                 };
                 page.on_dismiss(move |_: &()| {
+                    st.replay_open.set(false);
                     st.routes.update(|r| r.truncate(idx.max(1)));
                 })
             },

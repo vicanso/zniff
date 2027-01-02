@@ -306,7 +306,7 @@ fn run_web_reverse_op(state: ReverseUiState, op: &'static str, include_draft: bo
     });
 }
 
-fn hydrate_reverse_on_mount(state: ReverseUiState, controls: &Controls) {
+pub(crate) fn hydrate_reverse_on_mount(state: ReverseUiState, controls: &Controls) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let first = !state.loaded.get_untracked();
@@ -558,8 +558,11 @@ fn reverse_routes_section(state: ReverseUiState, controls: Arc<Controls>) -> imp
 
 /// Renders the Reverse Proxy card inside Settings → Network & Upstream (Desktop & Web Console).
 pub(crate) fn reverse_proxy_card(controls: Arc<Controls>) -> impl IntoElement {
-    let state = use_context::<ReverseUiState>().unwrap_or_else(init_reverse_ui_state);
-    hydrate_reverse_on_mount(state, &controls);
+    let state = use_context::<ReverseUiState>().unwrap_or_else(|| {
+        let state = init_reverse_ui_state();
+        hydrate_reverse_on_mount(state, &controls);
+        state
+    });
     let langs = ui_langs();
     let (restart_controls, routes_controls) = (controls.clone(), controls.clone());
 

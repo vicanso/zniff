@@ -13,13 +13,15 @@
 //!     .child(ui_menu_scroll_body(208.0, items))
 //! ```
 
+use std::rc::Rc;
+
 #[allow(unused_imports)]
 use crate::prelude::*;
 use crate::primitives::control_text;
 
 use super::material::InsideModalSurface;
 use super::surface::{
-    bind_escape_while, bind_popover_dismiss, ui_popup_ending_style_for,
+    bind_escape_while, bind_popover_dismiss_with, ui_popup_ending_style_for,
     ui_popup_starting_style_for, ui_popup_style_for,
 };
 use super::tokens::{
@@ -44,7 +46,9 @@ pub fn ui_popover_with(
     align: Align,
     on_toggle: impl Fn(bool) + 'static,
 ) -> nsh_base::PopoverElement {
-    bind_popover_dismiss(open);
+    let on_toggle = Rc::new(on_toggle);
+    let on_escape = Rc::clone(&on_toggle);
+    bind_popover_dismiss_with(open, move || on_escape(false));
     let nested = use_context::<InsideModalSurface>().is_some();
     popover()
         .open(move || Some(open.get()))

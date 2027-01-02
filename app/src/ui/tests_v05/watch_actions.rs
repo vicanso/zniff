@@ -272,5 +272,21 @@ async fn watch_popover_actions_validation_and_dirty_ab_editor_transitions_zh_en(
         assert!(tree.press_label(&mut core, "CLOSE_POPOVER"));
         assert!(tree.press_label(&mut core, "OPEN_POPOVER"));
         assert!(!tree.has_text(t(lang, "保存动作", "Save actions")));
+
+        // Open editor on A with dirty webhook error, dismiss via Escape -> resets on reopen.
+        assert!(tree.press_label(&mut core, &edit_a));
+        let esc_hook = find_input_id(&tree, t(lang, "回环 Webhook 地址", "Loopback webhook URL"));
+        tree.set_input_text(
+            &mut core,
+            esc_hook,
+            EventKind::ChangeText,
+            "https://dirty.vicanso.dev/hook",
+            4,
+        );
+        assert!(tree.has_text(bad_hook_err));
+        assert!(tree.press_escape(&mut core, true));
+        assert!(tree.press_label(&mut core, "OPEN_POPOVER"));
+        assert!(!tree.has_text(t(lang, "保存动作", "Save actions")));
+        assert!(!tree.has_text(bad_hook_err));
     }
 }

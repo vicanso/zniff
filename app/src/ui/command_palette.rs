@@ -30,7 +30,7 @@ const CAPTURE_CMDS: &[&str] = &[
     "new_request|构造请求|New request|compose request curl http 构造 请求",
     "add_marker|插入会话标记|Insert session marker|marker mark divider timeline 标记 分隔线",
     "replay_selected|重放当前选中流量|Replay selected flow|replay resend repeat 重放 重发",
-    "focus_filter|聚焦列表过滤框|Focus list filter input|filter search find 过滤 搜索",
+    "focus_filter|聚焦列表过滤输入框|Focus list filter input|filter search find 过滤 过滤框 搜索",
     "clear_all|清空全部流量|Clear all flows|clear reset trash 清空",
     "clear_unpinned|清空未星标流量|Clear unstarred flows|clear unstarred pin 星标 清空",
     "restore_to_live|恢复到主会话|Restore to live session|restore tab live session merge 恢复 主会话 实时",
@@ -118,6 +118,7 @@ fn resolve_cmd_shortcut(id: &str, overrides: &BTreeMap<String, String>) -> Optio
     let action = match id {
         "add_marker" => ShortcutAction::InsertMarker,
         "save_session" => ShortcutAction::SaveSession,
+        #[cfg(not(target_arch = "wasm32"))]
         "open_session" => ShortcutAction::OpenSession,
         "replay_selected" => ShortcutAction::ReplayFlow,
         "focus_filter" => ShortcutAction::FocusFilter,
@@ -513,6 +514,7 @@ fn dispatch_desktop_command(id: &str, ctx: &PaletteCtx) -> bool {
         "copy_mcp" => copy_mcp_config(&c),
         "copy_openapi_yaml" => copy_openapi_yaml(&c, &ctx.filter.get()),
         "export_mock_dir" => export_mock_dir(c, &ctx.filter.get(), ctx.profiles.rules),
+        #[cfg(not(target_arch = "wasm32"))]
         "open_session" => open_session_file(c),
         "import_har" => prompt_import_har(c),
         "import_rules" => prompt_import_migration(c, ctx.profiles),

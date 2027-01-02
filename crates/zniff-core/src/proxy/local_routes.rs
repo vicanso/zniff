@@ -302,7 +302,7 @@ pub const INSTALL_PAGE_STYLE: &str = r#"  :root {
   details.sub-card > summary { cursor: pointer; font-size: 0.9rem; color: var(--sub-fg); }
   .snippet { margin: 0.65rem 0; border-radius: 8px; border: 1px solid var(--card-border); background: var(--code-bg); overflow: hidden; }
   .snippet-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.45rem 0.65rem; border-bottom: 1px solid var(--card-border); font-size: 0.82rem; color: var(--sub-fg); }
-  .copy-btn { min-height: 36px; border: 1px solid var(--copy-border); background: var(--copy-bg); color: var(--copy-fg); border-radius: 7px; padding: 0.4rem 0.85rem; font-size: 0.8rem; font-weight: 500; cursor: pointer; flex-shrink: 0; touch-action: manipulation; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 90ms ease; }
+  .copy-btn { min-height: 44px; border: 1px solid var(--copy-border); background: var(--copy-bg); color: var(--copy-fg); border-radius: 7px; padding: 0.4rem 0.85rem; font-size: 0.8rem; font-weight: 500; cursor: pointer; flex-shrink: 0; touch-action: manipulation; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 90ms ease; }
   .copy-btn:active { transform: scale(0.97); }
   .copy-btn.copied { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok-fg); }
   pre { margin: 0; padding: 0.7rem; overflow-x: auto; font-size: 0.8rem; line-height: 1.45; color: var(--fg); }

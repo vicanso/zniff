@@ -277,3 +277,48 @@ fn shared_zniff_ui_detail_widgets_sync_qr_and_settings_ca_install_render() {
     assert!(app.tree.press_text(&mut app.core, "English"));
     assert!(app.tree.has_text("HTTPS Certificate"));
 }
+
+#[test]
+fn custom_back_overlay_tracks_modals_and_stays_off_on_detail_route() {
+    let dir = UiTempDir::new("back-overlay");
+    let ring_cfg = RingLogConfig::new(dir.0.join("ring"));
+    let sink = RingLogSink::open(ring_cfg).expect("open ring");
+    let id = write_sample_ring_flow(
+        &sink,
+        "api.vicanso.dev",
+        "/v1/back-test",
+        200,
+        b"",
+        br#"{"ok":true}"#,
+    );
+    let mut app = MountedMobile::mount(
+        &dir,
+        phone_env(Size {
+            width: px(390.0),
+            height: px(844.0),
+        }),
+    );
+
+    // Root route starts without BackPress interception.
+    app.run_on_state(|st| assert!(!st.has_custom_back_overlay()));
+
+    // Navigating to FlowDetail does NOT register custom BackPress interception so NavStack
+    // handles native swipe-back / UIKit Back button transitions directly.
+    app.run_on_state(move |st| st.select_flow(id, true));
+    assert_eq!(app.snap().routes_len, 2);
+    app.run_on_state(|st| assert!(!st.has_custom_back_overlay()));
+
+    // Opening Replay modal or Filter sheet enables custom BackPress, and dismissing clears it.
+    app.run_on_state(move |st| st.open_replay_for_flow(id));
+    app.run_on_state(|st| assert!(st.has_custom_back_overlay()));
+    app.run_on_state(|st| assert!(st.handle_back_action()));
+    app.run_on_state(|st| {
+        assert!(!st.replay_open.get());
+        assert!(!st.has_custom_back_overlay());
+    });
+
+    app.run_on_state(|st| st.filter_sheet_open.set(true));
+    app.run_on_state(|st| assert!(st.has_custom_back_overlay()));
+    app.run_on_state(|st| assert!(st.handle_back_action()));
+    app.run_on_state(|st| assert!(!st.has_custom_back_overlay()));
+}

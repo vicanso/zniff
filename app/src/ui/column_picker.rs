@@ -41,7 +41,7 @@ pub(crate) fn column_menu(
 
 pub(crate) fn column_picker_trigger(open: Signal<bool>) -> impl IntoElement {
     ui_toolbar_trigger(move || open.get())
-        .w(px(CONTROL_H))
+        .w(move || scaled_chrome_px(CONTROL_H))
         .h(move || scaled_chrome_px(CONTROL_H))
         .px_0()
         .gap_0()

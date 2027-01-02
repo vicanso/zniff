@@ -156,8 +156,35 @@ pub(crate) fn settings_window(props: SettingsWindowProps) -> impl IntoElement {
     .render(move || settings_shell(props.clone(), true).into_element())
 }
 
+fn hydrate_settings_tab_state(
+    tab: SettingsTab,
+    controls: &Controls,
+    layout_ui: Option<LayoutUiState>,
+    reverse_ui: ReverseUiState,
+) {
+    match tab {
+        SettingsTab::General => {
+            if let Some(ui) = layout_ui {
+                ensure_custom_layouts_loaded(ui);
+            }
+        }
+        SettingsTab::Network => hydrate_reverse_on_mount(reverse_ui, controls),
+        SettingsTab::Certificate
+        | SettingsTab::Security
+        | SettingsTab::Relay
+        | SettingsTab::Updates => {}
+    }
+}
+
 pub(crate) fn settings_shell(props: SettingsWindowProps, is_modal: bool) -> impl IntoElement {
     let tab = props.profiles.settings_tab;
+    let layout_ui = use_context::<LayoutUiState>();
+    let reverse_ui = use_context::<ReverseUiState>().unwrap_or_else(|| {
+        let state = init_reverse_ui_state();
+        provide_context(state);
+        state
+    });
+    hydrate_settings_tab_state(tab.get_untracked(), &props.controls, layout_ui, reverse_ui);
     let content_scroll = element_ref();
     effect(move || {
         let _ = tab.get();
@@ -179,7 +206,12 @@ pub(crate) fn settings_shell(props: SettingsWindowProps, is_modal: bool) -> impl
         move || !is_modal && desktop_has_left_window_controls(),
         || nsh_base::title_bar().w_full().min_h(px(36.0)),
     ))
-    .child(settings_sidebar(tab));
+    .child(settings_sidebar(
+        tab,
+        props.controls.clone(),
+        layout_ui,
+        reverse_ui,
+    ));
     let header_title = apply_type_role(
         text(move || -> SharedString {
             let (zh, en) = tab.get().label();
@@ -273,7 +305,12 @@ pub(crate) fn settings_shell(props: SettingsWindowProps, is_modal: bool) -> impl
         )
 }
 
-fn settings_sidebar(active_tab: Signal<SettingsTab>) -> impl IntoElement {
+fn settings_sidebar(
+    active_tab: Signal<SettingsTab>,
+    controls: Arc<Controls>,
+    layout_ui: Option<LayoutUiState>,
+    reverse_ui: ReverseUiState,
+) -> impl IntoElement {
     let tab_refs: Vec<(SettingsTab, ElementRef)> = SettingsTab::ALL
         .into_iter()
         .map(|item| (item, element_ref()))
@@ -300,10 +337,14 @@ fn settings_sidebar(active_tab: Signal<SettingsTab>) -> impl IntoElement {
             let (zh, en) = item.label();
             let icon = item.glyph();
             let active = move || active_tab.get() == item;
+            let press_controls = controls.clone();
             view().w_full().element_ref(&item_ref).child(
                 tab()
                     .selected(active)
-                    .on_press(move |_: &()| active_tab.set(item))
+                    .on_press(move |_: &()| {
+                        hydrate_settings_tab_state(item, &press_controls, layout_ui, reverse_ui);
+                        active_tab.set(item);
+                    })
                     .w_full()
                     .h(move || scaled_px(ControlSize::Md.height()))
                     .px_2p5()

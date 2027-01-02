@@ -335,7 +335,7 @@ fn sidebar_mute_button(
             .on_press(move |_: &()| on_press())
             .child(
                 text("×")
-                    .text_size(px(TEXT_SM))
+                    .text_size(move || scaled_px(TEXT_SM))
                     .text_color(move || ui_pick(muted(), status_err_fg(), fg_muted())),
             ),
     )

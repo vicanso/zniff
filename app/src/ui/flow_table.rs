@@ -442,12 +442,14 @@ fn build_table_columns(ctx: TableCtx) -> Vec<DataTableColumn> {
     let shown = ctx.columns.get();
     let display = effective_path_display(shown, &ctx.filter.get());
     let is_tb = ctx.table_layout.mode.get() == config::LayoutMode::TopBottom;
+    let text_scale = zniff_ui::appearance::ui_zoom_scale();
     let widths = untracked(|| ui_pick(is_tb, ctx.widths_tb, ctx.widths).get());
-    let mut built = flow_table_columns_for_layout(
+    let mut built = flow_table_columns_for_layout_scaled(
         shown,
         &widths,
         is_tb,
         ctx.table_layout.available_width(window().width.0),
+        text_scale,
     );
     for col in &mut built {
         let key = col.key.to_string();
@@ -507,7 +509,12 @@ fn handle_column_resize(ctx: TableCtx, controls: &Arc<Controls>, event: &DataTab
     let Some(limit) = config::column_width_limit(key.as_ref()) else {
         return;
     };
-    let px = (width.0.round() as u32).clamp(limit.min, limit.max);
+    let metric_scale = if ListColumn::from_key(key.as_ref()).is_some_and(is_zoom_scaled_column) {
+        untracked(zniff_ui::appearance::ui_zoom_scale).clamp(1.0, 1.6)
+    } else {
+        1.0
+    };
+    let px = ((width.0 / metric_scale).round() as u32).clamp(limit.min, limit.max);
     let is_tb = ctx.table_layout.mode.get() == config::LayoutMode::TopBottom;
     let target_widths = ui_pick(is_tb, ctx.widths_tb, ctx.widths);
     target_widths.update(|map| {
@@ -591,7 +598,7 @@ fn mount_data_table(
         .data(DataTableRows::default())
         .row_count(move || Some(ctx.rows.with(Vec::len) as u32))
         .row_height(move || scaled_px(34.0))
-        .header_height(px(28.0))
+        .header_height(move || scaled_px(28.0))
         .font_size(move || scaled_px(12.0))
         .row_header(false)
         .column_selectable(false)
