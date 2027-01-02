@@ -16,16 +16,19 @@
 //!   unwritable `/Applications`) falls back to opening the DMG in Finder.
 //! - On Linux, unpacks the release `.tar.gz`, swaps the binary in place,
 //!   and spawns a detached shell to relaunch the new binary.
-//! - On Windows, unpacks the release `.zip` (supporting `nsh package` and
-//!   legacy archive layouts), swaps the binary in place, and spawns a
-//!   detached command shell to relaunch the new binary.
+//! - On Windows, stages and verifies the release `.zip` (supporting
+//!   `nsh package` and legacy archive layouts) next to the running binary,
+//!   validates the unpacked `PE32+` header and architecture, atomically swaps
+//!   the binary alongside its bundle siblings, and relaunches directly with
+//!   `NSH_RESTART_AFTER`.
 
 use std::env;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 use std::process;
-#[cfg(not(target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::process::Command;
 #[cfg(target_os = "macos")]
 use std::thread;
@@ -49,6 +52,12 @@ use crate::{ca, config};
 mod check;
 #[path = "updater_install.rs"]
 mod install;
+#[cfg(any(target_os = "windows", test))]
+#[path = "updater_windows.rs"]
+mod windows_install;
+#[cfg(any(target_os = "windows", test))]
+#[path = "updater_zip.rs"]
+mod zip_extract;
 
 #[allow(unused_imports)]
 pub use check::{
@@ -654,3 +663,7 @@ fn file_sha256(path: &Path) -> Option<String> {
 #[cfg(test)]
 #[path = "updater_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "updater_windows_tests.rs"]
+mod windows_tests;
