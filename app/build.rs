@@ -159,6 +159,16 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     emit_git_metadata();
     compile_macos_transparent_proxy_bridge();
+    // `nsh 0.12` `dev-dylib` links `zstd-sys` (`-fvisibility=hidden`) inside
+    // `libnsh_app_*_dev_dylib` and omits `-lzstd` on the runner link line, hiding
+    // or stripping `ZSTD_*Stream` symbols referenced by `zniff` / `zniff-core`.
+    if matches!(
+        env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("macos" | "linux")
+    ) && env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32")
+    {
+        println!("cargo:rustc-link-lib=static:-bundle=zstd");
+    }
     for (name, _) in FACES {
         println!("cargo:rerun-if-changed=assets/fonts/{name}");
     }
